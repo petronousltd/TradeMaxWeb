@@ -784,6 +784,9 @@ mountProfilePack({ app, chart });
 
 import { mountFlowPack } from './ui/flowPackMount';
 mountFlowPack({ app, chart });
+// Indicators → Trade manager ▾ (and Trade → Trade manager): the professional trade calculator. Before the dropdowns fold the group.
+import { mountTradeCalc } from './ui/tradeCalcMount';
+mountTradeCalc({ app, chart });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

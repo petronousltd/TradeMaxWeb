@@ -38,6 +38,20 @@ try {
   const cols = await table.$$eval('th', (th) => th.map((t) => t.textContent));
   check(cols.includes('Live') && cols.includes('Now'), `Forex window table (${cols.join(', ')})`);
 
+  // Trade calculator: in the Indicators → Trade manager dropdown, opens and computes.
+  await win.click('[data-rtab="indicators"]');
+  const tmBtn = await win.$('button[title="Trade manager: click to show the list"]');
+  if (tmBtn) await tmBtn.click();
+  const calcBtn = await win.$('.rdd-menu button:has-text("Trade calc")');
+  check(!!calcBtn, 'Trade calc is in the Trade manager dropdown');
+  await win.evaluate(() => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'trade-calc' } })));
+  await win.waitForSelector('.tc .tcRes', { timeout: 5000 });
+  await win.fill('.tc [data-k="entry"]', '100');
+  await win.selectOption('.tc [data-k="stop.mode"]', 'price');
+  await win.fill('.tc [data-k="stop.value"]', '99');
+  const size = await win.$eval('.tc .card b', (b) => b.textContent);
+  check(/lots/.test(size ?? '') && !/^0 /.test(size ?? ''), `calculator sizes a trade (${size})`);
+
   // Feed list: CCXT venues and Kraken FX present.
   const feeds = await win.$$eval('#feed option', (o) => o.map((x) => x.value));
   check(feeds.includes('cx-kraken') && feeds.filter((f) => f.startsWith('cx-')).length >= 19, `feed list has Kraken FX + ${feeds.filter((f) => f.startsWith('cx-')).length} CCXT venues`);

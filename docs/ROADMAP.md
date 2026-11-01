@@ -614,3 +614,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
 - **Code signing:** docs/CODE_SIGNING.md — the build signs automatically once Petronous Ltd has a certificate
   (CSC_LINK / CSC_KEY_PASSWORD, or Azure Trusted Signing). Buying the certificate is the remaining step.
 - Not solvable for free: real interbank forex volume (needs CME FX futures via a paid data vendor).
+
+## v1.23.0 — Professional trade calculator
+
+- Indicators → Trade manager ▾ → 🧮 Trade calc (also Trade → Trade manager): live calculator window
+  (math: src/exec/tradeCalc.ts, UI: src/ui/tradeCalcMount.ts).
+  - Instrument from the chart (forex lots of 100k + pip / JPY pips, crypto spot / perpetual, futures with the CME
+    tick and point value, stocks, CFDs, synthetics), quote → account conversion for forex (USD/JPY = 1 ÷ price), all
+    editable; entry follows the live price.
+  - Stop by price, ticks, pips, % or × ATR(14); swing stop; up to 5 targets by price, R, ticks, pips or % with
+    scale-out shares; "Pick" entry / stop / targets by clicking the chart.
+  - Costs: commission per lot and %, spread (or the live book spread), slippage, swap / funding × days.
+  - Results: size (lots, units, mini / micro), risk incl. costs and % of balance, each target's net profit and R,
+    blended R:R, breakeven after costs, margin, effective leverage, liquidation (isolated) with a stop-beyond-liquidation
+    check, pip / tick / point value, margin / min / max caps; expectancy (EV, breakeven win rate, Kelly, chance of a
+    50 % drawdown, expected losing streak, trades to the daily loss limit, compounding); warnings.
+  - Levels drawn on the chart, copy the plan, place it as a PAPER bracket (never live).
