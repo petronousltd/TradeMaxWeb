@@ -143,8 +143,34 @@ export class ChartView {
   extraLines?: () => Array<{ price: number; color: string; label: string }>;
   /** Estimated liquidation clusters (model output) drawn as a heat strip on the left. */
   liqRows?: Array<{ price: number; longUsd: number; shortUsd: number; total: number }>;
-  /** Custom layer drawn last inside the price pane (patterns, drawings). */
-  overlay?: (g: CanvasRenderingContext2D, t: ChartTransform) => void;
+  /** Custom layer drawn last inside the price pane (patterns, drawings). Mounts chain onto it
+   *  (`const prev = chart.overlay; chart.overlay = (g, t) => { prev?.(g, t); … }`); every assigned layer is
+   *  isolated, so one throwing layer cannot blank the layers chained after it or leak canvas state. */
+  get overlay(): ((g: CanvasRenderingContext2D, t: ChartTransform) => void) | undefined {
+    return this.overlayFn;
+  }
+  set overlay(fn: ((g: CanvasRenderingContext2D, t: ChartTransform) => void) | undefined) {
+    if (!fn) {
+      this.overlayFn = undefined;
+      return;
+    }
+    let reported = false;
+    const safe = (g: CanvasRenderingContext2D, t: ChartTransform): void => {
+      g.save();
+      try {
+        fn(g, t);
+      } catch (e) {
+        if (!reported) {
+          reported = true;
+          console.error('chart overlay layer failed', e);
+        }
+      } finally {
+        g.restore();
+      }
+    };
+    this.overlayFn = safe;
+  }
+  private overlayFn?: (g: CanvasRenderingContext2D, t: ChartTransform) => void;
   /** Mapping of the last render, for mouse tools. */
   transform?: ChartTransform;
   /** A drawing tool owns the mouse (disables drag-to-pan). */

@@ -189,19 +189,23 @@ describe('TradingView webhook payloads', () => {
   });
 
   it('checks the passphrase in constant time and never accepts an empty secret', () => {
-    expect(tv.checkSecret('abc', 'abc')).toBe(true);
-    expect(tv.checkSecret('abc', 'abd')).toBe(false);
-    expect(tv.checkSecret('abc', undefined)).toBe(false);
+    const k = 'correct-horse-battery';
+    expect(tv.checkSecret(k, k)).toBe(true);
+    expect(tv.checkSecret(k, k + 'x')).toBe(false);
+    expect(tv.checkSecret(k, undefined)).toBe(false);
     expect(tv.checkSecret('', '')).toBe(false);
+    // Guessable secrets are refused outright, even when they match.
+    expect(tv.checkSecret('abc', 'abc')).toBe(false);
   });
 
   it('listener on 127.0.0.1 accepts good alerts, rejects bad passphrases, wrong methods and oversize bodies', async () => {
     const got: TvAlert[] = [];
-    const srv = tv.createTvWebhookServer({ port: 0, secret: 'pw', onAlert: (a) => got.push(a) });
+    const pw = 'webhook-passphrase-0123';
+    const srv = tv.createTvWebhookServer({ port: 0, secret: pw, onAlert: (a) => got.push(a) });
     const port = await srv.start();
     try {
       expect(srv.status()).toMatchObject({ listening: true, host: '127.0.0.1' });
-      expect((await tv.postTestAlert(port, 'pw')).status).toBe(200);
+      expect((await tv.postTestAlert(port, pw)).status).toBe(200);
       expect((await tv.postTestAlert(port, 'nope')).status).toBe(401);
       const url = `http://127.0.0.1:${port}/webhook`;
       expect((await fetch(url, { method: 'PUT', body: 'x' })).status).toBe(405);
@@ -210,6 +214,8 @@ describe('TradingView webhook payloads', () => {
       expect(got).toHaveLength(1);
       expect(got[0]).toMatchObject({ id: 1, ticker: 'TEST', side: 'buy', price: 100 });
       expect(srv.status()).toMatchObject({ accepted: 1, rejected: 2 });
+      // A web page the user visits cannot post alerts (browsers always send an Origin).
+      expect((await fetch(url, { method: 'POST', headers: { Origin: 'https://evil.example' }, body: JSON.stringify({ passphrase: pw, ticker: 'X', side: 'buy' }) })).status).toBe(403);
     } finally {
       await srv.stop();
     }

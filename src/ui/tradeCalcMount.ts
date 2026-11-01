@@ -14,7 +14,7 @@
  */
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
-import { autoQuoteToAccount, CalcInput, CalcResult, calcTrade, InstrumentKind, presetFor, StopMode, TargetMode } from '../exec/tradeCalc';
+import { autoQuoteToAccount, CalcInput, CalcResult, calcTrade, conversionProblem, InstrumentKind, presetFor, StopMode, TargetMode } from '../exec/tradeCalc';
 import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
 import { categoryOf } from '../setups/quantStudy';
 import { candleExpansion } from '../indicators/expansion';
@@ -237,8 +237,12 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
   let open = false;
 
   // ── Levels on the chart (chained after every other overlay) ──
+  // Destroy marks the layer dead instead of restoring the old chain head: a layer chained after this one
+  // would otherwise be silently unhooked.
+  let dead = false;
   const prevOverlay = chart.overlay;
   chart.overlay = (g, t) => {
+    if (dead) return void prevOverlay?.(g, t);
     prevOverlay?.(g, t);
     const r = result;
     if (!s.show || !r || !open || !(s.entry > 0) || !(r.qty > 0)) return;
@@ -345,10 +349,10 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
 <fieldset><legend>Instrument</legend>
   ${chk('auto', 'Fill from the chart market', s.auto, 'Tick / pip, contract size, leverage, fees and the currency conversion follow the chart')}
   <div class="g2">
-  ${sel('kind', 'Type', s.kind, KINDS)}${num('contractSize', 'Contract size (units / lot)', s.contractSize)}
+  ${sel('kind', 'Type', s.kind, KINDS)}${num('contractSize', 'Contract size (units / lot)', s.contractSize, 'any', 'Metals: XAU 100 oz / lot, XAG 5,000 oz / lot (MT5 standard). Set 1 to size in ounces.')}
   ${num('tickSize', 'Tick size', s.tickSize)}${num('pipSize', 'Pip / point size', s.pipSize)}
   ${num('lotStep', 'Lot step', s.lotStep)}${num('minQty', 'Min lots', s.minQty)}
-  ${num('maxQty', 'Max lots (0 = none)', s.maxQty)}${s.auto && conv !== undefined ? `<label>Quote → ${ccy}<input type="text" value="${n2(conv, 6)} (auto)" disabled></label>` : num('quoteToAccount', `1 quote unit = ? ${ccy}`, s.quoteToAccount, 'any', 'e.g. EUR/GBP on a USD account: the GBP/USD rate')}
+  ${num('maxQty', 'Max lots (0 = none)', s.maxQty)}${s.auto && conv !== undefined ? `<label>Quote → ${ccy}<input type="text" value="${n2(conv, 6)} (auto)" disabled></label>` : num('quoteToAccount', `1 quote unit = ? ${ccy}${conv === undefined && s.quoteToAccount === 1 ? ' ⚠ enter the rate' : ''}`, s.quoteToAccount, 'any', 'e.g. EUR/GBP on a USD account: the GBP/USD rate')}
   ${num('leverage', 'Leverage ×', s.leverage)}${num('maintMarginPct', 'Maintenance margin %', s.maintMarginPct)}
   </div>
 </fieldset>
@@ -371,7 +375,7 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
     return `
 ${r.errors.map((x) => `<div class="msg err">✖ ${esc(x)}</div>`).join('')}
 <div class="big">
-  ${card('Position size', `${n2(r.qty, 4)} ${s.kind === 'futures' ? 'contracts' : 'lots'}`)}
+  ${card('Position size', `${n2(r.qty, 4)} ${s.kind === 'futures' ? 'contracts' : `lots${s.contractSize !== 1 && s.kind !== 'forex' ? ` × ${n2(s.contractSize)} = ${n2(r.units, 2)} units` : ''}`}`)}
   ${card('Risk incl. costs', money(r.risk, ccy), 'neg')}
   ${card('Risk % of balance', `${n2(r.riskPctOfBalance, 2)}%`)}
   ${card('Reward, all targets', money(r.totalProfit, ccy), 'pos')}
@@ -415,6 +419,12 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
   };
   const recalc = () => {
     result = calcTrade(input());
+    // No quote → account rate from the symbol and none entered: sizing with 1 would be silently wrong — block it.
+    const conv = conversionProblem(app.feed?.symbol ?? '', s.entry, s.accountCcy, s.quoteToAccount);
+    if (conv) {
+      result.errors.unshift(conv);
+      result.ok = false;
+    }
     for (const b of bodies) {
       const r = b.querySelector<HTMLElement>('.tcRes');
       if (r) r.innerHTML = resultHtml();
@@ -582,7 +592,8 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
     destroy() {
       clearInterval(timer);
       canvas?.removeEventListener('click', onPick, true);
-      chart.overlay = prevOverlay;
+      dead = true;
+      app.dirty = true;
     },
   };
 }

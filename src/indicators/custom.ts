@@ -53,6 +53,7 @@ import {
   vwma,
   wma,
 } from './library';
+import { evalFormula, parseFormula } from './formula';
 
 /** Pine-like helper namespace handed to custom compute functions. */
 export const ta = {
@@ -180,7 +181,9 @@ export function evaluateJs(source: string): unknown {
 function jsonCompute(raw: Record<string, unknown>, errors: string[]): ((bars: Ohlcv, p: Inputs) => SeriesOut) | undefined {
   const outs = Array.isArray(raw.outputs) ? (raw.outputs as Array<Record<string, unknown>>) : [];
   const inputKeys = (Array.isArray(raw.inputs) ? (raw.inputs as Array<Record<string, unknown>>) : []).map((i) => String(i.key ?? i.id));
-  const fns: Array<[string, (...a: unknown[]) => unknown]> = [];
+  // JSON formulas are parsed by a restricted evaluator (formula.ts), never compiled as code.
+  const vars = ['open', 'high', 'low', 'close', 'volume', 'delta', 'hl2', 'hlc3', 'ohlc4', 'bars', ...inputKeys.filter((k) => ID_RE.test(k))];
+  const fns: Array<[string, ReturnType<typeof parseFormula>]> = [];
   for (const o of outs) {
     const key = String(o.key ?? o.id);
     if (typeof o.formula !== 'string' || !o.formula.trim()) {
@@ -188,17 +191,17 @@ function jsonCompute(raw: Record<string, unknown>, errors: string[]): ((bars: Oh
       continue;
     }
     try {
-      const vars = ['ta', 'open', 'high', 'low', 'close', 'volume', 'delta', 'hl2', 'hlc3', 'ohlc4', 'bars', ...inputKeys.filter((k) => ID_RE.test(k))];
-      fns.push([key, new Function(...vars, `"use strict"; return (${o.formula});`) as (...a: unknown[]) => unknown]);
+      fns.push([key, parseFormula(o.formula, vars)]);
     } catch (e) {
       errors.push(`outputs.${key}: formula does not parse — ${(e as Error).message}`);
     }
   }
   if (errors.length) return undefined;
   return (bars, p) => {
-    const args = [ta, bars.open, bars.high, bars.low, bars.close, bars.volume, bars.delta, sourceOf(bars, 'hl2'), sourceOf(bars, 'hlc3'), sourceOf(bars, 'ohlc4'), bars, ...inputKeys.filter((k) => ID_RE.test(k)).map((k) => p[k])];
+    const env: Record<string, unknown> = { open: bars.open, high: bars.high, low: bars.low, close: bars.close, volume: bars.volume, delta: bars.delta, hl2: sourceOf(bars, 'hl2'), hlc3: sourceOf(bars, 'hlc3'), ohlc4: sourceOf(bars, 'ohlc4'), bars };
+    for (const k of inputKeys) if (ID_RE.test(k)) env[k] = p[k];
     const out: SeriesOut = {};
-    for (const [k, f] of fns) out[k] = f(...args) as number[];
+    for (const [k, f] of fns) out[k] = evalFormula(f, env, ta as unknown as Record<string, unknown>) as number[];
     return out;
   };
 }

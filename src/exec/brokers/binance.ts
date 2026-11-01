@@ -1,4 +1,5 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
+import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest } from './types';
 
 /**
@@ -15,11 +16,17 @@ import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest } from './
  *                                                  types are rejected on /fapi/v1/order (-4120 STOP_ORDER_SWITCH_ALGO).
  *   DELETE /fapi/v1/algoOrder, /fapi/v1/order     cancel by clientAlgoId / origClientOrderId
  *   PUT    /fapi/v1/order                         re-price a working LIMIT entry
- *   GET    /fapi/v1/algoOrder                     actualOrderId = the regular order a triggered SL / TP became
+ *   GET    /fapi/v1/algoOrder                     actualOrderId = the regular order a triggered SL / TP became;
+ *                                                  with GET /fapi/v1/order also the lookup by client id after a
+ *                                                  timeout / 5xx (outcome unknown — not a rejection)
  *   DELETE /fapi/v1/allOpenOrders, /fapi/v1/algoOpenOrders   flatten: cancel everything on the symbol
  *   GET    /fapi/v1/userTrades, /fapi/v3/positionRisk          polled every ~2 s → fill / position events
  *
  * Assumes One-way position mode (positionSide BOTH). TradeMax 'day' orders are sent GTC (Binance has no DAY).
+ *
+ * SL / TP are independent closePosition orders: they close whatever position the symbol has when they trigger. So they
+ * are placed only once the entry has filled (market: at once; limit / stop entries: on their first fill), and when one
+ * of them fills or the position goes flat the sibling is cancelled — otherwise it would close a later position.
  */
 
 const BROKER = 'binance-usdm';
@@ -28,7 +35,9 @@ const TESTNET_HOSTS = ['demo-fapi.binance.com', 'testnet.binancefuture.com'];
 
 type Json = Record<string, unknown>;
 type Role = 'entry' | 'sl' | 'tp' | 'exit';
-type Result = { ok: true; data: unknown } | { ok: false; error: string };
+type Result = { ok: true; data: unknown } | { ok: false; error: string; code?: number; unknown?: boolean };
+/** Order states that will never fill (nothing to protect). */
+const DEAD = new Set(['CANCELED', 'CANCELLED', 'EXPIRED', 'REJECTED', 'EXPIRED_IN_MATCH']);
 
 export const num = (x: unknown): number => (typeof x === 'number' ? x : typeof x === 'string' && x.trim() !== '' ? Number(x) : NaN);
 export const strOf = (x: unknown): string => (typeof x === 'string' ? x : typeof x === 'number' ? String(x) : '');
@@ -90,6 +99,10 @@ interface Tracked {
   algo: boolean;
   sl?: Protective;
   tp?: Protective;
+  /** SL / TP levels to place once the entry fills. */
+  want: { sl?: number; tp?: number };
+  /** Protection placed (or attempted, or no longer wanted). */
+  armed: boolean;
   seq: number;
 }
 
@@ -114,8 +127,14 @@ export class BinanceUsdmBroker implements BrokerAdapter {
   private readonly resolved = new Set<string>();
   private readonly lastPos = new Map<string, string>();
   private readonly symbols = new Set<string>();
+  /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
+  private readonly unresolved = new Map<string, OrderCommand>();
 
-  constructor(private readonly pollMs = 2000) {}
+  constructor(
+    private readonly pollMs = 2000,
+    /** Base delay between order lookups after an unknown send outcome. */
+    private readonly retryMs = 500,
+  ) {}
 
   start(ctx: BrokerContext): void {
     this.ctx = ctx;
@@ -184,8 +203,10 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     }
     const code = data && typeof data === 'object' && !Array.isArray(data) ? num((data as Json).code) : NaN;
     if (r.status >= 200 && r.status < 300 && !(code < 0)) return { ok: true, data };
-    if (data && typeof data === 'object' && (data as Json).msg !== undefined) return { ok: false, error: `${strOf((data as Json).code)} ${strOf((data as Json).msg)}`.trim() };
-    return { ok: false, error: r.status ? `HTTP ${r.status}${r.body ? ` ${r.body.slice(0, 160)}` : ''}` : r.body || 'request not sent' };
+    // -1007 "execution status unknown" / -1001 internal disconnect: Binance itself does not know yet.
+    const unknown = outcomeUnknown(r) || code === -1007 || code === -1001;
+    if (data && typeof data === 'object' && (data as Json).msg !== undefined) return { ok: false, error: `${strOf((data as Json).code)} ${strOf((data as Json).msg)}`.trim(), code, unknown };
+    return { ok: false, error: r.status ? `HTTP ${r.status}${r.body ? ` ${r.body.slice(0, 160)}` : ''}` : r.body || 'request not sent', code, unknown };
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
@@ -249,6 +270,7 @@ export class BinanceUsdmBroker implements BrokerAdapter {
   private async poll(): Promise<void> {
     if (this.stopped) return;
     if (++this.polls % 5 === 0) await this.account();
+    await this.recheckUnresolved();
     for (const s of this.symbols) await this.trades(s);
     await this.positions();
   }
@@ -278,6 +300,26 @@ export class BinanceUsdmBroker implements BrokerAdapter {
       if (!(qty > 0) || !(price > 0)) continue;
       const m = await this.roleOf(symbol, strOf(t.orderId), num(t.realizedPnl));
       ctx.emit({ t: 'fill', id: m.id, account: BROKER, symbol, side: t.side === 'BUY' ? 'buy' : 'sell', qty, price, ts: num(t.time) || ctx.now(), role: m.role });
+      const tr = this.orders.get(m.id);
+      if (!tr) continue;
+      if (m.role === 'entry') await this.arm(tr);
+      else await this.cancelSiblings(tr, m.role);
+    }
+  }
+
+  /** A protective / exit fill of `tr`: the remaining closePosition order(s) must not outlive the position. */
+  private async cancelSiblings(tr: Tracked, filled: Role): Promise<void> {
+    if (filled === 'sl') tr.sl = undefined;
+    if (filled === 'tp') tr.tp = undefined;
+    tr.want = {};
+    for (const kind of ['sl', 'tp'] as const) {
+      const p = tr[kind];
+      if (!p) continue;
+      const r = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: p.cid });
+      // Already gone (triggered / cancelled elsewhere) is fine; anything else must reach the user.
+      if (!r.ok && r.code !== -2011 && r.code !== -2013)
+        this.ctx!.status('warn', `could not cancel the ${kind === 'sl' ? 'stop-loss' : 'take-profit'} of ${tr.id} after its position closed (${r.error}) — cancel ${p.cid} on Binance, it can close a later position`);
+      tr[kind] = undefined;
     }
   }
 
@@ -330,9 +372,13 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     for (const sym of new Set([...this.symbols, ...agg.keys()])) {
       const a = agg.get(sym) ?? { qty: 0, avg: 0, upnl: 0 };
       const key = `${a.qty}|${a.avg}|${a.upnl}`;
-      if (this.lastPos.get(sym) === key) continue;
+      const prev = this.lastPos.get(sym);
+      if (prev === key) continue;
       this.lastPos.set(sym, key);
       ctx.emit({ t: 'position', account: BROKER, symbol: sym, qty: a.qty, avg: a.avg, upnl: a.upnl });
+      // Went flat (closed on Binance, liquidated, or a fill this poll did not attribute): drop the leftover SL / TP.
+      if (!a.qty && prev && Number(prev.split('|')[0]))
+        for (const tr of this.orders.values()) if (tr.symbol === sym && tr.armed && (tr.sl || tr.tp)) await this.cancelSiblings(tr, 'exit');
     }
   }
 
@@ -359,24 +405,81 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     } else {
       r = await this.call('POST', '/fapi/v1/order', { symbol: cmd.symbol, side, type: 'MARKET', quantity: qty, newClientOrderId: cmd.id, newOrderRespType: 'RESULT' });
     }
+    if (!r.ok && r.unknown) {
+      // Timeout / reset / 5xx: Binance may have the order (even filled). Find it by client id; never re-send.
+      const l = await lookupOrder(() => this.lookup(cmd), 3, this.retryMs);
+      if (l.state === 'absent') return this.reject(cmd.id, `${r.error} — order not found at Binance`);
+      if (l.state === 'unknown') {
+        this.unresolved.set(cmd.id, cmd);
+        ctx.status('error', unknownText(cmd.id, 'Binance', `${r.error}; lookup: ${l.error}`));
+        return;
+      }
+      r = { ok: true, data: l.order };
+    }
     if (!r.ok) return this.reject(cmd.id, r.error);
-    const d = r.data as Json;
-    const tr: Tracked = { id: cmd.id, symbol: cmd.symbol, side, type: cmd.type, qty, algo: cmd.type === 'stop', seq: 0 };
+    await this.accepted(cmd, qty, r.data as Json | undefined);
+  }
+
+  /** The order exists at Binance: track it, ack, and protect it once it has filled. */
+  private async accepted(cmd: OrderCommand, qty: string, d: Json | undefined): Promise<void> {
+    const tr: Tracked = { id: cmd.id, symbol: cmd.symbol, side: cmd.side === 'buy' ? 'BUY' : 'SELL', type: cmd.type, qty, algo: cmd.type === 'stop', want: { sl: cmd.sl, tp: cmd.tp }, armed: false, seq: 0 };
     this.orders.set(cmd.id, tr);
     this.symbols.add(cmd.symbol);
     if (d?.orderId !== undefined) this.byOrderId.set(strOf(d.orderId), { id: cmd.id, role: 'entry' });
-    ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: strOf(d?.status ?? d?.algoStatus ?? 'NEW').toLowerCase() || 'accepted', brokerId: strOf(d?.orderId ?? d?.algoId) || undefined });
-    if (cmd.sl !== undefined) {
-      const e = await this.protect(tr, 'sl', cmd.sl);
+    const status = strOf(d?.status ?? d?.algoStatus ?? 'NEW').toUpperCase();
+    this.ctx!.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: status.toLowerCase() || 'accepted', brokerId: strOf(d?.orderId ?? d?.algoId) || undefined });
+    const executed = num(d?.executedQty) > 0;
+    if (DEAD.has(status) && !executed) {
+      tr.armed = true; // never fills: nothing to protect
+      return;
+    }
+    if (cmd.type === 'market' || status === 'FILLED' || status === 'PARTIALLY_FILLED' || executed) await this.arm(tr);
+  }
+
+  /** Places the wanted SL (flattening if it is refused) and TP once the entry has filled. */
+  private async arm(tr: Tracked): Promise<void> {
+    if (tr.armed) return;
+    tr.armed = true;
+    const ctx = this.ctx!;
+    const { sl, tp } = tr.want;
+    if (sl !== undefined) {
+      const e = await this.protect(tr, 'sl', sl);
       if (e) {
-        ctx.status('error', `stop-loss for ${cmd.id} was refused (${e}) — flattening ${cmd.symbol}`);
-        await this.flatten({ t: 'flatten', account: BROKER, symbol: cmd.symbol });
+        ctx.status('error', `stop-loss for ${tr.id} was refused (${e}) — flattening ${tr.symbol}`);
+        await this.flatten({ t: 'flatten', account: BROKER, symbol: tr.symbol });
         return;
       }
     }
-    if (cmd.tp !== undefined) {
-      const e = await this.protect(tr, 'tp', cmd.tp);
-      if (e) ctx.status('warn', `take-profit for ${cmd.id} was refused: ${e}`);
+    if (tp !== undefined) {
+      const e = await this.protect(tr, 'tp', tp);
+      if (e) ctx.status('warn', `take-profit for ${tr.id} was refused: ${e}`);
+    }
+  }
+
+  /** Finds an order of ours by client id (regular: origClientOrderId; STOP_MARKET entries: clientAlgoId). */
+  private async lookup(cmd: OrderCommand): Promise<Lookup<Json>> {
+    const r =
+      cmd.type === 'stop'
+        ? await this.call('GET', '/fapi/v1/algoOrder', { clientAlgoId: cmd.id })
+        : await this.call('GET', '/fapi/v1/order', { symbol: cmd.symbol, origClientOrderId: cmd.id });
+    if (r.ok) return r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? { state: 'found', order: r.data as Json } : { state: 'unknown', error: 'empty lookup response' };
+    if (r.code === -2013 || /does not exist|not found/i.test(r.error)) return { state: 'absent' };
+    return { state: 'unknown', error: r.error };
+  }
+
+  /** Orders with an unknown outcome: one more lookup per poll until Binance says whether they exist. */
+  private async recheckUnresolved(): Promise<void> {
+    for (const [id, cmd] of [...this.unresolved]) {
+      const l = await this.lookup(cmd);
+      if (l.state === 'unknown') continue;
+      this.unresolved.delete(id);
+      if (l.state === 'absent') {
+        this.reject(id, 'order not found at Binance after an unknown send outcome');
+        continue;
+      }
+      this.ctx!.status('info', `order ${id} found at Binance after an unknown send outcome — now tracked`);
+      const f = this.filters.get(cmd.symbol);
+      await this.accepted(cmd, toStep(cmd.qty, cmd.type === 'market' ? (f?.marketStep ?? 0) : (f?.step ?? 0), 'floor'), l.order);
     }
   }
 
@@ -421,6 +524,10 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     for (const kind of ['sl', 'tp'] as const) {
       const price = cmd[kind];
       if (price === undefined) continue;
+      if (!tr.armed) {
+        tr.want[kind] = price; // entry not filled yet: placed at this level when it fills
+        continue;
+      }
       const old = tr[kind];
       if (old) {
         const c = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: old.cid });
@@ -453,6 +560,8 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     if (tr) {
       for (const p of [tr.sl, tr.tp]) if (p) await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: p.cid });
       tr.sl = tr.tp = undefined;
+      tr.want = {};
+      tr.armed = true; // a late fill report must not place protection for a cancelled entry
     }
     ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'cancelled' });
   }
@@ -488,7 +597,12 @@ export class BinanceUsdmBroker implements BrokerAdapter {
         const r = await this.call('DELETE', path, { symbol });
         if (!r.ok) errors.push(`${symbol} cancel: ${r.error}`);
       }
-      for (const tr of this.orders.values()) if (tr.symbol === symbol) tr.sl = tr.tp = undefined;
+      for (const tr of this.orders.values())
+        if (tr.symbol === symbol) {
+          tr.sl = tr.tp = undefined;
+          tr.want = {};
+          tr.armed = true; // flattened: nothing of these orders may re-arm
+        }
       const legs = pos.filter((p) => strOf(p.symbol) === symbol && num(p.positionAmt));
       const net = legs.reduce((s, p) => s + num(p.positionAmt), 0);
       if (!net) continue;

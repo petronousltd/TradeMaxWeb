@@ -38,6 +38,7 @@
 
 input string Host = "127.0.0.1";                 // TradeMax host (loopback only)
 input uint   Port = 8766;                        // TradeMax port
+input string Token = "";                        // Pairing token (written by TradeMax: Tools -> Bridges -> MT5 -> Install)
 input int    BookThrottleMs = 100;               // Min ms between depth snapshots
 input int    HistoryHours = 4;                   // Tick history sent on connect (hours, 0 = none)
 input int    HistoryDays = 2;                    // M1 candle history sent on connect (days, 0 = none)
@@ -150,8 +151,8 @@ void SendHello()
    double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    if(tickSize <= 0) tickSize = point;
    string allowed = (OrdersBlockReason() == "") ? "true" : "false";
-   SendLine(StringFormat("{\"t\":\"hello\",\"v\":2,\"src\":\"mt5\",\"symbol\":\"%s\",\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,\"mode\":\"%s\",\"hbMs\":%d,\"tzOffsetSec\":%I64d,\"orders\":{\"allowed\":%s},\"accounts\":[\"%s\"]}",
-                         Esc(_Symbol), (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS), D(point), D(tickSize),
+   SendLine(StringFormat("{\"t\":\"hello\",\"token\":\"%s\",\"v\":2,\"src\":\"mt5\",\"symbol\":\"%s\",\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,\"mode\":\"%s\",\"hbMs\":%d,\"tzOffsetSec\":%I64d,\"orders\":{\"allowed\":%s},\"accounts\":[\"%s\"]}",
+                         Esc(Token), Esc(_Symbol), (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS), D(point), D(tickSize),
                          D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE)), D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE)),
                          quoteMode ? "quote" : "trade", MathMax(1, HeartbeatSec) * 1000, tzOff, allowed, AccountId()));
 }

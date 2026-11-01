@@ -61,6 +61,14 @@ describe('CSV replay parser', () => {
       { ts: 1767623401000, price: 100, size: 1, side: 'sell' },
     ]);
   });
+
+  it('reads Databento side codes (A = sell aggressor) and ns / µs timestamps', () => {
+    const t = parseTradesCsv('ts_event,price,size,side\n1767623401000000000,100,1,A\n1767623402000000,101,2,B\n');
+    expect(t).toEqual([
+      { ts: 1767623401000, price: 100, size: 1, side: 'sell' },
+      { ts: 1767623402000, price: 101, size: 2, side: 'buy' },
+    ]);
+  });
 });
 
 describe('Creamer engine — scripted A+ long', () => {

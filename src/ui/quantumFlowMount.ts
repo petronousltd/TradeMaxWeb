@@ -124,10 +124,34 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     const tf = app.cfg?.timeframeMs ?? 60_000;
     const liqs = app.liquidations ?? [];
     if (!liqs.length || !bars.length) return;
-    const usd = bars.map((b) => liqs.reduce((a, l) => (l.ts >= b.start && l.ts < b.start + tf ? a + l.usd : a), 0));
+    // Bucket each liquidation into its bar with a binary search (bars are in time order): O((L + B) log B),
+    // not bars × liquidations, which stalled the UI on long sessions.
+    const usd = new Array<number>(bars.length).fill(0);
+    for (const l of liqs) {
+      let lo = 0;
+      let hi = bars.length;
+      while (lo < hi) {
+        const m = (lo + hi) >> 1;
+        if (bars[m].start <= l.ts) lo = m + 1;
+        else hi = m;
+      }
+      const i = lo - 1;
+      if (i >= 0 && l.ts < bars[i].start + tf) usd[i] += l.usd;
+    }
+    // Percentile = share of values ≤ x (upper-bound binary search on the sorted values).
     const rank = (arr: number[]) => {
       const s = arr.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
-      return (x: number) => (Number.isFinite(x) && s.length ? s.filter((y) => y <= x).length / s.length : 0);
+      return (x: number) => {
+        if (!Number.isFinite(x) || !s.length) return 0;
+        let lo = 0;
+        let hi = s.length;
+        while (lo < hi) {
+          const m = (lo + hi) >> 1;
+          if (s[m] <= x) lo = m + 1;
+          else hi = m;
+        }
+        return lo / s.length;
+      };
     };
     const ru = rank(usd);
     const rl = rank(bars.map((b) => b.lambdaBp));
@@ -210,8 +234,12 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
       }
     }
   };
+  // Destroy marks the layer dead instead of restoring the old chain head: a layer chained after this one
+  // would otherwise be silently unhooked.
+  let dead = false;
   const prevOverlay = chart.overlay;
   chart.overlay = (g, t) => {
+    if (dead) return void prevOverlay?.(g, t);
     prevOverlay?.(g, t);
     try {
       const lanes = LANES.filter((l) => on[l.key]);
@@ -408,7 +436,8 @@ ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (c
       window.removeEventListener('trademax:history-replayed', onReplayed);
       host.onTrade = origTrade;
       host.onBook = origBook;
-      chart.overlay = prevOverlay;
+      dead = true;
+      app.dirty = true;
     },
   };
 }

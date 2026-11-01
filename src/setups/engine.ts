@@ -834,6 +834,17 @@ export class SetupEngine {
       this.tracked.set(s.id, t);
     }
     t.signal = s;
+    // Caps were checked when the setup first formed; others may have triggered since. Re-check at the moment
+    // it starts working so a forming backlog cannot push the portfolio past maxOpen / the exposure cap.
+    if (t.source === 'live' && !t.paused) {
+      const eqPause = this.settings.equityPause && equityCurveFilter(this.resultSeries(), this.settings.equityMa).pause;
+      const working = [...this.tracked.values()].filter((o) => o !== t && o.source === 'live' && !o.paused && !FINAL_STATES.has(o.state) && (o.state === 'triggered' || o.filled));
+      const cap = capReason({ venue: t.venue, symbol: t.symbol }, working, this.settings.maxOpen, this.settings.maxPerExposure);
+      if (eqPause || cap) {
+        t.paused = true;
+        t.pauseReason = eqPause ? 'equity < MA' : cap;
+      }
+    }
     t.state = 'triggered';
     t.triggeredAt = inp.now;
     t.barsWaiting = 0;

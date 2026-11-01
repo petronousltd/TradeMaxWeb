@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 
 // Same-origin proxies for providers that send no CORS headers (the desktop app fetches these in the main process).
@@ -16,7 +17,10 @@ const proxy = {
 export default defineConfig({
   // Relative asset paths so the same build runs from a web server or from file:// inside the desktop shell.
   base: './',
-  build: { target: 'es2022', outDir: 'dist', sourcemap: true },
+  // No source maps in the build: they would ship the full readable source inside the installer.
+  build: { target: 'es2022', outDir: 'dist', sourcemap: false },
   server: { port: 5173, proxy },
   preview: { proxy },
+  // The end-to-end simulations take a few seconds each; under a full parallel run they need more than 5 s.
+  test: { testTimeout: 30_000 },
 });

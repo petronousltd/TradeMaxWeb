@@ -47,6 +47,8 @@ export class AnalysisPanels {
   private venueTracker?: VenueDeltaTracker;
   private aggTimer?: ReturnType<typeof setInterval>;
   private liqTimer?: ReturnType<typeof setInterval>;
+  /** Bumped on every connect: a slow response from the previous market is dropped instead of rendered. */
+  private gen = 0;
   private patternCache?: { bars: number; draw: (g: CanvasRenderingContext2D, t: ChartTransform) => void };
 
   constructor(
@@ -70,6 +72,7 @@ export class AnalysisPanels {
   }
 
   onConnect(feed: MarketFeed): void {
+    const gen = ++this.gen;
     this.venueTracker = undefined;
     if (feed instanceof AggregateFeed) {
       const tracker = new VenueDeltaTracker([60_000, 300_000]);
@@ -80,7 +83,11 @@ export class AnalysisPanels {
     const binance = this.app.cfg.positioningSymbol;
     if (binance) {
       const coin = binance.replace(/USDT$/, '');
-      const load = () => fetchAggregateDerivatives(coin).then((d) => this.renderAggregate(d), (e) => ($('aggDeriv').textContent = String(e)));
+      const load = () =>
+        fetchAggregateDerivatives(coin).then(
+          (d) => gen === this.gen && this.renderAggregate(d),
+          (e) => gen === this.gen && ($('aggDeriv').textContent = String(e)),
+        );
       void load();
       this.aggTimer = setInterval(load, 60_000);
     } else $('aggDeriv').textContent = 'Crypto feeds only.';
@@ -112,6 +119,7 @@ export class AnalysisPanels {
     this.chart.liqRows = undefined;
     const sym = this.app.cfg.positioningSymbol;
     if (!$<HTMLInputElement>('liqEst').checked || !sym || !this.app.grid) return;
+    const gen = this.gen;
     const build = async () => {
       const B = 'https://fapi.binance.com';
       const [oi, kl] = await Promise.all([
@@ -132,6 +140,7 @@ export class AnalysisPanels {
         }
         prevOi = cur;
       }
+      if (gen !== this.gen) return;
       this.chart.liqRows = model.rows();
       this.app.dirty = true;
     };
@@ -264,7 +273,7 @@ export class AnalysisPanels {
 
   private fillExpiries(): void {
     const groups = buildChain(this.chain!.options);
-    $<HTMLSelectElement>('pfExp').innerHTML = groups.map((g) => `<option value="${g.expiry}">${g.label}</option>`).join('');
+    $<HTMLSelectElement>('pfExp').innerHTML = groups.map((g) => `<option value="${g.expiry}">${esc(String(g.label))}</option>`).join('');
     // Default to the first expiry at least 5 days out (front weeklies are mostly theta noise).
     const pick = groups.find((g) => g.expiry - Date.now() > 5 * 86_400_000) ?? groups[0];
     if (pick) $<HTMLSelectElement>('pfExp').value = String(pick.expiry);

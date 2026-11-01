@@ -361,15 +361,31 @@ function startFeed(feed: MarketFeed): void {
   chart.offset = 0;
   chart.vZoom = 1;
   chart.autoFit = true;
+  // Bar replay belongs to the previous feed's bars: a new feed starts live.
+  chart.replayIndex = undefined;
   const cfg = makeConfig();
-  app.connect(feed, cfg);
-  panels.onConnect(feed);
-  analysis.onConnect(feed);
-  startPositioning(cfg.positioningSymbol);
-  multi.onPrimaryStart();
-  dtc.attach(feed, app.grid.rowSize);
-  tools.onConnect(feed, app.grid.rowSize);
-  extras.onConnect(feed.symbol);
+  try {
+    app.connect(feed, cfg);
+  } catch (e) {
+    feed.stop?.();
+    alert(String((e as Error)?.message ?? e));
+    return;
+  }
+  // Each panel hooks in on its own: one panel failing must not leave the rest unhooked from the new feed.
+  const hook = (name: string, fn: () => void): void => {
+    try {
+      fn();
+    } catch (e) {
+      console.error(`${name} failed to attach to the feed`, e);
+    }
+  };
+  hook('panels', () => panels.onConnect(feed));
+  hook('analysis', () => analysis.onConnect(feed));
+  hook('positioning', () => startPositioning(cfg.positioningSymbol));
+  hook('multi-chart', () => multi.onPrimaryStart());
+  hook('DTC', () => dtc.attach(feed, app.grid.rowSize));
+  hook('tools', () => tools.onConnect(feed, app.grid.rowSize));
+  hook('extras', () => extras.onConnect(feed.symbol));
 }
 
 const dtc = new DtcPublisher();
@@ -457,16 +473,24 @@ $('layout').addEventListener('change', (e) => {
   multi.markDirty();
 });
 
+// A double-click must not start two feeds (and attach the broker twice) while the first is still connecting.
+let starting = false;
 $('start').addEventListener('click', async () => {
+  if (starting) return;
   const feed = makeFeed();
   if (!feed) return;
-  // A broker account saved in Tools → Connections for this feed's venue becomes its trading connection (Live panel).
-  const kind = $<HTMLSelectElement>('feed').value;
-  const broker = await attachBrokerIfConfigured(feed, kind, {
-    onStatus: (level, text) => app.pushEvent({ ts: Date.now(), level: level === 'info' ? 'info' : 'warn', text: `[Broker] ${text}` }),
-  }).catch(() => undefined);
-  if (broker) app.pushEvent({ ts: Date.now(), level: 'info', text: `[Broker] ${broker} connected for trading on this feed — LIVE stays off until you arm it in the Trade panel.` });
-  startFeed(feed);
+  starting = true;
+  try {
+    // A broker account saved in Tools → Connections for this feed's venue becomes its trading connection (Live panel).
+    const kind = $<HTMLSelectElement>('feed').value;
+    const broker = await attachBrokerIfConfigured(feed, kind, {
+      onStatus: (level, text) => app.pushEvent({ ts: Date.now(), level: level === 'info' ? 'info' : 'warn', text: `[Broker] ${text}` }),
+    }).catch(() => undefined);
+    if (broker) app.pushEvent({ ts: Date.now(), level: 'info', text: `[Broker] ${broker} connected for trading on this feed — LIVE stays off until you arm it in the Trade panel.` });
+    startFeed(feed);
+  } finally {
+    starting = false;
+  }
 });
 
 const panels = new Panels(app, chart, { config: makeConfig, startFeed });
@@ -614,7 +638,17 @@ app.onEvent((e) => {
 let lastStats = 0;
 let lastCount = 0;
 let rate = 0;
+let frameErrors = 0;
 function frame(now: number): void {
+  // Schedule the next frame first: one panel throwing must never freeze every view for the rest of the session.
+  requestAnimationFrame(frame);
+  try {
+    drawFrame(now);
+  } catch (e) {
+    if (frameErrors++ < 5) console.error('render frame failed', e);
+  }
+}
+function drawFrame(now: number): void {
   if (app.dirty || chart.offset > 0) {
     app.dirty = false;
     chart.render(app);
@@ -641,7 +675,6 @@ function frame(now: number): void {
     lastStats = now;
     renderStats();
   }
-  requestAnimationFrame(frame);
 }
 
 function renderStats(): void {
@@ -683,7 +716,18 @@ applyFeedPreset('synthetic');
 requestAnimationFrame(frame);
 
 // ── Tools → "Test all feeds": run every checkable feed in parallel and tabulate the verdicts ──
+let feedTestRunning = false;
 $('feedTest').addEventListener('click', async () => {
+  // One run opens a socket per feed: a second click while it runs would double every connection.
+  if (feedTestRunning) return;
+  feedTestRunning = true;
+  try {
+    await runFeedTest();
+  } finally {
+    feedTestRunning = false;
+  }
+});
+async function runFeedTest(): Promise<void> {
   const out = $('feedHealth');
   out.className = 'crowd';
   out.textContent = 'Testing…';
@@ -698,9 +742,9 @@ $('feedTest').addEventListener('click', async () => {
   );
   const cls = (v: string) => (v === 'OK' ? 'pos' : v === 'NEEDS KEY' ? 'muted' : 'neg');
   out.innerHTML = `<table><tr><th>Feed</th><th>Status</th><th>Trades</th></tr>${results
-    .map((r) => `<tr title="${r.note.replace(/"/g, '&quot;')}"><td>${r.e.label}</td><td class="${cls(r.verdict)}">${r.verdict}</td><td>${r.rate}</td></tr>`)
+    .map((r) => `<tr title="${r.note.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"><td>${r.e.label}</td><td class="${cls(r.verdict)}">${r.verdict}</td><td>${r.rate}</td></tr>`)
     .join('')}</table><div class="muted">Hover a row for details. Blocked = this network cannot reach the exchange.</div>`;
-});
+}
 
 // ── Feed reachability: flag venues this network cannot reach (DNS/ISP blocks) ──
 const BLOCKED_SUFFIX = ' — blocked on this network';

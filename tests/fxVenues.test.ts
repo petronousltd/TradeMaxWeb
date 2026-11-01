@@ -112,6 +112,44 @@ describe('FIX session', () => {
     expect(p.events.at(-1)).toBe('down:false:venue logout: maintenance');
   });
 
+  it('answers a ResendRequest with a proper gap fill that does not consume the outbound sequence', () => {
+    const p = pair();
+    p.s.logon(); // our 34=1
+    p.inbound('A');
+    p.adv(31_000);
+    p.s.tick(); // heartbeat, our 34=2
+    p.inbound('2', [[7, 1], [16, 0]]);
+    const gf = bar(p.sent.at(-1)!);
+    expect(gf).toContain('|35=4|');
+    expect(gf).toContain('|34=1|');
+    expect(gf).toContain('|43=Y|');
+    expect(gf).toContain('|123=Y|');
+    expect(gf).toContain('|36=3|');
+    expect(gf).toMatch(/\|122=/);
+    // The next real message still uses 3.
+    p.inbound('1', [[112, 'x']]);
+    expect(bar(p.sent.at(-1)!)).toContain('|34=3|');
+  });
+
+  it('drops possible duplicates it already processed instead of applying them twice', () => {
+    const p = pair();
+    p.s.logon();
+    p.inbound('A'); // 1
+    p.inbound('X'); // 2
+    p.setSeq(2);
+    p.inbound('X', [[43, 'Y']]); // resent 2
+    expect(p.events.filter((e) => e === 'app:X')).toHaveLength(1);
+    expect(p.events.some((e) => e.startsWith('down'))).toBe(false);
+  });
+
+  it('decodes raw bytes one char per byte (0x80–0x9F kept, checksum intact)', async () => {
+    const { bytesToFixText } = await import('../src/feeds/venue/fix');
+    const m = fix('X', [[34, 1], [58, '\u0080\u0099é']]);
+    const bytes = Uint8Array.from(m, (c) => c.charCodeAt(0));
+    expect(bytesToFixText(bytes)).toBe(m);
+    expect(new FixDecoder().push(bytesToFixText(bytes.buffer))).toHaveLength(1);
+  });
+
   it('treats a logout before logon as a refused login (no retry)', () => {
     const p = pair();
     p.s.logon();
@@ -384,9 +422,13 @@ describe('main-process FIX connection (vendorNet) against a local simulator', ()
     expect(msgs).toHaveLength(1);
     expect(msgs[0].get(553)).toBe('alice');
     expect(msgs[0].get(554)).toBe('pa55');
-    // Moving the host to a non-LMAX address without re-entering the password drops the stored secrets.
-    expect(vn.save('lmax', { host: 'evil.example.com' }).ok).toBe(true);
+    // An internet host needs TLS (the login would otherwise travel in the clear).
+    expect(vn.save('lmax', { host: 'evil.example.com' }).ok).toBe(false);
+    // Moving the host to a non-LMAX address drops every stored secret not re-entered in the same save — even when
+    // one new secret comes with it.
+    expect(vn.save('lmax', { host: 'evil.example.com', tls: true, username: 'mallory' }).ok).toBe(true);
     expect(vn.view().lmax.hasPassword).toBe(false);
+    expect(vn.view().lmax.hasUsername).toBe(true);
     vn.closeAll();
     server.close();
   });

@@ -1,7 +1,7 @@
 import { BookLevel } from '../../core/types';
 import { VendorConn, VendorFeed, VendorTransport } from '../vendors/common';
 import { easternToUtc } from '../vendors/common';
-import { FixMessage, FixSession, groupEntries, parseFixTime } from './fix';
+import { bytesToFixText, FixMessage, FixSession, groupEntries, parseFixTime } from './fix';
 import { LevelEvent, OrderEvent, SnapshotEvent, TradeEvent, VenueEvent, VenueStream } from './normalize';
 import { parseInstrumentMap, VenueProfile, venueInstrument } from './venueProfiles';
 
@@ -87,7 +87,7 @@ export class FixVenueFeed extends VendorFeed {
       this.session = session;
       this.conn = t.open(this.profile.vendor, 'fix', {
         onData: (d) => {
-          if (gen === this.gen) session.receive(typeof d === 'string' ? d : new TextDecoder('latin1').decode(d));
+          if (gen === this.gen) session.receive(typeof d === 'string' ? d : bytesToFixText(d));
         },
         onState: (st, detail) => {
           if (gen !== this.gen) return;
@@ -113,13 +113,12 @@ export class FixVenueFeed extends VendorFeed {
   private currentInst?: { fields: Array<[number, string]> };
   private currentDepth = 0;
 
-  private subscribe(inst: { fields: Array<[number, string]> }, depth: number): void {
-    this.currentInst = inst;
-    this.currentDepth = depth;
-    const id = `TM${Date.now().toString(36)}${++this.reqId}`;
+  private activeReqId?: string;
+
+  private request(id: string, kind: 1 | 2, inst: { fields: Array<[number, string]> }, depth: number): void {
     this.session?.send('V', [
       [262, id],
-      [263, 1], // snapshot + updates
+      [263, kind], // 1 = snapshot + updates, 2 = unsubscribe
       [264, depth],
       [265, this.profile.updateType],
       [267, this.profile.entryTypes.length],
@@ -129,9 +128,21 @@ export class FixVenueFeed extends VendorFeed {
     ]);
   }
 
-  /** Sequence gap: our book may be stale → ask for a fresh snapshot. */
+  private subscribe(inst: { fields: Array<[number, string]> }, depth: number): void {
+    this.currentInst = inst;
+    this.currentDepth = depth;
+    const id = `TM${Date.now().toString(36)}${++this.reqId}`;
+    this.activeReqId = id;
+    this.request(id, 1, inst, depth);
+  }
+
+  /** Sequence gap: our book may be stale → cancel the old request (else the venue streams it twice) and ask
+   *  for a fresh snapshot, which resets the book; order ids from the old stream no longer apply. */
   private resubscribe(): void {
-    if (this.currentInst && this.session?.isLoggedOn) this.subscribe(this.currentInst, this.currentDepth);
+    if (!this.currentInst || !this.session?.isLoggedOn) return;
+    if (this.activeReqId) this.request(this.activeReqId, 2, this.currentInst, this.currentDepth);
+    this.levelIds.clear();
+    this.subscribe(this.currentInst, this.currentDepth);
   }
 
   private onApp(gen: number, m: FixMessage): void {
@@ -249,7 +260,7 @@ export function testFixVenue(transport: VendorTransport, profile: VenueProfile):
         },
       );
       conn = transport.open(profile.vendor, 'fix', {
-        onData: (d) => session.receive(typeof d === 'string' ? d : new TextDecoder('latin1').decode(d)),
+        onData: (d) => session.receive(typeof d === 'string' ? d : bytesToFixText(d)),
         onState: (st, detail) => {
           if (st === 'open') session.logon();
           else finish(`Connection ${st}${detail ? `: ${detail}` : ''}`);

@@ -96,6 +96,25 @@ export abstract class ExchangeFeed extends FeedBase {
     this.socket?.reconnect();
   }
 
+  /** Sends a text frame on the current socket; false when not connected. */
+  protected send(data: string): boolean {
+    return this.socket?.send(data) ?? false;
+  }
+
+  /** Order-book resyncs after a broken sequence chain (diagnostics / tests). */
+  resyncs = 0;
+
+  /**
+   * A missed / out-of-order depth message: the local book can no longer be trusted. Drops it, reports why and
+   * asks the venue for a fresh snapshot (resubscribe), so stale levels never linger until the next reconnect.
+   */
+  protected resyncBook(why: string, resubscribe: () => void): void {
+    this.resyncs++;
+    this.book.clear();
+    this.emitStatus('live', `order book ${why} — requesting a fresh snapshot`);
+    resubscribe();
+  }
+
   protected trade(ts: number, price: number, size: number, side: Side): void {
     if (Number.isFinite(price) && Number.isFinite(ts) && size > 0) this.emitTrade({ ts, price, size, side });
   }
@@ -137,6 +156,7 @@ export class OkxFeed extends ExchangeFeed {
     return 'wss://ws.okx.com/ws/v5/public';
   }
   protected subscribe(ws: WebSocket): void {
+    this.bookSeq = undefined;
     const data = () => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'trades', instId: this.symbol }, { channel: 'books', instId: this.symbol }] }));
     if (this.ctVal !== undefined) return data();
     // Gate trades/books until sizes can be converted to coins.
@@ -154,6 +174,8 @@ export class OkxFeed extends ExchangeFeed {
     }, 5000);
   }
   private pendingData?: () => void;
+  /** seqId of the last applied `books` message (undefined = waiting for a snapshot). */
+  private bookSeq?: number;
   /** Contract value (coins per contract) once known; trade history uses the same conversion. */
   get contractValue(): number | undefined {
     return this.ctVal;
@@ -180,6 +202,25 @@ export class OkxFeed extends ExchangeFeed {
     } else if (m.arg.channel === 'books') {
       if (m.action === 'snapshot') this.book.clear();
       for (const d of m.data) {
+        // OKX: every update's prevSeqId equals the previous message's seqId (snapshot prevSeqId = -1; a no-change
+        // keepalive repeats seqId with prevSeqId = seqId; a sequence reset after maintenance keeps the chain).
+        const seq = Number(d.seqId);
+        const prev = Number(d.prevSeqId);
+        if (d.seqId !== undefined && Number.isFinite(seq)) {
+          if (m.action !== 'snapshot') {
+            if (this.bookSeq === undefined) return; // waiting for the (re)subscribe snapshot
+            if (d.prevSeqId !== undefined && prev !== this.bookSeq) {
+              const why = `sequence gap (prevSeqId ${prev}, last seqId ${this.bookSeq})`;
+              this.bookSeq = undefined;
+              return this.resyncBook(why, () => {
+                const arg = [{ channel: 'books', instId: this.symbol }];
+                this.send(JSON.stringify({ op: 'unsubscribe', args: arg }));
+                this.send(JSON.stringify({ op: 'subscribe', args: arg }));
+              });
+            }
+          }
+          this.bookSeq = seq;
+        }
         for (const [p, s] of d.bids as string[][]) this.book.set('bid', Number(p), Number(s) * ct);
         for (const [p, s] of d.asks as string[][]) this.book.set('ask', Number(p), Number(s) * ct);
         this.flushBook(Number(d.ts));
@@ -191,6 +232,8 @@ export class OkxFeed extends ExchangeFeed {
 // ── Bitget (USDT-M futures) ───────────────────────────────────────────────────
 export class BitgetFeed extends ExchangeFeed {
   readonly name = 'Bitget USDT-M';
+  /** `seq` of the last applied `books` message (undefined = waiting for a snapshot). */
+  private bookSeq?: number;
   constructor(readonly symbol = 'BTCUSDT', readonly rowSizeHint = 5) {
     super();
   }
@@ -198,6 +241,7 @@ export class BitgetFeed extends ExchangeFeed {
     return 'wss://ws.bitget.com/v2/ws/public';
   }
   protected subscribe(ws: WebSocket): void {
+    this.bookSeq = undefined;
     const a = (channel: string) => ({ instType: 'USDT-FUTURES', channel, instId: this.symbol });
     ws.send(JSON.stringify({ op: 'subscribe', args: [a('trade'), a('books')] }));
   }
@@ -213,6 +257,26 @@ export class BitgetFeed extends ExchangeFeed {
     } else if (m.arg.channel === 'books') {
       if (m.action === 'snapshot') this.book.clear();
       for (const d of m.data) {
+        // Bitget documents `seq` as increasing with every book change (not necessarily by 1); pushes that carry
+        // `pseq` name the previous message's seq. Check: pseq must chain when present, else seq must increase.
+        const seq = Number(d.seq);
+        if (d.seq !== undefined && Number.isFinite(seq)) {
+          if (m.action !== 'snapshot') {
+            if (this.bookSeq === undefined) return; // waiting for the (re)subscribe snapshot
+            const pseq = d.pseq === undefined ? NaN : Number(d.pseq);
+            const broken = Number.isFinite(pseq) ? pseq !== this.bookSeq : seq <= this.bookSeq;
+            if (broken) {
+              const why = `sequence break (last seq ${this.bookSeq}, ${Number.isFinite(pseq) ? `pseq ${pseq}, ` : ''}seq ${seq})`;
+              this.bookSeq = undefined;
+              return this.resyncBook(why, () => {
+                const arg = [{ instType: 'USDT-FUTURES', channel: 'books', instId: this.symbol }];
+                this.send(JSON.stringify({ op: 'unsubscribe', args: arg }));
+                this.send(JSON.stringify({ op: 'subscribe', args: arg }));
+              });
+            }
+          }
+          this.bookSeq = seq;
+        }
         for (const [p, s] of d.bids as string[][]) this.book.set('bid', Number(p), Number(s));
         for (const [p, s] of d.asks as string[][]) this.book.set('ask', Number(p), Number(s));
         this.flushBook(Number(d.ts));
@@ -224,6 +288,10 @@ export class BitgetFeed extends ExchangeFeed {
 // ── Coinbase Advanced Trade (spot; US-accessible) ─────────────────────────────
 export class CoinbaseFeed extends ExchangeFeed {
   readonly name = 'Coinbase Spot';
+  /** sequence_num of the last message on this connection (shared by every channel). */
+  private lastSeq?: number;
+  /** level2 was resubscribed after a gap: deltas are ignored until its snapshot arrives. */
+  private awaitingSnapshot = false;
   constructor(readonly symbol = 'BTC-USD', readonly rowSizeHint = 5) {
     super();
   }
@@ -231,11 +299,25 @@ export class CoinbaseFeed extends ExchangeFeed {
     return 'wss://advanced-trade-ws.coinbase.com';
   }
   protected subscribe(ws: WebSocket): void {
+    this.lastSeq = undefined;
+    this.awaitingSnapshot = false;
     for (const channel of ['market_trades', 'level2', 'heartbeats'])
       ws.send(JSON.stringify({ type: 'subscribe', product_ids: [this.symbol], channel }));
   }
   protected handle(msg: unknown): void {
-    const m = msg as { channel?: string; timestamp?: string; events?: Array<Record<string, unknown>> };
+    const m = msg as { channel?: string; timestamp?: string; sequence_num?: number; events?: Array<Record<string, unknown>> };
+    // Advanced Trade: sequence_num increases by exactly 1 per message on a connection, across all channels. A gap
+    // means a dropped message (possibly a level2 delta), so the book is rebuilt from a fresh snapshot.
+    if (typeof m.sequence_num === 'number') {
+      const prev = this.lastSeq;
+      this.lastSeq = m.sequence_num;
+      if (prev !== undefined && m.sequence_num !== prev + 1 && !this.awaitingSnapshot) {
+        this.awaitingSnapshot = true;
+        this.resyncBook(`sequence gap (${prev} → ${m.sequence_num})`, () => {
+          for (const type of ['unsubscribe', 'subscribe']) this.send(JSON.stringify({ type, product_ids: [this.symbol], channel: 'level2' }));
+        });
+      }
+    }
     if (!m.events) return;
     if (m.channel === 'market_trades') {
       for (const ev of m.events) {
@@ -246,7 +328,10 @@ export class CoinbaseFeed extends ExchangeFeed {
       }
     } else if (m.channel === 'l2_data') {
       for (const ev of m.events) {
-        if (ev.type === 'snapshot') this.book.clear();
+        if (ev.type === 'snapshot') {
+          this.book.clear();
+          this.awaitingSnapshot = false;
+        } else if (this.awaitingSnapshot) continue;
         for (const u of ev.updates as Array<Record<string, string>>)
           this.book.set(u.side === 'bid' ? 'bid' : 'ask', Number(u.price_level), Number(u.new_quantity));
       }
@@ -256,33 +341,65 @@ export class CoinbaseFeed extends ExchangeFeed {
 }
 
 // ── Kraken Futures ────────────────────────────────────────────────────────────
+/**
+ * Kraken Futures inverse contracts (PI_ perpetuals, FI_ fixed maturities) are 1 USD each: `qty` is USD, not coins.
+ * Linear PF_ / FF_ contracts already quote qty in the base currency.
+ */
+export function krakenInverse(symbol: string): boolean {
+  return /^(PI|FI)_/i.test(symbol);
+}
+
+/** Kraken Futures trade types that are executed trades (assignment / termination are position transfers, not prints). */
+const KRAKEN_TRADE_TYPES = new Set(['fill', 'liquidation', 'block']);
+
 export class KrakenFuturesFeed extends ExchangeFeed {
   readonly name = 'Kraken Futures';
+  /** `seq` of the last applied book message (undefined = waiting for book_snapshot). */
+  private bookSeq?: number;
   constructor(readonly symbol = 'PF_XBTUSD', readonly rowSizeHint = 5) {
     super();
+  }
+  private get inverse(): boolean {
+    return krakenInverse(this.symbol);
   }
   protected url(): string {
     return 'wss://futures.kraken.com/ws/v1';
   }
   protected subscribe(ws: WebSocket): void {
+    this.bookSeq = undefined;
     for (const feed of ['trade', 'book']) ws.send(JSON.stringify({ event: 'subscribe', feed, product_ids: [this.symbol] }));
     ws.send(JSON.stringify({ event: 'subscribe', feed: 'heartbeat' }));
   }
   protected handle(msg: unknown): void {
     const m = msg as Record<string, unknown>;
+    const coins = (qty: number, price: number) => (this.inverse ? qty / price : qty);
     switch (m.feed) {
       case 'trade':
-        if (m.type === 'fill' || m.type === undefined)
-          this.trade(m.time as number, m.price as number, m.qty as number, m.side === 'buy' ? 'buy' : 'sell');
+        // Liquidations and block trades are real executions (the executions history returns them too).
+        if (m.type === undefined || KRAKEN_TRADE_TYPES.has(m.type as string))
+          this.trade(m.time as number, m.price as number, coins(m.qty as number, m.price as number), m.side === 'buy' ? 'buy' : 'sell');
         break;
       case 'book_snapshot':
         this.book.clear();
-        for (const l of m.bids as Array<{ price: number; qty: number }>) this.book.set('bid', l.price, l.qty);
-        for (const l of m.asks as Array<{ price: number; qty: number }>) this.book.set('ask', l.price, l.qty);
+        this.bookSeq = typeof m.seq === 'number' ? m.seq : undefined;
+        for (const l of m.bids as Array<{ price: number; qty: number }>) this.book.set('bid', l.price, coins(l.qty, l.price));
+        for (const l of m.asks as Array<{ price: number; qty: number }>) this.book.set('ask', l.price, coins(l.qty, l.price));
         this.flushBook(m.timestamp as number);
         break;
       case 'book':
-        this.book.set(m.side === 'buy' ? 'bid' : 'ask', m.price as number, m.qty as number);
+        // Book deltas carry the subscription's seq, one higher than the previous book message.
+        if (typeof m.seq === 'number') {
+          if (this.bookSeq === undefined) return; // waiting for book_snapshot
+          if (m.seq !== this.bookSeq + 1) {
+            const why = `sequence gap (${this.bookSeq} → ${m.seq})`;
+            this.bookSeq = undefined;
+            return this.resyncBook(why, () => {
+              for (const event of ['unsubscribe', 'subscribe']) this.send(JSON.stringify({ event, feed: 'book', product_ids: [this.symbol] }));
+            });
+          }
+          this.bookSeq = m.seq;
+        }
+        this.book.set(m.side === 'buy' ? 'bid' : 'ask', m.price as number, coins(m.qty as number, m.price as number));
         this.flushBook(m.timestamp as number);
         break;
     }
@@ -290,13 +407,18 @@ export class KrakenFuturesFeed extends ExchangeFeed {
 }
 
 // ── Deribit (BTC/ETH-PERPETUAL amounts are USD → converted to coins) ──────────
-/** Inverse perpetuals quote `amount` in USD; size in coins = amount / price. */
+/**
+ * BTC/ETH inverse futures (the perpetual and the dated contracts such as BTC-27DEC26) quote `amount` in USD;
+ * size in coins = amount / price. USDC-margined linear ones (BTC_USDC-PERPETUAL) and options are in coins.
+ */
 export function deribitInverse(symbol: string): boolean {
-  return /^(BTC|ETH)-PERPETUAL$/.test(symbol);
+  return /^(BTC|ETH)-(PERPETUAL|\d{1,2}[A-Z]{3}\d{2})$/.test(symbol);
 }
 
 export class DeribitFeed extends ExchangeFeed {
   readonly name = 'Deribit Perpetual';
+  /** change_id of the last applied book notification (undefined = waiting for a snapshot). */
+  private changeId?: number;
   constructor(readonly symbol = 'BTC-PERPETUAL', readonly rowSizeHint = 5) {
     super();
   }
@@ -307,6 +429,7 @@ export class DeribitFeed extends ExchangeFeed {
     return 'wss://www.deribit.com/ws/api/v2';
   }
   protected subscribe(ws: WebSocket): void {
+    this.changeId = undefined;
     ws.send(
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'public/subscribe', params: { channels: [`trades.${this.symbol}.100ms`, `book.${this.symbol}.100ms`] } }),
     );
@@ -322,8 +445,22 @@ export class DeribitFeed extends ExchangeFeed {
       for (const t of p.data as Array<{ timestamp: number; price: number; amount: number; direction: string }>)
         this.trade(t.timestamp, t.price, coins(t.amount, t.price), t.direction === 'buy' ? 'buy' : 'sell');
     } else if (p.channel.startsWith('book.')) {
-      const d = p.data as { type: string; timestamp: number; bids: Array<[string, number, number]>; asks: Array<[string, number, number]> };
+      const d = p.data as { type: string; timestamp: number; change_id?: number; prev_change_id?: number; bids: Array<[string, number, number]>; asks: Array<[string, number, number]> };
       if (d.type === 'snapshot') this.book.clear();
+      else {
+        if (this.changeId === undefined) return; // waiting for the (re)subscribe snapshot
+        // Deribit: every change's prev_change_id equals the change_id of the notification before it.
+        if (typeof d.prev_change_id === 'number' && d.prev_change_id !== this.changeId) {
+          const why = `sequence gap (prev_change_id ${d.prev_change_id}, last change_id ${this.changeId})`;
+          this.changeId = undefined;
+          return this.resyncBook(why, () => {
+            const channels = [`book.${this.symbol}.100ms`];
+            this.send(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'public/unsubscribe', params: { channels } }));
+            this.send(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'public/subscribe', params: { channels } }));
+          });
+        }
+      }
+      if (typeof d.change_id === 'number') this.changeId = d.change_id;
       for (const [action, price, amount] of d.bids) this.book.set('bid', price, action === 'delete' ? 0 : coins(amount, price));
       for (const [action, price, amount] of d.asks) this.book.set('ask', price, action === 'delete' ? 0 : coins(amount, price));
       this.flushBook(d.timestamp);
@@ -331,9 +468,14 @@ export class DeribitFeed extends ExchangeFeed {
   }
 }
 
+/** Trade ids remembered for Hyperliquid's replay dedupe (a resubscribe replays far fewer than this). */
+const HL_DEDUPE_MAX = 2000;
+
 // ── Hyperliquid (on-chain perps; l2Book is a full top-20 snapshot each push) ──
 export class HyperliquidFeed extends ExchangeFeed {
   readonly name: string = 'Hyperliquid';
+  /** Recently emitted trade ids: a (re)subscribe replays recent prints, which must not be counted twice. */
+  private readonly seen = new Set<string>();
   constructor(readonly symbol = 'BTC', readonly rowSizeHint = 5) {
     super();
   }
@@ -350,8 +492,14 @@ export class HyperliquidFeed extends ExchangeFeed {
   protected handle(msg: unknown): void {
     const m = msg as { channel?: string; data?: unknown };
     if (m.channel === 'trades') {
-      for (const t of m.data as Array<{ px: string; sz: string; side: string; time: number }>)
+      for (const t of m.data as Array<{ px: string; sz: string; side: string; time: number; tid?: number | string }>) {
+        const key = t.tid !== undefined ? `#${t.tid}` : `${t.time}:${t.px}:${t.sz}:${t.side}`;
+        if (this.seen.has(key)) continue;
+        this.seen.add(key);
+        // Bounded: a Set iterates in insertion order, so the oldest ids are evicted first.
+        if (this.seen.size > HL_DEDUPE_MAX) this.seen.delete(this.seen.values().next().value as string);
         this.trade(t.time, Number(t.px), Number(t.sz), t.side === 'B' ? 'buy' : 'sell');
+      }
     } else if (m.channel === 'l2Book') {
       const d = m.data as { time: number; levels: Array<Array<{ px: string; sz: string }>> };
       this.book.clear();

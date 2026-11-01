@@ -67,14 +67,17 @@ export function mountMtf(ctx: { app: OrderflowApp; chart: ChartView }): { destro
       const out: TfRead[] = [];
       const missing: string[] = [];
       const own = (app.fp?.bars ?? []).slice(0, -1).map(toExp);
+      const grid = app.grid;
       for (const t of TFS) {
         let bars: ExpBar[] = [];
         if (hasHistory(feed)) {
           try {
-            bars = (await fetchHistoryBars(feed, t.ms, app.grid, t.bars)).map(toExp);
+            bars = (await fetchHistoryBars(feed, t.ms, grid, t.bars)).map(toExp);
           } catch {
             bars = [];
           }
+          // The user switched feed while history loaded: these reads belong to the old market.
+          if (app.feed !== feed) return;
         }
         if (bars.length < 30 && own.length && t.ms >= app.cfg.timeframeMs) bars = resampleBars(own, t.ms);
         // Closed candles only.

@@ -30,9 +30,37 @@ function load() {
   }
 }
 
+/** Public DNS-over-HTTPS providers the user can pick from. A resolver sees every name the app looks up, so an
+ *  arbitrary URL (e.g. one planted by a compromised page) is refused rather than trusted. */
+const DOH_HOSTS = ['cloudflare-dns.com', 'mozilla.cloudflare-dns.com', 'security.cloudflare-dns.com', 'family.cloudflare-dns.com',
+  'dns.google', 'dns.quad9.net', 'dns9.quad9.net', 'dns10.quad9.net', 'dns11.quad9.net', 'dns.adguard-dns.com',
+  'unfiltered.adguard-dns.com', 'dns.nextdns.io', 'dns.mullvad.net', 'doh.opendns.com', 'doh.cleanbrowsing.org'];
+function knownDoh(u) {
+  try {
+    const x = new URL(u);
+    return x.protocol === 'https:' && !x.username && !x.password && !x.port && DOH_HOSTS.includes(x.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** Domains the reachability check may contact (the exchanges and vendors TradeMax connects to). */
+const PROBE_DOMAINS = ['binance.com', 'bybit.com', 'okx.com', 'bitget.com', 'coinbase.com', 'kraken.com', 'deribit.com',
+  'hyperliquid.xyz', 'bitstamp.net', 'derivws.com', 'deriv.com', 'bitfinex.com', 'phemex.com', 'whitebit.com',
+  'finnhub.io', 'alpaca.markets', 'oanda.com'];
+function probeAllowed(u) {
+  try {
+    const x = new URL(u);
+    const h = x.hostname.toLowerCase();
+    return x.protocol === 'https:' && !x.username && !x.password && PROBE_DOMAINS.some((d) => h === d || h.endsWith('.' + d));
+  } catch {
+    return false;
+  }
+}
+
 function sanitize(c) {
   const servers = Array.isArray(c?.servers)
-    ? c.servers.map(String).map((s) => s.trim()).filter((s) => /^https:\/\/[^\s/]+\/\S*$/i.test(s)).slice(0, 4)
+    ? c.servers.map(String).map((s) => s.trim()).filter(knownDoh).slice(0, 4)
     : [];
   return {
     mode: c?.mode === 'automatic' ? 'secure' : MODES.includes(c?.mode) ? c.mode : DEFAULTS.mode,
@@ -58,7 +86,7 @@ async function probeOne(url, timeoutMs = 7000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const r = await net.fetch(url, { method: 'GET', signal: ctl.signal, cache: 'no-store' });
+    const r = await net.fetch(url, { method: 'GET', signal: ctl.signal, cache: 'no-store', credentials: 'omit', redirect: 'manual' });
     let text = '';
     if (r.status === 403 || r.status === 451) text = (await r.text().catch(() => '')).slice(0, 2000);
     const restricted = r.status === 451 || (r.status === 403 && /restrict|unavailable|not available|country|region|jurisdiction|location/i.test(text));
@@ -104,9 +132,9 @@ function register(ipcMain) {
     return error ? { ...cfg, error } : cfg;
   });
   ipcMain.handle('net-probe', async (_e, urls) => {
-    const list = Array.isArray(urls) ? urls.map(String).filter((u) => /^https:\/\//i.test(u)).slice(0, 20) : [];
+    const list = Array.isArray(urls) ? urls.map(String).filter(probeAllowed).slice(0, 20) : [];
     return Promise.all(list.map((u) => probeOne(u)));
   });
 }
 
-module.exports = { registerSecureDns: register };
+module.exports = { registerSecureDns: register, knownDoh, probeAllowed };

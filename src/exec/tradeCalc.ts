@@ -357,6 +357,25 @@ export function autoQuoteToAccount(symbol: string, price: number, account: strin
   return undefined;
 }
 
+/** Ounces per standard lot of a spot metal (XAU 100, XAG 5,000, XPT / XPD 100), undefined for anything else. */
+export function metalOuncesPerLot(symbol: string): number | undefined {
+  const { base } = splitSymbol(symbol);
+  return base === 'XAU' || base === 'GOLD' ? 100 : base === 'XAG' || base === 'SILVER' ? 5000 : base === 'XPT' || base === 'XPD' ? 100 : undefined;
+}
+
+/**
+ * Why the quote → account rate cannot be trusted, if it cannot: the symbol does not give it (EUR/GBP on a USD account)
+ * and the manual rate is unset or still 1 between two different currencies. The calculator must not silently size
+ * with 1 then.
+ */
+export function conversionProblem(symbol: string, price: number, account: string, manualRate: number): string | undefined {
+  if (autoQuoteToAccount(symbol, price, account) !== undefined) return undefined;
+  const { quote } = splitSymbol(symbol);
+  const pair = `${quote ?? 'quote'} → ${account.toUpperCase()}`;
+  if (!(manualRate > 0) || manualRate === 1) return `The ${pair} rate is unknown for ${symbol} — enter it in "1 quote unit = ? ${account.toUpperCase()}" (sizes are wrong until you do).`;
+  return undefined;
+}
+
 /** Sensible defaults for an instrument class (every value stays editable in the calculator). */
 export function presetFor(kind: InstrumentKind, symbol: string, rowSize: number, futures?: { tick?: number; pointValue?: number }): InstrumentPreset {
   const { quote } = splitSymbol(symbol);
@@ -375,7 +394,8 @@ export function presetFor(kind: InstrumentKind, symbol: string, rowSize: number,
     case 'stock':
       return { kind, tickSize: 0.01, pipSize: 0.01, contractSize: 1, lotStep: 1, minQty: 1, leverage: 1, maintMarginPct: 0, commissionPerLot: 0, commissionPct: 0.05, financingPctPerDay: 0 };
     case 'cfd':
-      return { kind, tickSize: tick, pipSize: tick, contractSize: 1, lotStep: 0.01, minQty: 0.01, leverage: 20, maintMarginPct: 2.5, commissionPerLot: 0, commissionPct: 0, financingPctPerDay: 0.02 };
+      // Metals are sized in standard lots like MT5: 1 lot XAU = 100 oz, XAG = 5,000 oz (index CFDs: 1 per point).
+      return { kind, tickSize: tick, pipSize: tick, contractSize: metalOuncesPerLot(symbol) ?? 1, lotStep: 0.01, minQty: 0.01, leverage: 20, maintMarginPct: 2.5, commissionPerLot: 0, commissionPct: 0, financingPctPerDay: 0.02 };
     case 'synthetic':
       return { kind, tickSize: tick, pipSize: tick, contractSize: 1, lotStep: 0.001, minQty: 0.001, leverage: 1, maintMarginPct: 0, commissionPerLot: 0, commissionPct: 0, financingPctPerDay: 0 };
     case 'custom':

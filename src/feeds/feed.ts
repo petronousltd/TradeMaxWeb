@@ -44,14 +44,28 @@ export abstract class FeedBase implements MarketFeed {
     this.statusCbs.push(cb);
   }
 
+  // Each subscriber is isolated: one that throws must not starve the others or abort the frame being parsed.
   protected emitTrade(t: Trade): void {
-    for (const cb of this.tradeCbs) cb(t);
+    for (const cb of this.tradeCbs) this.safely('trade', () => cb(t));
   }
   protected emitBook(b: BookSnapshot): void {
-    for (const cb of this.bookCbs) cb(b);
+    for (const cb of this.bookCbs) this.safely('book', () => cb(b));
   }
   protected emitStatus(s: FeedStatus, detail?: string): void {
-    for (const cb of this.statusCbs) cb(s, detail);
+    for (const cb of this.statusCbs) this.safely('status', () => cb(s, detail));
+  }
+
+  private readonly reported = new Set<string>();
+  private safely(what: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      // Logged once per feed and event kind: a subscriber that throws on every print would flood the console.
+      if (!this.reported.has(what)) {
+        this.reported.add(what);
+        console.error(`[feed] ${what} subscriber threw (further errors suppressed):`, e);
+      }
+    }
   }
 
   abstract start(): void;
@@ -70,6 +84,7 @@ export class ReconnectingSocket {
   private unwatchHost?: () => void;
   /** Silence watchdog; can be switched on later (e.g. once a bridge announces heartbeats). */
   private idleMs?: number;
+  private handlerErrorLogged = false;
 
   constructor(
     private readonly url: () => string,
@@ -227,7 +242,15 @@ export class ReconnectingSocket {
       } catch {
         return; // ignore malformed / non-JSON frame (e.g. a plain "pong")
       }
-      this.handlers.onMessage(msg);
+      try {
+        this.handlers.onMessage(msg);
+      } catch (e) {
+        // A frame the adapter cannot handle (unexpected shape) is dropped; the socket and later frames carry on.
+        if (!this.handlerErrorLogged) {
+          this.handlerErrorLogged = true;
+          console.error('[feed] message handler threw (frame dropped, further errors suppressed):', e);
+        }
+      }
     };
     ws.onerror = () => {
       if (ws !== this.ws) return;

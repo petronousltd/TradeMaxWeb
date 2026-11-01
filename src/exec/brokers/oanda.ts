@@ -1,5 +1,6 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import { oandaError, oandaInstrument, oandaTime, parseJson } from '../../feeds/oanda';
+import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerResponse } from './types';
 
 /**
@@ -15,6 +16,8 @@ import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerRes
  *   modify      PUT  /v3/accounts/{id}/trades/{tradeID | @clientTradeID}/orders {stopLoss {price}, takeProfit {price}}
  *               (a still-pending entry is replaced: PUT /orders/@{clientOrderID} with the full order spec)
  *   cancel      PUT  /v3/accounts/{id}/orders/@{clientOrderID}/cancel
+ *   lookup      GET  /v3/accounts/{id}/orders/@{clientOrderID} → {order {state PENDING|FILLED|TRIGGERED|CANCELLED}} · 404
+ *               after a timeout / 5xx on the order POST (outcome unknown — not a rejection; never re-sent)
  *   flatten     PUT  /v3/accounts/{id}/positions/{instrument}/close {longUnits, shortUnits: 'ALL' | 'NONE'}
  *               (+ cancels the instrument's pending entry orders; kill switch = every open position + every pending entry)
  *
@@ -38,6 +41,8 @@ export const OANDA_SETUP =
 export interface OandaBrokerOptions {
   /** Transactions / positions poll interval (default 2000 ms). */
   pollMs?: number;
+  /** Base delay between order lookups after an unknown send outcome (default 500 ms). */
+  retryMs?: number;
 }
 
 interface Precision {
@@ -70,6 +75,9 @@ export class OandaBroker implements BrokerAdapter {
   private readonly seenTx = new Set<string>();
   private readonly cancelRequested = new Set<string>();
   private posInstruments = new Set<string>();
+  private chain: Promise<void> = Promise.resolve();
+  /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
+  private readonly unresolved = new Map<string, OrderCommand>();
   /** Resolves when start() finished its first account / position load (tests). */
   ready$: Promise<void> = Promise.resolve();
 
@@ -172,6 +180,7 @@ export class OandaBroker implements BrokerAdapter {
     if (this.polling || this.stopped || !this.accountId) return;
     this.polling = true;
     try {
+      if (this.unresolved.size) await this.recheckUnresolved();
       if (this.lastTx === undefined) {
         await this.refreshAccount();
       } else {
@@ -217,6 +226,7 @@ export class OandaBroker implements BrokerAdapter {
       const cid = str((tx.clientExtensions as Json | undefined)?.id);
       if (cid && this.ours.has(cid)) {
         this.pending.delete(cid);
+        this.unresolved.delete(cid); // the reject settles an unknown send outcome
         this.emit({ t: 'order-reject', id: cid, account: this.accountId, reason: str(tx.rejectReason) ?? 'rejected' });
       }
     }
@@ -299,22 +309,33 @@ export class OandaBroker implements BrokerAdapter {
 
   command(cmd: BridgeCommand): boolean {
     if (!this.ctx || this.stopped || !this.ready) return false;
+    // One command at a time, in order: a kill-switch flatten must run after an in-flight order has landed (it would
+    // otherwise miss the position that order opens), and a modify / cancel after the order it refers to.
     switch (cmd.t) {
       case 'order':
-        void this.order(cmd);
+        this.enqueue(() => this.order(cmd));
         return true;
       case 'modify':
-        void this.modify(cmd);
+        this.enqueue(() => this.modify(cmd));
         return true;
       case 'cancel':
-        void this.cancel(cmd);
+        this.enqueue(() => this.cancel(cmd));
         return true;
       case 'flatten':
-        void this.flatten(cmd);
+        this.enqueue(() => this.flatten(cmd));
         return true;
       default:
         return true;
     }
+  }
+
+  private enqueue(fn: () => Promise<void>): void {
+    this.chain = this.chain.then(fn).catch((e) => this.ctx?.status('warn', String((e as Error)?.message ?? e)));
+  }
+
+  /** Resolves when every queued command has finished (tests, shutdown). */
+  idle(): Promise<void> {
+    return this.chain;
   }
 
   private reject(id: string, reason: string): void {
@@ -350,6 +371,20 @@ export class OandaBroker implements BrokerAdapter {
     if (cmd.type !== 'market') this.pending.set(cmd.id, spec);
     const r = await this.req({ method: 'POST', path: this.path('/orders'), body: { order: spec } });
     const j = parseJson(r);
+    if (outcomeUnknown(r)) {
+      // Timeout / reset / 5xx: OANDA may have the order (even filled). Find it by client id; never re-send.
+      const l = await lookupOrder(() => this.lookup(cmd.id), 3, this.o.retryMs ?? 500);
+      if (l.state === 'absent') {
+        this.pending.delete(cmd.id);
+        return this.reject(cmd.id, `${oandaError(r)} — order not found at OANDA`);
+      }
+      if (l.state === 'unknown') {
+        this.unresolved.set(cmd.id, cmd);
+        this.ctx?.status('error', unknownText(cmd.id, 'OANDA', `${oandaError(r)}; lookup: ${l.error}`));
+        return;
+      }
+      return this.found(cmd.id, l.order);
+    }
     if (r.status !== 201 || !j) {
       this.pending.delete(cmd.id);
       const rej = (j?.orderRejectTransaction as Json | undefined) ?? undefined;
@@ -368,6 +403,44 @@ export class OandaBroker implements BrokerAdapter {
     }
     this.emit({ t: 'order-ack', id: cmd.id, account: this.accountId, status: fill ? 'filled' : 'working', brokerId: str(created?.id) });
     if (fill && this.onTransaction(fill)) await this.refreshPositions();
+  }
+
+  /** GET /orders/@<client id>: 200 → found, 404 → absent, anything else → unknown. */
+  private async lookup(cid: string): Promise<Lookup<Json>> {
+    const r = await this.req({ method: 'GET', path: this.path(`/orders/@${cid}`) });
+    const o = r.status === 200 ? (parseJson(r)?.order as Json | undefined) : undefined;
+    if (o) return { state: 'found', order: o };
+    if (r.status === 404) return { state: 'absent' };
+    return { state: 'unknown', error: oandaError(r) };
+  }
+
+  /**
+   * An order found by its client id after an unknown send outcome. Its fill / cancel transactions were not in a POST
+   * response, so the transactions poll reports them (fills with their SL / TP-on-fill already attached by OANDA).
+   */
+  private found(cid: string, o: Json): void {
+    const state = str(o.state) ?? '';
+    if (state === 'CANCELLED') {
+      this.pending.delete(cid);
+      return this.reject(cid, 'order cancelled at OANDA');
+    }
+    this.emit({ t: 'order-ack', id: cid, account: this.accountId, status: state === 'FILLED' ? 'filled' : 'working', brokerId: str(o.id) });
+  }
+
+  /** Orders with an unknown outcome: one more lookup per poll until OANDA says whether they exist. */
+  private async recheckUnresolved(): Promise<void> {
+    for (const id of [...this.unresolved.keys()]) {
+      const l = await this.lookup(id);
+      if (l.state === 'unknown' || !this.unresolved.has(id)) continue;
+      this.unresolved.delete(id);
+      if (l.state === 'absent') {
+        this.pending.delete(id);
+        this.reject(id, 'order not found at OANDA after an unknown send outcome');
+      } else {
+        this.ctx?.status('info', `order ${id} found at OANDA after an unknown send outcome — now tracked`);
+        this.found(id, l.order);
+      }
+    }
   }
 
   private async modify(cmd: ModifyCommand): Promise<void> {

@@ -4,7 +4,8 @@ import { FeedBase, FeedStatus, MarketFeed } from './feed';
 /**
  * Cross-exchange aggregation (Bookmap "Multibook" / Aggr.trade style).
  * All child feeds must quote the SAME base asset in (roughly) the same quote currency: USDT and USD
- * prices differ by the USDT basis (usually a few bps), so merged rows are approximate across quote types.
+ * prices differ by the USDT basis (usually a few bps) and perps trade off spot; `alignBasis` shifts each venue onto
+ * the first venue's price level (smoothed mid difference) so merged rows line up.
  * Sizes are already coins (every adapter normalises), so per-price sums are meaningful.
  */
 
@@ -92,6 +93,11 @@ export interface AggregateFeedOptions {
   /** Price bucket for merging (e.g. 0.5 to align 0.1- and 0.5-tick venues). Default 0 = exact prices. */
   tick?: number;
   levels?: number;
+  /**
+   * Shift every other venue's prices by its smoothed mid-price difference to the first (reference) venue, so
+   * spot and perpetual books / prints land on the same rows instead of two offset ladders. Off by default.
+   */
+  alignBasis?: boolean;
 }
 
 /**
@@ -115,7 +121,10 @@ export class AggregateFeed extends FeedBase {
   private readonly venueTradeCbs: Array<(t: VenueTrade) => void> = [];
   private lastEmit = -Infinity;
   private latest?: MultiBook;
-  private readonly opts: Required<Pick<AggregateFeedOptions, 'bookEveryMs' | 'staleMs' | 'tick' | 'levels'>>;
+  private readonly opts: Required<Pick<AggregateFeedOptions, 'bookEveryMs' | 'staleMs' | 'tick' | 'levels' | 'alignBasis'>>;
+  /** Smoothed reference mid − venue mid, per venue (alignBasis). */
+  private readonly basisBy = new Map<string, number>();
+  private readonly mids = new Map<string, number>();
 
   constructor(children: Array<MarketFeed | { venue: string; feed: MarketFeed }>, opts: AggregateFeedOptions = {}) {
     super();
@@ -127,7 +136,7 @@ export class AggregateFeed extends FeedBase {
     this.symbol = opts.symbol ?? this.children[0].feed.symbol;
     this.rowSizeHint = opts.rowSizeHint ?? this.children[0].feed.rowSizeHint;
     this.hasDepth = this.children.some((c) => c.feed.hasDepth);
-    this.opts = { bookEveryMs: opts.bookEveryMs ?? 250, staleMs: opts.staleMs ?? 5000, tick: opts.tick ?? 0, levels: opts.levels ?? 400 };
+    this.opts = { bookEveryMs: opts.bookEveryMs ?? 250, staleMs: opts.staleMs ?? 5000, tick: opts.tick ?? 0, levels: opts.levels ?? 400, alignBasis: opts.alignBasis ?? false };
 
     for (const { venue, feed } of this.children) {
       this.statuses.set(venue, 'stopped');
@@ -172,15 +181,42 @@ export class AggregateFeed extends FeedBase {
     for (const c of this.children) c.feed.stop();
   }
 
+  /** Current price offset added to a venue's prices (0 for the reference venue or with alignBasis off). */
+  basis(venue: string): number {
+    return this.opts.alignBasis ? (this.basisBy.get(venue) ?? 0) : 0;
+  }
+
+  private trackBasis(venue: string, b: BookSnapshot): void {
+    const bid = b.bids[0]?.[0];
+    const ask = b.asks[0]?.[0];
+    if (!(bid > 0) || !(ask > 0) || ask < bid) return;
+    const mid = (bid + ask) / 2;
+    this.mids.set(venue, mid);
+    const ref = this.children[0].venue;
+    const refMid = this.mids.get(ref);
+    if (venue === ref || refMid === undefined) return;
+    const raw = refMid - mid;
+    // A gap above 2 % is a broken quote or a different instrument, not basis.
+    if (Math.abs(raw) > refMid * 0.02) return;
+    const prev = this.basisBy.get(venue);
+    this.basisBy.set(venue, prev === undefined ? raw : prev + 0.05 * (raw - prev));
+  }
+
   /** Visible for tests / replay: inject a child trade. */
   ingestTrade(venue: string, t: Trade): void {
-    const vt: VenueTrade = { ...t, venue };
+    const off = this.basis(venue);
+    const vt: VenueTrade = { ...t, price: off ? t.price + off : t.price, venue };
     this.emitTrade(vt);
     for (const cb of this.venueTradeCbs) cb(vt);
   }
 
   /** Visible for tests / replay: inject a child book. */
   ingestBook(venue: string, b: BookSnapshot): void {
+    if (this.opts.alignBasis) {
+      this.trackBasis(venue, b);
+      const off = this.basis(venue);
+      if (off) b = { ...b, bids: b.bids.map(([p, q]) => [p + off, q]), asks: b.asks.map(([p, q]) => [p + off, q]) };
+    }
     this.books.set(venue, b);
     if (b.ts - this.lastEmit < this.opts.bookEveryMs) return;
     this.lastEmit = b.ts;

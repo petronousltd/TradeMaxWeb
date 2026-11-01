@@ -676,12 +676,14 @@ describe('vendor credential store (electron/vendorNet.cjs)', () => {
     expect(disk).not.toContain('mylogin');
     expect(disk).not.toContain(Buffer.from(SECRET).toString('base64'));
 
-    // Placeholders are filled only on that vendor's own connection.
+    // Placeholders are filled only inside IQFeed's own login lines, on its admin connection; a placeholder anywhere
+    // else refuses the whole write (the secret could otherwise be bounced back by an echoing port).
     expect(vn.open('c1', 'iqfeed', 'admin').ok).toBe(true);
     await new Promise((r) => setTimeout(r, 100));
-    vn.write('c1', 'S,SET LOGINID,{{login}}\r\nS,SET PASSWORD,{{password}}\r\nS,X,{{token}}\r\n');
+    expect(vn.write('c1', 'S,SET LOGINID,{{login}}\r\nS,X,{{password}}\r\n')).toBe(false);
+    expect(vn.write('c1', 'S,SET LOGINID,{{login}}\r\nS,SET PASSWORD,{{password}}\r\nS,CONNECT\r\n')).toBe(true);
     await new Promise((r) => setTimeout(r, 100));
-    expect(received).toBe(`S,SET LOGINID,mylogin\r\nS,SET PASSWORD,${SECRET}\r\nS,X,{{token}}\r\n`);
+    expect(received).toBe(`S,SET LOGINID,mylogin\r\nS,SET PASSWORD,${SECRET}\r\nS,CONNECT\r\n`);
     vn.close('c1');
 
     // Exante path validation and errors carry no secret.
@@ -728,5 +730,26 @@ describe('vendor credential store (electron/vendorNet.cjs)', () => {
     vn.closeAll();
     http.close();
     frames = [];
+  });
+});
+
+describe('vendorNet hardening (audit)', () => {
+  it('refuses connections to TradeMax’s own ports, IB internet hosts and non-login secret fills', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { createRequire } = await import('node:module');
+    const { createVendorNet } = createRequire(import.meta.url)('../electron/vendorNet.cjs') as { createVendorNet: (o: unknown) => any };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-vn-'));
+    const vn = createVendorNet({ file: path.join(dir, 'v.json'), send: () => {}, reservedPorts: () => [8766] });
+    // IQFeed aimed at the MT5 listener port: refused before any socket opens.
+    expect(vn.save('iqfeed', { adminPort: 8766, login: 'me', password: 'pw' }).ok).toBe(true);
+    expect(vn.open('a1', 'iqfeed', 'admin')).toMatchObject({ ok: false });
+    // IB only on this PC / the local network.
+    expect(vn.save('ib', { host: 'example.com' }).ok).toBe(false);
+    expect(vn.save('ib', { host: '192.168.1.20' }).ok).toBe(true);
+    // Without OS encryption nothing readable reaches the disk.
+    expect(fs.readFileSync(path.join(dir, 'v.json'), 'utf8')).not.toMatch(/cHc=|"pw"/);
+    vn.closeAll();
   });
 });

@@ -1,5 +1,6 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import { parseRfc3339Ms } from '../../feeds/alpaca';
+import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerResponse } from './types';
 
 /**
@@ -13,6 +14,8 @@ import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerRes
  *   positions   GET    /v2/positions                    → [{symbol, qty, side, avg_entry_price, unrealized_pl}]
  *   modify      PATCH  /v2/orders/{stop-leg id} {stop_price} / {take-profit-leg id} {limit_price} / {parent id} {limit_price|stop_price}
  *   cancel      GET    /v2/orders:by_client_order_id?client_order_id=… → DELETE /v2/orders/{id}
+ *   lookup      GET    /v2/orders:by_client_order_id after a timeout / 5xx on POST /v2/orders (outcome unknown —
+ *                      not a rejection; never re-sent)
  *   flatten     cancel the symbol's open orders (bracket legs hold the shares), then DELETE /v2/positions/{symbol}
  *   kill        DELETE /v2/positions?cancel_orders=true
  *
@@ -86,6 +89,9 @@ export class AlpacaBroker implements BrokerAdapter {
   private posSymbols = new Set<string>();
   private net = new Map<string, number>();
   private slSeq = 0;
+  private chain: Promise<void> = Promise.resolve();
+  /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
+  private readonly unresolved = new Set<string>();
   ready$: Promise<void> = Promise.resolve();
 
   constructor(private readonly o: AlpacaBrokerOptions = {}) {}
@@ -210,6 +216,7 @@ export class AlpacaBroker implements BrokerAdapter {
     if (this.polling || this.stopped || !this.accountId) return;
     this.polling = true;
     try {
+      if (this.unresolved.size) await this.recheckUnresolved();
       const or = await this.req({ method: 'GET', path: '/v2/orders', query: { status: 'all', nested: true, limit: 200, after: this.startIso, direction: 'asc' } });
       const orders = or.status === 200 ? parse(or) : undefined;
       if (Array.isArray(orders)) for (const o of orders as Json[]) this.learn(o);
@@ -271,22 +278,33 @@ export class AlpacaBroker implements BrokerAdapter {
 
   command(cmd: BridgeCommand): boolean {
     if (!this.ctx || this.stopped || !this.ready) return false;
+    // One command at a time, in order: a kill-switch flatten must run after an in-flight order has landed (it would
+    // otherwise miss the bracket that order opens), and a modify / cancel after the order it refers to.
     switch (cmd.t) {
       case 'order':
-        void this.order(cmd);
+        this.enqueue(() => this.order(cmd));
         return true;
       case 'modify':
-        void this.modify(cmd);
+        this.enqueue(() => this.modify(cmd));
         return true;
       case 'cancel':
-        void this.cancel(cmd);
+        this.enqueue(() => this.cancel(cmd));
         return true;
       case 'flatten':
-        void this.flatten(cmd);
+        this.enqueue(() => this.flatten(cmd));
         return true;
       default:
         return true;
     }
+  }
+
+  private enqueue(fn: () => Promise<void>): void {
+    this.chain = this.chain.then(fn).catch((e) => this.ctx?.status('warn', String((e as Error)?.message ?? e)));
+  }
+
+  /** Resolves when every queued command has finished (tests, shutdown). */
+  idle(): Promise<void> {
+    return this.chain;
   }
 
   private reject(id: string, reason: string): void {
@@ -321,10 +339,47 @@ export class AlpacaBroker implements BrokerAdapter {
     if (typeof body === 'string') return this.reject(cmd.id, body);
     this.ours.set(cmd.id, undefined);
     const r = await this.req({ method: 'POST', path: '/v2/orders', body });
-    const o = parse(r) as Json | undefined;
-    if (r.status !== 200 || !o || typeof o !== 'object' || !o.id) return this.reject(cmd.id, alpacaError(r));
-    this.learn(o);
-    if (!this.reported.has(cmd.id)) this.emit({ t: 'order-ack', id: cmd.id, account: this.accountId, status: str(o.status) ?? 'accepted', brokerId: str(o.id) });
+    let o = parse(r) as Json | undefined;
+    if (outcomeUnknown(r)) {
+      // Timeout / reset / 5xx: Alpaca may have the bracket (even filled). Find it by client id; never re-send.
+      const l = await lookupOrder(() => this.lookup(cmd.id), 3, this.o.retryMs ?? 700);
+      if (l.state === 'absent') return this.reject(cmd.id, `${alpacaError(r)} — order not found at Alpaca`);
+      if (l.state === 'unknown') {
+        this.unresolved.add(cmd.id);
+        this.ctx?.status('error', unknownText(cmd.id, 'Alpaca', `${alpacaError(r)}; lookup: ${l.error}`));
+        return;
+      }
+      o = l.order;
+    } else if (r.status !== 200 || !o || typeof o !== 'object' || !o.id) return this.reject(cmd.id, alpacaError(r));
+    this.acked(cmd.id, o);
+  }
+
+  private acked(cmdId: string, o: Json): void {
+    this.learn(o); // reports a rejected / cancelled / expired order itself
+    if (!this.reported.has(cmdId)) this.emit({ t: 'order-ack', id: cmdId, account: this.accountId, status: str(o.status) ?? 'accepted', brokerId: str(o.id) });
+  }
+
+  /** GET /v2/orders:by_client_order_id: 200 → found, 404 → absent, anything else → unknown. */
+  private async lookup(cmdId: string): Promise<Lookup<Json>> {
+    const r = await this.req({ method: 'GET', path: '/v2/orders:by_client_order_id', query: { client_order_id: cmdId } });
+    const o = r.status === 200 ? (parse(r) as Json | undefined) : undefined;
+    if (o && typeof o === 'object' && o.id) return { state: 'found', order: o };
+    if (r.status === 404) return { state: 'absent' };
+    return { state: 'unknown', error: alpacaError(r) };
+  }
+
+  /** Orders with an unknown outcome: one more lookup per poll until Alpaca says whether they exist. */
+  private async recheckUnresolved(): Promise<void> {
+    for (const id of [...this.unresolved]) {
+      const l = await this.lookup(id);
+      if (l.state === 'unknown') continue;
+      this.unresolved.delete(id);
+      if (l.state === 'absent') this.reject(id, 'order not found at Alpaca after an unknown send outcome');
+      else {
+        this.ctx?.status('info', `order ${id} found at Alpaca after an unknown send outcome — now tracked`);
+        this.acked(id, l.order);
+      }
+    }
   }
 
   /** The parent order of a TradeMax id with its legs (nested). */

@@ -60,6 +60,26 @@ describe('aggregate book merge', () => {
     expect(m.asks).toEqual([{ price: 102, size: 2, venues: { X: 2 } }]);
   });
 
+  it('alignBasis moves a perp trading $20 over spot onto the reference venue rows (books and prints)', () => {
+    const spot = new FakeFeed('Spot');
+    const perp = new FakeFeed('Perp');
+    const agg = new AggregateFeed([spot, perp], { bookEveryMs: 0, alignBasis: true });
+    const books: BookSnapshot[] = [];
+    const trades: Trade[] = [];
+    agg.onBook((b) => books.push(b));
+    agg.onTrade((t) => trades.push(t));
+    spot.book(book(1000, [[60000, 1]], [[60001, 1]]));
+    perp.book(book(1001, [[60020, 2]], [[60021, 2]]));
+    expect(agg.basis('Perp')).toBeCloseTo(-20);
+    expect(agg.basis('Spot')).toBe(0);
+    expect(books.at(-1)!.bids).toEqual([[60000, 3]]);
+    perp.trade({ ts: 1002, price: 60021, size: 1, side: 'buy' });
+    expect(trades.at(-1)!.price).toBeCloseTo(60001);
+    // Off by default: prices pass through unchanged.
+    const raw = new AggregateFeed([new FakeFeed('A'), new FakeFeed('B')]);
+    expect(raw.basis('B')).toBe(0);
+  });
+
   it('AggregateFeed throttles, drops stale venues, tags trades and combines status', () => {
     const x = new FakeFeed('X');
     const y = new FakeFeed('Y');

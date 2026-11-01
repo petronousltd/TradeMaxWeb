@@ -1,5 +1,6 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import { num, strOf, SymbolFilters, toStep } from './binance';
+import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind } from './types';
 
 /**
@@ -16,6 +17,8 @@ import type { BrokerAdapter, BrokerContext, BrokerKind } from './types';
  *   POST /v5/order/cancel-all          flatten (symbol, or settleCoin USDT for the kill switch)
  *   GET  /v5/execution/list, /v5/position/list   polled every ~2 s → fill / position events
  *                                      (stopOrderType StopLoss / TakeProfit marks the protective executions)
+ *   GET  /v5/order/realtime, /v5/order/history   find an order by orderLinkId after a timeout / 5xx on create
+ *                                      (outcome unknown — not a rejection; never re-sent)
  * Every response carries retCode (0 = OK) and retMsg.
  */
 
@@ -26,7 +29,9 @@ const CATEGORY = 'linear';
 
 type Json = Record<string, unknown>;
 type Role = 'entry' | 'sl' | 'tp' | 'exit';
-type Result = { ok: true; data: Json } | { ok: false; error: string };
+type Result = { ok: true; data: Json } | { ok: false; error: string; unknown?: boolean };
+/** Order states that will never fill. */
+const DEAD = new Set(['Rejected', 'Cancelled', 'Deactivated']);
 
 /** Filters of one symbol from a /v5/market/instruments-info response. */
 export function bybitFilters(info: unknown, symbol: string): SymbolFilters | undefined {
@@ -66,8 +71,14 @@ export class BybitBroker implements BrokerAdapter {
   private readonly lastExecTs = new Map<string, number>();
   private readonly lastPos = new Map<string, string>();
   private readonly symbols = new Set<string>();
+  /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
+  private readonly unresolved = new Map<string, OrderCommand>();
 
-  constructor(private readonly pollMs = 2000) {}
+  constructor(
+    private readonly pollMs = 2000,
+    /** Base delay between order lookups after an unknown send outcome. */
+    private readonly retryMs = 500,
+  ) {}
 
   start(ctx: BrokerContext): void {
     this.ctx = ctx;
@@ -134,8 +145,10 @@ export class BybitBroker implements BrokerAdapter {
       data = undefined;
     }
     if (r.status >= 200 && r.status < 300 && data && data.retCode === 0) return { ok: true, data: (data.result ?? {}) as Json };
-    if (data && data.retCode !== undefined) return { ok: false, error: `${strOf(data.retCode)} ${strOf(data.retMsg)}`.trim() };
-    return { ok: false, error: r.status ? `HTTP ${r.status}${r.body ? ` ${r.body.slice(0, 160)}` : ''}` : r.body || 'request not sent' };
+    // retCode 10000 "Server Timeout" / 10016 "Server error": Bybit may still have executed the request.
+    const unknown = outcomeUnknown(r) || data?.retCode === 10000 || data?.retCode === 10016;
+    if (data && data.retCode !== undefined) return { ok: false, error: `${strOf(data.retCode)} ${strOf(data.retMsg)}`.trim(), unknown };
+    return { ok: false, error: r.status ? `HTTP ${r.status}${r.body ? ` ${r.body.slice(0, 160)}` : ''}` : r.body || 'request not sent', unknown };
   }
 
   // ───────────────────────────── lifecycle ─────────────────────────────
@@ -204,6 +217,7 @@ export class BybitBroker implements BrokerAdapter {
   private async poll(): Promise<void> {
     if (this.stopped) return;
     if (++this.polls % 5 === 0) await this.account();
+    await this.recheckUnresolved();
     for (const s of this.symbols) await this.executions(s);
     await this.positions();
   }
@@ -312,10 +326,55 @@ export class BybitBroker implements BrokerAdapter {
       body.tpTriggerBy = 'LastPrice';
     }
     const r = await this.call('POST', '/v5/order/create', body);
+    if (!r.ok && r.unknown) {
+      // The SL / TP travel with the order, so a found order is already protected; only its existence is in doubt.
+      const l = await lookupOrder(() => this.lookup(cmd), 3, this.retryMs);
+      if (l.state === 'absent') return this.reject(cmd.id, `${r.error} — order not found at Bybit`);
+      if (l.state === 'unknown') {
+        this.unresolved.set(cmd.id, cmd);
+        ctx.status('error', unknownText(cmd.id, 'Bybit', `${r.error}; lookup: ${l.error}`));
+        return;
+      }
+      return this.accepted(cmd, l.order);
+    }
     if (!r.ok) return this.reject(cmd.id, r.error);
+    this.accepted(cmd, r.data);
+  }
+
+  private accepted(cmd: OrderCommand, o: Json): void {
     this.orders.set(cmd.id, { id: cmd.id, symbol: cmd.symbol, type: cmd.type });
     this.symbols.add(cmd.symbol);
-    ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'accepted', brokerId: strOf(r.data.orderId) || undefined });
+    const st = strOf(o.orderStatus);
+    if (DEAD.has(st) && !(num(o.cumExecQty) > 0)) {
+      this.reject(cmd.id, `order ${st.toLowerCase()} at Bybit${o.rejectReason && o.rejectReason !== 'EC_NoError' ? ` (${strOf(o.rejectReason)})` : ''}`);
+      return;
+    }
+    this.ctx!.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: st ? st.toLowerCase() : 'accepted', brokerId: strOf(o.orderId) || undefined });
+  }
+
+  /** Finds an order of ours by orderLinkId: open / recent orders first, then the order history. */
+  private async lookup(cmd: OrderCommand): Promise<Lookup<Json>> {
+    for (const path of ['/v5/order/realtime', '/v5/order/history']) {
+      const r = await this.call('GET', path, { category: CATEGORY, symbol: cmd.symbol, orderLinkId: cmd.id });
+      if (!r.ok) return { state: 'unknown', error: r.error };
+      const hit = (Array.isArray(r.data.list) ? (r.data.list as Json[]) : []).find((o) => o.orderLinkId === cmd.id);
+      if (hit) return { state: 'found', order: hit };
+    }
+    return { state: 'absent' };
+  }
+
+  /** Orders with an unknown outcome: one more lookup per poll until Bybit says whether they exist. */
+  private async recheckUnresolved(): Promise<void> {
+    for (const [id, cmd] of [...this.unresolved]) {
+      const l = await this.lookup(cmd);
+      if (l.state === 'unknown') continue;
+      this.unresolved.delete(id);
+      if (l.state === 'absent') this.reject(id, 'order not found at Bybit after an unknown send outcome');
+      else {
+        this.ctx!.status('info', `order ${id} found at Bybit after an unknown send outcome — now tracked`);
+        this.accepted(cmd, l.order);
+      }
+    }
   }
 
   private async modify(cmd: ModifyCommand): Promise<void> {

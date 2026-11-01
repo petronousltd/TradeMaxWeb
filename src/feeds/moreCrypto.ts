@@ -309,6 +309,8 @@ export class WhitebitFeed extends ExchangeFeed {
   readonly name = 'WhiteBIT';
   private lastUpdate = -1;
   private tradesPrimed = false;
+  /** Local time of the trades subscription: prints in the first push older than this are backlog. */
+  private subscribedAt = 0;
   private ws?: WebSocket;
   /** Depth resubscriptions after a broken update-id chain (diagnostics / tests). */
   resyncs = 0;
@@ -322,6 +324,7 @@ export class WhitebitFeed extends ExchangeFeed {
     this.ws = ws;
     this.lastUpdate = -1;
     this.tradesPrimed = false;
+    this.subscribedAt = Date.now();
     ws.send(JSON.stringify({ id: 1, method: 'trades_subscribe', params: [this.symbol] }));
     this.subscribeDepth(ws);
   }
@@ -341,13 +344,13 @@ export class WhitebitFeed extends ExchangeFeed {
     if (!Array.isArray(p)) return;
     if (m.method === 'trades_update') {
       if (p[0] !== this.symbol || !Array.isArray(p[1])) return;
-      // The first push after subscribing is the backlog of recent prints (newest first).
-      if (!this.tradesPrimed) {
-        this.tradesPrimed = true;
-        return;
-      }
+      // The first push after subscribing is normally the backlog of recent prints (newest first): only its prints
+      // from before the subscription are dropped, so a first push that is already live flow is kept.
+      const primed = this.tradesPrimed;
+      this.tradesPrimed = true;
       for (const d of [...(p[1] as Json[])].reverse()) {
         const t = parseWhitebitTrade(d);
+        if (!primed && t.ts < this.subscribedAt) continue;
         this.trade(t.ts, t.price, t.size, t.side);
       }
     } else if (m.method === 'depth_update') {

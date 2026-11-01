@@ -99,7 +99,9 @@ function validField(vendor, name, v) {
   switch (name) {
     case 'host':
       if (v === '' && FIX_VENUES.includes(vendor)) return true;
-      return typeof v === 'string' && /^[A-Za-z0-9.\-:]{1,253}$/.test(v);
+      if (typeof v !== 'string' || !/^[A-Za-z0-9.\-:]{1,253}$/.test(v)) return false;
+      // TWS / IB Gateway runs on this PC or the local network; never an internet host (no TCP relay for a page).
+      return vendor === 'ib' ? isPrivateHost(v) : true;
     case 'tls':
       return typeof v === 'boolean';
     case 'senderCompId':
@@ -156,6 +158,12 @@ function validField(vendor, name, v) {
   }
 }
 
+/** This PC or a private network (RFC 1918, link-local, IPv6 ULA, mDNS .local). */
+function isPrivateHost(h) {
+  const x = String(h).replace(/^\[|\]$/g, '').toLowerCase();
+  return isLoopbackHost(x) || /^10\./.test(x) || /^192\.168\./.test(x) || /^172\.(1[6-9]|2\d|3[01])\./.test(x) || /^169\.254\./.test(x) || /^f[cd][0-9a-f]{2}:/.test(x) || /\.local$/.test(x);
+}
+
 /** The vendor's own domains (plus loopback for local tests); other hosts are allowed but drop stored secrets. */
 const TRUSTED_HOSTS = {
   rithmic: /(^|\.)rithmic\.com$/i,
@@ -192,6 +200,21 @@ function validSecret(vendor, name, v) {
 function createVendorNet(opts) {
   const { file, safeStorage, send } = opts;
   const maxConns = opts.maxConnections || 32;
+  /**
+   * TradeMax's own listeners (MT5 bridge, DTC, webhooks, SSO callback). A vendor connection to one of them on this
+   * PC is refused: otherwise a page could aim a credential-bearing connection at the app itself and read it back.
+   */
+  const reservedPorts = typeof opts.reservedPorts === 'function' ? opts.reservedPorts : () => [];
+  const selfTarget = (host, port) => isLoopbackHost(String(host).replace(/^\[|\]$/g, '').toLowerCase()) && reservedPorts().includes(Number(port));
+  const urlSelfTarget = (url) => {
+    try {
+      const u = new URL(url);
+      return selfTarget(u.hostname, u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80));
+    } catch {
+      return false;
+    }
+  };
+  const SELF = 'that address is one of TradeMax’s own ports — use the vendor’s endpoint';
   const conns = new Map();
   let store = load();
 
@@ -216,15 +239,21 @@ function createVendorNet(opts) {
       return false;
     }
   };
+  // Without OS encryption a secret is kept for this session only (in memory), never written to disk in a readable form.
+  const sessionSecrets = new Map();
+  let sessionSeq = 0;
   function sealSecret(s) {
     if (encOk()) return { enc: safeStorage.encryptString(s).toString('base64') };
-    return { plain: Buffer.from(s, 'utf8').toString('base64') }; // obfuscated only: no OS encryption available
+    const ref = `s${++sessionSeq}`;
+    sessionSecrets.set(ref, s);
+    return { session: ref };
   }
   function openSecret(x) {
     if (!x) return undefined;
     try {
       if (x.enc) return safeStorage.decryptString(Buffer.from(x.enc, 'base64'));
-      if (x.plain) return Buffer.from(x.plain, 'base64').toString('utf8');
+      if (x.session) return sessionSecrets.get(x.session);
+      if (x.plain) return Buffer.from(x.plain, 'base64').toString('utf8'); // written by older versions
     } catch {
       return undefined;
     }
@@ -258,16 +287,15 @@ function createVendorNet(opts) {
     const cur = store.vendors[vendor] || { fields: {}, secrets: {} };
     const fields = { ...(cur.fields || {}) };
     const secrets = { ...(cur.secrets || {}) };
-    // Moving a secret-bearing endpoint to a host outside the vendor's own domains wipes the stored secrets (unless new
-    // ones come in this same save): a page that rewrites the endpoint can never make the main process send the
-    // user's existing password / token to another server.
+    // Moving a secret-bearing endpoint to a host outside the vendor's own domains wipes every stored secret that is
+    // not re-entered in this same save: a page that rewrites the endpoint (even together with one new secret) can
+    // never make the main process send the user's existing password / token to another server.
     for (const k of ['gateway', 'endpoint', 'baseUrl', 'host']) {
       if (!(k in patch) || !(k in sc.fields)) continue;
       if (k === 'host' && !FIX_VENUES.includes(vendor)) continue;
       const next = String(patch[k] ?? '').trim();
       if (next === String(fields[k] ?? sc.fields[k] ?? '') || !next || trustedEndpoint(vendor, k === 'host' ? `tls://${next}` : next)) continue;
-      const brings = sc.secrets.some((s) => typeof patch[s] === 'string' && patch[s] !== '');
-      if (!brings) for (const s of sc.secrets) delete secrets[s];
+      for (const s of sc.secrets) if (!(typeof patch[s] === 'string' && patch[s] !== '')) delete secrets[s];
     }
     for (const [k, v] of Object.entries(patch)) {
       if (k in sc.fields) {
@@ -281,6 +309,9 @@ function createVendorNet(opts) {
         else secrets[k] = sealSecret(String(v));
       } else return { ok: false, error: `unknown field ${k}` };
     }
+    // FIX logins travel in the clear without TLS: only allowed on this PC or a private network (cross-connect / VPN).
+    if (FIX_VENUES.includes(vendor) && fields.tls === false && fields.host && !isPrivateHost(fields.host))
+      return { ok: false, error: 'TLS can only be off for a host on this PC or your private network (cross-connect / VPN)' };
     store.vendors[vendor] = { fields, secrets };
     try {
       persist();
@@ -294,11 +325,12 @@ function createVendorNet(opts) {
   const state = (id, s, detail) => send('vendor-state', { id, state: s, detail });
   const data = (id, d) => send('vendor-data', { id, data: d });
 
-  function openTcp(id, vendor, host, port, binary) {
+  function openTcp(id, vendor, host, port, binary, channel) {
+    if (selfTarget(host, port)) return { ok: false, error: SELF };
     const sock = net.connect({ host, port });
     sock.setNoDelay(true);
     if (!binary) sock.setEncoding('utf8');
-    const c = { vendor, kind: 'tcp', sock, closed: false };
+    const c = { vendor, kind: 'tcp', sock, closed: false, channel };
     conns.set(id, c);
     let opened = false;
     sock.setTimeout(10000, () => {
@@ -331,6 +363,8 @@ function createVendorNet(opts) {
     if (!f.host) return { ok: false, error: 'no host configured (Tools → Connections)' };
     if (!portOk(f.port)) return { ok: false, error: 'invalid port' };
     if (!f.senderCompId || !f.targetCompId) return { ok: false, error: 'SenderCompID / TargetCompID not set (Tools → Connections)' };
+    if (selfTarget(f.host, f.port)) return { ok: false, error: SELF };
+    if (!f.tls && !isPrivateHost(f.host)) return { ok: false, error: 'TLS is required for an internet host' };
     const sock = f.tls ? tls.connect({ host: f.host, port: f.port, servername: /^[\d.]+$|:/.test(f.host) ? undefined : f.host }) : net.connect({ host: f.host, port: f.port });
     sock.setNoDelay(true);
     sock.setEncoding('latin1');
@@ -364,6 +398,7 @@ function createVendorNet(opts) {
   function openWs(id, vendor) {
     const url = vendor === 'rithmic' ? entry(vendor).fields.gateway : entry(vendor).fields.endpoint;
     if (!url) return { ok: false, error: vendor === 'rithmic' ? 'no Rithmic gateway configured (Tools → Connections)' : 'no dxLink endpoint configured (Tools → Connections)' };
+    if (urlSelfTarget(url)) return { ok: false, error: SELF };
     const c = { vendor, kind: 'ws', ws: undefined, closed: false };
     conns.set(id, c);
     let err = '';
@@ -393,6 +428,7 @@ function createVendorNet(opts) {
       return { ok: false, error: String((e && e.message) || e) };
     }
     if (!spec || !spec.url) return { ok: false, error: 'no websocket for this channel' };
+    if (urlSelfTarget(spec.url)) return { ok: false, error: SELF };
     const c = { vendor, kind: 'ws', ws: undefined, closed: false };
     conns.set(id, c);
     let err = '';
@@ -432,6 +468,7 @@ function createVendorNet(opts) {
       } catch {
         return resolve({ status: 0, body: 'bad url' });
       }
+      if (urlSelfTarget(spec.url)) return resolve({ status: 0, body: SELF });
       const lib = u.protocol === 'https:' ? https : http;
       const r = lib.request({ protocol: u.protocol, hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: `${u.pathname}${u.search}`, method: spec.method, headers: { 'User-Agent': 'TradeMax', ...(spec.headers || {}) }, timeout: 20000 });
       r.on('timeout', () => r.destroy(new Error('timeout')));
@@ -460,6 +497,10 @@ function createVendorNet(opts) {
       return undefined;
     }
     const base = new URL(e.fields.baseUrl);
+    if (urlSelfTarget(e.fields.baseUrl)) {
+      onError(SELF);
+      return undefined;
+    }
     const lib = base.protocol === 'https:' ? https : http;
     const req = lib.request({
       protocol: base.protocol,
@@ -520,7 +561,7 @@ function createVendorNet(opts) {
       if (vendor === 'iqfeed') {
         const port = { l1: f.l1Port, l2: f.l2Port, hist: f.histPort, admin: f.adminPort }[channel];
         if (!port) return { ok: false, error: 'unknown IQFeed channel' };
-        return openTcp(id, vendor, '127.0.0.1', port, false);
+        return openTcp(id, vendor, '127.0.0.1', port, false, channel);
       }
       if (DX_PRESETS.includes(vendor) && channel === 'ws') return openWs(id, vendor);
       if (vendor === 'rithmic' && (channel === 'ws' || channel === 'hist')) return openWs(id, vendor);
@@ -534,23 +575,46 @@ function createVendorNet(opts) {
     return { ok: false, error: 'unsupported channel' };
   }
 
-  const PLACEHOLDERS = { iqfeed: ['login', 'password'], 'dxfeed': ['token'] };
-  /** Fills {{secret}} placeholders for this vendor only (JSON-escaped for dxLink frames). */
-  function fill(vendor, text) {
-    const allowed = PLACEHOLDERS[DX_PRESETS.includes(vendor) ? 'dxfeed' : vendor] || [];
-    return text.replace(/\{\{([a-zA-Z]+)\}\}/g, (m, name) => {
-      if (!allowed.includes(name)) return m;
-      const s = secret(vendor, name);
-      if (s === undefined) return '';
-      return DX_PRESETS.includes(vendor) ? JSON.stringify(s).slice(1, -1) : s;
-    });
+  /**
+   * Fills {{secret}} placeholders — only inside that protocol's own login message, so a secret can never be placed
+   * into arbitrary bytes and bounced back (e.g. via a port that echoes):
+   *   IQFeed  admin channel, exactly the lines "S,SET LOGINID,{{login}}" / "S,SET PASSWORD,{{password}}"
+   *   dxLink  a single AUTH frame {"type":"AUTH",…,"token":"{{token}}"} (JSON-escaped)
+   * A write that carries a placeholder anywhere else is refused (undefined).
+   */
+  function fill(c, text) {
+    if (!/\{\{[a-zA-Z]+\}\}/.test(text)) return text;
+    if (c.vendor === 'iqfeed') {
+      if (c.channel !== 'admin') return undefined;
+      const lines = text.split('\n');
+      for (const l of lines) if (/\{\{/.test(l) && !/^S,SET (LOGINID,\{\{login\}\}|PASSWORD,\{\{password\}\})\r?$/.test(l)) return undefined;
+      const login = secret('iqfeed', 'login');
+      const password = secret('iqfeed', 'password');
+      return lines.map((l) => l.replace('{{login}}', login ?? '').replace('{{password}}', password ?? '')).join('\n');
+    }
+    if (DX_PRESETS.includes(c.vendor)) {
+      let j;
+      try {
+        j = JSON.parse(text);
+      } catch {
+        return undefined;
+      }
+      if (!j || j.type !== 'AUTH' || j.token !== '{{token}}' || text.split('{{').length !== 2) return undefined;
+      j.token = secret(c.vendor, 'token') ?? '';
+      return JSON.stringify(j);
+    }
+    return undefined;
   }
 
   function write(id, d) {
     const c = conns.get(id);
     if (!c || c.closed) return false;
     if (c.kind === 'tcp') {
-      if (typeof d === 'string') c.sock.write(fill(c.vendor, d), 'utf8');
+      if (typeof d === 'string') {
+        const out = fill(c, d);
+        if (out === undefined) return false;
+        c.sock.write(out, 'utf8');
+      }
       else if (d && typeof d === 'object' && typeof d.length === 'number' && d.length <= 1_000_000) c.sock.write(Buffer.from(d));
       else return false;
       return true;
@@ -572,7 +636,10 @@ function createVendorNet(opts) {
       const bm = BROKERS[c.vendor];
       return c.ws.send(bm.fillWs ? bm.fillWs(d, brokerCtx(c.vendor)) : d);
     }
-    if (c.kind === 'ws' && typeof d === 'string' && d.length <= 1_000_000) return c.ws.send(fill(c.vendor, d));
+    if (c.kind === 'ws' && typeof d === 'string' && d.length <= 1_000_000) {
+      const out = fill(c, d);
+      return out === undefined ? false : c.ws.send(out);
+    }
     return false;
   }
 

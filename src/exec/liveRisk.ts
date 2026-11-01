@@ -177,6 +177,10 @@ export class LiveRiskGate {
     if (o.stop === undefined || !Number.isFinite(o.stop) || o.stop <= 0) return { ok: false, reason: 'stop-loss required on every live order' };
     const dir = o.side === 'buy' ? 1 : -1;
     if ((o.stop - o.refPrice) * dir >= 0) return { ok: false, reason: `stop ${o.stop} is on the wrong side of ${o.refPrice}` };
+    // A take-profit at or through the entry would fill at once (a limit) or be refused by the broker after the entry
+    // filled — leaving a position the trader thinks has a target.
+    if (o.target !== undefined && (!Number.isFinite(o.target) || o.target <= 0 || (o.target - o.refPrice) * dir <= 0))
+      return { ok: false, reason: `take-profit ${o.target} is not on the profit side of ${o.refPrice} (${o.side === 'buy' ? 'above' : 'below'} it for a ${o.side})` };
     const allowed = this.allowedSymbols();
     if (!allowed.includes(o.symbol)) return { ok: false, reason: `symbol ${o.symbol} not in the live whitelist (${allowed.join(', ') || 'empty'})` };
     if (o.qty > L.maxQtyPerOrder) return { ok: false, reason: `qty ${o.qty} > max per order ${L.maxQtyPerOrder}` };
@@ -189,7 +193,8 @@ export class LiveRiskGate {
     const lastMin = this.orders.filter((t) => now - t < M).length;
     if (lastMin >= L.maxOrdersPerMinute) return { ok: false, reason: `max ${L.maxOrdersPerMinute} orders per minute` };
     if (this.orders.length >= L.maxOrdersPerDay) return { ok: false, reason: `max ${L.maxOrdersPerDay} orders per day` };
-    if (this.realizedToday + this.unrealized <= -L.maxDailyLoss) return { ok: false, reason: `daily loss limit ${L.maxDailyLoss} reached` };
+    // 0 = no daily-loss limit (as in evaluate()); without the guard 0 P&L ≤ −0 would refuse every order.
+    if (L.maxDailyLoss > 0 && this.realizedToday + this.unrealized <= -L.maxDailyLoss) return { ok: false, reason: `daily loss limit ${L.maxDailyLoss} reached` };
     if (L.maxConsecLosses > 0 && this.consecLosses >= L.maxConsecLosses) return { ok: false, reason: `${this.consecLosses} consecutive losses` };
     const prop = this.propBreach(now);
     if (prop) return { ok: false, reason: prop };

@@ -9,7 +9,9 @@
 //   ccxt-trades {exchange, symbol, since, maxTrades, deadlineMs} → recent real trades, newest page first, walked back
 //     with CCXT's `until` while the venue supports it (contiguous: it stops at the first page that does not go back)
 // Public endpoints only — no keys, no orders. Contract markets report sizes in contracts: every size and volume is
-// multiplied by the market's contractSize so the feed speaks base units like the native feeds.
+// multiplied by the market's contractSize so the feed speaks base units like the native feeds. Inverse contracts
+// (market.inverse: BitMEX XBTUSD, coin-margined swaps) have a contractSize in QUOTE units (e.g. 100 USD), so their
+// contracts × contractSize is USD and is divided by the price to get coins.
 
 /** Exchanges evaluated live for real trade sides + WebSocket trades and book (docs/research/CCXT_Exchange_Evaluation.md). */
 const VENUES = {
@@ -132,27 +134,29 @@ async function marketFor(id, raw) {
 }
 
 const contractSize = (m) => (m && m.contract && Number(m.contractSize) > 0 ? Number(m.contractSize) : 1);
+/** Inverse contract: sizes × contractSize are quote currency (USD), not coins. */
+const isInverse = (m) => !!(m && m.contract && m.inverse);
 
 /** CCXT trade → [ts, price, base size, +1 buy / -1 sell] (undefined without a side or price). */
-function wireTrade(t, cs) {
+function wireTrade(t, cs, inverse = false) {
   const side = t.side === 'buy' ? 1 : t.side === 'sell' ? -1 : 0;
   const price = Number(t.price);
-  const size = Number(t.amount) * cs;
+  const size = (Number(t.amount) * cs) / (inverse ? price : 1);
   if (!side || !(price > 0) || !(size > 0) || !(t.timestamp > 0)) return undefined;
   return [t.timestamp, price, size, side];
 }
 
-function wireBook(b, cs) {
-  const side = (rows) => rows.slice(0, BOOK_LEVELS).map((r) => [Number(r[0]), Number(r[1]) * cs]);
+function wireBook(b, cs, inverse = false) {
+  const side = (rows) => rows.slice(0, BOOK_LEVELS).map((r) => [Number(r[0]), (Number(r[1]) * cs) / (inverse ? Number(r[0]) : 1)]);
   return { ts: b.timestamp || Date.now(), bids: side(b.bids || []), asks: side(b.asks || []) };
 }
 
-/** OHLCV rows of `nativeMs` → candles of tfMs (base-unit volume). */
-function aggregateOhlcv(rows, tfMs, cs) {
+/** OHLCV rows of `nativeMs` → candles of tfMs (base-unit volume; inverse: USD volume / typical price, approximate). */
+function aggregateOhlcv(rows, tfMs, cs, inverse = false) {
   const out = [];
   for (const k of rows) {
     const t = Math.floor(k[0] / tfMs) * tfMs;
-    const v = Number(k[5]) * cs;
+    const v = (Number(k[5]) * cs) / (inverse ? (Number(k[2]) + Number(k[3]) + Number(k[4])) / 3 : 1);
     const last = out[out.length - 1];
     if (last && last.t === t) {
       last.h = Math.max(last.h, k[2]);
@@ -183,7 +187,7 @@ async function ohlcv(id, raw, tfMs, limit) {
   }
   // Kraken serves only its last 720 candles: older ones come from the local FX archive.
   if (id === 'kraken' && fxDir) rows = mergeRows(readArchive(symbol, TF[native]), rows).slice(-Math.max(want, rows.length));
-  return { symbol, candles: aggregateOhlcv(rows, tfMs, contractSize(market)) };
+  return { symbol, candles: aggregateOhlcv(rows, tfMs, contractSize(market), isInverse(market)) };
 }
 
 // ── Kraken FX candle archive ─────────────────────────────────────────────────
@@ -250,7 +254,8 @@ async function symbols(id) {
     if (FX_ONLY.has(id) && !(FIAT.has(m.base) && FIAT.has(m.quote))) continue;
     const t = tickers[m.symbol] || {};
     const last = Number(t.last) || undefined;
-    const qv = Number(t.quoteVolume) || (last && Number(t.baseVolume) ? last * Number(t.baseVolume) * contractSize(m) : undefined);
+    // Inverse contracts × contractSize are already quote currency.
+    const qv = Number(t.quoteVolume) || (last && Number(t.baseVolume) ? (isInverse(m) ? 1 : last) * Number(t.baseVolume) * contractSize(m) : undefined);
     out.push({ symbol: m.symbol, base: m.base, quote: m.quote, last, quoteVolume: qv, market: m.swap ? 'perp' : 'spot' });
   }
   return out;
@@ -264,6 +269,7 @@ async function recentTrades(id, raw, since, maxTrades, deadlineMs) {
   if (!mf) return [];
   const { ex, symbol, market } = mf;
   const cs = contractSize(market);
+  const inv = isInverse(market);
   const out = [];
   let until;
   for (let page = 0; page < 200 && Date.now() < end && out.length < maxTrades; page++) {
@@ -280,7 +286,7 @@ async function recentTrades(id, raw, since, maxTrades, deadlineMs) {
     const older = until === undefined ? rows : rows.filter((t) => t.timestamp < until);
     if (!older.length) break; // the venue does not page back (or nothing older): keep what is contiguous
     for (const t of older) {
-      const w = wireTrade(t, cs);
+      const w = wireTrade(t, cs, inv);
       if (w) out.push([...w, String(t.id ?? `${t.timestamp}:${t.price}:${t.amount}`)]);
     }
     const oldest = Math.min(...older.map((t) => t.timestamp));
@@ -322,6 +328,7 @@ function start(sid, id, raw, send) {
       /* the socket client loads its own */
     }
     const cs = contractSize(m.market);
+    const inv = isInverse(m.market);
     send({ sid, k: 'market', symbol: m.symbol, tick: Number(m.market.precision && m.market.precision.price) || undefined, spot: !!m.market.spot });
     const loop = async (what, once) => {
       let fails = 0;
@@ -349,7 +356,7 @@ function start(sid, id, raw, send) {
       const trades = await s.pro.watchTrades(m.symbol);
       const t = [];
       for (const x of trades) {
-        const w = wireTrade(x, cs);
+        const w = wireTrade(x, cs, inv);
         if (w) t.push(w);
       }
       if (t.length && !s.stopped) send({ sid, k: 'trades', t });
@@ -360,7 +367,7 @@ function start(sid, id, raw, send) {
       const now = Date.now();
       if (now - lastBook < BOOK_MIN_GAP_MS || s.stopped) return;
       lastBook = now;
-      send({ sid, k: 'book', ...wireBook(b, cs) });
+      send({ sid, k: 'book', ...wireBook(b, cs, inv) });
     });
   })();
 }
@@ -372,8 +379,10 @@ function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
   ipcMain.handle('ccxt-start', (_e, req) => {
     const id = String(req && req.exchange);
     const sid = String(req && req.sid);
-    if (!ok(id) || !sid) return { error: 'Unknown CCXT exchange.' };
-    start(sid, id, req.symbol, (p) => send('ccxt-data', p));
+    if (!ok(id) || !sid || sid.length > 64) return { error: 'Unknown CCXT exchange.' };
+    // Each subscription is a live exchange connection: bound them so a runaway renderer cannot open hundreds.
+    if (!subs.has(sid) && subs.size >= 32) return { error: 'Too many CCXT feeds open — close some first.' };
+    start(sid, id, String(req.symbol ?? '').slice(0, 64), (p) => send('ccxt-data', p));
     return { ok: true };
   });
   ipcMain.handle('ccxt-stop', (_e, req) => {
@@ -420,4 +429,4 @@ const stopAll = () => {
   clearInterval(fxTimer);
 };
 
-module.exports = { registerCcxt, stopAll, lookup, errText, symbols, recentTrades, mergeRows, archiveFx, startFxArchive, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };
+module.exports = { registerCcxt, stopAll, lookup, errText, symbols, recentTrades, mergeRows, archiveFx, startFxArchive, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, isInverse, VENUES };

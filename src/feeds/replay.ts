@@ -6,7 +6,7 @@ import { FeedBase } from './feed';
  * (e.g. a Databento/Rithmic/IQFeed export of CME futures).
  *
  * Accepted columns (header optional, any order when a header is present):
- *   ts | time | timestamp   — epoch ms, epoch seconds, or ISO-8601
+ *   ts | time | timestamp | ts_event — epoch s / ms / µs / ns, or ISO-8601
  *   price
  *   size | qty | volume
  *   side | aggressor        — buy/sell, b/s, 1/-1 (aggressor side)
@@ -21,7 +21,7 @@ export function parseTradesCsv(text: string): Trade[] {
   if (hasHeader) {
     const find = (...names: string[]) => first.findIndex((c) => names.includes(c));
     idx = {
-      ts: find('ts', 'time', 'timestamp'),
+      ts: find('ts', 'time', 'timestamp', 'ts_event', 'ts_recv'),
       price: find('price'),
       size: find('size', 'qty', 'volume', 'quantity'),
       side: find('side', 'aggressor'),
@@ -45,15 +45,21 @@ export function parseTradesCsv(text: string): Trade[] {
 function parseSide(s: string | undefined): Side | undefined {
   if (!s) return undefined;
   const v = s.toLowerCase();
-  if (v === 'buy' || v === 'b' || v === '1' || v === 'a' /* hit the ask */) return 'buy';
-  if (v === 'sell' || v === 's' || v === '-1') return 'sell';
+  // Databento-style side codes: B = buy aggressor (bid side initiated), A = sell aggressor (ask side initiated).
+  if (v === 'buy' || v === 'b' || v === '1') return 'buy';
+  if (v === 'sell' || v === 's' || v === '-1' || v === 'a') return 'sell';
   return undefined;
 }
 
+/** Epoch seconds, ms, µs or ns (by magnitude), or an ISO-8601 string → epoch ms. */
 function parseTs(s: string | undefined): number {
   if (!s) return NaN;
   const n = Number(s);
-  if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+  if (Number.isFinite(n)) {
+    if (n >= 1e17) return Math.floor(n / 1e6); // nanoseconds (Databento ts_event)
+    if (n >= 1e14) return Math.floor(n / 1e3); // microseconds
+    return n < 1e12 ? n * 1000 : n;
+  }
   return Date.parse(s);
 }
 

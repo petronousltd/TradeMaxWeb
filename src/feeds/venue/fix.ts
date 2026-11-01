@@ -37,6 +37,15 @@ export function encodeFix(beginString: string, type: string, fields: Array<[numb
 }
 
 /** UTCTimestamp (52 / 60): YYYYMMDD-HH:MM:SS.sss */
+/** Bytes → one char per byte (true ISO-8859-1). TextDecoder('latin1') is windows-1252 in browsers and remaps
+ *  0x80–0x9F, which breaks BodyLength/CheckSum on any message carrying those bytes. */
+export function bytesToFixText(d: ArrayBuffer | ArrayBufferView): string {
+  const b = d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+  let s = '';
+  for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return s;
+}
+
 export function fixTime(ms = Date.now()): string {
   const d = new Date(ms);
   const p = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -190,6 +199,19 @@ export class FixSession {
     this.io.send(encodeFix(this.cfg.beginString, type, [...this.header(), ...body]));
   }
 
+  /** Sends with an explicit MsgSeqNum (gap fill) without consuming the outbound sequence. */
+  private sendAt(seq: number, type: string, body: Array<[number, string | number]>, possDup: boolean): void {
+    this.lastOut = this.now();
+    const ts = fixTime(this.now());
+    const h: Array<[number, string | number]> = [[49, this.cfg.senderCompId], [56, this.cfg.targetCompId], [34, seq]];
+    if (possDup) h.push([43, 'Y']);
+    h.push([52, ts]);
+    if (possDup) h.push([122, ts]);
+    if (this.cfg.senderSubId) h.push([50, this.cfg.senderSubId]);
+    if (this.cfg.targetSubId) h.push([57, this.cfg.targetSubId]);
+    this.io.send(encodeFix(this.cfg.beginString, type, [...h, ...body]));
+  }
+
   logon(): void {
     this.outSeq = 1;
     this.inSeq = 1;
@@ -253,6 +275,9 @@ export class FixSession {
         this.io.onDown(`sequence number too low (got ${seq}, expected ${this.inSeq})`, false);
         return;
       }
+      // A possible duplicate we already processed (resent after our ResendRequest): applying it again would
+      // double a trade print or re-apply a book delta.
+      if (seq < this.inSeq && m.get(43) === 'Y' && m.type !== '5') return;
       if (seq > this.inSeq && m.type !== 'A') {
         this.onGap?.(this.inSeq, seq);
         this.send('2', [[7, this.inSeq], [16, 0]]);
@@ -269,9 +294,14 @@ export class FixSession {
       case '1':
         this.send('0', [[112, m.get(112) ?? '']]);
         return;
-      case '2':
-        this.send('4', [[123, 'Y'], [36, this.outSeq + 1]]);
+      case '2': {
+        // Gap-fill everything the venue asked for: SequenceReset-GapFill carries the first requested number
+        // (not a fresh one), PossDup, and NewSeqNo = the next number we will really send.
+        const begin = Number(m.get(7));
+        const from = Number.isFinite(begin) && begin >= 1 && begin < this.outSeq ? begin : this.outSeq;
+        this.sendAt(from, '4', [[123, 'Y'], [36, this.outSeq]], true);
         return;
+      }
       case '5': {
         const wasOn = this.loggedOn;
         this.dispose();

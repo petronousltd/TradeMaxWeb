@@ -41,8 +41,8 @@ export interface Fill {
 /**
  * Paper broker driven by the live/replayed trade stream.
  * Market entries fill at the next trade price ± slippage; stops fill at the first trade through
- * the stop (worse of trade and stop, ± slippage); targets fill only when price trades *through*
- * the target (conservative — touching it is not enough).
+ * the stop (worse of trade and stop, ± slippage); flatten exits at the next trade ∓ slippage; targets fill at
+ * their price, only when price trades *through* it (conservative — touching it is not enough).
  */
 export class PaperBroker implements Broker {
   position?: Position;
@@ -124,7 +124,8 @@ export class PaperBroker implements Broker {
     if (this.flattenReason) {
       const reason = this.flattenReason;
       this.flattenReason = undefined;
-      this.exit('flatten', t.price, t.ts, reason);
+      // A flatten is a market exit: it pays the same slippage as a market entry (limit targets keep their price).
+      this.exit('flatten', pos.side === 'long' ? t.price - this.slippage : t.price + this.slippage, t.ts, reason);
       return;
     }
     const long = pos.side === 'long';

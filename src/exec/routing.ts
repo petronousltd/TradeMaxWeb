@@ -113,6 +113,11 @@ export interface ArmParams {
   symbol: string;
   feedKind: string;
   pointValue: number;
+  /**
+   * Point value at a price, when it moves with the price (direct broker links: USD_JPY on a USD account = 1 ÷ price).
+   * `pointValue` stays the fallback.
+   */
+  pointValueAt?: (price: number) => number | undefined;
   tick: number;
   lastPrice(): number | undefined;
   /** User acknowledged the prop-firm warning (required for LIVE AUTO on apex / prop accounts). */
@@ -148,6 +153,7 @@ export class LiveTrading {
   feedKind = '';
   private armId = 0;
   private pv = 0;
+  private pvAt?: (price: number) => number | undefined;
   private lastPrice: () => number | undefined = () => undefined;
   private offExec?: () => void;
   private readonly changeCbs: Array<() => void> = [];
@@ -270,6 +276,7 @@ export class LiveTrading {
     this.symbol = p.symbol;
     this.feedKind = p.feedKind;
     this.pv = p.pointValue;
+    this.pvAt = p.pointValueAt;
     this.lastPrice = p.lastPrice;
     this.gate.chartSymbol = p.symbol;
     this.gate.prop = prop ? p.prop : undefined;
@@ -280,7 +287,7 @@ export class LiveTrading {
       symbol: p.symbol,
       approve: (i) => this.approve(i),
       sent: (c, i) => this.sent(c, i),
-      pointValue: () => this.pv,
+      pointValue: () => this.pointValue(this.lastPrice()),
       lastPrice: () => this.lastPrice(),
       tick: () => p.tick,
       algoStopTicks: () => this.gate.limits.algoStopTicks,
@@ -298,6 +305,12 @@ export class LiveTrading {
     this.audit.add(this.now(), 'mode', `ARMED ${p.mode.toUpperCase()} on ${acct.name}${acct.demo === false ? ' (REAL account)' : acct.demo ? ' (demo/sim)' : ''} · ${p.symbol} · point value ${p.pointValue}${prop ? ' · prop rules enforced' : ''}`);
     this.changed();
     return { ok: true };
+  }
+
+  /** Point value at `price` (the price-dependent one when the link has it), else the armed value. */
+  pointValue(price: number | undefined): number {
+    const v = price !== undefined && price > 0 ? this.pvAt?.(price) : undefined;
+    return v !== undefined && v > 0 && Number.isFinite(v) ? v : this.pv;
   }
 
   private detach(): void {
@@ -321,13 +334,23 @@ export class LiveTrading {
 
   /** Kill switch: flatten every position + cancel working orders on the account, then PAPER. */
   kill(reason = 'kill switch'): boolean {
+    const sent = this.flattenAll(reason);
+    this.disarm(reason);
+    return sent;
+  }
+
+  /**
+   * Account-wide flatten (no symbol: every position + working order), sent even while the link reports itself
+   * disconnected — a momentary drop must not swallow it. Audited either way.
+   */
+  private flattenAll(reason: string): boolean {
     const link = this.link;
     let sent = false;
     if (link && this.account) {
       sent = link.send({ t: 'flatten', account: this.account });
+      this.broker?.clearPending();
       this.audit.add(this.now(), 'kill', `FLATTEN ALL + cancel working orders on ${this.account} (${reason}) — ${sent ? 'sent' : 'NOT SENT: bridge not connected'}`);
     } else this.audit.add(this.now(), 'kill', `kill switch (${reason}) — no live account armed`);
-    this.disarm(reason);
     return sent;
   }
 
@@ -390,19 +413,25 @@ export class LiveTrading {
   }
 
   private onBrokerFill(f: Fill, source: string): void {
-    const pnl = f.points === undefined ? undefined : f.points * this.pv;
+    const pnl = f.points === undefined ? undefined : f.points * this.pointValue(f.price);
     this.alert('trade', `LIVE ${f.kind} ${f.side} ${f.qty} ${this.symbol} @ ${f.price}${pnl !== undefined ? ` · ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}` : ''} (${source})`);
     for (const cb of this.fillCbs) cb({ fill: f, source, pnl, account: this.account ?? '', symbol: this.symbol });
     for (const cb of this.sourceFillCbs.get(source) ?? []) cb(f);
     if (pnl !== undefined) this.checkLoss(this.gate.onExit(pnl, f.qty, this.now()));
   }
 
-  /** A tripped daily-loss / consecutive-loss / prop limit: flatten, lock for the day, PAPER. */
+  /**
+   * A tripped daily-loss / consecutive-loss / prop limit: like the kill switch — flatten the whole account (the loss is
+   * account-wide, not just the chart symbol), lock for the day, PAPER.
+   */
   private checkLoss(lockReason: string | undefined): void {
     if (!lockReason) return;
     this.kv.set(K_LOCK, JSON.stringify(this.gate.lock ?? null));
-    this.alert('warn', `LIVE locked for today: ${lockReason} — flattening`);
-    if (this.broker) this.broker.flatten(lockReason);
+    const sent = this.flattenAll(`risk lock: ${lockReason}`);
+    this.alert(
+      'warn',
+      `LIVE locked for today: ${lockReason} — FLATTEN ALL positions + cancel working orders on ${this.account ?? '—'} ${sent ? 'sent' : 'NOT SENT (connection down) — flatten in the platform / at the broker NOW'}`,
+    );
     this.disarm(`risk lock: ${lockReason}`);
   }
 
@@ -415,7 +444,8 @@ export class LiveTrading {
       const age = now - this.link.lastDataAt;
       if (age > this.gate.limits.staleSec * 1000) return this.disarm(`market data stale for ${Math.round(age / 1000)}s`);
     }
-    if (this.broker && this.broker.netQty) this.checkLoss(this.gate.setUnrealized(this.broker.unrealized(this.lastPrice()), now));
+    // The broker's own open P&L (account currency, its own conversion) beats our point-value estimate.
+    if (this.broker && this.broker.netQty) this.checkLoss(this.gate.setUnrealized(this.broker.upnl ?? this.broker.unrealized(this.lastPrice()), now));
   }
 }
 

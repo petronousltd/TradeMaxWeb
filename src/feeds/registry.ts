@@ -79,14 +79,47 @@ export function normalizeSymbol(kind: string, raw: string): string {
   if (kind === 'deriv') return normalizeDerivSymbol(s);
   if (kind === 'oanda') return oandaInstrument(s);
   if (kind === 'bitstamp') return normalizeBitstampPair(s);
-  // Bitfinex trading pairs carry a lowercase 't' prefix (tBTCUSD, tBTCF0:USTF0).
-  if (kind === 'bitfinex') return /^t[A-Za-z0-9]/.test(s) ? `t${s.slice(1).toUpperCase()}` : `t${s.toUpperCase()}`;
+  if (kind === 'bitfinex') return normalizeBitfinexPair(s);
   // Hyperliquid HIP-3 markets: lowercase dex prefix, uppercase asset ("xyz:CL").
   const dex = /^([a-z0-9]+):(.+)$/i.exec(s);
   if (dex && (kind === 'energy' || kind === 'hyperliquid')) return `${dex[1].toLowerCase()}:${dex[2].toUpperCase()}`;
   if (kind === 'energy') return `xyz:${s.toUpperCase()}`;
+  // Hyperliquid quotes meme coins per 1000 units with a lowercase 'k' (kPEPE, kSHIB, kBONK …): KPEPE has no data.
+  if (kind === 'hyperliquid') {
+    const k = /^k(.+)$/i.exec(s);
+    // Typed exactly (k + upper case) or a known k-asset in any case; 'kas' stays KAS.
+    if (k && (/^k[A-Z0-9]/.test(s) || HL_K_ASSETS.has(k[1].toUpperCase()))) return `k${k[1].toUpperCase()}`;
+  }
   // TradingView (NYMEX:CL1!) and CME roots are upper case; ! : . are kept verbatim.
   return s.toUpperCase();
+}
+
+/** Hyperliquid assets listed per 1000 units under a lowercase 'k' prefix (matched when typed in upper case). */
+const HL_K_ASSETS = new Set(['PEPE', 'SHIB', 'BONK', 'FLOKI', 'LUNC', 'DOGS', 'NEIRO']);
+
+/**
+ * Bitfinex trading pairs carry a lowercase 't' prefix (tBTCUSD, tBTCF0:USTF0). Pairs are 3+3 letters or BASE:QUOTE,
+ * so a leading lowercase 't' is the prefix only when an upper-case / digit pair follows it, when 6 letters follow
+ * it (tbtcusd), or for a colon pair the live list does not already know with the 't' as part of the base.
+ * 'trxusd' (TRX/USD) and 'tonusd' keep their first letter.
+ */
+function normalizeBitfinexPair(s: string): string {
+  if (/^t[A-Z0-9]/.test(s)) return `t${s.slice(1).toUpperCase()}`;
+  if (/^t[a-z0-9]{6}$/.test(s)) return `t${s.slice(1).toUpperCase()}`;
+  if (/^t[a-z0-9]+:[a-z0-9]+$/i.test(s) && !cachedSymbol('bitfinex', `t${s.toUpperCase()}`)) return `t${s.slice(1).toUpperCase()}`;
+  return `t${s.toUpperCase()}`;
+}
+
+/** Fallback row when no price is known: BTC / ETH defaults only when BTC / ETH is the BASE (not in ETHBTC). */
+function fallbackCryptoRow(symbol: string): number {
+  // Strip venue decoration: dex / exchange prefix, Kraken contract prefix, Bitfinex 't', CCXT ':SETTLE'.
+  const s = symbol.replace(/^[a-z0-9]+:(?=.)/, '').replace(/^(PF|PI|FI|FF)_/i, '').replace(/^t(?=[A-Z0-9])/, '').replace(/:[A-Z0-9]+$/i, '');
+  const pair = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  // Crypto-quoted pairs (ETHBTC, SOL/ETH, XBT-quoted) trade far below 1: one small step instead of 5 / 0.5.
+  if (/^[A-Z0-9]{2,}(BTC|XBT|ETH)$/.test(pair)) return 0.00001;
+  if (/^W?(BTC|XBT)/.test(pair)) return 5;
+  if (/^ETH/.test(pair)) return 0.5;
+  return 0.01;
 }
 
 /** Automatic footprint row size for an instrument. */
@@ -122,7 +155,7 @@ export function autoRowSize(kind: string, symbol: string): number {
   if (kind === 'bitstamp' && /^(eur|gbp|usd)(usd|eur|gbp)$/i.test(symbol)) return 0.0001;
   // CCXT KRW / JPY markets: prices ~1400× / 150× the USD price until the symbol list brings the real one.
   const scale = isCcxtKind(kind) ? ccxtQuoteScale(symbol) : 1;
-  return (/BTC|XBT/i.test(symbol) ? 5 : /ETH/i.test(symbol) ? 0.5 : 0.01) * scale;
+  return fallbackCryptoRow(symbol) * scale;
 }
 
 export function createFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions = {}): MarketFeed | undefined {
@@ -197,7 +230,7 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
           { venue: 'OKX', feed: new OkxFeed('BTC-USDT-SWAP') },
           { venue: 'Coinbase', feed: new CoinbaseFeed('BTC-USD') },
         ],
-        { name: 'Multi-exchange BTC', symbol: 'BTC-MULTI', rowSizeHint: 5, tick: 0.5 },
+        { name: 'Multi-exchange BTC', symbol: 'BTC-MULTI', rowSizeHint: 5, tick: 0.5, alignBasis: true },
       );
     case 'multi-open':
       // Venues that are not region-blocked on common ISP filters: Deribit perp, Hyperliquid perp, Bitstamp spot.
@@ -207,7 +240,7 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
           { venue: 'Hyperliquid', feed: new HyperliquidFeed('BTC') },
           { venue: 'Bitstamp', feed: new BitstampFeed('btcusd') },
         ],
-        { name: 'Multi-exchange BTC (open)', symbol: 'BTC-MULTI-OPEN', rowSizeHint: 5, tick: 0.5 },
+        { name: 'Multi-exchange BTC (open)', symbol: 'BTC-MULTI-OPEN', rowSizeHint: 5, tick: 0.5, alignBasis: true },
       );
     case 'spread':
       return new SpreadFeed(new BinanceFuturesFeed('BTCUSDT'), new BinanceFuturesFeed('ETHUSDT'), { k: 20, symbol: 'BTC-20xETH', rowSizeHint: 5 });

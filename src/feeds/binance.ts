@@ -25,6 +25,7 @@ export class BinanceFuturesFeed extends FeedBase {
   private stopped = true;
   private readonly status: Record<'trades' | 'depth', FeedStatus> = { trades: 'connecting', depth: 'connecting' };
   private lastBookEmit = 0;
+  private keepAlive?: ReturnType<typeof setInterval>;
 
   private readonly tradeSocket: ReconnectingSocket;
   private readonly depthSocket: ReconnectingSocket;
@@ -40,11 +41,13 @@ export class BinanceFuturesFeed extends FeedBase {
     this.tradeSocket = new ReconnectingSocket(() => `wss://fstream.binance.com/market/stream?streams=${s}@aggTrade`, {
       onMessage: (m) => this.onTradeMsg(m),
       onStatus: (st, d) => this.setStatus('trades', st, d),
+      idleMs: BINANCE_IDLE_MS,
     });
     this.depthSocket = new ReconnectingSocket(() => `wss://fstream.binance.com/public/stream?streams=${s}@depth@100ms`, {
       onOpen: () => this.resync(),
       onMessage: (m) => this.onDepthMsg(m),
       onStatus: (st, d) => this.setStatus('depth', st, d),
+      idleMs: BINANCE_IDLE_MS,
     });
   }
 
@@ -52,10 +55,17 @@ export class BinanceFuturesFeed extends FeedBase {
     this.stopped = false;
     this.tradeSocket.start();
     this.depthSocket.start();
+    // Binance's own pings are protocol frames the browser answers without an onmessage, so a quiet symbol would
+    // trip the silence watchdog. LIST_SUBSCRIPTIONS gets a JSON reply ({result, id}) that proves the socket is alive.
+    clearInterval(this.keepAlive);
+    this.keepAlive = setInterval(() => {
+      for (const sock of [this.tradeSocket, this.depthSocket]) sock.send(JSON.stringify({ method: 'LIST_SUBSCRIPTIONS', id: 1 }));
+    }, BINANCE_KEEPALIVE_MS);
   }
 
   stop(): void {
     this.stopped = true;
+    clearInterval(this.keepAlive);
     this.tradeSocket.stop();
     this.depthSocket.stop();
     this.emitStatus('stopped');
@@ -133,6 +143,10 @@ export class BinanceFuturesFeed extends FeedBase {
     this.syncing = false;
   }
 }
+
+/** Silence watchdog per socket: with the 30 s LIST_SUBSCRIPTIONS keepalive, 90 s of nothing = half-open socket. */
+export const BINANCE_IDLE_MS = 90_000;
+export const BINANCE_KEEPALIVE_MS = 30_000;
 
 interface DepthDiff {
   U: number;

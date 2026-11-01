@@ -25,6 +25,9 @@ export interface LiveBrokerDeps {
   now(): number;
 }
 
+/** Order-ack statuses after which an order can no longer fill (bridges and broker adapters spell them differently). */
+const TERMINAL_ACK = new Set(['expired', 'cancelled', 'canceled', 'rejected', 'done_for_day', 'stopped', 'expired_in_match', 'deactivated']);
+
 let seq = 0;
 /** Unique, short (MT5 comments are ≤ 31 chars) TradeMax order id. */
 export function newOrderId(now = Date.now()): string {
@@ -37,6 +40,11 @@ export class LiveBroker implements Broker {
   /** Signed net position (+long / −short) and average price as reported by the bridge. */
   netQty = 0;
   avg = 0;
+  /**
+   * Open P&L of the position in account currency as the bridge / broker last reported it (its own currency
+   * conversion); undefined until reported and after any fill changes the position (then estimated with the point value).
+   */
+  upnl?: number;
   /** Source that opened the current position (fills are reported to its SourceBroker). */
   owner?: string;
   private entryId?: string;
@@ -153,6 +161,11 @@ export class LiveBroker implements Broker {
     }
   }
 
+  /** Forgets the working entry (an account-wide flatten was sent: it cancels it bridge-side). */
+  clearPending(): void {
+    this.pending = undefined;
+  }
+
   /** Closes the symbol's position and cancels its working orders (bridge-side). Always allowed. */
   flatten(reason: string): void {
     void reason;
@@ -204,6 +217,12 @@ export class LiveBroker implements Broker {
       for (const cb of this.rejectCbs) cb(ev.id, ev.reason);
       return;
     }
+    if (ev.t === 'order-ack') {
+      // An entry that ended without (completely) filling — expired DAY / FOK order, cancelled at the broker — is no
+      // longer working; otherwise every later entry would be refused as "already open". Fills arrive as fill events.
+      if (this.pending && ev.id === this.pending.id && TERMINAL_ACK.has(ev.status.toLowerCase())) this.pending = undefined;
+      return;
+    }
     if (ev.t === 'fill') {
       if (ev.account !== this.d.account || ev.symbol !== this.d.symbol) return;
       this.applyFill(ev);
@@ -216,6 +235,7 @@ export class LiveBroker implements Broker {
       if (!ev.qty && this.netQty) this.lastClosed = { netQty: this.netQty, avg: this.avg, risk: this.position?.risk ?? 0, owner: this.owner, at: this.d.now() };
       this.netQty = ev.qty;
       this.avg = ev.avg;
+      this.upnl = ev.qty && ev.upnl !== undefined && Number.isFinite(ev.upnl) ? ev.upnl : undefined;
       if (!ev.qty) {
         this.position = undefined;
         this.owner = undefined;
@@ -233,6 +253,7 @@ export class LiveBroker implements Broker {
 
   private applyFill(ev: Extract<ExecEvent, { t: 'fill' }>): void {
     const delta = ev.side === 'buy' ? ev.qty : -ev.qty;
+    this.upnl = undefined; // the reported open P&L was for the position before this fill
     // A protective / exit fill while flat closes what a position snapshot already zeroed — never a new position
     // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
     if (this.netQty === 0 && ev.role !== 'entry') {

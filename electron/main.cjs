@@ -1,9 +1,52 @@
 // TradeMax desktop shell: loads the static Vite build in a sandboxed window.
 // Also hosts the local MT5 bridge listener (MQL5 can only open outgoing TCP sockets, so the
 // desktop app listens on 127.0.0.1 and forwards newline-delimited JSON to the UI via the preload API).
-const { app, BrowserWindow, Menu, shell, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, safeStorage, session } = require('electron');
 const net = require('node:net');
 const path = require('node:path');
+const crypto = require('node:crypto');
+
+/**
+ * IPC guard, installed before any handler is registered (here and in the modules that receive ipcMain): a message is
+ * only handled when it comes from TradeMax's own page (the sign-in page only for the sso-* channels), and — apart
+ * from sign-in itself — only once a user is signed in. Anything else (an injected frame, a navigated page, the
+ * trading API before sign-in) is refused.
+ */
+function senderOk(e, channel) {
+  let file = '';
+  try {
+    const u = e && e.senderFrame && e.senderFrame.url;
+    file = u && u.startsWith('file:') ? decodeURIComponent(new URL(u).pathname).replace(/^\/([A-Za-z]:)/, '$1') : '';
+  } catch {
+    return false;
+  }
+  const same = (a, b) => path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase();
+  if (channel.startsWith('sso-') && same(file, LOGIN_PAGE)) return true;
+  if (!same(file, APP_PAGE)) return false;
+  return channel.startsWith('sso-') || SSO_OFF || !!(sso && sso.currentUser());
+}
+{
+  const handle = ipcMain.handle.bind(ipcMain);
+  const on = ipcMain.on.bind(ipcMain);
+  ipcMain.handle = (channel, fn) =>
+    handle(channel, (e, ...args) => {
+      if (!senderOk(e, channel)) throw new Error('refused');
+      return fn(e, ...args);
+    });
+  ipcMain.on = (channel, fn) =>
+    on(channel, (e, ...args) => {
+      if (senderOk(e, channel)) fn(e, ...args);
+    });
+}
+
+/** Sites the app may open in the user's browser (window.open and the open-external IPC share this list). */
+function externalAllowed(url) {
+  return (
+    typeof url === 'string' &&
+    (/^https:\/\/(www\.)?tradingview\.com\/chart\/\?symbol=[A-Za-z0-9%._!:\-]{1,80}$/.test(url) ||
+      /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com|atas\.net|finnhub\.io|alpaca\.markets|deriv\.com|oanda\.com|lmax\.com|cboe\.com|cmegroup\.com|mempool\.space|icons8\.com|github\.com\/petronousltd)(\/[A-Za-z0-9\-._~%\/?=&#]{0,200})?$/.test(url))
+  );
+}
 const { createDtcServer } = require('./dtcServer.cjs');
 const { createRecorderStore } = require('./recorderStore.cjs');
 const { registerSecureDns } = require('./secureDns.cjs');
@@ -109,13 +152,13 @@ function createWindow() {
         },
       };
     }
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (externalAllowed(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('did-create-window', (child) => {
     child.setMenu(null);
     child.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/.test(url)) shell.openExternal(url);
+      if (externalAllowed(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
     child.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -145,6 +188,34 @@ const mt5 = { server: undefined, listening: false, error: undefined, conns: new 
 function mt5Active() {
   return mt5.conns.get(mt5.activeId);
 }
+/**
+ * Per-install pairing token (userData/mt5-pairing.txt). Tools → Bridges → MT5 → Install writes it into the EA source
+ * it copies, the EA sends it in its hello, and only a hello with this token makes a connection the active EA — any
+ * other local process (or a socket the app itself was tricked into opening) gets nothing and can send nothing.
+ */
+let mt5TokenCache;
+function mt5Token() {
+  if (mt5TokenCache) return mt5TokenCache;
+  const f = path.join(app.getPath('userData'), 'mt5-pairing.txt');
+  try {
+    const t = fs.readFileSync(f, 'utf8').trim();
+    if (/^[a-f0-9]{48}$/.test(t)) return (mt5TokenCache = t);
+  } catch {
+    /* first run */
+  }
+  const t = crypto.randomBytes(24).toString('hex');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, t, { mode: 0o600 });
+  return (mt5TokenCache = t);
+}
+function helloToken(line) {
+  try {
+    const j = JSON.parse(line);
+    return j && typeof j.token === 'string' ? j.token : '';
+  } catch {
+    return '';
+  }
+}
 function sendToWin(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
@@ -154,9 +225,8 @@ function startMt5Listener() {
     const id = ++mt5.seq;
     const conn = { id, sock, since: Date.now(), lastMsgAt: 0, hello: undefined };
     mt5.conns.set(id, conn);
-    // A new socket only becomes the active EA by sending a hello (below) — or when no EA is connected at all — so a
-    // port scanner or stray local tool cannot take over the running EA's fills, positions and order channel.
-    if (mt5.activeId === undefined || !mt5.conns.has(mt5.activeId)) mt5.activeId = id;
+    // A new socket only becomes the active EA by sending a hello with the pairing token (below), so a port scanner,
+    // stray local tool or self-opened socket can neither read the EA channel nor inject fills and positions.
     sock.setNoDelay(true);
     sendToWin('mt5-conn', { connected: true, id });
     let buf = '';
@@ -170,10 +240,19 @@ function startMt5Listener() {
         if (!line) continue;
         conn.lastMsgAt = Date.now();
         if (line.startsWith('{"t":"hello"')) {
-          conn.hello = line.slice(0, 400);
-          mt5.activeId = id; // a hello makes this EA the active one
+          const tok = helloToken(line);
+          if (!tok || tok.length !== mt5Token().length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(mt5Token()))) {
+            mt5.error = 'An EA connected without this install’s pairing token — reinstall it: MetaTrader 5 bridge setup → Reinstall + compile.';
+            sock.destroy();
+            return;
+          }
+          mt5.error = undefined;
+          conn.hello = line.replace(/"token":"[a-f0-9]*",?/, '').slice(0, 400);
+          mt5.activeId = id; // a paired hello makes this EA the active one
+          sendToWin('mt5-bridge', conn.hello);
+          continue;
         }
-        if (mt5.activeId === id) sendToWin('mt5-bridge', line);
+        if (mt5.activeId === id && conn.hello) sendToWin('mt5-bridge', line);
       }
       if (buf.length > 4_000_000) buf = ''; // malformed sender guard
     });
@@ -256,7 +335,7 @@ function registerBridgeSetup() {
   ipcMain.handle('bridge-mt5-install', async (_e, id) => {
     try {
       const term = await findTerm(String(id));
-      const file = bridgeSetup.installMt5(term, root);
+      const file = bridgeSetup.installMt5(term, root, mt5Token());
       const compile = await bridgeSetup.compileMt5(term, file);
       return { ok: compile.ok, file, compile };
     } catch (e) {
@@ -321,7 +400,13 @@ function registerBridgeSetup() {
  */
 let vendorNet;
 function registerVendorNet() {
-  vendorNet = createVendorNet({ file: path.join(app.getPath('userData'), 'vendor-connections.json'), safeStorage, send: (ch, payload) => sendToWin(ch, payload) });
+  vendorNet = createVendorNet({
+    file: path.join(app.getPath('userData'), 'vendor-connections.json'),
+    safeStorage,
+    send: (ch, payload) => sendToWin(ch, payload),
+    // TradeMax's own listeners: MT5 bridge, DTC server, both TradingView webhooks, the SSO callback.
+    reservedPorts: () => [MT5_PORT, 11099, 53682, tvHook.status().port, tvSig ? tvSig.config().port : 8790].filter((p) => Number.isInteger(p)),
+  });
   ipcMain.handle('vendor-config-get', () => vendorNet.view());
   ipcMain.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
   ipcMain.handle('vendor-open', (_e, id, vendor, channel, opts) => vendorNet.open(String(id), String(vendor), String(channel), opts && typeof opts === 'object' ? { path: String(opts.path || '') } : {}));
@@ -352,6 +437,10 @@ function registerTvSignals() {
 Menu.setApplicationMenu(null);
 app.setAppUserModelId('com.trademax.app');
 app.whenReady().then(() => {
+  // No web permissions (camera, microphone, location, notifications prompts…) for any page: TradeMax needs none of
+  // them; desktop notifications go through the Notification API, which is not a permission request in Electron.
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'notifications'));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'notifications');
   // Before the window loads, so the first feed reachability check already uses the user's DNS choice.
   registerSecureDns(ipcMain);
   registerPublicRest(ipcMain);
@@ -397,11 +486,7 @@ app.whenReady().then(() => {
   });
   // "Open in TradingView": only tradingview.com chart URLs (and the NinjaTrader / MetaTrader web sites) go to the external browser.
   ipcMain.handle('open-external', (_e, url) => {
-    const allowed =
-      typeof url === 'string' &&
-      (/^https:\/\/(www\.)?tradingview\.com\/chart\/\?symbol=[A-Za-z0-9%._!:\-]{1,80}$/.test(url) ||
-        /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com)\/[A-Za-z0-9\-\/]{0,80}$/.test(url));
-    if (!allowed) return false;
+    if (!externalAllowed(url)) return false;
     shell.openExternal(url);
     return true;
   });

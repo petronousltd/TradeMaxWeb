@@ -1,6 +1,7 @@
 import type { OrderflowApp } from '../app';
 import { isBridgeFeed } from '../feeds/bridgeProtocol';
 import { LiveLimits, PropGuard } from '../exec/liveRisk';
+import { brokerPointValue } from '../exec/pointValue';
 import { AUTO_SOURCES, LiveMode, PROP_WARNING } from '../exec/routing';
 import { DETECTORS } from '../setups/registry';
 import type { PropRules, PropTracker } from '../setups/money';
@@ -44,21 +45,35 @@ export function armLive(app: OrderflowApp, o: { mode: Exclude<LiveMode, 'paper'>
   const feed = app.feed;
   const link = feed && isBridgeFeed(feed) ? feed.bridge : undefined;
   if (!link || !feed) return { ok: false, reason: 'start the MetaTrader 5 / NinjaTrader bridge feed, or a feed whose broker account is saved (Deriv: Home → Connect → 🔑 on Deriv)' };
+  const symbol = link.hello?.symbol ?? feed.symbol;
+  const feedKind = feed.feedKind ?? '';
+  const broker = (feed as { broker?: { pointValue?(p: number): number | undefined } }).broker;
+  // Direct broker links size in units / coins / shares: the point value comes from the broker (Deriv: stake →
+  // multiplier / price) or the instrument (FX quote → account currency, linear perps = 1); the futures setting is only
+  // the last resort. Bridges (NT8 / MT5) keep the setting.
+  const pvInfo = (price: number | undefined) =>
+    link.kind === 'broker'
+      ? brokerPointValue({ symbol, feedKind, accountCurrency: link.accounts.get(o.account)?.currency, price, broker: price !== undefined ? broker?.pointValue?.(price) : undefined, setting: app.cfg.risk.pointValue })
+      : undefined;
+  const pv0 = pvInfo(app.lastTrade?.price);
   const r = app.live.arm({
     mode: o.mode,
     link,
     account: o.account,
     typed: o.typed,
-    symbol: link.hello?.symbol ?? feed.symbol,
-    feedKind: feed.feedKind ?? '',
-    // A direct broker can define its own P&L unit (Deriv: size = stake → multiplier / price).
-    pointValue: (feed as { broker?: { pointValue?(p: number): number | undefined } }).broker?.pointValue?.(app.lastTrade?.price ?? 0) ?? app.cfg.risk.pointValue,
+    symbol,
+    feedKind,
+    pointValue: pv0?.value ?? app.cfg.risk.pointValue,
+    pointValueAt: link.kind === 'broker' ? (p) => pvInfo(p)?.value : undefined,
     tick: app.grid.rowSize,
     lastPrice: () => app.lastTrade?.price,
     propAck: !!o.propAck,
     prop: loadPropGuard(),
   });
-  if (r.ok) app.pushEvent({ ts: Date.now(), level: 'warn', text: `[LIVE] ARMED ${o.mode.toUpperCase()} on ${o.account} · ${link.hello?.symbol ?? feed.symbol}` });
+  if (r.ok) {
+    app.pushEvent({ ts: Date.now(), level: 'warn', text: `[LIVE] ARMED ${o.mode.toUpperCase()} on ${o.account} · ${symbol}` });
+    if (pv0?.warning) app.pushEvent({ ts: Date.now(), level: 'warn', text: `[LIVE] ⚠ ${pv0.warning}` });
+  }
   return r;
 }
 

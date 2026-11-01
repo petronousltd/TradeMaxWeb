@@ -147,6 +147,9 @@ export interface OandaFeedOptions {
   granularity?: 'M1' | 'M2' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D';
 }
 
+/** Failed pricing polls in a row before the feed reconnects (instrument lookup + history again). */
+export const OANDA_MAX_POLL_FAILURES = 5;
+
 const GRAN_MS: Record<string, number> = { M1: 60_000, M2: 120_000, M5: 300_000, M15: 900_000, M30: 1_800_000, H1: 3_600_000, H4: 14_400_000, D: 86_400_000 };
 
 /** OANDA forex / CFD feed (kind 'oanda') over the desktop broker transport. */
@@ -157,6 +160,8 @@ export class OandaFeed extends VendorFeed {
   private readonly inf = new QuoteSideInference();
   private lastQuoteTs = 0;
   private failures = 0;
+  /** Status detail shown while polls succeed (restored after a run of failed polls). */
+  private liveDetail = '';
 
   constructor(
     symbol: string = OANDA_DEFAULT_SYMBOL,
@@ -212,30 +217,48 @@ export class OandaFeed extends VendorFeed {
     const candles = cr.status === 200 ? oandaCandles(parseJson(cr)) : [];
     if (cr.status !== 200) this.emitStatus('live', `${this.name} · ${this.instrument} · history unavailable (${oandaError(cr)})`);
     this.history(gen, candles, GRAN_MS[gran] ?? 60_000, 'open', []);
-    this.emitStatus('live', `${this.name} ${env} · ${this.instrument} · quotes polled ~1/s · prints & side ESTIMATED from quotes (no exchange volume)`);
+    this.liveDetail = `${this.name} ${env} · ${this.instrument} · quotes polled ~1/s · prints & side ESTIMATED from quotes (no exchange volume)`;
+    this.emitStatus('live', this.liveDetail);
     this.schedule(gen, 0);
   }
 
   private schedule(gen: number, delay: number): void {
     clearTimeout(this.timer);
     if (gen !== this.gen || this.stopped) return;
-    this.timer = setTimeout(() => void this.pollPricing(gen), delay);
+    // pollPricing never rejects; the catch is a last line of defence so polling can never die silently.
+    this.timer = setTimeout(() => void this.pollPricing(gen).catch((e) => this.fail(gen, `OANDA pricing: ${String((e as Error)?.message ?? e)}`)), delay);
   }
 
-  /** One pricing poll (public for tests). */
+  /**
+   * One pricing poll (public for tests). A rejected transport call (IPC failure) counts like a failed HTTP poll:
+   * status 'reconnecting' while it lasts, a full reconnect after OANDA_MAX_POLL_FAILURES in a row — and polling is
+   * always rescheduled while the feed runs, so a lost request can never freeze a feed that still says live.
+   */
   async pollPricing(gen = this.gen): Promise<void> {
     if (gen !== this.gen || this.stopped) return;
-    const r = await this.req({ method: 'GET', path: this.acct('/pricing'), query: { instruments: this.instrument } });
+    let r: BrokerResponse;
+    try {
+      r = await this.req({ method: 'GET', path: this.acct('/pricing'), query: { instruments: this.instrument } });
+    } catch (e) {
+      r = { status: 0, body: `request failed (${String((e as Error)?.message ?? e)})` };
+    }
     if (gen !== this.gen || this.stopped) return;
+    const pollMs = this.opts.pollMs ?? 1000;
     if (r.status !== 200) {
       if (r.status === 401 || r.status === 403) return this.fatal(gen, `OANDA: the token was rejected (${oandaError(r)}) — check Tools → Connections.`);
-      if (++this.failures >= 5) return this.fail(gen, `OANDA pricing: ${oandaError(r)}`);
-      return this.schedule(gen, (this.opts.pollMs ?? 1000) * 2);
+      if (++this.failures >= OANDA_MAX_POLL_FAILURES) return this.fail(gen, `OANDA pricing: ${oandaError(r)}`);
+      this.emitStatus('reconnecting', `OANDA pricing: ${oandaError(r)} — retrying (${this.failures}/${OANDA_MAX_POLL_FAILURES})`);
+      return this.schedule(gen, pollMs * 2);
     }
+    if (this.failures > 0) this.emitStatus('live', this.liveDetail);
     this.failures = 0;
-    const q = oandaQuote(parseJson(r), this.instrument);
-    if (q) this.onQuote(gen, q);
-    this.schedule(gen, this.opts.pollMs ?? 1000);
+    try {
+      const q = oandaQuote(parseJson(r), this.instrument);
+      if (q) this.onQuote(gen, q);
+    } catch {
+      /* an unexpected quote shape must not stop the poll loop */
+    }
+    this.schedule(gen, pollMs);
   }
 
   /** A polled quote → top-of-book book + (when it changed) one estimated print. */

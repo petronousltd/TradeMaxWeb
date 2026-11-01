@@ -188,10 +188,13 @@ export class OrderflowApp {
   }
 
   connect(feed: MarketFeed, cfg: AppConfig = this.cfg): void {
+    // Validate before tearing down the running feed: a bad row size must not leave the app with no feed at all.
+    const row = cfg.rowSize > 0 && Number.isFinite(cfg.rowSize) ? cfg.rowSize : feed.rowSizeHint;
+    if (!(row > 0) || !Number.isFinite(row)) throw new Error(`Invalid row size for ${feed.symbol} — enter a positive row size.`);
     this.disconnect();
     this.cfg = cfg;
     this.feed = feed;
-    this.grid = new PriceGrid(cfg.rowSize > 0 ? cfg.rowSize : feed.rowSizeHint);
+    this.grid = new PriceGrid(row);
     this.fp = new FootprintAggregator(this.grid, cfg.timeframeMs, 3000, cfg.bars);
     this.heatmap = new LiquidityHeatmap(this.grid, 500, 3000);
     this.heatHi = new HiResHeatmap(this.grid);
@@ -239,9 +242,12 @@ export class OrderflowApp {
     const tradeHistory = this.tradeHistory.enabled && hasTradeHistory(feed);
     if (tradeHistory) this.beginBackfill(feed);
 
-    feed.onTrade((t) => this.onTrade(t));
-    feed.onBook((b) => this.onBook(b));
+    // A replaced feed can still deliver a few queued events after stop(): they must not land in the new grid.
+    const current = (): boolean => this.feed === feed || this.backfill?.feed === feed;
+    feed.onTrade((t) => current() && this.onTrade(t));
+    feed.onBook((b) => current() && this.onBook(b));
     feed.onStatus((state, detail) => {
+      if (!current()) return;
       if (this.backfill?.feed === feed) this.backfill.feedStatus = { state, detail };
       else this.status = { state, detail };
       this.dirty = true;

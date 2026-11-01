@@ -40,7 +40,7 @@ describe('live risk gate: every limit rejects', () => {
     const g = gate();
     expect(g.check(intent({ qty: 3 }), NOON)).toMatchObject({ ok: false, reason: 'qty 3 > max per order 2' });
     expect(g.check(intent({ qty: 2, positionQty: 1, stop: 19_999 }), NOON)).toMatchObject({ ok: false, reason: 'position would be 3 > max 2' });
-    expect(g.check(intent({ side: 'sell', qty: 1, positionQty: 2, stop: 20_010 }), NOON).ok).toBe(true); // reduces
+    expect(g.check(intent({ side: 'sell', qty: 1, positionQty: 2, stop: 20_010, target: 19_980 }), NOON).ok).toBe(true); // reduces
   });
   it('max $ risk per trade', () => {
     expect(gate().check(intent({ stop: 19_900 }), NOON)).toMatchObject({ ok: false, reason: '$ risk 200.00 > max 100' });
@@ -249,7 +249,7 @@ describe('LIVE controller: orders, confirmation, routing', () => {
     const { link, sent } = bridge();
     live.arm(armParams(link));
     link.handle({ t: 'position', account: 'Sim101', symbol: 'NQ 12-26', qty: 2, avg: 20_000, upnl: -350 });
-    expect(sent.at(-1)).toEqual({ t: 'flatten', account: 'Sim101', symbol: 'NQ 12-26' });
+    expect(sent.at(-1)).toEqual({ t: 'flatten', account: 'Sim101' }); // account-wide, like the kill switch
     expect(live.mode).toBe('paper');
     expect(JSON.parse(kv.get(K_LOCK)!).reason).toMatch(/daily loss/);
     // A restart the same day stays locked and cannot be armed.

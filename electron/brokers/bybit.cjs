@@ -23,6 +23,8 @@ const ALLOW = {
   '/v5/order/cancel': { method: 'POST', auth: true },
   '/v5/order/cancel-all': { method: 'POST', auth: true },
   '/v5/order/realtime': { method: 'GET', auth: true },
+  // Read-only: finds an order by orderLinkId after a send whose outcome is unknown (timeout / 5xx).
+  '/v5/order/history': { method: 'GET', auth: true },
   '/v5/position/list': { method: 'GET', auth: true },
   '/v5/position/trading-stop': { method: 'POST', auth: true },
   '/v5/execution/list': { method: 'GET', auth: true },

@@ -136,6 +136,13 @@ export function mountFeedBridges(ctx: { app: OrderflowApp; feedKind: () => strin
   const apply = el('button', { class: 'primary', text: 'Apply' });
   const test = el('button', { text: 'Send test alert' });
   const copyTpl = el('button', { text: 'Copy alert JSON (with my passphrase)' });
+  const gen = el('button', { text: 'Generate', title: 'A random 32-character passphrase' });
+  gen.addEventListener('click', () => {
+    const b = new Uint8Array(24);
+    crypto.getRandomValues(b);
+    secret.value = btoa(String.fromCharCode(...b)).replace(/[+/=]/g, '').slice(0, 32);
+    secret.type = 'text';
+  });
   const tpl = el('pre', { style: 'white-space:pre-wrap;font-size:11px;user-select:text', text: pineAlertJsonTemplate() });
   const snippet = el('pre', { style: 'white-space:pre-wrap;font-size:11px;user-select:text', text: pineAlertSnippet() });
 
@@ -160,8 +167,8 @@ export function mountFeedBridges(ctx: { app: OrderflowApp; feedKind: () => strin
     current = read();
     save(current);
     if (!api?.tvWebhook) return;
-    if (current.enabled && !current.secret) {
-      status.textContent = 'Set a passphrase first — alerts without the matching passphrase are rejected.';
+    if (current.enabled && current.secret.length < 16) {
+      status.textContent = 'Set a passphrase of at least 16 characters first (Generate makes one) — alerts without the matching passphrase are rejected.';
       status.className = 'neg';
       return;
     }
@@ -204,7 +211,7 @@ export function mountFeedBridges(ctx: { app: OrderflowApp; feedKind: () => strin
       el('span', { class: 'muted', text: 'Port' }),
       port,
       el('span', { class: 'muted', text: 'Passphrase' }),
-      secret,
+      el('span', { style: 'display:flex;gap:6px' }, secret, gen),
       el('span', { class: 'muted', text: 'Paper trading', title: 'Off by default. Places PAPER orders on the running feed via the built-in paper broker — never a real order.' }),
       el('label', { style: 'display:flex;align-items:center;gap:6px' }, paper, 'Paper-trade alerts'),
       el('span', { class: 'muted', text: 'Paper qty' }),
@@ -239,9 +246,10 @@ export function mountFeedBridges(ctx: { app: OrderflowApp; feedKind: () => strin
     const log = (level: 'info' | 'warn' | 'trade', text: string) => app.pushEvent({ ts: Date.now(), level, text });
     if (!app.feed || !app.router) return log('warn', 'TradingView paper trade skipped: start a feed first.');
     if (!tickerMatches(a.ticker, app.feed.symbol)) return log('warn', `TradingView paper trade skipped: alert ticker ${a.ticker} ≠ chart ${app.feed.symbol}.`);
-    // Router source 'tv': PAPER unless "TradingView alerts" is enabled in LIVE AUTO.
-    const broker = app.router.for('tv');
-    const P = broker.isLive ? 'LIVE' : 'PAPER';
+    // Router source 'tv-paper': not a LIVE AUTO source, so this practice panel can never route an order live (real
+    // TradingView trading is the hardened "TradingView alerts → trades" listener, router source 'tv').
+    const broker = app.router.for('tv-paper');
+    const P = 'PAPER';
     if (queued && queued.broker === broker && queued.tradeCount === app.tradeCount && !broker.position)
       return log('warn', 'TradingView paper trade skipped: the previous paper order has not filled yet (no trade since).');
     const d = alertToPaperOrder(a, {
@@ -267,7 +275,7 @@ export function mountFeedBridges(ctx: { app: OrderflowApp; feedKind: () => strin
     broker.flatten('TradingView reverse');
     const t0 = Date.now();
     const wait = setInterval(() => {
-      if (app.router.for('tv') !== broker || Date.now() - t0 > 15_000) {
+      if (app.router.for('tv-paper') !== broker || Date.now() - t0 > 15_000) {
         clearInterval(wait);
         log('warn', 'TradingView reverse: entry dropped (feed changed or no trades for 15 s).');
       } else if (!broker.position) {

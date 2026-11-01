@@ -153,7 +153,7 @@ describe('Binance USDⓈ-M adapter', () => {
     expect(h.of('order-ack')).toEqual([{ t: 'order-ack', id: 'TMabc1', account: 'binance-usdm', status: 'filled', brokerId: '5001' }]);
   });
 
-  it('limit and stop entries: LIMIT GTC on /order, STOP_MARKET on the algo endpoint', async () => {
+  it('limit and stop entries: LIMIT GTC on /order, STOP_MARKET on the algo endpoint; SL placed only once they fill', async () => {
     const t = binanceTransport();
     const { b } = await startBinance(t);
     live.push(b);
@@ -161,9 +161,20 @@ describe('Binance USDⓈ-M adapter', () => {
     b.command(order({ id: 'S1', type: 'stop', price: 66000.04, sl: 65000, tp: undefined }));
     await b.idle();
     expect(t.find('POST', '/fapi/v1/order')[0].query).toMatchObject({ type: 'LIMIT', timeInForce: 'GTC', price: '64000.1', quantity: '0.012', newClientOrderId: 'L1', side: 'SELL' });
-    const algos = t.find('POST', '/fapi/v1/algoOrder').map((r) => r.query);
-    expect(algos[0]).toMatchObject({ type: 'STOP_MARKET', side: 'BUY', clientAlgoId: 'L1-sl', triggerPrice: '66000.0' });
-    expect(algos[1]).toMatchObject({ type: 'STOP_MARKET', side: 'BUY', quantity: '0.012', triggerPrice: '66000.0', clientAlgoId: 'S1' });
+    let algos = t.find('POST', '/fapi/v1/algoOrder').map((r) => r.query);
+    // Working entries: no closePosition SL yet (it would close whatever position the symbol has).
+    expect(algos).toHaveLength(1);
+    expect(algos[0]).toMatchObject({ type: 'STOP_MARKET', side: 'BUY', quantity: '0.012', triggerPrice: '66000.0', clientAlgoId: 'S1' });
+
+    // The limit fills (orderId 5001) and the stop entry triggers (algo → order 6001): both get their SL.
+    t.on('GET', '/fapi/v1/userTrades', (r: BrokerRequest) => [200, r.query?.fromId === 101 ? [
+      { id: 101, orderId: 5001, symbol: 'BTCUSDT', side: 'SELL', price: '64000.1', qty: '0.012', realizedPnl: '0', time: 2 },
+      { id: 102, orderId: 6001, symbol: 'BTCUSDT', side: 'BUY', price: '66000', qty: '0.012', realizedPnl: '0', time: 3 },
+    ] : []]);
+    t.on('GET', '/fapi/v1/algoOrder', (r: BrokerRequest) => [200, { clientAlgoId: r.query?.clientAlgoId, algoStatus: 'FINISHED', actualOrderId: r.query?.clientAlgoId === 'S1' ? '6001' : '' }]);
+    await b.pollNow();
+    algos = t.find('POST', '/fapi/v1/algoOrder').map((r) => r.query);
+    expect(algos[1]).toMatchObject({ type: 'STOP_MARKET', side: 'BUY', clientAlgoId: 'L1-sl', triggerPrice: '66000.0', closePosition: 'true' });
     expect(algos[2]).toMatchObject({ type: 'STOP_MARKET', side: 'SELL', clientAlgoId: 'S1-sl', closePosition: 'true' });
   });
 
@@ -242,7 +253,8 @@ describe('Binance USDⓈ-M adapter', () => {
     b.command({ t: 'cancel', id: 'L2', account: 'x' });
     await b.idle();
     expect(t.find('DELETE', '/fapi/v1/order')[0].query).toEqual({ symbol: 'BTCUSDT', origClientOrderId: 'L2' });
-    expect(t.find('DELETE', '/fapi/v1/algoOrder').at(-1)!.query).toEqual({ clientAlgoId: 'L2-sl' });
+    // The unfilled limit never had a closePosition SL placed, so there is nothing more to cancel.
+    expect(t.find('POST', '/fapi/v1/algoOrder').some((r) => String(r.query?.clientAlgoId).startsWith('L2'))).toBe(false);
     expect(h.of('order-ack').at(-1)).toMatchObject({ id: 'L2', status: 'cancelled' });
   });
 

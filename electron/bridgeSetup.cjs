@@ -125,12 +125,17 @@ function bridgesRoot(electronApp) {
   return packaged ? path.join(process.resourcesPath, 'bridges') : path.join(__dirname, '..', 'bridges');
 }
 
-/** Copies TradeMaxBridge.mq5 into <data>\MQL5\Experts\TradeMax\ (creates the folder; overwrites the bridge file only). */
-function installMt5(term, root) {
+/**
+ * Copies TradeMaxBridge.mq5 into <data>\MQL5\Experts\TradeMax\ (creates the folder; overwrites the bridge file only)
+ * with this install's pairing token written into the EA's Token input, so only this EA pairs with this TradeMax.
+ */
+function installMt5(term, root, token) {
   const src = path.join(root, 'mt5', 'TradeMaxBridge.mq5');
   fs.mkdirSync(term.expertsDir, { recursive: true });
   const dest = path.join(term.expertsDir, 'TradeMaxBridge.mq5');
-  fs.copyFileSync(src, dest);
+  let text = fs.readFileSync(src, 'utf8');
+  if (typeof token === 'string' && /^[a-f0-9]{48}$/.test(token)) text = text.replace(/input string Token = "[a-f0-9]*";/, `input string Token = "${token}";`);
+  fs.writeFileSync(dest, text);
   return dest;
 }
 

@@ -238,8 +238,12 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
     }
     g.restore();
   };
+  // Destroy marks the layer dead instead of restoring the old chain head: a layer chained after this one
+  // would otherwise be silently unhooked.
+  let dead = false;
   const prev = chart.overlay;
   chart.overlay = (g, t) => {
+    if (dead) return void prev?.(g, t);
     prev?.(g, t);
     draw(g, t);
   };
@@ -251,7 +255,8 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
   return {
     destroy() {
       clearInterval(timer);
-      chart.overlay = prev;
+      dead = true;
+      app.dirty = true;
       document.getElementById('cdDisplay')?.remove();
       document.getElementById('cdColours')?.remove();
       document.getElementById('cdCsv')?.remove();

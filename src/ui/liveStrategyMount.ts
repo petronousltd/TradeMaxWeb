@@ -368,9 +368,9 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
       const mins = Math.max(0, (Date.now() - pos.openedAt) / 60000);
       posEl.className = `ls-pos ${m.pnl >= 0 ? 'up' : 'dn'}`;
       posEl.innerHTML =
-        `<b>${pos.side.toUpperCase()} ${pos.qty} ${app.feed?.symbol ?? ''}</b> @ ${fmt(pos.entry)} · now ${fmt(px)} · ` +
+        `<b>${pos.side.toUpperCase()} ${pos.qty} ${esc(app.feed?.symbol ?? '')}</b> @ ${fmt(pos.entry)} · now ${fmt(px)} · ` +
         `<b>${money(m.pnl)}</b> (${m.r >= 0 ? '+' : ''}${m.r.toFixed(2)}R)<br>` +
-        `SL ${fmt(pos.stop)} (${fmt(m.toStop)} away)${pos.target !== undefined ? ` · TP ${fmt(pos.target)} (${fmt(m.toTarget!)} to go)` : ''} · ${mins.toFixed(0)} min · ${pos.tag || 'paper'}`;
+        `SL ${fmt(pos.stop)} (${fmt(m.toStop)} away)${pos.target !== undefined ? ` · TP ${fmt(pos.target)} (${fmt(m.toTarget!)} to go)` : ''} · ${mins.toFixed(0)} min · ${esc(pos.tag || 'paper')}`;
     } else {
       posEl.className = 'ls-pos';
       posEl.textContent = 'Flat — no open paper position';

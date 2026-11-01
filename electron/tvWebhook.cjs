@@ -106,9 +106,12 @@ function parseTvAlert(body) {
   return { ok: true, alert, passphrase: f.passphrase === undefined || f.passphrase === null ? undefined : String(f.passphrase) };
 }
 
-/** Constant-time passphrase check. An empty expected secret never matches (webhooks need a secret). */
+/** Shortest passphrase the listener accepts (guessable ones are refused outright). */
+const MIN_SECRET = 16;
+
+/** Constant-time passphrase check. A missing or short expected secret never matches (webhooks need a real secret). */
 function checkSecret(expected, got) {
-  if (typeof expected !== 'string' || !expected || typeof got !== 'string') return false;
+  if (typeof expected !== 'string' || expected.length < MIN_SECRET || typeof got !== 'string') return false;
   const a = crypto.createHash('sha256').update(expected).digest();
   const b = crypto.createHash('sha256').update(got).digest();
   return crypto.timingSafeEqual(a, b);
@@ -128,6 +131,9 @@ function createTvWebhookServer(opts) {
   let rejected = 0;
   let lastError;
   const recent = [];
+  // Wrong-passphrase lockout: 10 failures within 10 minutes close the door for 10 minutes (no online guessing).
+  const failures = [];
+  let lockedUntil = 0;
 
   const reply = (res, code, obj) => {
     res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -137,7 +143,10 @@ function createTvWebhookServer(opts) {
   const handler = (req, res) => {
     if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) return reply(res, 200, { ok: true, service: 'TradeMax TradingView webhook' });
     if (req.method !== 'POST') return reply(res, 405, { ok: false, error: 'POST only' });
+    // TradingView posts server-to-server; a browser page (any website the user visits) always sends an Origin.
+    if (req.headers.origin) return reply(res, 403, { ok: false, error: 'browser requests are not accepted' });
     const now = Date.now();
+    if (now < lockedUntil) return reply(res, 429, { ok: false, error: 'too many wrong passphrases — try again later' });
     while (recent.length && now - recent[0] > 1000) recent.shift();
     if (recent.length >= 20) return reply(res, 429, { ok: false, error: 'too many alerts' });
     recent.push(now);
@@ -161,6 +170,14 @@ function createTvWebhookServer(opts) {
       }
       if (!checkSecret(secret, parsed.passphrase)) {
         rejected++;
+        const t = Date.now();
+        failures.push(t);
+        while (failures.length && t - failures[0] > 600_000) failures.shift();
+        if (failures.length >= 10) {
+          lockedUntil = t + 600_000;
+          failures.length = 0;
+          lastError = 'locked for 10 minutes after 10 wrong passphrases';
+        }
         return reply(res, 401, { ok: false, error: 'bad passphrase' });
       }
       accepted++;
@@ -228,4 +245,4 @@ function postTestAlert(port, secret) {
   });
 }
 
-module.exports = { parseTvAlert, checkSecret, normSide, createTvWebhookServer, postTestAlert };
+module.exports = { parseTvAlert, checkSecret, normSide, createTvWebhookServer, postTestAlert, MIN_SECRET };

@@ -645,6 +645,43 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.30.0 — Full audit fixes (security, order safety, feeds, stability)
+
+- Security: renderer IPC is accepted only from the app's own pages (sign-in pages only for sign-in channels); the
+  vendor credential fill now only fills the exact IQFeed login lines / dxFeed AUTH token, and vendor sockets refuse
+  TradeMax's own local ports (no credential echo through a local listener); moving a saved connection to an
+  untrusted host wipes its secrets; FIX without TLS only to private hosts; IB host must be private; secrets are
+  never written to disk unencrypted (session-only when the OS keychain is unavailable). Content-Security-Policy,
+  permission requests denied (except notifications), external links on an allow-list, no source maps in the build,
+  Electron fuses (no run-as-node, no NODE_OPTIONS / inspect flags, app only from asar). Secure DNS accepts only
+  known DNS-over-HTTPS providers; the reachability check only contacts exchange domains, without credentials.
+  Recorder IPC is size-limited and cannot leave the recordings folder. JSON custom indicators use a restricted
+  formula evaluator (no code execution).
+- MT5 bridge pairing: the EA now sends a per-install token; connections without it are refused. **Re-install the
+  MT5 EA after updating (MetaTrader 5 bridge setup → Reinstall + compile).**
+- TradingView webhook: passphrase ≥ 16 characters (Generate button), browser-origin posts refused, lock-out after 10
+  wrong passphrases, alerts route to PAPER only.
+- Order safety: a timed-out / reset order send is "outcome unknown" (looked up by client id, never re-sent) instead of
+  "rejected"; Binance SL/TP siblings are cancelled when one fills or the position goes flat, and limit / stop entries
+  get SL/TP after their fill; OANDA / Alpaca commands run one at a time (flatten waits for an in-flight order);
+  expired / cancelled entries clear the pending state; daily-loss 0 = off everywhere; the daily risk lock flattens
+  the whole account and disarms; wrong-side take-profits are refused; direct broker links use the instrument's real
+  point value; the trade calculator uses 100 oz gold / 5,000 oz silver lots and asks for a missing conversion rate;
+  paper flatten pays market slippage.
+- Feeds: order-book sequence checks with automatic resync on OKX, Coinbase, Kraken Futures, Deribit, Bitget and
+  Bybit; silence watchdog on Binance / Bybit; OANDA poll failures reconnect; one failing chart / panel subscriber no
+  longer breaks the feed; inverse contracts (CCXT, Deribit dated futures, Kraken PI_/FI_) in coins; Kraken
+  liquidation prints; Hyperliquid replay de-dupe; symbol fixes (Hyperliquid k-prefix, Bitfinex t-prefix, BTC-quoted
+  row sizes). The multi-exchange BTC feeds align perp / spot basis onto one price ladder.
+- FIX venues: correct gap-fill reply, possible duplicates dropped, old market-data request cancelled on resubscribe,
+  byte-exact decoding.
+- Stability: the render loop survives a throwing panel; each chart overlay layer is isolated; a bad row size no longer
+  drops the running feed; late events from a replaced feed are ignored; Start / Test-all-feeds ignore double clicks;
+  stale MTF / analysis results after a feed switch are dropped; Quantum Flow cascade ranking is O(n log n).
+- Setups: portfolio caps are re-checked when a setup triggers. CSV replay reads Databento side codes (A = sell) and
+  ns / µs timestamps.
+- Electron 33 → 45, electron-builder 26, undici ≥ 7.30.1 (0 production advisories), Vite 7 / Vitest 4.
+
 ## v1.29.0 — Liquidity scan (WAIT / WATCH / PLAN on every asset)
 
 - Liquidity Map panel → "🔎 Scan all assets on this feed" (also Indicators → Institutional): the panel's analysis

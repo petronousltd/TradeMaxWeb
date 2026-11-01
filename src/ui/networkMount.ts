@@ -13,6 +13,8 @@
  */
 import './network.css';
 
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
 type Mode = 'off' | 'secure';
 interface NetCfg {
   mode: Mode;
@@ -142,10 +144,10 @@ export function mountNetwork(): void {
         <label><input type="radio" name="netMode" value="off" ${c.mode === 'off' ? 'checked' : ''}> Off — use the network’s DNS</label>
         <label><input type="radio" name="netMode" value="secure" ${c.mode === 'secure' ? 'checked' : ''}> On — look up every address through the resolvers below</label>
       </div>
-      <label class="net-srv">Resolvers (one https URL per line, max 4)<textarea rows="3" spellcheck="false">${c.servers.join('\n')}</textarea></label>
+      <label class="net-srv">Resolvers (one https URL per line, max 4 — Cloudflare, Google, Quad9, AdGuard, NextDNS, Mullvad, OpenDNS or CleanBrowsing)<textarea rows="3" spellcheck="false">${esc(c.servers.join('\n'))}</textarea></label>
       <div class="net-presets">${RESOLVER_PRESETS.map(([n, u]) => `<button data-preset="${u}">+ ${n}</button>`).join('')}</div>
       <div class="net-row"><button class="primary" data-act="save">Apply</button><button data-act="check">Check exchanges</button></div>
-      ${c.error ? `<p class="net-warn">${c.error}</p>` : ''}
+      ${c.error ? `<p class="net-warn">${esc(c.error)}</p>` : ''}
       <div class="net-res">${resultsHtml()}</div>`;
   };
 
