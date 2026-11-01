@@ -19,6 +19,7 @@
     "study:merge": "vite-node scripts/quantStudy/merge.ts research-data/quantStudy/out src/setups/quantStudy.json",
     "study": "npm run study:fetch && npm run study:run && npm run study:merge",
     "dist:win": "npm run icons && vite build && electron-builder --win nsis --x64",
+    "dist:msi": "npm run icons && vite build && electron-builder --win msi --x64",
     "dist:linux": "npm run icons && vite build && electron-builder --linux AppImage deb",
     "dist:mac": "npm run icons && vite build && electron-builder --mac dmg"
   },
@@ -74,6 +75,14 @@
       "target": "nsis",
       "icon": "build/icon.ico",
       "artifactName": "TradeMax-Setup-${version}.${ext}"
+    },
+    "msi": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TradeMax",
+      "artifactName": "TradeMax-${version}.${ext}"
     },
     "nsis": {
       "oneClick": true,
