@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.31.1 — Kumo AI survives retired NVIDIA models
+
+- NVIDIA retired meta/llama-3.3-70b-instruct (HTTP 410 "end of life"). When the chosen model is gone, Kumo AI now
+  picks a current chat model from NVIDIA's live list (Llama 4 / Nemotron / Llama 3.x 70B+ / Qwen3 / DeepSeek /
+  Mistral, never embedding, guard or vision models), saves it, retries once and says so in the panel.
+- Answers from reasoning models (<think>…</think>) are cleaned before parsing; longer answers allowed.
+
 ## v1.31.0 — Kumo AI (where next, how far) + MSI installer
 
 - Indicators → Institutional → 🔮 Kumo AI forecast: an NVIDIA-hosted model (build.nvidia.com, your own API key,

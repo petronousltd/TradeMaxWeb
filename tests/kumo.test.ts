@@ -137,3 +137,45 @@ describe('Kumo AI main process (NVIDIA key handling)', () => {
     expect(fs.readFileSync(path.join(t.dir, 'ai.json'), 'utf8')).not.toContain('TTTT');
   });
 });
+
+describe('Kumo AI retired-model fallback', () => {
+  const req = createRequire(import.meta.url)('../electron/aiForecast.cjs') as {
+    registerAiForecast: (d: { ipcMain: unknown; net: { fetch: typeof fetch }; safeStorage: unknown; userData: string }) => void;
+    pickModel: (ids: string[], avoid?: string) => string | undefined;
+  };
+
+  it('picks a current chat model, never an embedding / guard / vision model or the retired one', () => {
+    const ids = ['nvidia/nv-embedqa-e5-v5', 'meta/llama-guard-4-12b', 'meta/llama-3.3-70b-instruct', 'qwen/qwen3-235b-a22b', 'meta/llama-4-maverick-17b-128e-instruct'];
+    expect(req.pickModel(ids, 'meta/llama-3.3-70b-instruct')).toBe('meta/llama-4-maverick-17b-128e-instruct');
+    expect(req.pickModel(['nvidia/nv-embedqa-e5-v5', 'qwen/qwen3-235b-a22b'], 'x/y')).toBe('qwen/qwen3-235b-a22b');
+    expect(req.pickModel(['nvidia/nv-embedqa-e5-v5'], 'x/y')).toBeUndefined();
+  });
+
+  it('on HTTP 410 "end of life" switches model, saves it, retries once and strips <think> blocks', async () => {
+    const handlers = new Map<string, (...a: unknown[]) => unknown>();
+    const asked: string[] = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kumo-410-'));
+    req.registerAiForecast({
+      ipcMain: { handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn) },
+      net: {
+        fetch: (async (url: string, init: RequestInit) => {
+          if (url.endsWith('/v1/models')) return new Response(JSON.stringify({ data: [{ id: 'nvidia/nv-embedqa-e5-v5' }, { id: 'qwen/qwen3-235b-a22b' }] }), { status: 200 });
+          const model = JSON.parse(String(init.body)).model as string;
+          asked.push(model);
+          if (model === 'meta/llama-3.3-70b-instruct')
+            return new Response(JSON.stringify({ status: 410, detail: "The model 'meta/llama-3.3-70b-instruct' has reached its end of life" }), { status: 410 });
+          return new Response(JSON.stringify({ model, choices: [{ message: { content: '<think>{maybe}</think>\n{"dir":"up"}' } }] }), { status: 200 });
+        }) as typeof fetch,
+      },
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() },
+      userData: dir,
+    });
+    const call = (ch: string, ...a: unknown[]) => handlers.get(ch)!({}, ...a) as Promise<Record<string, unknown>>;
+    await call('ai-set-key', 'nvapi-' + 'K'.repeat(40));
+    const r = await call('ai-forecast', { system: 's', user: 'u' });
+    expect(r).toMatchObject({ text: '{"dir":"up"}', switched: { from: 'meta/llama-3.3-70b-instruct', to: 'qwen/qwen3-235b-a22b' } });
+    expect(asked).toEqual(['meta/llama-3.3-70b-instruct', 'qwen/qwen3-235b-a22b']);
+    expect(await call('ai-status')).toMatchObject({ model: 'qwen/qwen3-235b-a22b' });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'ai.json'), 'utf8')).model).toBe('qwen/qwen3-235b-a22b');
+  });
+});

@@ -11,6 +11,28 @@ const HOST = 'https://integrate.api.nvidia.com';
 const DEFAULT_MODEL = 'meta/llama-3.3-70b-instruct';
 const KEY_RE = /^nvapi-[A-Za-z0-9_-]{20,200}$/;
 const MODEL_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
+/** Preferred replacements when the chosen model is retired (first match in NVIDIA's live list wins). */
+const PREFERRED = [
+  /^meta\/llama-4-maverick.*instruct/i,
+  /^meta\/llama-4.*instruct/i,
+  /^nvidia\/llama-3\.3-nemotron-super-49b/i,
+  /^nvidia\/.*nemotron.*(super|ultra)/i,
+  /^meta\/llama-3\.\d+-(70b|405b)-instruct/i,
+  /^qwen\/qwen3.*(instruct|a22b)/i,
+  /^deepseek-ai\/deepseek-v3/i,
+  /^mistralai\/mistral-(large|medium)/i,
+  /instruct|chat/i,
+];
+const NOT_CHAT = /embed|rerank|retriev|guard|safety|reward|vision|vlm|parse|ocr|clip|whisper|tts|asr|nemoretriever|diffusion|flux|sdxl|cosmos|code-?gemma/i;
+/** Picks a current chat model from NVIDIA's model ids (undefined if none look usable). */
+function pickModel(ids, avoid) {
+  const usable = ids.filter((id) => id !== avoid && !NOT_CHAT.test(id));
+  for (const re of PREFERRED) {
+    const hit = usable.filter((id) => re.test(id)).sort().reverse()[0];
+    if (hit) return hit;
+  }
+  return undefined;
+}
 const MAX_PROMPT = 60_000;
 const MIN_GAP_MS = 4000;
 const TIMEOUT_MS = 90_000;
@@ -76,7 +98,12 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
       const text = await r.text();
       if (r.status === 401 || r.status === 403) throw new Error('NVIDIA refused the API key (check it, or create a new one at build.nvidia.com).');
       if (r.status === 429) throw new Error('NVIDIA rate limit reached — wait a minute and try again.');
-      if (!r.ok) throw new Error(`NVIDIA error ${r.status}: ${clean(text)}`);
+      if (!r.ok) {
+        const err = new Error(`NVIDIA error ${r.status}: ${clean(text)}`);
+        err.status = r.status;
+        err.modelGone = (r.status === 404 || r.status === 410) && /model|end of life|not found|no longer available/i.test(text);
+        throw err;
+      }
       try {
         return JSON.parse(text);
       } catch {
@@ -84,7 +111,9 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
       }
     } catch (e) {
       if (ctl.signal.aborted) throw new Error('NVIDIA did not answer in time.');
-      throw new Error(clean(e && e.message ? e.message : e));
+      const out = new Error(clean(e && e.message ? e.message : e));
+      out.modelGone = !!(e && e.modelGone);
+      throw out;
     } finally {
       clearTimeout(timer);
     }
@@ -139,14 +168,14 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
     if (wait > 0) return { error: `Please wait ${Math.ceil(wait / 1000)} s between forecasts.` };
     busy = true;
     lastCall = Date.now();
-    try {
-      const j = await call('/v1/chat/completions', {
+    const ask = (model) =>
+      call('/v1/chat/completions', {
         method: 'POST',
         body: JSON.stringify({
-          model: cfg.model,
+          model,
           temperature: 0.2,
           top_p: 0.9,
-          max_tokens: 900,
+          max_tokens: 1500,
           stream: false,
           messages: [
             { role: 'system', content: system },
@@ -154,9 +183,28 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
           ],
         }),
       });
-      const text = j && j.choices && j.choices[0] && j.choices[0].message ? String(j.choices[0].message.content ?? '') : '';
-      if (!text) return { error: 'The model returned an empty answer.' };
-      return { text: text.slice(0, 20_000), model: String((j && j.model) || cfg.model) };
+    try {
+      let j;
+      let switched;
+      try {
+        j = await ask(cfg.model);
+      } catch (e) {
+        if (!e.modelGone) throw e;
+        // NVIDIA retired the chosen model: move to a current chat model from the live list and retry once.
+        const list = await call('/v1/models', { method: 'GET' });
+        const ids = Array.isArray(list && list.data) ? list.data.map((m) => String(m && m.id)).filter((id) => MODEL_RE.test(id)) : [];
+        const next = pickModel(ids, cfg.model);
+        if (!next) throw new Error(`${e.message} — and no replacement chat model was found; press "Load models" and pick one.`);
+        switched = { from: cfg.model, to: next };
+        cfg.model = next;
+        persist();
+        j = await ask(next);
+      }
+      const raw = j && j.choices && j.choices[0] && j.choices[0].message ? String(j.choices[0].message.content ?? '') : '';
+      // Reasoning models prefix their answer with a <think>…</think> block.
+      const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (!text) return { error: 'The model returned an empty answer.', switched };
+      return { text: text.slice(0, 20_000), model: String((j && j.model) || cfg.model), switched };
     } catch (e) {
       return { error: String(e.message || e) };
     } finally {
@@ -165,4 +213,4 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
   });
 }
 
-module.exports = { registerAiForecast, KEY_RE, DEFAULT_MODEL };
+module.exports = { registerAiForecast, KEY_RE, DEFAULT_MODEL, pickModel };

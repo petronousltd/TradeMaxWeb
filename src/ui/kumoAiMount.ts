@@ -29,7 +29,7 @@ interface AiApi {
   setKey(key: string): Promise<AiStatus>;
   setModel(id: string): Promise<AiStatus>;
   models(): Promise<{ models?: string[]; error?: string }>;
-  forecast(req: { system: string; user: string }): Promise<{ text?: string; model?: string; error?: string }>;
+  forecast(req: { system: string; user: string }): Promise<{ text?: string; model?: string; error?: string; switched?: { from: string; to: string } }>;
 }
 
 const KEY = 'trademax.kumo.v1';
@@ -87,6 +87,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
   let models: string[] = [];
   let busy = '';
   let error = '';
+  let notice = '';
   let last: { rec: KumoRecord; f: KumoForecast } | undefined;
   let showOnChart = true;
   const bodies = new Set<HTMLElement>();
@@ -173,6 +174,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
           <label><input type="checkbox" data-kai="show"${showOnChart ? ' checked' : ''}> Draw on chart</label>
           ${busy ? `<span class="kai-muted">${esc(busy)}</span>` : ''}</div>
         ${app.feed ? '' : '<div class="kai-muted">Start a feed first.</div>'}
+        ${notice ? `<div class="kai-muted">ℹ ${esc(notice)}</div>` : ''}
         ${error ? `<div class="kai-err">${esc(error)}</div>` : ''}
         ${forecastHtml()}
         ${statsHtml()}
@@ -206,6 +208,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
     const ac = new AbortController();
     const changed = () => app.feed !== feed || app.cfg.timeframeMs !== tf;
     error = '';
+    notice = '';
     busy = 'Reading the market…';
     render();
     try {
@@ -239,6 +242,10 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
       busy = `Asking ${status?.model ?? 'the model'}…`;
       render();
       const res = await a.forecast({ system: KUMO_SYSTEM, user });
+      if (res.switched) {
+        notice = `NVIDIA retired ${res.switched.from}; switched to ${res.switched.to} (change it under Model).`;
+        status = await a.status();
+      }
       if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
       if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
       const lastBar = bars[bars.length - 1];
