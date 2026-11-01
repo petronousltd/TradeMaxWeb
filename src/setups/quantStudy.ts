@@ -39,7 +39,7 @@ export interface QuantCategory {
 
 export const QUANT: { generated: string; rule: { minWinRate: number }; strategiesTested: number; runs: number; categories: Record<QuantCat, QuantCategory> } = study as never;
 
-const TF_MS: Record<string, number> = { '15m': 900_000, '1h': 3_600_000 };
+const TF_MS: Record<string, number> = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 export const quantTfMs = (tf: string): number => TF_MS[tf] ?? 0;
 
 const INDEX = /^(XYZ100|SP500|JP225|KR200|NIFTY|IBOV|DXY|VIX|NAS100|SPX500|US30|US500|DE30|DE40|UK100|HK50|AU200|EU50|FR40)/;

@@ -20,7 +20,7 @@ const ONLY = process.argv[3] ? new RegExp(process.argv[3]) : undefined;
 if (!OUT) throw new Error('usage: fetch.mjs <outDir>');
 fs.mkdirSync(OUT, { recursive: true });
 
-const TFS = { '15m': 900_000, '1h': 3_600_000 };
+const TFS = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 const N = 5000;
 const pow10 = (x) => 10 ** Math.floor(Math.log10(x));
 const save = (meta, bars) => {
