@@ -7,6 +7,9 @@
  *  - "Scan all … markets" opens the class window and checks every listed setup on every market of the class for a
  *    trade right now (entry / stop / target from the latest closed candles).
  *
+ *  - Live check: every setup's live results since tracking began are shown next to the study's; once it has
+ *    >= 10 live trades with under 55 % winners or a negative average it is flagged and dropped from "Verified only".
+ *
  * Usage (main.ts, after mountVerifiedStrategies): mountQuantCategories({ app, setups });
  */
 import type { OrderflowApp } from '../app';
@@ -16,7 +19,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fpToSBar } from '../setups/engine';
 import { Opportunity, scanOpportunity } from '../setups/opportunity';
-import { QUANT, QUANT_CATS, QuantCat, QuantSetup, quantTfMs } from '../setups/quantStudy';
+import { FORWARD_RULE, forwardKey, ForwardStats, forwardStats, QUANT, QUANT_CATS, QuantCat, QuantSetup, quantTfMs, setQuantDegraded } from '../setups/quantStudy';
 import { detectorById } from '../setups/registry';
 
 interface SetupsHandle {
@@ -79,6 +82,57 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
     document.head.append(st);
   }
 
+  // ── Live forward tracking (since tracking first started on this machine) ──
+  const K_SINCE = 'trademax.quant.forwardSince.v1';
+  let since = Date.now();
+  try {
+    const v = Number(localStorage.getItem(K_SINCE));
+    if (v > 0) since = v;
+    else localStorage.setItem(K_SINCE, String(since));
+  } catch {
+    /* tracking starts now */
+  }
+  let live = new Map<string, ForwardStats>();
+  const flagged = new Set<string>();
+  const recompute = () => {
+    live = forwardStats(setups.engine.history, since);
+    const bad = [...live].filter(([, st]) => st.degraded).map(([k]) => k);
+    setQuantDegraded(bad);
+    for (const k of bad) {
+      if (flagged.has(k)) continue;
+      flagged.add(k);
+      const st = live.get(k)!;
+      const [id, , sym, tf] = k.split('|');
+      app.pushEvent({
+        ts: Date.now(),
+        level: 'warn',
+        text: `[Live check] ${id} on ${sym} ${Math.round(Number(tf) / 60_000)}m fell short live: ${st.n} trades, ${pct(st.winRate)} winners, avg ${st.avgR.toFixed(2)} R — removed from Verified only until it recovers.`,
+      });
+    }
+    for (const k of [...flagged]) if (!live.get(k)?.degraded) flagged.delete(k);
+    if (bad.length) setups.refresh();
+  };
+  recompute();
+  const offEngine = setups.engine.onEvent((e) => {
+    if (e.type === 'won' || e.type === 'lost' || e.type === 'closed') {
+      recompute();
+      render();
+    }
+  });
+  /** Live stats of a setup on one market (its own market for a single-market setup). */
+  const liveOf = (s: QuantSetup, venue?: string, symbol?: string): ForwardStats | undefined => {
+    const tf = quantTfMs(s.tf);
+    if (venue && symbol) return live.get(forwardKey(s.id, venue, symbol, tf));
+    if (s.venue && s.symbol) return live.get(forwardKey(s.id, s.venue, s.symbol, tf));
+    return undefined;
+  };
+  const liveCell = (st?: ForwardStats) =>
+    !st ? '<span class="muted">—</span>' : st.degraded ? `<b class="bad" title="Fell short live: removed from Verified only">⚠ ${pct(st.winRate)} (${st.n})</b>` : `<span class="${st.n >= FORWARD_RULE.minTrades ? 'good' : ''}">${pct(st.winRate)} (${st.n})</span>`;
+  const liveNote = (s: QuantSetup) => {
+    const st = liveOf(s);
+    return st ? ` · live ${st.degraded ? '⚠ ' : ''}${pct(st.winRate)} (${st.n})` : '';
+  };
+
   // ── Chart switching + enabling ──
   const switchTo = (venue: string, symbol: string, tf: string) => {
     const feed = document.getElementById('feed') as HTMLSelectElement | null;
@@ -139,7 +193,7 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
     const rows = c.setups
       .map(
         (s, i) =>
-          `<div class="qc-row" data-i="${i}" title="Profit factor ${s.pf} · max drawdown ${s.maxDD} R · newest 30 %: ${s.oosTrades} trades, ${pct(s.oosWinRate)} winners, avg ${s.oosAvgR} R"><div>${setupLine(s)}</div><div>${s.tf}</div><div class="good">${pct(s.winRate)}<small>new ${pct(s.oosWinRate)}</small></div><div>${s.avgR.toFixed(2)}R</div><div>${s.trades}</div></div>`,
+          `<div class="qc-row" data-i="${i}" title="Profit factor ${s.pf} · max drawdown ${s.maxDD} R · newest 30 %: ${s.oosTrades} trades, ${pct(s.oosWinRate)} winners, avg ${s.oosAvgR} R"><div>${setupLine(s)}</div><div>${s.tf}</div><div class="good">${pct(s.winRate)}<small>new ${pct(s.oosWinRate)}${liveNote(s)}</small></div><div>${s.avgR.toFixed(2)}R</div><div>${s.trades}</div></div>`,
       )
       .join('');
     m.innerHTML =
@@ -283,15 +337,15 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
     body.innerHTML =
       `<div class="qc-win"><div class="qc-bar">${st?.ac ? '<button data-qw="stop">■ Stop</button>' : `<button data-qw="scan">🔎 Scan all ${esc(c.label)} markets</button>`} <span class="muted">${esc(st?.msg ?? '')}</span>` +
       `<span class="muted">${c.setups.length} setups · ${c.markets.length} markets · study ${esc(QUANT.generated)}</span></div>` +
-      `<div class="qc-scroll"><table class="qc-t"><thead><tr><th>Setup</th><th>TF</th><th>Market</th><th>Win rate</th><th>Newest 30 %</th><th>Avg R</th><th>Trades</th><th>Now</th><th></th></tr></thead><tbody>${
+      `<div class="qc-scroll"><table class="qc-t"><thead><tr><th>Setup</th><th>TF</th><th>Market</th><th>Win rate</th><th>Newest 30 %</th><th>Avg R</th><th>Trades</th><th>Live</th><th>Now</th><th></th></tr></thead><tbody>${
         rows
           .map(
             ({ r, i, o }) =>
-              `<tr><td>${esc(r.s.name)}</td><td>${r.s.tf}</td><td>${esc(r.label)}</td><td class="good">${pct(r.s.winRate)}</td><td class="${r.s.oosWinRate >= 0.7 ? 'good' : ''}">${pct(r.s.oosWinRate)} <span class="muted">(${r.s.oosTrades})</span></td><td class="good">${r.s.avgR.toFixed(2)}</td><td>${r.s.trades}</td><td>${oppCell(o, !!st?.ac)}</td><td><button data-qw="chart" data-i="${i}">Chart</button></td></tr>`,
+              `<tr><td>${esc(r.s.name)}</td><td>${r.s.tf}</td><td>${esc(r.label)}</td><td class="good">${pct(r.s.winRate)}</td><td class="${r.s.oosWinRate >= 0.7 ? 'good' : ''}">${pct(r.s.oosWinRate)} <span class="muted">(${r.s.oosTrades})</span></td><td class="good">${r.s.avgR.toFixed(2)}</td><td>${r.s.trades}</td><td>${liveCell(liveOf(r.s, r.venue, r.symbol))}</td><td>${oppCell(o, !!st?.ac)}</td><td><button data-qw="chart" data-i="${i}">Chart</button></td></tr>`,
           )
-          .join('') || `<tr><td colspan="9" class="muted">No ${esc(c.label.toLowerCase())} strategy passed the 70 % rule with a positive result.</td></tr>`
+          .join('') || `<tr><td colspan="10" class="muted">No ${esc(c.label.toLowerCase())} strategy passed the 70 % rule with a positive result.</td></tr>`
       }</tbody></table></div>` +
-      `<div class="qc-note">Win rates come from the backtest study on real ${esc(c.label.toLowerCase())} data, with trading costs; "Newest 30 %" is data the selection never saw. Past results do not guarantee future results — paper-trade first.${cat === 'forex' ? ' Kraken charges its spot fees on FX pairs; execute through your forex broker if its costs are lower.' : ''}${cat === 'synthetic' ? ' Deriv synthetic indices are generated by a random-number process, so a pattern that held in the past can stop at any time — size small.' : ''}</div></div>`;
+      `<div class="qc-note">Win rates come from the backtest study on real ${esc(c.label.toLowerCase())} data, with trading costs; "Newest 30 %" is data the selection never saw. "Live" counts this setup's own live trades since ${esc(new Date(since).toISOString().slice(0, 10))}; ⚠ = fell short live (${FORWARD_RULE.minTrades}+ trades, under ${pct(FORWARD_RULE.minWinRate)} winners or a negative average) and is out of Verified only. Past results do not guarantee future results — paper-trade first.${cat === 'forex' ? ' Kraken charges its spot fees on FX pairs; execute through your forex broker if its costs are lower.' : ''}${cat === 'synthetic' ? ' Deriv synthetic indices are generated by a random-number process, so a pattern that held in the past can stop at any time — size small.' : ''}</div></div>`;
   };
   const onBody = (cat: QuantCat) => (e: Event) => {
     const t = e.target as HTMLElement;
@@ -334,6 +388,7 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
 
   return {
     destroy() {
+      offEngine();
       closeMenu();
       document.removeEventListener('click', onDoc);
       document.removeEventListener('keydown', onKey);

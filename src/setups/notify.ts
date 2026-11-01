@@ -73,7 +73,7 @@ export function formatMessage(e: EngineEvent): string {
   const px = (p: number) => fmtPrice(p, tk);
   const head = `${t.symbol} ${tfLabel(t.tfMs)} ${t.name} ${s.dir.toUpperCase()}`;
   const approx = t.approx ? ' [approx history bars]' : '';
-  const shadow = t.paused ? ' [paused: equity < MA]' : '';
+  const shadow = t.paused ? ` [shadow: ${t.pauseReason ?? 'equity < MA'}]` : '';
   const entry = `entry ${px(s.entry.price)} (${s.entry.type === 'market' ? 'market' : `${s.entry.type} order`})`;
   const risk = t.plan.qty > 0 ? `SL ${px(s.stop)} (−1R = $${t.plan.riskUsd.toFixed(2)}, size ${qtyStr(t.plan.qty)})` : `SL ${px(s.stop)} (size 0: ${t.plan.note ?? 'stop too wide'})`;
   const tps = t.plan.targets.map((g, i) => `TP${i + 1} ${px(g.price)} (${g.r.toFixed(1)}R)`).join(' ');

@@ -12,6 +12,7 @@
  * one bar). Live chart streams advance on every trade print; history-polled streams advance on closed bars only,
  * exactly like a backtest.
  */
+import { capReason } from './exposure';
 import { inWindow } from '../core/session';
 import { FootprintBar } from '../core/types';
 import { equityCurveFilter, sizePosition, SizingResult } from './money';
@@ -52,6 +53,10 @@ export interface EngineSettings {
   defaultExpiry: number;
   /** Round-trip costs for backtests and stats, in ticks. */
   costTicks: number;
+  /** Portfolio cap: live setups working at once (0 = no cap); more are tracked as shadow trades. */
+  maxOpen: number;
+  /** Portfolio cap per correlation group (a currency, crypto, equities…; see exposure.ts). 0 = off. */
+  maxPerExposure: number;
 }
 
 export const DEFAULT_SETTINGS: EngineSettings = {
@@ -76,6 +81,8 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   equityMa: 10,
   defaultExpiry: 5,
   costTicks: 2,
+  maxOpen: 5,
+  maxPerExposure: 2,
 };
 
 // ── Risk plan ────────────────────────────────────────────────────────────────
@@ -210,8 +217,10 @@ export interface Tracked {
   trade?: SimTrade;
   resultR?: number;
   closedAt?: number;
-  /** Shadow setup: tracked but not alerted (equity-curve pause). */
+  /** Shadow setup: tracked but not alerted or traded (equity-curve pause or portfolio risk cap). */
   paused: boolean;
+  /** Why it is a shadow setup. */
+  pauseReason?: string;
   dismissed: boolean;
   note?: string;
 }
@@ -763,7 +772,11 @@ export class SetupEngine {
       return;
     }
     const last = closed[closed.length - 1];
-    const paused = this.settings.equityPause && equityCurveFilter(this.resultSeries(), this.settings.equityMa).pause;
+    const eqPause = this.settings.equityPause && equityCurveFilter(this.resultSeries(), this.settings.equityMa).pause;
+    // Portfolio cap: live setups already working (triggered / filled, not shadow) on correlated markets.
+    const working = [...this.tracked.values()].filter((o) => o.source === 'live' && !o.paused && !FINAL_STATES.has(o.state) && (o.state === 'triggered' || o.filled));
+    const cap = inp.source === 'live' ? capReason({ venue: inp.venue, symbol: inp.symbol }, working, this.settings.maxOpen, this.settings.maxPerExposure) : undefined;
+    const paused = eqPause || !!cap;
     const t: Tracked = {
       id: s.id,
       key: inp.key,
@@ -785,6 +798,7 @@ export class SetupEngine {
       filled: false,
       barsWaiting: 0,
       paused,
+      pauseReason: eqPause ? 'equity < MA' : cap,
       dismissed: false,
     };
     this.tracked.set(s.id, t);

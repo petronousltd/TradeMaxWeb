@@ -76,12 +76,17 @@ async function binance(symbol, tfMs, tf) {
 }
 
 // ── Hyperliquid candleSnapshot (≤ 5000 most recent) ──
-async function hyper(coin, tfMs, tf) {
+async function hyper(coin, tfMs, tf, attempt = 0) {
   const r = await fetch('https://api.hyperliquid.xyz/info', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'candleSnapshot', req: { coin, interval: tf, startTime: Date.now() - N * tfMs, endTime: Date.now() } }),
   });
+  if (r.status === 429 && attempt < 6) {
+    // Rate limited: back off and retry.
+    await new Promise((res) => setTimeout(res, 2000 * 2 ** attempt));
+    return hyper(coin, tfMs, tf, attempt + 1);
+  }
   if (!r.ok) throw new Error(`hyperliquid ${coin} HTTP ${r.status}`);
   return (await r.json()).map((k) => ({ t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v }));
 }
