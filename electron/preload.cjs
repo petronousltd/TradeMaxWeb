@@ -1,0 +1,158 @@
+// Minimal, read-only bridge surface for the renderer (contextIsolation stays on).
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('trademaxDesktop', {
+  /** Subscribe to MT5 bridge lines (JSON strings). Returns an unsubscribe function. */
+  onMt5(cb) {
+    const listener = (_e, line) => cb(String(line));
+    ipcRenderer.on('mt5-bridge', listener);
+    return () => ipcRenderer.removeListener('mt5-bridge', listener);
+  },
+  /** MT5 EA connection opened / closed ({connected, id}). Returns an unsubscribe function. */
+  onMt5Conn(cb) {
+    const listener = (_e, ev) => cb({ connected: !!(ev && ev.connected), id: Number(ev && ev.id) || 0 });
+    ipcRenderer.on('mt5-conn', listener);
+    return () => ipcRenderer.removeListener('mt5-conn', listener);
+  },
+  /** Writes one JSON command line to the active MT5 EA (main validates it). */
+  mt5Send(line) {
+    return ipcRenderer.invoke('mt5-send', String(line));
+  },
+  /** Petronous SSO: the main process holds the tokens; pages only see the status and the user's name / roles. */
+  sso: {
+    status: () => ipcRenderer.invoke('sso-status'),
+    signIn: () => ipcRenderer.invoke('sso-sign-in'),
+    enter: () => ipcRenderer.invoke('sso-enter'),
+    user: () => ipcRenderer.invoke('sso-user'),
+    signOut: () => ipcRenderer.invoke('sso-sign-out'),
+  },
+  /** Free trade archives (Binance Data Vision, Bybit) → exact footprint bars for backtests. */
+  archive: {
+    load: (req) => ipcRenderer.invoke('archive-load', req),
+    onProgress(cb) {
+      const listener = (_e, p) => cb(p);
+      ipcRenderer.on('archive-progress', listener);
+      return () => ipcRenderer.removeListener('archive-progress', listener);
+    },
+  },
+  /** Extra crypto venues through CCXT (public trades, book, symbols, candles), run in the main process. */
+  ccxt: {
+    start: (req) => ipcRenderer.invoke('ccxt-start', req),
+    stop: (req) => ipcRenderer.invoke('ccxt-stop', req),
+    symbols: (req) => ipcRenderer.invoke('ccxt-symbols', req),
+    ohlcv: (req) => ipcRenderer.invoke('ccxt-ohlcv', req),
+    onData(cb) {
+      const listener = (_e, p) => cb(p);
+      ipcRenderer.on('ccxt-data', listener);
+      return () => ipcRenderer.removeListener('ccxt-data', listener);
+    },
+  },
+  /** Durable file copy of whitelisted stores (templates): survives a crash / forced close. */
+  store: {
+    get: (key) => ipcRenderer.invoke('tm-store-get', String(key)),
+    set: (key, value) => ipcRenderer.invoke('tm-store-set', String(key), String(value)),
+  },
+  /** MT5 listener status (listening, connections, active EA, last message time, last hello). */
+  mt5Status() {
+    return ipcRenderer.invoke('mt5-status');
+  },
+  /** Tools → Bridges one-click setup (each call is a user button click). */
+  bridges: {
+    detect: () => ipcRenderer.invoke('bridge-detect'),
+    installMt5: (id) => ipcRenderer.invoke('bridge-mt5-install', String(id)),
+    compileMt5: (id) => ipcRenderer.invoke('bridge-mt5-compile', String(id)),
+    launchMt5: (id) => ipcRenderer.invoke('bridge-mt5-launch', String(id)),
+    revealMt5: (id) => ipcRenderer.invoke('bridge-mt5-reveal', String(id)),
+    installNt8: () => ipcRenderer.invoke('bridge-nt8-install'),
+    installAtas: () => ipcRenderer.invoke('bridge-atas-install'),
+  },
+  /** Feed the local DTC server. kind: 'symbol' | 'trades' | 'book'. Fire-and-forget. */
+  dtcPublish(kind, data) {
+    if (kind === 'symbol' || kind === 'trades' || kind === 'book') ipcRenderer.send('dtc-publish', { kind, data });
+  },
+  /** This week's economic calendar JSON (fetched by the main process). */
+  calendar() {
+    return ipcRenderer.invoke('calendar');
+  },
+  /** Continuous disk recorder (Documents\TradeMax\recordings). */
+  recorder: {
+    open: (symbol, header) => ipcRenderer.invoke('rec-open', String(symbol), header),
+    append: (lines) => ipcRenderer.send('rec-append', lines),
+    close: () => ipcRenderer.invoke('rec-close'),
+    list: () => ipcRenderer.invoke('rec-list'),
+    read: (id) => ipcRenderer.invoke('rec-read', String(id)),
+    remove: (id) => ipcRenderer.invoke('rec-delete', String(id)),
+    reveal: () => ipcRenderer.invoke('rec-reveal'),
+  },
+  /** Opens a tradingview.com chart URL or the ninjatrader.com / metatrader5.com site in the user's browser (other URLs are refused). */
+  openExternal(url) {
+    return ipcRenderer.invoke('open-external', String(url));
+  },
+  /** TradingView alerts → trade signals (tvSignalHook.cjs): config, status, passphrase on request, signal events. */
+  tvSignals: {
+    getConfig: () => ipcRenderer.invoke('tvsig-config-get'),
+    setConfig: (p) => ipcRenderer.invoke('tvsig-config-set', { enabled: p?.enabled, port: p?.port === undefined ? undefined : Number(p.port), restrictToTvIps: p?.restrictToTvIps, rotatePassphrase: !!p?.rotatePassphrase }),
+    status: () => ipcRenderer.invoke('tvsig-status'),
+    revealPassphrase: () => ipcRenderer.invoke('tvsig-reveal'),
+    onSignal(cb) {
+      const l = (_e, s) => cb(s);
+      ipcRenderer.on('tv-signal', l);
+      return () => ipcRenderer.removeListener('tv-signal', l);
+    },
+    onAudit(cb) {
+      const l = (_e, a) => cb(a);
+      ipcRenderer.on('tv-webhook-audit', l);
+      return () => ipcRenderer.removeListener('tv-webhook-audit', l);
+    },
+  },
+  /** TradingView alert webhook listener (127.0.0.1). */
+  tvWebhook: {
+    configure: (cfg) => ipcRenderer.invoke('tv-webhook-config', { enabled: !!cfg?.enabled, port: Number(cfg?.port), secret: String(cfg?.secret ?? '') }),
+    status: () => ipcRenderer.invoke('tv-webhook-status'),
+    test: () => ipcRenderer.invoke('tv-webhook-test'),
+    onAlert(cb) {
+      const listener = (_e, alert) => cb(alert);
+      ipcRenderer.on('tv-alert', listener);
+      return () => ipcRenderer.removeListener('tv-alert', listener);
+    },
+  },
+  /**
+   * Tools → Connections: broker / data-vendor connections run in the main process. The renderer gets bytes by
+   * connection id and non-secret settings; stored secrets are never readable from here.
+   */
+  vendor: {
+    open: (id, vendor, channel, opts) => ipcRenderer.invoke('vendor-open', String(id), String(vendor), String(channel), opts && opts.path ? { path: String(opts.path) } : {}),
+    write: (id, data) => ipcRenderer.send('vendor-write', String(id), typeof data === 'string' ? data : data instanceof Uint8Array ? data : String(data)),
+    close: (id) => ipcRenderer.send('vendor-close', String(id)),
+    request: (vendor, p) => ipcRenderer.invoke('vendor-request', String(vendor), String(p)),
+    /** Direct broker-API request (signed / authenticated in the main process; secrets never come back). */
+    brokerRequest: (broker, req) => ipcRenderer.invoke('vendor-broker-request', String(broker), req && typeof req === 'object' ? JSON.parse(JSON.stringify(req)) : {}),
+    getConfig: () => ipcRenderer.invoke('vendor-config-get'),
+    saveConfig: (vendor, patch) => ipcRenderer.invoke('vendor-config-save', String(vendor), patch && typeof patch === 'object' ? { ...patch } : {}),
+    onData(cb) {
+      const listener = (_e, m) => cb(String(m && m.id), m && m.data);
+      ipcRenderer.on('vendor-data', listener);
+      return () => ipcRenderer.removeListener('vendor-data', listener);
+    },
+    onState(cb) {
+      const listener = (_e, m) => cb(String(m && m.id), m && m.state, m && m.detail);
+      ipcRenderer.on('vendor-state', listener);
+      return () => ipcRenderer.removeListener('vendor-state', listener);
+    },
+  },
+  /** Number of connected DTC clients. */
+  dtcStatus() {
+    return ipcRenderer.invoke('dtc-status');
+  },
+  /** Public market-data GET for allow-listed exchange hosts without CORS (Bitfinex, BitMEX, Phemex, WhiteBIT). */
+  publicGet(url) {
+    return ipcRenderer.invoke('public-get', String(url));
+  },
+});
+
+/** Tools → Network: Secure DNS setting and the exchange reachability / region check. */
+contextBridge.exposeInMainWorld('trademaxNet', {
+  get: () => ipcRenderer.invoke('net-get'),
+  set: (cfg) => ipcRenderer.invoke('net-set', { mode: String(cfg?.mode ?? ''), servers: Array.isArray(cfg?.servers) ? cfg.servers.map(String) : undefined, dontAsk: cfg?.dontAsk }),
+  probe: (urls) => ipcRenderer.invoke('net-probe', Array.isArray(urls) ? urls.map(String) : []),
+});

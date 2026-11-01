@@ -1,0 +1,267 @@
+/**
+ * Reversal Scanner — runs the "Reversal Confirm (gap + retest)" indicator over every asset of the current market
+ * (Indicators & Strategies → Reversal scan) and lists active trades, setups waiting for their retest and recent
+ * signals. "View chart" switches the main chart to that asset (and the scanned timeframe) through the same Home →
+ * Connect controls the legend picker uses.
+ *
+ * History comes from each venue's public candle endpoint (fetchHistoryBars) — no feed is started while scanning.
+ */
+import type { OrderflowApp } from '../app';
+import { PriceGrid } from '../core/types';
+import { fetchHistoryBars } from '../feeds/history';
+import { createFeed } from '../feeds/registry';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import { toOhlcv } from '../indicators/library';
+import { reversalStatus, ReversalStatus } from '../indicators/reversalPack';
+
+const KEY = 'trademax.revscan.v1';
+const TFS: Array<[number, string]> = [
+  [60_000, '1m'],
+  [300_000, '5m'],
+  [900_000, '15m'],
+  [1_800_000, '30m'],
+  [3_600_000, '1h'],
+  [14_400_000, '4h'],
+  [86_400_000, '1D'],
+];
+
+interface Row {
+  info: SymbolInfo;
+  st?: ReversalStatus;
+  err?: string;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : Number(v.toPrecision(6)).toString());
+const RANK: Record<ReversalStatus['kind'], number> = { active: 0, setup: 1, recent: 2, none: 3 };
+
+export function mountReversalScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  const feedSel = () => document.getElementById('feed') as HTMLSelectElement | null;
+  const symEl = () => document.getElementById('symbol') as HTMLInputElement | null;
+  const tfSel = () => document.getElementById('tf') as HTMLSelectElement | null;
+  const kindNow = () => app.feed?.feedKind ?? feedSel()?.value ?? 'deriv';
+  const saved = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; showAll?: boolean };
+    } catch {
+      return {};
+    }
+  })();
+  let tfMs = saved.tf ?? (app.cfg.timeframeMs || 300_000);
+  let max = saved.max ?? 80;
+  let showAll = saved.showAll ?? false;
+  let rows: Row[] = [];
+  let kind = '';
+  let running: AbortController | undefined;
+  let progress = '';
+  const bodies = new Set<HTMLElement>();
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, showAll }));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  const statusCell = (r: Row): string => {
+    if (r.err) return `<span class="rs-muted">${esc(r.err)}</span>`;
+    const s = r.st;
+    if (!s) return '<span class="rs-muted">…</span>';
+    const side = s.dir === -1 ? 'SELL' : 'BUY';
+    const cls = s.dir === -1 ? 'rs-sell' : 'rs-buy';
+    if (s.kind === 'active') return `<b class="${cls}">${side}</b> SL ${fmtP(s.stop)} · TP ${fmtP(s.target)}`;
+    if (s.kind === 'setup') return `<b class="rs-setup">${side} setup</b> · retest ${fmtP(s.level)}`;
+    if (s.kind === 'recent')
+      return s.barsAgo === 0
+        ? `<b class="${cls}">${side} now</b>`
+        : `${side} · ${s.barsAgo} bars ago · ${s.outcome === 'target' ? '<span class="rs-buy">TP hit</span>' : s.outcome === 'stop' ? '<span class="rs-sell">SL hit</span>' : 'open'}`;
+    return '<span class="rs-muted">—</span>';
+  };
+
+  const render = () => {
+    const sorted = [...rows].sort((a, b) => RANK[a.st?.kind ?? 'none'] - RANK[b.st?.kind ?? 'none'] || (a.st?.barsAgo ?? 1e9) - (b.st?.barsAgo ?? 1e9));
+    const shown = showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
+    const counts = { active: 0, setup: 0, recent: 0 };
+    for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
+    for (const body of bodies) {
+      body.innerHTML = `<div class="rs-win">
+        <div class="rs-bar">
+          <b>${esc(kind || kindNow())}</b>
+          <label><select data-rs="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label><select data-rs="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select></label>
+          ${running ? '<button data-rs="stop">■ Stop</button>' : '<button data-rs="scan" class="rs-go">Scan</button>'}
+          <label class="rs-chk"><input type="checkbox" data-rs="all"${showAll ? ' checked' : ''}> All</label>
+        </div>
+        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.active} active · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
+        <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal</th><th></th></tr></thead><tbody>
+        ${
+          shown.length
+            ? shown
+                .map(
+                  (r) =>
+                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.st?.price)}</td><td>${statusCell(r)}</td><td><button data-rs="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                )
+                .join('')
+            : `<tr><td colspan="4" class="rs-muted">${rows.length ? 'No signals.' : 'Press Scan.'}</td></tr>`
+        }
+        </tbody></table>
+      </div>`;
+    }
+  };
+
+  const scan = async () => {
+    running?.abort();
+    const ac = new AbortController();
+    running = ac;
+    kind = kindNow();
+    rows = [];
+    progress = 'Loading…';
+    render();
+    try {
+      const list = await fetchSymbols(kind);
+      const syms = list.symbols.slice(0, max);
+      rows = syms.map((info) => ({ info }));
+      let done = 0;
+      const grid = new PriceGrid(1);
+      let next = 0;
+      const worker = async () => {
+        while (!ac.signal.aborted && next < rows.length) {
+          const r = rows[next++];
+          try {
+            const feed = createFeed(kind, r.info.symbol);
+            if (!feed) throw new Error('not available');
+            const bars = await fetchHistoryBars(feed, tfMs, grid, 700, ac.signal);
+            if (bars.length < 120) throw new Error('no data');
+            r.st = reversalStatus(toOhlcv(bars));
+          } catch (e) {
+            if (ac.signal.aborted) return;
+            r.err = String((e as Error)?.message ?? e).slice(0, 60);
+          }
+          done++;
+          progress = `${done}/${rows.length}`;
+          render();
+          await new Promise((res) => setTimeout(res, 120)); // gentle on public rate limits
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets`;
+    } catch (e) {
+      progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
+    }
+    if (running === ac) running = undefined;
+    render();
+  };
+
+  const view = (symbol: string) => {
+    const fs = feedSel();
+    if (fs && fs.value !== kind) {
+      fs.value = kind;
+      fs.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const tf = tfSel();
+    if (tf) {
+      if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
+        const o = document.createElement('option');
+        o.value = String(tfMs);
+        o.textContent = TFS.find(([v]) => v === tfMs)?.[1] ?? String(tfMs);
+        tf.appendChild(o);
+      }
+      tf.value = String(tfMs);
+    }
+    const s = symEl();
+    if (!s) return;
+    s.value = symbol;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    if (app.feed) document.getElementById('stop')?.click();
+    document.getElementById('start')?.click();
+  };
+
+  const onWin = (e: Event) => {
+    const t = e.target as HTMLElement;
+    const act = t.closest<HTMLElement>('[data-rs]')?.dataset.rs;
+    if (e.type === 'change') {
+      if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
+      else if (act === 'max') max = Number((t as HTMLSelectElement).value);
+      else if (act === 'all') showAll = (t as HTMLInputElement).checked;
+      else return;
+      save();
+      render();
+      return;
+    }
+    if (act === 'scan') void scan();
+    else if (act === 'stop') {
+      running?.abort();
+      running = undefined;
+      render();
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+  };
+
+  if (!document.getElementById('rs-style')) {
+    const st = document.createElement('style');
+    st.id = 'rs-style';
+    st.textContent = `
+.rs-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0}
+.rs-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rs-bar select{margin-left:4px}
+.rs-go{background:#c62828;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:600;cursor:pointer}
+.rs-chk{display:flex;gap:4px;align-items:center}
+.rs-sum{color:var(--muted,#a8968a)}
+.rs-table{width:100%;border-collapse:collapse;table-layout:auto}
+.rs-table th{text-align:left;color:var(--muted,#a8968a);font-weight:500;border-bottom:1px solid #3a2c25;padding:3px 6px}
+.rs-table td{border-bottom:1px solid #2c231f;padding:4px 6px;vertical-align:top}
+.rs-table button{cursor:pointer;white-space:nowrap;padding:2px 6px}
+.rs-table td:nth-child(3){white-space:normal}
+.rs-table td:last-child{width:1%}
+.rs-buy{color:#26a69a}.rs-sell{color:#ef5350}.rs-setup{color:#54aaee}.rs-muted{color:var(--muted,#a8968a);font-size:11px}
+.rs-note{margin-top:4px}`;
+    document.head.append(st);
+  }
+
+  document.dispatchEvent(
+    new CustomEvent('trademax:mini-register', {
+      detail: {
+        key: 'reversal-scan',
+        title: '🔎 Reversal scan',
+        build: (body: HTMLElement) => {
+          bodies.add(body);
+          render();
+          body.addEventListener('click', onWin);
+          body.addEventListener('change', onWin);
+          return () => {
+            bodies.delete(body);
+            body.removeEventListener('click', onWin);
+            body.removeEventListener('change', onWin);
+          };
+        },
+      },
+    }),
+  );
+
+  // Follow the chart's market while idle (the window may be open from before a feed change).
+  let shownKind = kindNow();
+  setInterval(() => {
+    const k = kindNow();
+    if (!running && k !== shownKind) {
+      shownKind = k;
+      if (k !== kind) {
+        kind = '';
+        rows = [];
+        progress = '';
+      }
+      render();
+    }
+  }, 1000);
+
+  // Ribbon: Indicators & Strategies → Reversal scan.
+  const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
+  if (pane) {
+    const group = document.createElement('div');
+    group.className = 'rgroup';
+    group.innerHTML =
+      `<div class="rrow"><button class="rbig" id="revScanBtn" title="Reversal Confirm on every asset"><span>🔎</span>Reversal scan</button></div>` +
+      `<div class="rcap">Scanner</div>`;
+    pane.append(group);
+    group.querySelector('#revScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'reversal-scan' } })));
+  }
+}

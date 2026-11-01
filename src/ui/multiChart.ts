@@ -1,0 +1,194 @@
+import { AppConfig, OrderflowApp } from '../app';
+import { MarketFeed } from '../feeds/feed';
+import { ChartOptions, ChartView } from './chart';
+
+/**
+ * Multi-chart layouts (1 / 2 / 3 / 4 panes). Pane 0 is the main chart (strategy, panels, DOM).
+ * Extra panes each run their own lightweight OrderflowApp + ChartView:
+ *  - "linked" panes follow the main chart's feed and symbol on their own timeframe (classic 1m/15m/1h stack);
+ *  - "independent" panes pick any feed kind and symbol (e.g. ETH next to BTC).
+ * Extra panes skip positioning/liquidation streams to keep the connection count down.
+ */
+export type Layout = '1' | '2h' | '2v' | '3' | '4';
+
+export interface FeedChoice {
+  kind: string;
+  symbol: string;
+}
+
+export interface MultiChartContext {
+  /** Builds a feed for a kind/symbol (same factory as the main chart). */
+  makeFeed(kind: string, symbol: string): MarketFeed | undefined;
+  /** Config template; panes override timeframe and drop positioning. */
+  config(): AppConfig;
+  /** Main chart's current feed choice. */
+  primary(): FeedChoice;
+  viewOpts(): ChartOptions;
+  /** Feed kinds offered in independent panes: [value, label]. */
+  kinds: Array<[string, string]>;
+}
+
+interface Pane {
+  el: HTMLDivElement;
+  app: OrderflowApp;
+  chart: ChartView;
+  link: HTMLInputElement;
+  kind: HTMLSelectElement;
+  symbol: HTMLInputElement;
+  tf: HTMLSelectElement;
+  running: boolean;
+}
+
+const TFS: Array<[number, string]> = [
+  [60_000, '1m'],
+  [300_000, '5m'],
+  [900_000, '15m'],
+  [3_600_000, '1h'],
+];
+
+export class MultiChart {
+  private readonly panes: Pane[] = [];
+  layout: Layout = '1';
+
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly ctx: MultiChartContext,
+  ) {
+    for (const tf of [60_000, 900_000, 3_600_000]) this.panes.push(this.createPane(tf, true));
+    let saved: Layout = '1';
+    try {
+      saved = (localStorage.getItem('trademax.layout') as Layout | null) ?? '1';
+    } catch {
+      /* storage unavailable */
+    }
+    this.setLayout(saved);
+  }
+
+  /**
+   * Crosshair sync (TradingView "sync crosshair" in layouts): hovering any chart draws a dashed time line at the
+   * same moment on every other chart. Call once with the main chart.
+   */
+  syncCrosshair(main: ChartView): void {
+    const charts = [main, ...this.panes.map((p) => p.chart)];
+    for (const c of charts) {
+      c.onCursorTs = (ts) => {
+        for (const o of charts) {
+          if (o === c || o.syncCursorTs === ts) continue;
+          o.syncCursorTs = ts;
+          o.invalidate();
+        }
+      };
+    }
+  }
+
+  setLayout(layout: Layout): void {
+    this.layout = layout;
+    this.container.dataset.layout = layout;
+    const visible = layout === '1' ? 0 : layout === '2h' || layout === '2v' ? 1 : layout === '3' ? 2 : 3;
+    this.panes.forEach((p, i) => {
+      p.el.hidden = i >= visible;
+      if (p.el.hidden) this.stopPane(p);
+    });
+    try {
+      localStorage.setItem('trademax.layout', layout);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Main chart (re)started: restart linked visible panes on the same feed. */
+  onPrimaryStart(): void {
+    for (const p of this.visiblePanes()) if (p.link.checked) this.startPane(p);
+  }
+
+  /** Forces a redraw of every pane (window resize, layout change). */
+  markDirty(): void {
+    for (const p of this.panes) p.app.dirty = true;
+  }
+
+  stopAll(): void {
+    for (const p of this.panes) this.stopPane(p);
+  }
+
+  /** Called from the main render loop. */
+  render(opts: ChartOptions): void {
+    for (const p of this.visiblePanes()) {
+      if (!p.app.dirty && p.chart.offset === 0) continue;
+      p.app.dirty = false;
+      p.chart.opts = { ...opts, profile: 'off', cvd: false };
+      p.chart.render(p.app);
+    }
+  }
+
+  private visiblePanes(): Pane[] {
+    return this.panes.filter((p) => !p.el.hidden);
+  }
+
+  private createPane(tf: number, linked: boolean): Pane {
+    const el = document.createElement('div');
+    el.className = 'cell sub';
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="paneBar">
+        <label title="Follow the main chart's feed and symbol"><input type="checkbox" class="pLink" ${linked ? 'checked' : ''}/> link</label>
+        <select class="pKind">${this.ctx.kinds.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+        <input class="pSym" size="11" placeholder="symbol" />
+        <select class="pTf">${TFS.map(([v, l]) => `<option value="${v}"${v === tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="pGo" title="Start">▶</button><button class="pStop" title="Stop">■</button>
+        <span class="pStatus muted"></span>
+      </div>
+      <canvas></canvas>`;
+    this.container.appendChild(el);
+    const q = <T extends Element>(s: string) => el.querySelector(s) as T;
+    const pane: Pane = {
+      el,
+      app: new OrderflowApp(this.paneConfig(tf)),
+      chart: new ChartView(q<HTMLCanvasElement>('canvas'), this.ctx.viewOpts()),
+      link: q('.pLink'),
+      kind: q('.pKind'),
+      symbol: q('.pSym'),
+      tf: q('.pTf'),
+      running: false,
+    };
+    const syncInputs = () => {
+      pane.kind.disabled = pane.symbol.disabled = pane.link.checked;
+    };
+    syncInputs();
+    pane.link.addEventListener('change', syncInputs);
+    q('.pGo').addEventListener('click', () => this.startPane(pane));
+    q('.pStop').addEventListener('click', () => this.stopPane(pane));
+    pane.tf.addEventListener('change', () => {
+      if (pane.running) this.startPane(pane);
+    });
+    setInterval(() => {
+      if (el.hidden) return;
+      q<HTMLSpanElement>('.pStatus').textContent = pane.running ? `${pane.app.feed?.symbol ?? ''} ${pane.app.status.state}` : 'stopped';
+    }, 1000);
+    return pane;
+  }
+
+  private paneConfig(tf: number): AppConfig {
+    return { ...this.ctx.config(), timeframeMs: tf, positioningSymbol: undefined };
+  }
+
+  private startPane(p: Pane): void {
+    const choice = p.link.checked ? this.ctx.primary() : { kind: p.kind.value, symbol: p.symbol.value.trim().toUpperCase() };
+    if (p.link.checked) {
+      p.kind.value = choice.kind;
+      p.symbol.value = choice.symbol;
+    }
+    const feed = this.ctx.makeFeed(choice.kind, choice.symbol);
+    if (!feed) return;
+    p.chart.offset = 0;
+    p.chart.vZoom = 1;
+    p.chart.autoFit = true;
+    p.app.connect(feed, this.paneConfig(Number(p.tf.value)));
+    p.running = true;
+  }
+
+  private stopPane(p: Pane): void {
+    if (!p.running) return;
+    p.app.disconnect();
+    p.running = false;
+  }
+}

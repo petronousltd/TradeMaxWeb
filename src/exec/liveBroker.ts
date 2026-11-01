@@ -1,0 +1,301 @@
+import { Trade } from '../core/types';
+import { BridgeCommand, ExecEvent } from '../feeds/bridgeProtocol';
+import { GateResult, OrderIntent } from './liveRisk';
+import { Broker, Fill, Position } from './paper';
+
+/**
+ * LIVE broker: the Broker interface of the paper broker, routed to a TradeMax bridge (NT8 Account API / MT5
+ * CTrade). Every new order goes through `approve` (risk gate + confirmation + audit, owned by LiveTrading)
+ * before it is sent; every entry carries its stop-loss (and target) so the bracket lives bridge-side.
+ * The position is rebuilt from bridge fills and overwritten by the bridge's authoritative position events.
+ */
+export interface LiveBrokerDeps {
+  send(cmd: BridgeCommand): boolean;
+  account: string;
+  symbol: string;
+  /** Gate + confirm (+ audit of the decision). Called once per new order, before sending. */
+  approve(intent: OrderIntent & { tag: string }): GateResult;
+  /** The order was handed to the bridge (rate limits count it). */
+  sent(cmd: BridgeCommand, intent?: OrderIntent): void;
+  pointValue(): number;
+  lastPrice(): number | undefined;
+  /** Price increment for algo protective stops. */
+  tick(): number;
+  algoStopTicks(): number;
+  now(): number;
+}
+
+let seq = 0;
+/** Unique, short (MT5 comments are ≤ 31 chars) TradeMax order id. */
+export function newOrderId(now = Date.now()): string {
+  seq = (seq + 1) % 100_000;
+  return `TM${(now % 1e10).toString(36)}${seq.toString(36)}`;
+}
+
+export class LiveBroker implements Broker {
+  position?: Position;
+  /** Signed net position (+long / −short) and average price as reported by the bridge. */
+  netQty = 0;
+  avg = 0;
+  /** Source that opened the current position (fills are reported to its SourceBroker). */
+  owner?: string;
+  private entryId?: string;
+  private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number };
+  /** The position a flat position snapshot just closed (for a protective fill that arrives after the snapshot). */
+  private lastClosed?: { netQty: number; avg: number; risk: number; owner?: string; at: number };
+  private readonly fillCbs: Array<(f: Fill, source: string | undefined) => void> = [];
+  private readonly rejectCbs: Array<(id: string, reason: string) => void> = [];
+
+  constructor(private readonly d: LiveBrokerDeps) {}
+
+  get account(): string {
+    return this.d.account;
+  }
+  get symbol(): string {
+    return this.d.symbol;
+  }
+  get hasPending(): boolean {
+    return this.pending !== undefined;
+  }
+  /** The working (not yet filled) entry, for chart / DOM display. */
+  get working(): { side: 'long' | 'short'; qty: number; limit?: number } | undefined {
+    const p = this.pending;
+    return p ? { side: p.side, qty: p.qty, limit: p.limit } : undefined;
+  }
+
+  onFill(cb: (f: Fill) => void): void {
+    this.fillCbs.push((f) => cb(f));
+  }
+  onSourceFill(cb: (f: Fill, source: string | undefined) => void): void {
+    this.fillCbs.push(cb);
+  }
+  onReject(cb: (id: string, reason: string) => void): void {
+    this.rejectCbs.push(cb);
+  }
+
+  /** Broker.enter for an anonymous source (prefer enterFor). */
+  enter(side: 'long' | 'short', qty: number, stop: number, target: number | undefined, tag: string): void {
+    this.enterFor('manual', side, qty, stop, target, tag);
+  }
+
+  /**
+   * Market entry (or a limit entry at `limit`) with a bridge-side SL (required) and optional TP. Returns the refusal
+   * reason, if any. A limit entry's risk is checked at its own price.
+   */
+  enterFor(source: string, side: 'long' | 'short', qty: number, stop: number | undefined, target: number | undefined, tag: string, limit?: number): string | undefined {
+    if (this.position || this.pending) return 'a live position or entry is already open — flatten it first';
+    const last = this.d.lastPrice();
+    if (last === undefined) return 'no last price yet';
+    if (limit !== undefined && !(limit > 0)) return 'invalid limit price';
+    const ref = limit ?? last;
+    const intent: OrderIntent & { tag: string } = {
+      source,
+      symbol: this.d.symbol,
+      side: side === 'long' ? 'buy' : 'sell',
+      qty,
+      stop,
+      target,
+      refPrice: ref,
+      pointValue: this.d.pointValue(),
+      positionQty: this.netQty,
+      tag,
+    };
+    const g = this.d.approve(intent);
+    if (!g.ok) return g.reason;
+    const id = newOrderId(this.d.now());
+    const cmd: BridgeCommand = {
+      t: 'order',
+      id,
+      account: this.d.account,
+      symbol: this.d.symbol,
+      side: intent.side,
+      qty,
+      type: limit !== undefined ? 'limit' : 'market',
+      ...(limit !== undefined ? { price: limit } : {}),
+      sl: stop,
+      tp: target,
+      tif: 'day',
+      tag: `${source}:${tag}`.slice(0, 60),
+    };
+    if (!this.d.send(cmd)) return 'bridge not connected';
+    this.d.sent(cmd, intent);
+    this.pending = { id, side, qty, stop: stop as number, target, tag, source, limit };
+    this.entryId = id;
+    return undefined;
+  }
+
+  /** Cancels the working (unfilled) entry order at the bridge. */
+  cancelPending(): boolean {
+    const p = this.pending;
+    if (!p || this.position) return false;
+    const cmd: BridgeCommand = { t: 'cancel', id: p.id, account: this.d.account };
+    if (!this.d.send(cmd)) return false;
+    this.d.sent(cmd);
+    this.pending = undefined;
+    return true;
+  }
+
+  moveStop(price: number): void {
+    if (!this.position || !this.entryId || !(price > 0)) return;
+    const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, sl: price };
+    if (this.d.send(cmd)) {
+      this.d.sent(cmd);
+      this.position.stop = price;
+    }
+  }
+
+  setTarget(price: number | undefined): void {
+    if (!this.position || !this.entryId || price === undefined || !(price > 0)) return;
+    const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, tp: price };
+    if (this.d.send(cmd)) {
+      this.d.sent(cmd);
+      this.position.target = price;
+    }
+  }
+
+  /** Closes the symbol's position and cancels its working orders (bridge-side). Always allowed. */
+  flatten(reason: string): void {
+    void reason;
+    this.pending = undefined;
+    const cmd: BridgeCommand = { t: 'flatten', account: this.d.account, symbol: this.d.symbol };
+    if (this.d.send(cmd)) this.d.sent(cmd);
+  }
+
+  /**
+   * Exec-algo child order: opens (with the algo protective stop) or adds to a same-side position (with the
+   * position's stop). False when refused (opposite position, no stop configured, gate).
+   */
+  marketChildFor(source: string, side: 'long' | 'short', qty: number, tag: string): boolean {
+    if (!(qty > 0)) return false;
+    if (this.position && this.position.side !== side) return false;
+    if (this.pending) return false;
+    const ref = this.d.lastPrice();
+    if (ref === undefined) return false;
+    const ticks = this.d.algoStopTicks();
+    const stop = this.position ? this.position.stop : ticks > 0 ? ref + (side === 'long' ? -1 : 1) * ticks * this.d.tick() : undefined;
+    const intent: OrderIntent & { tag: string } = { source, symbol: this.d.symbol, side: side === 'long' ? 'buy' : 'sell', qty, stop, refPrice: ref, pointValue: this.d.pointValue(), positionQty: this.netQty, tag };
+    const g = this.d.approve(intent);
+    if (!g.ok) return false;
+    const id = newOrderId(this.d.now());
+    const cmd: BridgeCommand = { t: 'order', id, account: this.d.account, symbol: this.d.symbol, side: intent.side, qty, type: 'market', sl: stop, tif: 'day', tag: `${source}:${tag}`.slice(0, 60) };
+    if (!this.d.send(cmd)) return false;
+    this.d.sent(cmd, intent);
+    if (!this.position) {
+      this.pending = { id, side, qty, stop: stop as number, tag, source };
+      this.entryId = id;
+    }
+    return true;
+  }
+
+  /** Unrealised P&L in account currency at `price`. */
+  unrealized(price: number | undefined): number {
+    if (!this.netQty || price === undefined) return 0;
+    return (price - this.avg) * this.netQty * this.d.pointValue();
+  }
+
+  /** The live broker needs no trade stream for fills (the bridge reports them); kept for interface parity. */
+  onTrade(t: Trade): void {
+    void t;
+  }
+
+  onExec(ev: ExecEvent): void {
+    if (ev.t === 'order-reject') {
+      if (this.pending && ev.id === this.pending.id) this.pending = undefined;
+      for (const cb of this.rejectCbs) cb(ev.id, ev.reason);
+      return;
+    }
+    if (ev.t === 'fill') {
+      if (ev.account !== this.d.account || ev.symbol !== this.d.symbol) return;
+      this.applyFill(ev);
+      return;
+    }
+    if (ev.t === 'position') {
+      if (ev.account !== this.d.account || ev.symbol !== this.d.symbol) return;
+      // Polled brokers can report the flat position before the fill that closed it: remember what was open so that
+      // late SL / TP / exit fill is booked as its exit (P&L for the risk gate) instead of a phantom new entry.
+      if (!ev.qty && this.netQty) this.lastClosed = { netQty: this.netQty, avg: this.avg, risk: this.position?.risk ?? 0, owner: this.owner, at: this.d.now() };
+      this.netQty = ev.qty;
+      this.avg = ev.avg;
+      if (!ev.qty) {
+        this.position = undefined;
+        this.owner = undefined;
+      } else if (this.position) {
+        this.position.side = ev.qty > 0 ? 'long' : 'short';
+        this.position.qty = Math.abs(ev.qty);
+        this.position.entry = ev.avg;
+        this.position.risk = Math.abs(ev.avg - this.position.stop);
+      } else {
+        // Position opened outside TradeMax (or before this session): track it, owner unknown.
+        this.position = { side: ev.qty > 0 ? 'long' : 'short', qty: Math.abs(ev.qty), entry: ev.avg, stop: ev.avg, risk: 0, openedAt: this.d.now(), tag: 'external' };
+      }
+    }
+  }
+
+  private applyFill(ev: Extract<ExecEvent, { t: 'fill' }>): void {
+    const delta = ev.side === 'buy' ? ev.qty : -ev.qty;
+    // A protective / exit fill while flat closes what a position snapshot already zeroed — never a new position
+    // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
+    if (this.netQty === 0 && ev.role !== 'entry') {
+      const lc = this.lastClosed;
+      this.lastClosed = undefined;
+      if (lc && Math.sign(lc.netQty) !== Math.sign(delta) && this.d.now() - lc.at < 120_000) {
+        const dir = lc.netQty > 0 ? 1 : -1;
+        const closed = Math.min(ev.qty, Math.abs(lc.netQty));
+        const kind: Fill['kind'] = ev.role === 'sl' ? 'stop' : ev.role === 'tp' ? 'target' : 'flatten';
+        this.emit(
+          { kind, side: dir > 0 ? 'long' : 'short', price: ev.price, qty: closed, ts: ev.ts, points: (ev.price - lc.avg) * dir * closed, r: lc.risk > 0 ? ((ev.price - lc.avg) * dir) / lc.risk : 0, reason: ev.role === 'exit' ? 'bridge exit' : undefined },
+          lc.owner ?? this.pending?.source,
+        );
+      }
+      return;
+    }
+    const prev = this.netQty;
+    const prevAvg = this.avg;
+    const source = this.owner ?? this.pending?.source;
+    if (prev === 0 || Math.sign(prev) === Math.sign(delta)) {
+      const next = prev + delta;
+      this.avg = (Math.abs(prev) * prevAvg + ev.qty * ev.price) / Math.abs(next);
+      this.netQty = next;
+      const p = this.pending;
+      const side: 'long' | 'short' = delta > 0 ? 'long' : 'short';
+      if (!this.position) {
+        const stop = p?.stop ?? ev.price;
+        this.position = { side, qty: Math.abs(next), entry: this.avg, stop, target: p?.target, risk: Math.abs(this.avg - stop), openedAt: ev.ts, tag: p?.tag ?? 'external' };
+        this.owner = p?.source;
+      } else {
+        this.position.qty = Math.abs(next);
+        this.position.entry = this.avg;
+        this.position.risk = Math.abs(this.avg - this.position.stop);
+      }
+      if (p && Math.abs(next) >= p.qty) this.pending = undefined;
+      this.emit({ kind: 'entry', side, price: ev.price, qty: ev.qty, ts: ev.ts, reason: p?.tag }, source ?? this.owner);
+      return;
+    }
+    // Reducing (or flipping) fill.
+    const closed = Math.min(ev.qty, Math.abs(prev));
+    const dir = prev > 0 ? 1 : -1;
+    const pos = this.position;
+    const risk = pos?.risk ?? 0;
+    const points = (ev.price - prevAvg) * dir * closed;
+    const r = risk > 0 ? ((ev.price - prevAvg) * dir) / risk : 0;
+    const kind: Fill['kind'] = ev.role === 'sl' ? 'stop' : ev.role === 'tp' ? 'target' : 'flatten';
+    this.netQty = prev + delta;
+    if (this.netQty === 0 || Math.sign(this.netQty) !== Math.sign(prev)) {
+      this.position = undefined;
+      this.entryId = this.netQty === 0 ? undefined : this.entryId;
+    } else if (pos) pos.qty = Math.abs(this.netQty);
+    this.emit({ kind, side: dir > 0 ? 'long' : 'short', price: ev.price, qty: closed, ts: ev.ts, points, r, reason: ev.role === 'exit' ? 'bridge exit' : undefined }, source);
+    if (!this.position) this.owner = undefined;
+    const rest = ev.qty - closed;
+    if (rest > 0) {
+      // Flip: the remainder opens the opposite side.
+      this.netQty = 0;
+      this.avg = 0;
+      this.applyFill({ ...ev, qty: rest, role: 'entry' });
+    }
+  }
+
+  private emit(f: Fill, source: string | undefined): void {
+    for (const cb of this.fillCbs) cb(f, source);
+  }
+}

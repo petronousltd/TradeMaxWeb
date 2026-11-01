@@ -1,0 +1,27 @@
+/* Flow pack: ribbon items, settings popover, on-chart tables and the PAPER trade manager. */
+.fpk-item { position: relative; display: inline-flex; }
+.fpk-item .rbig { min-width: 50px; padding: 2px 5px; font-size: 10px; }
+.fpk-gear { position: absolute; top: 0; right: 0; width: 14px; height: 14px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 10px; line-height: 14px; cursor: pointer; }
+.fpk-gear:hover { color: #fff; }
+.fpk-pop { position: fixed; z-index: 1000; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; width: 290px; max-height: 72vh; overflow: auto; font-size: 11px; color: var(--text); box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+.fpk-pop h4 { margin: 0 0 6px; font-size: 12px; display: flex; justify-content: space-between; }
+.fpk-pop h4 button { background: none; border: 0; color: var(--muted); cursor: pointer; }
+.fpk-pop label { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin: 3px 0; }
+.fpk-pop input[type=text], .fpk-pop input[type=number], .fpk-pop select { width: 130px; background: #0e0a09; color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px; font-size: 11px; }
+.fpk-pop input[type=color] { width: 40px; height: 18px; padding: 0; border: 0; background: none; }
+.fpk-pop .muted { color: var(--muted); font-size: 10px; margin-top: 6px; }
+.fpk-panels { position: absolute; right: 84px; top: 30px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; z-index: 6; pointer-events: none; max-width: 520px; }
+.fpk-panel { background: rgba(15,22,34,.92); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; font: 10px/1.35 system-ui, sans-serif; color: var(--text); pointer-events: auto; }
+.fpk-panel b { color: #fff; font-weight: 600; }
+.fpk-panel table { border-collapse: collapse; }
+.fpk-panel td, .fpk-panel th { padding: 0 6px 0 0; white-space: nowrap; text-align: right; font-weight: 400; }
+.fpk-panel td:first-child, .fpk-panel th:first-child { text-align: left; }
+.fpk-panel .up { color: #26a69a; } .fpk-panel .dn { color: #ef5350; } .fpk-panel .mu { color: var(--muted); } .fpk-panel .wa { color: #ffb74d; }
+.fpk-panel button { font-size: 10px; padding: 1px 6px; margin: 2px 2px 0 0; background: #1b2433; color: var(--text); border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
+.fpk-panel button:hover:not(:disabled) { border-color: var(--accent); }
+.fpk-panel button:disabled { opacity: .45; cursor: not-allowed; }
+.fpk-panel button.on { background: #2c1d14; border-color: var(--accent); color: #fff; }
+.fpk-panel button.buy { color: #26a69a; } .fpk-panel button.sell { color: #ef5350; }
+.fpk-paper { display: inline-block; padding: 0 4px; margin-left: 4px; border-radius: 3px; background: #ffb74d; color: #1a1000; font-weight: 700; font-size: 9px; letter-spacing: .4px; }
+.fpk-lock { color: #ef5350; font-weight: 600; }
+.fpk-cell-ok { color: #26a69a; } .fpk-cell-weak { color: #b0bec5; } .fpk-cell-neg { color: #ef5350; }

@@ -1,0 +1,542 @@
+import { FootprintBar, PriceGrid } from '../core/types';
+import { MarketFeed } from './feed';
+import { BinanceFuturesFeed } from './binance';
+import { BybitLinearFeed } from './bybit';
+import { ccxtCandles, CcxtFeed } from './ccxtFeed';
+import { BitgetFeed, CoinbaseFeed, DeribitFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
+import { BitstampFeed } from './bitstamp';
+import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
+import { TradingViewPresetFeed } from './tradingview';
+import { BitfinexFeed, bitmexToBase, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
+import { publicFetch } from './publicRest';
+import { AlpacaIexFeed } from './alpaca';
+import { FinnhubFeed } from './finnhub';
+
+/**
+ * Chart history backfill. Live feeds only stream trades from the moment they connect, so without this
+ * a fresh connection shows a single forming bar. On connect we pull recent OHLCV candles from the
+ * venue's public REST API and turn them into approximate footprint bars:
+ *  - volume is spread evenly over the rows between low and high (real per-price volume is unknown);
+ *  - buy/sell split uses the venue's taker-buy volume when it publishes one (Binance), otherwise a
+ *    body-direction heuristic. Such bars carry `approx: true` so the UI can tell them apart.
+ * Live trades build exact bars from the first trade on; history only fills the time before that.
+ */
+
+export interface Candle {
+  /** Open time, ms. */
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  /** Base-unit volume (same unit as the feed's trade sizes). */
+  v: number;
+  /** Taker-buy volume when the venue publishes it. */
+  buy?: number;
+  trades?: number;
+}
+
+interface Source {
+  /** Native candle intervals in ms. */
+  intervals: number[];
+  /** Max candles per request. */
+  max: number;
+  fetch(intervalMs: number, count: number, signal: AbortSignal): Promise<Candle[]>;
+}
+
+const M = 60_000;
+const H = 60 * M;
+const D = 24 * H;
+
+const num = (x: unknown) => Number(x);
+
+async function getJson<T>(url: string, signal: AbortSignal, init?: RequestInit, fetchFn: (url: string, init?: RequestInit) => Promise<Response> = fetch): Promise<T> {
+  const r = await fetchFn(url, { ...init, signal });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return (await r.json()) as T;
+}
+
+// ───────────────────────────── US stocks (Alpaca IEX, Finnhub) ─────────────────────────────
+
+const ALPACA_TF: Record<number, string> = { [M]: '1Min', [5 * M]: '5Min', [15 * M]: '15Min', [30 * M]: '30Min', [H]: '1Hour', [4 * H]: '4Hour', [D]: '1Day' };
+
+/**
+ * Alpaca Market Data v2 stock bars, IEX feed (free with the user's own key; the API sends CORS headers, so the app
+ * calls it directly — the key goes only to data.alpaca.markets). Bars are requested from a start far enough back to
+ * cover nights and weekends (IEX trades ≈ 6.5 h a day), newest first, then returned oldest → newest.
+ * https://docs.alpaca.markets/reference/stockbars
+ */
+export async function alpacaBars(symbol: string, ms: number, n: number, key: string, secret: string, signal: AbortSignal, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<Candle[]> {
+  if (!key || !secret) throw new Error('Alpaca key + secret needed for history');
+  const span = ms >= D ? n * ms * 1.6 : Math.max(n * ms * (24 / 6.5) * 1.6, 5 * D);
+  const q = new URLSearchParams({ timeframe: code(ALPACA_TF, ms), start: new Date(now - span).toISOString(), limit: String(Math.min(10_000, n)), feed: 'iex', sort: 'desc', adjustment: 'raw' });
+  const body = await getJson<{ bars?: Array<{ t: string; o: number; h: number; l: number; c: number; v: number; n?: number }> }>(
+    `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol.toUpperCase())}/bars?${q}`,
+    signal,
+    { headers: { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret } },
+    fetchFn,
+  );
+  return (body.bars ?? []).map((b) => ({ t: Date.parse(b.t), o: num(b.o), h: num(b.h), l: num(b.l), c: num(b.c), v: num(b.v), trades: b.n })).reverse();
+}
+
+const FINNHUB_RES: Record<number, string> = { [M]: '1', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [D]: 'D' };
+
+/** The user's Alpaca keys (typed for the Alpaca feed, kept in this browser's localStorage), if any. */
+function savedAlpacaKeys(): { key: string; secret: string } | undefined {
+  try {
+    const key = localStorage.getItem('trademax.alpacaKey') ?? '';
+    const secret = localStorage.getItem('trademax.alpacaSecret') ?? '';
+    return key && secret ? { key, secret } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Finnhub candles. /stock/candle is a premium endpoint (free keys get 403 "You don't have access to this resource"),
+ * so a US stock falls back to Alpaca IEX bars when the user has saved Alpaca keys; otherwise the error says what is
+ * needed. Forex symbols ("OANDA:EUR_USD") use /forex/candle (also premium).
+ * https://finnhub.io/docs/api/stock-candles
+ */
+export async function finnhubCandles(symbol: string, ms: number, n: number, token: string, signal: AbortSignal, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<Candle[]> {
+  const forex = symbol.includes(':');
+  const to = Math.floor(now / 1000);
+  const span = ms >= D ? n * ms * 1.6 : Math.max(n * ms * (forex ? 1.5 : (24 / 6.5) * 1.6), 5 * D);
+  const url = `https://finnhub.io/api/v1/${forex ? 'forex' : 'stock'}/candle?symbol=${encodeURIComponent(symbol)}&resolution=${code(FINNHUB_RES, ms)}&from=${to - Math.floor(span / 1000)}&to=${to}&token=${encodeURIComponent(token)}`;
+  let premium = false;
+  if (token) {
+    const r = await fetchFn(url, { signal });
+    if (r.ok) {
+      const j = (await r.json()) as { s?: string; t?: number[]; o?: number[]; h?: number[]; l?: number[]; c?: number[]; v?: number[] };
+      if (j.s === 'ok' && j.t?.length) return j.t.map((t, i) => ({ t: t * 1000, o: num(j.o![i]), h: num(j.h![i]), l: num(j.l![i]), c: num(j.c![i]), v: num(j.v?.[i] ?? 0) })).slice(-n);
+      if (j.s === 'no_data') return [];
+    } else if (r.status === 401 || r.status === 403) premium = true;
+    else throw new Error(`HTTP ${r.status}`);
+  }
+  const alpaca = !forex ? savedAlpacaKeys() : undefined;
+  if (alpaca && ALPACA_TF[ms]) return alpacaBars(symbol, ms, n, alpaca.key, alpaca.secret, signal, fetchFn, now);
+  throw new Error(
+    premium || !token
+      ? `Finnhub candle history needs a paid Finnhub plan${forex ? '' : ' — or save free Alpaca keys (Feed → Alpaca IEX) and TradeMax loads the stock history from Alpaca'}`
+      : 'no Finnhub history',
+  );
+}
+
+/** Interval lookup: ms → venue code. */
+function code(map: Record<number, string>, ms: number): string {
+  const c = map[ms];
+  if (!c) throw new Error(`unsupported interval ${ms}`);
+  return c;
+}
+
+function sourceFor(feed: MarketFeed): Source | undefined {
+  // TradingView preset: history from whichever free source the symbol resolved to.
+  if (feed instanceof TradingViewPresetFeed) return sourceFor(feed.inner);
+  // CCXT venues: candles through the desktop main process (it aggregates when a venue lacks the timeframe).
+  if (feed instanceof CcxtFeed) return { intervals: [M, 3 * M, 5 * M, 15 * M, 30 * M, H, 2 * H, 4 * H, 6 * H, 12 * H, D], max: 1000, fetch: (ms, n, s) => ccxtCandles(feed, ms, n, s) };
+  const sym = encodeURIComponent(feed.symbol);
+  if (feed instanceof BinanceFuturesFeed) {
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1d' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 1500,
+      fetch: async (ms, n, s) =>
+        (await getJson<Array<Array<string | number>>>(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${code(map, ms)}&limit=${n}`, s)).map((k) => ({
+          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]), trades: num(k[8]), buy: num(k[9]),
+        })),
+    };
+  }
+  if (feed instanceof BybitLinearFeed) {
+    const map: Record<number, string> = { [M]: '1', [3 * M]: '3', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [4 * H]: '240', [6 * H]: '360', [12 * H]: '720', [D]: 'D' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 1000,
+      fetch: async (ms, n, s) =>
+        (await getJson<{ result: { list: string[][] } }>(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${sym}&interval=${code(map, ms)}&limit=${n}`, s)).result.list.map((k) => ({
+          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
+        })),
+    };
+  }
+  if (feed instanceof OkxFeed) {
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [2 * H]: '2H', [4 * H]: '4H', [D]: '1Dutc' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 300,
+      // [ts, o, h, l, c, vol(contracts), volCcy(base for SWAP), …], newest first
+      fetch: async (ms, n, s) =>
+        (await getJson<{ data: string[][] }>(`https://www.okx.com/api/v5/market/candles?instId=${sym}&bar=${code(map, ms)}&limit=${n}`, s)).data.map((k) => ({
+          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[6]),
+        })),
+    };
+  }
+  if (feed instanceof BitgetFeed) {
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [4 * H]: '4H', [6 * H]: '6H', [12 * H]: '12H', [D]: '1D' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 1000,
+      fetch: async (ms, n, s) =>
+        (await getJson<{ data: string[][] }>(`https://api.bitget.com/api/v2/mix/market/candles?symbol=${sym}&productType=USDT-FUTURES&granularity=${code(map, ms)}&limit=${n}`, s)).data.map((k) => ({
+          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
+        })),
+    };
+  }
+  if (feed instanceof CoinbaseFeed) {
+    const secs = [60, 300, 900, 3600, 21600, 86400];
+    return {
+      intervals: secs.map((x) => x * 1000),
+      max: 300,
+      // [time(s), low, high, open, close, volume], newest first
+      fetch: async (ms, _n, s) =>
+        (await getJson<number[][]>(`https://api.exchange.coinbase.com/products/${sym}/candles?granularity=${ms / 1000}`, s)).map((k) => ({
+          t: k[0] * 1000, l: k[1], h: k[2], o: k[3], c: k[4], v: k[5],
+        })),
+    };
+  }
+  if (feed instanceof KrakenFuturesFeed) {
+    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [4 * H]: '4h', [12 * H]: '12h', [D]: '1d' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 2000,
+      fetch: async (ms, n, s) => {
+        const to = Math.floor(Date.now() / 1000);
+        const from = to - Math.floor((ms / 1000) * n);
+        const r = await getJson<{ candles: Array<Record<string, string | number>> }>(`https://futures.kraken.com/api/charts/v1/trade/${sym}/${code(map, ms)}?from=${from}&to=${to}`, s);
+        return r.candles.map((k) => ({ t: num(k.time), o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume) }));
+      },
+    };
+  }
+  if (feed instanceof DeribitFeed) {
+    const map: Record<number, string> = { [M]: '1', [3 * M]: '3', [5 * M]: '5', [10 * M]: '10', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [3 * H]: '180', [6 * H]: '360', [12 * H]: '720', [D]: '1D' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 5000,
+      // REST has no CORS header, so ask over the public JSON-RPC WebSocket (same method).
+      fetch: async (ms, n, s) => {
+        const end = Date.now();
+        const params = { instrument_name: feed.symbol, start_timestamp: end - ms * n, end_timestamp: end, resolution: code(map, ms) };
+        const x = await wsRequest<{ ticks: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume: number[] }>(
+          'wss://www.deribit.com/ws/api/v2',
+          { jsonrpc: '2.0', id: 7, method: 'public/get_tradingview_chart_data', params },
+          (m) => (m as { id?: number; result?: unknown }).id === 7 ? (m as { result: never }).result : undefined,
+          s,
+        );
+        // `volume` is in base currency (coins), matching the feed's inverse-contract conversion.
+        return x.ticks.map((t, i) => ({ t, o: x.open[i], h: x.high[i], l: x.low[i], c: x.close[i], v: x.volume[i] }));
+      },
+    };
+  }
+  if (feed instanceof HyperliquidFeed) {
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [8 * H]: '8h', [12 * H]: '12h', [D]: '1d' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 5000,
+      fetch: async (ms, n, s) => {
+        const endTime = Date.now();
+        const body = JSON.stringify({ type: 'candleSnapshot', req: { coin: feed.symbol, interval: code(map, ms), startTime: endTime - ms * n, endTime } });
+        const r = await getJson<Array<{ t: number; o: string; h: string; l: string; c: string; v: string; n: number }>>('https://api.hyperliquid.xyz/info', s, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+        return r.map((k) => ({ t: k.t, o: num(k.o), h: num(k.h), l: num(k.l), c: num(k.c), v: num(k.v), trades: k.n }));
+      },
+    };
+  }
+  if (feed instanceof BitstampFeed) {
+    const secs = [60, 180, 300, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
+    return {
+      intervals: secs.map((x) => x * 1000),
+      max: 1000,
+      fetch: async (ms, n, s) =>
+        (await getJson<{ data: { ohlc: Array<Record<string, string>> } }>(`https://www.bitstamp.net/api/v2/ohlc/${sym}/?step=${ms / 1000}&limit=${n}`, s)).data.ohlc.map((k) => ({
+          t: num(k.timestamp) * 1000, o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume),
+        })),
+    };
+  }
+  if (feed instanceof BitfinexFeed) {
+    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [3 * H]: '3h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1D' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 10_000,
+      // [MTS, OPEN, CLOSE, HIGH, LOW, VOLUME(base)] newest first. REST lacks CORS (publicFetch → desktop/dev proxy);
+      // without either, the public socket's candle snapshot (~240 candles) is used.
+      fetch: async (ms, n, s) => {
+        const key = `trade:${code(map, ms)}:${feed.symbol}`;
+        let rows: number[][];
+        try {
+          rows = await getJson<number[][]>(`https://api-pub.bitfinex.com/v2/candles/${encodeURIComponent(key)}/hist?limit=${n}&sort=-1`, s, undefined, publicFetch);
+        } catch (e) {
+          if (s.aborted) throw e;
+          rows = await wsRequest<number[][]>(
+            'wss://api-pub.bitfinex.com/ws/2',
+            { event: 'subscribe', channel: 'candles', key },
+            (m) => (Array.isArray(m) && Array.isArray(m[1]) && Array.isArray(m[1][0]) ? (m[1] as number[][]) : undefined),
+            s,
+          );
+        }
+        return parseBitfinexCandles(rows);
+      },
+    };
+  }
+  if (feed instanceof BitmexFeed) {
+    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [H]: '1h', [D]: '1d' };
+    return {
+      intervals: Object.keys(map).map(Number),
+      max: 1000,
+      fetch: async (ms, n, s) =>
+        parseBitmexBuckets(
+          await getJson<Array<Record<string, unknown>>>(`https://www.bitmex.com/api/v1/trade/bucketed?binSize=${code(map, ms)}&partial=true&symbol=${sym}&count=${n}&reverse=true`, s, undefined, publicFetch),
+          ms,
+          feed.symbol,
+        ),
+    };
+  }
+  if (feed instanceof PhemexFeed) {
+    const secs = [60, 300, 900, 1800, 3600, 14400, 86400];
+    return {
+      intervals: secs.map((x) => x * 1000),
+      max: 1000,
+      fetch: async (ms, n, s) => {
+        const limit = [5, 10, 50, 100, 500, 1000].find((l) => l >= n) ?? 1000; // the only accepted limits
+        try {
+          const j = await getJson<{ code?: number; msg?: string; data?: { rows?: unknown[][] } }>(
+            `https://api.phemex.com/exchange/public/md/v2/kline/last?symbol=${sym}&resolution=${ms / 1000}&limit=${limit}`,
+            s,
+            undefined,
+            publicFetch,
+          );
+          if (j.code) throw new Error(`Phemex ${j.code} ${j.msg ?? ''}`);
+          return parsePhemexKlines(j.data?.rows ?? []);
+        } catch (e) {
+          if (s.aborted) throw e;
+          // No REST route (plain browser build): the kline_p subscription's snapshot (up to 300 candles).
+          const rows = await wsRequest<unknown[][]>(
+            'wss://ws.phemex.com',
+            { id: 7, method: 'kline_p.subscribe', params: [feed.symbol, ms / 1000] },
+            (m) => {
+              const x = m as { kline_p?: unknown[][]; type?: string };
+              return x.type === 'snapshot' && Array.isArray(x.kline_p) ? x.kline_p : undefined;
+            },
+            s,
+          );
+          return parsePhemexKlines(rows);
+        }
+      },
+    };
+  }
+  if (feed instanceof WhitebitFeed) {
+    const secs = [60, 180, 300, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
+    return {
+      intervals: secs.map((x) => x * 1000),
+      max: 1000,
+      // REST lacks CORS; the public socket answers the same query (≤ ~1000 candles per request).
+      fetch: async (ms, n, s) => {
+        const end = Math.floor(Date.now() / 1000);
+        const rows = await wsRequest<unknown[][]>(
+          'wss://api.whitebit.com/ws',
+          { id: 7, method: 'candles_request', params: [feed.symbol, end - (ms / 1000) * n, end, ms / 1000] },
+          (m) => ((m as { id?: number; result?: unknown }).id === 7 ? ((m as { result?: unknown[][] }).result ?? []) : undefined),
+          s,
+        );
+        return parseWhitebitCandles(rows);
+      },
+    };
+  }
+  if (feed instanceof AlpacaIexFeed) {
+    const k = feed as unknown as { key: string; secret: string };
+    return {
+      intervals: Object.keys(ALPACA_TF).map(Number),
+      max: 10_000,
+      fetch: (ms, n, s) => alpacaBars(feed.symbol, ms, n, k.key, k.secret, s),
+    };
+  }
+  if (feed instanceof FinnhubFeed) {
+    const token = (feed as unknown as { apiKey: string }).apiKey;
+    return {
+      intervals: Object.keys(FINNHUB_RES).map(Number),
+      max: 5000,
+      fetch: (ms, n, s) => finnhubCandles(feed.symbol, ms, n, token, s),
+    };
+  }
+  if (feed instanceof DerivFeed) {
+    const secs = [60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400];
+    return {
+      intervals: secs.map((x) => x * 1000),
+      max: 5000,
+      fetch: (ms, n, s) => derivCandles(feed.symbol, ms / 1000, n, s),
+    };
+  }
+  return undefined;
+}
+
+/** Bitfinex candles [MTS, OPEN, CLOSE, HIGH, LOW, VOLUME] (note: close before high/low). */
+export function parseBitfinexCandles(rows: unknown[][]): Candle[] {
+  return rows.map((k) => ({ t: num(k[0]), o: num(k[1]), c: num(k[2]), h: num(k[3]), l: num(k[4]), v: num(k[5]) }));
+}
+
+/**
+ * BitMEX /trade/bucketed rows. `timestamp` is the bucket CLOSE time → open = timestamp − bin. Volume: `homeNotional`
+ * (base units, as the live feed) or contracts converted like the feed when absent.
+ */
+export function parseBitmexBuckets(rows: Array<Record<string, unknown>>, binMs: number, symbol: string): Candle[] {
+  return rows.map((k) => {
+    const c = num(k.close);
+    const home = k.homeNotional;
+    return {
+      t: Date.parse(String(k.timestamp)) - binMs,
+      o: num(k.open),
+      h: num(k.high),
+      l: num(k.low),
+      c,
+      v: home === undefined || home === null ? bitmexToBase(num(k.volume), num(k.vwap ?? c), undefined, symbol) : num(home),
+      trades: k.trades === undefined ? undefined : num(k.trades),
+    };
+  });
+}
+
+/** Phemex hedged-contract klines [ts(s), interval, lastCloseRp, openRp, highRp, lowRp, closeRp, volumeRq(base), turnoverRv, …]. */
+export function parsePhemexKlines(rows: unknown[][]): Candle[] {
+  return rows.map((k) => ({ t: num(k[0]) * 1000, o: num(k[3]), h: num(k[4]), l: num(k[5]), c: num(k[6]), v: num(k[7]) }));
+}
+
+/** WhiteBIT candles [time(s), open, CLOSE, high, low, volume(base), deal(quote), market]. */
+export function parseWhitebitCandles(rows: unknown[][]): Candle[] {
+  return rows.map((k) => ({ t: num(k[0]) * 1000, o: num(k[1]), c: num(k[2]), h: num(k[3]), l: num(k[4]), v: num(k[5]) }));
+}
+
+/**
+ * Sends one JSON request on a fresh WebSocket and resolves with the first reply `pick` accepts.
+ * Used where a venue's REST API lacks CORS headers or only offers history over its socket API.
+ */
+export function wsRequest<T>(url: string, payload: unknown, pick: (msg: unknown) => T | undefined, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const done = (fn: () => void) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      try {
+        ws.close();
+      } catch {
+        /* already closed */
+      }
+      fn();
+    };
+    const onAbort = () => done(() => reject(new Error('aborted')));
+    // Generous: on slow (mobile) links the socket handshake alone can take several seconds.
+    const timer = setTimeout(() => done(() => reject(new Error('timeout'))), 20_000);
+    signal.addEventListener('abort', onAbort);
+    ws.onopen = () => ws.send(JSON.stringify(payload));
+    ws.onerror = () => done(() => reject(new Error('socket error')));
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data)) as { error?: { message?: string } };
+      if (m.error) return done(() => reject(new Error(m.error!.message ?? 'request failed')));
+      const v = pick(m);
+      if (v !== undefined) done(() => resolve(v));
+    };
+  });
+}
+
+/** Deriv candles on the public gateway (separate socket from the live tick stream). */
+async function derivCandles(symbol: string, granularity: number, count: number, signal: AbortSignal): Promise<Candle[]> {
+  type C = { epoch: number; open: number; high: number; low: number; close: number };
+  const candles = await wsRequest<C[]>(
+    DERIV_PUBLIC_WS,
+    { ticks_history: symbol, style: 'candles', granularity, count, end: 'latest', adjust_start_time: 1 },
+    (m) => ((m as { msg_type?: string }).msg_type === 'candles' ? (m as { candles?: C[] }).candles ?? [] : undefined),
+    signal,
+  );
+  // Deriv has no volume: the live feed counts one unit per tick (~1 tick/s), so approximate that.
+  return candles.map((k) => ({ t: k.epoch * 1000, o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: granularity }));
+}
+
+/** Merges native candles into `tfMs` buckets (open of first, close of last). Input must be ascending. */
+export function resample(candles: Candle[], tfMs: number): Candle[] {
+  const out: Candle[] = [];
+  for (const k of candles) {
+    const t = Math.floor(k.t / tfMs) * tfMs;
+    const last = out[out.length - 1];
+    if (last && last.t === t) {
+      last.h = Math.max(last.h, k.h);
+      last.l = Math.min(last.l, k.l);
+      last.c = k.c;
+      last.v += k.v;
+      last.buy = last.buy !== undefined && k.buy !== undefined ? last.buy + k.buy : undefined;
+      if (last.trades !== undefined && k.trades !== undefined) last.trades += k.trades;
+    } else out.push({ ...k, t });
+  }
+  return out;
+}
+
+/** Most price levels one approximate (candle-built) footprint bar gets. */
+export const MAX_APPROX_LEVELS = 120;
+
+/** Approximate footprint bar from one candle (see module comment). */
+export function candleToBar(k: Candle, grid: PriceGrid): FootprintBar {
+  const lo = grid.row(k.l);
+  const hi = grid.row(k.h);
+  const n = Math.max(1, hi - lo + 1);
+  const range = k.h - k.l;
+  const buyShare =
+    k.buy !== undefined && k.v > 0 ? Math.min(1, Math.max(0, k.buy / k.v)) : range > 0 ? 0.5 + 0.25 * ((k.c - k.o) / range) : 0.5;
+  // At most MAX_APPROX_LEVELS rows per bar: a candle spanning more rows (tiny tick vs. a wide range, e.g. an MT5
+  // index with a 0.001 tick) spreads its volume over evenly spaced rows instead of one entry per row — one entry
+  // per row made millions of cells and froze the app.
+  const stride = Math.ceil(n / MAX_APPROX_LEVELS);
+  const m = Math.ceil(n / stride);
+  const per = k.v / m;
+  const levels = new Map<number, { bid: number; ask: number }>();
+  for (let r = lo; r <= hi; r += stride) levels.set(r, { bid: per * (1 - buyShare), ask: per * buyShare });
+  const delta = k.v * (2 * buyShare - 1);
+  return {
+    start: k.t,
+    open: k.o,
+    high: k.h,
+    low: k.l,
+    close: k.c,
+    volume: k.v,
+    delta,
+    maxDelta: Math.max(0, delta),
+    minDelta: Math.min(0, delta),
+    trades: k.trades ?? 0,
+    levels,
+    approx: true,
+  };
+}
+
+/** True if this feed has a candle-history source. */
+export function hasHistory(feed: MarketFeed): boolean {
+  return sourceFor(feed) !== undefined;
+}
+
+/**
+ * Fetches about `bars` candles of `tfMs` ending now, as approximate footprint bars (ascending).
+ * Uses the largest native interval that divides the timeframe, resampling when needed.
+ * Returns [] when the feed has no history source or the timeframe cannot be built from the venue's intervals.
+ */
+export async function fetchHistoryBars(feed: MarketFeed, tfMs: number, grid: PriceGrid, bars = 400, signal = new AbortController().signal): Promise<FootprintBar[]> {
+  const src = sourceFor(feed);
+  if (!src) return [];
+  const native = [...src.intervals].sort((a, b) => b - a).find((iv) => iv <= tfMs && tfMs % iv === 0);
+  if (!native) return [];
+  const count = Math.max(1, Math.min(src.max, Math.ceil((bars * tfMs) / native)));
+  const raw = (await withRetry(() => src.fetch(native, count, signal), signal)).filter((k) => Number.isFinite(k.t) && Number.isFinite(k.c) && k.h >= k.l && k.v >= 0);
+  raw.sort((a, b) => a.t - b.t);
+  const candles = native === tfMs ? raw : resample(raw, tfMs);
+  return candles.map((k) => candleToBar(k, grid));
+}
+
+/** Up to 3 attempts with a short back-off (venues occasionally drop a request or rate-limit a burst). */
+async function withRetry<T>(f: () => Promise<T>, signal: AbortSignal, attempts = 3): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    if (signal.aborted) break;
+    try {
+      return await f();
+    } catch (e) {
+      last = e;
+      if (signal.aborted) break;
+      await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+    }
+  }
+  throw last instanceof Error ? last : new Error(String(last ?? 'history request failed'));
+}

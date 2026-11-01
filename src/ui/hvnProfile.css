@@ -1,0 +1,3 @@
+/* HVN Profile settings popover extras (base look comes from .ofsPop / .ofsItem in orderflowSuite.css). */
+.hvnPop { min-width: 270px; }
+.hvnPop .hvnSec { margin: 8px 0 2px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--accent); font-size: 10px; text-transform: uppercase; letter-spacing: .3px; }

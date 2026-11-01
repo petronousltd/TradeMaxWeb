@@ -1,0 +1,15 @@
+.ofsGrid { display: grid; grid-template-columns: repeat(4, auto); gap: 3px 6px; align-items: center; flex: 1; }
+.ofsItem { display: inline-flex; align-items: stretch; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.ofsItem button { background: transparent; border: 0; border-radius: 0; color: var(--muted); font-size: 11px; padding: 3px 7px; cursor: pointer; white-space: nowrap; }
+.ofsItem button:hover { background: #2c1d14; filter: none; }
+.ofsItem.on { border-color: var(--accent); }
+.ofsItem.on .ofsTog { background: var(--accent); color: #1a1000; }
+.ofsItem .ofsGear { border-left: 1px solid var(--border); padding: 3px 5px; }
+.ofsPop { position: fixed; z-index: 1000; min-width: 250px; max-width: 320px; max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5); padding: 8px 10px; font-size: 12px; color: var(--text); }
+.ofsPop h4 { margin: 0 0 4px; font-size: 12px; }
+.ofsPop p { margin: 0 0 8px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+.ofsPop label { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 2px 0; }
+.ofsPop input[type=number], .ofsPop select { width: 90px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 2px 4px; }
+.ofsPop input[type=color] { width: 40px; height: 20px; padding: 0; border: 1px solid var(--border); background: none; }
+.ofsPop .ofsRow { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }

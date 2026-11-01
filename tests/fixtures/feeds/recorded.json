@@ -1,0 +1,552 @@
+{
+ "_note": "Recorded live 2026-10-29 from the official public endpoints (Deriv api.derivws.com public gateway, ws.bitstamp.net, www.bitstamp.net REST, stream.data.alpaca.markets control frames). Finnhub/Alpaca trade+quote bodies could not be recorded without user API keys; those use the vendors documented sample shapes.",
+ "deriv": {
+  "history": {
+   "echo_req": {
+    "ticks_history": "R_100",
+    "style": "ticks",
+    "count": 5,
+    "end": "latest"
+   },
+   "history": {
+    "prices": [
+     567.26,
+     567.12,
+     566.91,
+     566.88,
+     566.93
+    ],
+    "times": [
+     1793305824,
+     1793305826,
+     1793305828,
+     1793305830,
+     1793305832
+    ]
+   },
+   "msg_type": "history",
+   "pip_size": 2
+  },
+  "ticks": [
+   {
+    "echo_req": {
+     "ticks": "R_100",
+     "subscribe": 1
+    },
+    "msg_type": "tick",
+    "subscription": {
+     "id": "87230271-2029-4eb6-934f-9d429be12c8e"
+    },
+    "tick": {
+     "ask": 567.03,
+     "bid": 566.83,
+     "epoch": 1793305832,
+     "id": "87230271-2029-4eb6-934f-9d429be12c8e",
+     "pip_size": 2,
+     "quote": 566.93,
+     "symbol": "R_100"
+    }
+   },
+   {
+    "echo_req": {
+     "ticks": "frxEURUSD",
+     "subscribe": 1
+    },
+    "msg_type": "tick",
+    "subscription": {
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597"
+    },
+    "tick": {
+     "ask": 1.11781,
+     "bid": 1.1177,
+     "epoch": 1793305832,
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597",
+     "pip_size": 5,
+     "quote": 1.11776,
+     "symbol": "frxEURUSD"
+    }
+   },
+   {
+    "echo_req": {
+     "ticks": "frxEURUSD",
+     "subscribe": 1
+    },
+    "msg_type": "tick",
+    "subscription": {
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597"
+    },
+    "tick": {
+     "ask": 1.11781,
+     "bid": 1.11769,
+     "epoch": 1793305833,
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597",
+     "pip_size": 5,
+     "quote": 1.11775,
+     "symbol": "frxEURUSD"
+    }
+   },
+   {
+    "echo_req": {
+     "ticks": "frxEURUSD",
+     "subscribe": 1
+    },
+    "msg_type": "tick",
+    "subscription": {
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597"
+    },
+    "tick": {
+     "ask": 1.1178,
+     "bid": 1.11769,
+     "epoch": 1793305834,
+     "id": "30d9feec-93bf-447d-8733-d9f7b0add597",
+     "pip_size": 5,
+     "quote": 1.11775,
+     "symbol": "frxEURUSD"
+    }
+   }
+  ],
+  "ping": {
+   "echo_req": {
+    "ping": 1
+   },
+   "msg_type": "ping",
+   "ping": "pong"
+  },
+  "active_symbols": {
+   "active_symbols": [
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.01,
+     "subgroup": "synthetics",
+     "submarket": "random_index",
+     "trade_count": 5682097,
+     "underlying_symbol": "1HZ100V",
+     "underlying_symbol_name": "Volatility 100 (1s) Index",
+     "underlying_symbol_type": "stockindex"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.001,
+     "subgroup": "synthetics",
+     "submarket": "crash_index",
+     "trade_count": 32683,
+     "underlying_symbol": "BOOM1000",
+     "underlying_symbol_name": "Boom 1000 Index",
+     "underlying_symbol_type": ""
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.001,
+     "subgroup": "synthetics",
+     "submarket": "crash_index",
+     "trade_count": 10787,
+     "underlying_symbol": "CRASH500",
+     "underlying_symbol_name": "Crash 500 Index",
+     "underlying_symbol_type": ""
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.01,
+     "subgroup": "synthetics",
+     "submarket": "jump_index",
+     "trade_count": 265832,
+     "underlying_symbol": "JD10",
+     "underlying_symbol_name": "Jump 10 Index",
+     "underlying_symbol_type": "stockindex"
+    },
+    {
+     "exchange_is_open": 0,
+     "is_trading_suspended": 0,
+     "market": "indices",
+     "pip_size": 0.01,
+     "subgroup": "none",
+     "submarket": "americas_OTC",
+     "trade_count": 292,
+     "underlying_symbol": "OTC_NDX",
+     "underlying_symbol_name": "US Tech 100",
+     "underlying_symbol_type": "stockindex"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.01,
+     "subgroup": "synthetics",
+     "submarket": "random_index",
+     "trade_count": 3520421,
+     "underlying_symbol": "R_100",
+     "underlying_symbol_name": "Volatility 100 Index",
+     "underlying_symbol_type": "stockindex"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "cryptocurrency",
+     "pip_size": 0.001,
+     "subgroup": "none",
+     "submarket": "non_stable_coin",
+     "trade_count": 9441,
+     "underlying_symbol": "cryBTCUSD",
+     "underlying_symbol_name": "BTC/USD",
+     "underlying_symbol_type": "cryptocurrency"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "forex",
+     "pip_size": 0.00001,
+     "subgroup": "none",
+     "submarket": "major_pairs",
+     "trade_count": 8998,
+     "underlying_symbol": "frxEURUSD",
+     "underlying_symbol_name": "EUR/USD",
+     "underlying_symbol_type": "forex"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "forex",
+     "pip_size": 0.001,
+     "subgroup": "none",
+     "submarket": "major_pairs",
+     "trade_count": 4685,
+     "underlying_symbol": "frxUSDJPY",
+     "underlying_symbol_name": "USD/JPY",
+     "underlying_symbol_type": "forex"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "commodities",
+     "pip_size": 0.01,
+     "subgroup": "none",
+     "submarket": "metals",
+     "trade_count": 18717,
+     "underlying_symbol": "frxXAUUSD",
+     "underlying_symbol_name": "Gold/USD",
+     "underlying_symbol_type": "commodities"
+    },
+    {
+     "exchange_is_open": 1,
+     "is_trading_suspended": 0,
+     "market": "synthetic_index",
+     "pip_size": 0.1,
+     "subgroup": "synthetics",
+     "submarket": "step_index",
+     "trade_count": 405025,
+     "underlying_symbol": "stpRNG",
+     "underlying_symbol_name": "Step Index 100",
+     "underlying_symbol_type": ""
+    }
+   ],
+   "echo_req": {
+    "active_symbols": "brief"
+   },
+   "msg_type": "active_symbols"
+  }
+ },
+ "bitstamp": {
+  "subscribed": {
+   "event": "bts:subscription_succeeded",
+   "channel": "live_trades_btcusd",
+   "data": {}
+  },
+  "trades": [
+   {
+    "data": {
+     "id": 663456031,
+     "timestamp": "1793305785",
+     "amount": 0.002,
+     "amount_str": "0.00200000",
+     "price": 80312.6,
+     "price_str": "80312.60",
+     "type": 1,
+     "microtimestamp": "1793305785327000",
+     "buy_order_id": 2066312439119874,
+     "sell_order_id": 2066312440500224
+    },
+    "channel": "live_trades_btcusd",
+    "event": "trade"
+   },
+   {
+    "data": {
+     "id": 663456033,
+     "timestamp": "1793305785",
+     "amount": 0.002,
+     "amount_str": "0.00200000",
+     "price": 80312.6,
+     "price_str": "80312.60",
+     "type": 1,
+     "microtimestamp": "1793305785769000",
+     "buy_order_id": 2066312439119874,
+     "sell_order_id": 2066312442314752
+    },
+    "channel": "live_trades_btcusd",
+    "event": "trade"
+   },
+   {
+    "data": {
+     "id": 663456034,
+     "timestamp": "1793305786",
+     "amount": 0.002,
+     "amount_str": "0.00200000",
+     "price": 80312.6,
+     "price_str": "80312.60",
+     "type": 1,
+     "microtimestamp": "1793305786354000",
+     "buy_order_id": 2066312439119874,
+     "sell_order_id": 2066312444710912
+    },
+    "channel": "live_trades_btcusd",
+    "event": "trade"
+   },
+   {
+    "data": {
+     "id": 663456055,
+     "timestamp": "1793305789",
+     "amount": 0.03177042,
+     "amount_str": "0.03177042",
+     "price": 80311.84,
+     "price_str": "80311.84",
+     "type": 0,
+     "microtimestamp": "1793305789425000",
+     "buy_order_id": 2066312457289731,
+     "sell_order_id": 2066312457060353
+    },
+    "channel": "live_trades_btcusd",
+    "event": "trade"
+   }
+  ],
+  "order_book": {
+   "data": {
+    "timestamp": "1793305784",
+    "microtimestamp": "1793305784868091",
+    "bids": [
+     [
+      "80312.19",
+      "1.49793893"
+     ],
+     [
+      "80312.04",
+      "0.10000000"
+     ],
+     [
+      "80312.03",
+      "0.20000000"
+     ],
+     [
+      "80311.83",
+      "0.00342779"
+     ],
+     [
+      "80311.14",
+      "0.06225785"
+     ]
+    ],
+    "asks": [
+     [
+      "80313.96",
+      "0.06225568"
+     ],
+     [
+      "80315.49",
+      "0.00200000"
+     ],
+     [
+      "80318.28",
+      "0.00622699"
+     ],
+     [
+      "80319.43",
+      "0.08199470"
+     ],
+     [
+      "80320.30",
+      "0.62296918"
+     ]
+    ]
+   },
+   "channel": "order_book_btcusd",
+   "event": "data"
+  },
+  "pairs": [
+   {
+    "name": "EUR/USD",
+    "url_symbol": "eurusd",
+    "base_decimals": 5,
+    "counter_decimals": 5,
+    "instant_order_counter_decimals": 5,
+    "minimum_order": "10.00000 USD",
+    "trading": "Enabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "Euro / U.S. dollar"
+   },
+   {
+    "name": "BTC/USD",
+    "url_symbol": "btcusd",
+    "base_decimals": 8,
+    "counter_decimals": 2,
+    "instant_order_counter_decimals": 2,
+    "minimum_order": "10.00 USD",
+    "trading": "Enabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "Bitcoin / U.S. dollar"
+   },
+   {
+    "name": "BTC/EUR",
+    "url_symbol": "btceur",
+    "base_decimals": 8,
+    "counter_decimals": 2,
+    "instant_order_counter_decimals": 2,
+    "minimum_order": "10.00 EUR",
+    "trading": "Enabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "Bitcoin / Euro"
+   },
+   {
+    "name": "ETH/USD",
+    "url_symbol": "ethusd",
+    "base_decimals": 6,
+    "counter_decimals": 2,
+    "instant_order_counter_decimals": 2,
+    "minimum_order": "10.00 USD",
+    "trading": "Enabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "Ethereum / U.S. dollar"
+   },
+   {
+    "name": "XRP/USD",
+    "url_symbol": "xrpusd",
+    "base_decimals": 8,
+    "counter_decimals": 5,
+    "instant_order_counter_decimals": 5,
+    "minimum_order": "10.00000 USD",
+    "trading": "Enabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "XRP / U.S. dollar"
+   },
+   {
+    "name": "ZZZ/USD",
+    "url_symbol": "zzzusd",
+    "base_decimals": 5,
+    "counter_decimals": 5,
+    "instant_order_counter_decimals": 5,
+    "minimum_order": "10.00000 USD",
+    "trading": "Disabled",
+    "instant_and_market_orders": "Enabled",
+    "description": "Euro / U.S. dollar"
+   }
+  ],
+  "ticker": [
+   {
+    "timestamp": "1793305930",
+    "open": "81250.12",
+    "high": "81888.33",
+    "low": "79606.97",
+    "last": "80350.80",
+    "volume": "1276.09749473",
+    "vwap": "80499.41",
+    "bid": "80339.89",
+    "ask": "80339.90",
+    "side": "1",
+    "open_24": "81129.99",
+    "percent_change_24": "-0.96",
+    "market_type": "SPOT",
+    "pair": "BTC/USD",
+    "market": "BTC/USD"
+   },
+   {
+    "timestamp": "1793305930",
+    "open": "72853.65",
+    "high": "73347.12",
+    "low": "71415.00",
+    "last": "71901.03",
+    "volume": "101.20786844",
+    "vwap": "72138.05",
+    "bid": "71873.12",
+    "ask": "71881.19",
+    "side": "0",
+    "open_24": "72730.26",
+    "percent_change_24": "-1.14",
+    "market_type": "SPOT",
+    "pair": "BTC/EUR",
+    "market": "BTC/EUR"
+   },
+   {
+    "timestamp": "1793305929",
+    "open": "1.11539",
+    "high": "1.11766",
+    "low": "1.11057",
+    "last": "1.11766",
+    "volume": "1709995.15530",
+    "vwap": "1.11451",
+    "bid": "1.11767",
+    "ask": "1.11778",
+    "side": "0",
+    "open_24": "1.11521",
+    "percent_change_24": "0.22",
+    "market_type": "SPOT",
+    "pair": "EUR/USD",
+    "market": "EUR/USD",
+    "index_price": "1.11764"
+   },
+   {
+    "timestamp": "1793305929",
+    "open": "1.32442",
+    "high": "1.33262",
+    "low": "1.26343",
+    "last": "1.27028",
+    "volume": "17592056.51567649",
+    "vwap": "1.29382",
+    "bid": "1.26993",
+    "ask": "1.26999",
+    "side": "1",
+    "open_24": "1.32662",
+    "percent_change_24": "-4.25",
+    "market_type": "SPOT",
+    "pair": "XRP/USD",
+    "market": "XRP/USD"
+   },
+   {
+    "timestamp": "1793305929",
+    "open": "2356.81",
+    "high": "2376.57",
+    "low": "2291.05",
+    "last": "2315.50",
+    "volume": "7219.994044",
+    "vwap": "2332.38",
+    "bid": "2315.21",
+    "ask": "2315.40",
+    "side": "1",
+    "open_24": "2353.54",
+    "percent_change_24": "-1.62",
+    "market_type": "SPOT",
+    "pair": "ETH/USD",
+    "market": "ETH/USD"
+   }
+  ]
+ },
+ "alpaca": {
+  "connected": [
+   {
+    "T": "success",
+    "msg": "connected"
+   }
+  ],
+  "authFailed": [
+   {
+    "T": "error",
+    "code": 402,
+    "msg": "auth failed"
+   }
+  ]
+ }
+}

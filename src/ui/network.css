@@ -1,0 +1,29 @@
+/* Tools → Network (Secure DNS) popover and the startup banner. */
+.net-pop {
+  position: fixed; z-index: 3000; width: 420px; max-height: 80vh; overflow: auto; padding: 10px 12px; background: var(--panel);
+  border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: 0 0 6px 6px; box-shadow: 0 10px 28px rgba(0, 0, 0, .55);
+  color: var(--text); font-size: 12px;
+}
+.net-pop h4 { margin: 0 0 6px; color: var(--accent); }
+.net-pop p { margin: 0 0 8px; line-height: 1.4; color: var(--muted); }
+.net-pop .net-warn { color: #ffb74d; }
+.net-pop .muted, .net-banner .muted { color: var(--muted); }
+.net-modes { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 8px; }
+.net-modes label { color: var(--text); gap: 6px; }
+.net-srv { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.net-srv textarea { width: 100%; resize: vertical; font: 11px/1.4 ui-monospace, Consolas, monospace; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 3px; padding: 4px; }
+.net-presets, .net-row { display: flex; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
+.net-presets button { font-size: 11px; padding: 2px 6px; }
+.net-tbl { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.net-tbl th, .net-tbl td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--border); }
+.net-tbl td:last-child, .net-tbl th:last-child { text-align: right; }
+.net-tbl .v-ok td:nth-child(2) { color: #26a69a; }
+.net-tbl .v-dns td:nth-child(2), .net-tbl .v-down td:nth-child(2) { color: #ef5350; }
+.net-tbl .v-restricted td:nth-child(2) { color: #ffb74d; }
+.net-banner {
+  position: fixed; z-index: 3500; left: 50%; top: 92px; transform: translateX(-50%); max-width: min(900px, 94vw); display: flex; align-items: center;
+  gap: 8px; padding: 8px 12px; background: #2a1610; border: 1px solid var(--accent); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+  color: var(--text); font-size: 12px;
+}
+.net-banner > span { flex: 1; }
+.net-banner button { white-space: nowrap; }

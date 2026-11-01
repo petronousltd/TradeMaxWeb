@@ -1,0 +1,46 @@
+/* Indicator templates: ribbon buttons + menu popover (warm dark theme, gold accent). */
+.tplBtn .tplCaret { font-size: 9px; font-style: normal; opacity: .7; margin-left: 3px; }
+.tplBtn.open { background: #2c1d14; border-color: var(--accent); }
+
+.tplPop {
+  position: fixed; z-index: 950; width: 440px; max-width: calc(100vw - 16px); max-height: 76vh; overflow: auto;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-top: 2px solid var(--accent);
+  border-radius: 0 0 6px 6px; box-shadow: 0 12px 30px rgba(0, 0, 0, .6); padding: 8px 10px 10px; font-size: 12px;
+}
+.tplPop h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; color: var(--accent); font-size: 12px; letter-spacing: .3px; text-transform: uppercase; }
+.tplPop h5 { margin: 10px 0 4px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; }
+.tplPop button { background: #241914; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font: inherit; cursor: pointer; }
+.tplPop button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.tplPop button:disabled { opacity: .45; cursor: default; }
+.tplPop button.primary { background: var(--accent); color: #1a1000; border-color: var(--accent); font-weight: 600; }
+.tplPop button.danger { border-color: var(--accent2); color: #ffb3b3; }
+.tplPop button.danger:hover { background: var(--accent2); color: #fff; }
+.tplPop input[type="text"] { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; font: inherit; }
+.tplPop input[type="text"]:focus { outline: none; border-color: var(--accent); }
+
+.tplSave, .tplFoot { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tplFoot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tplList { display: flex; flex-direction: column; gap: 3px; }
+.tplEmpty { color: var(--muted); padding: 4px 2px; }
+
+.tplRow { position: relative; display: grid; grid-template-columns: 20px 1fr auto; gap: 6px; align-items: center; padding: 4px 6px; border: 1px solid transparent; border-radius: 4px; background: rgba(255, 255, 255, .02); }
+.tplRow > div:nth-child(2) { min-width: 0; }
+.tplRow:hover { border-color: var(--border); background: rgba(242, 183, 5, .05); }
+.tplStar { background: none !important; border: none !important; padding: 0 !important; color: var(--muted) !important; font-size: 14px !important; }
+.tplStar.on { color: var(--accent) !important; }
+.tplName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tplMeta { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tplBadge { display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 7px; font-size: 9px; font-weight: 700; line-height: 14px; vertical-align: 1px; background: #3a2a20; color: var(--accent); }
+.tplBadge.auto { background: rgba(211, 47, 47, .25); color: #ffb3b3; }
+.tplActs { display: flex; gap: 4px; }
+.tplEdit { display: flex; gap: 4px; }
+
+.tplMore { position: absolute; right: 4px; top: 100%; z-index: 2; display: flex; flex-direction: column; min-width: 190px; padding: 4px; background: var(--panel); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 20px rgba(0, 0, 0, .55); }
+.tplMore button { text-align: left; border: none; background: none; padding: 4px 8px; }
+.tplMore button:hover:not(:disabled) { background: #2c1d14; }
+.tplMore button.danger { color: #ff8a80; }
+
+.tplMsg { margin-top: 8px; padding: 5px 7px; border-left: 2px solid var(--accent); background: rgba(242, 183, 5, .07); white-space: pre-line; }
+.tplMsg.err { border-left-color: var(--accent2); background: rgba(211, 47, 47, .1); }
+.tplMsg:empty { display: none; }
+.tplNote { color: var(--muted); font-size: 10px; margin-top: 6px; }

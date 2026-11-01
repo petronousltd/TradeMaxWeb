@@ -1,0 +1,101 @@
+import { Side, Trade } from '../core/types';
+import { FeedBase } from './feed';
+
+/**
+ * Replays a trade CSV — the bridge for licensed data you already own
+ * (e.g. a Databento/Rithmic/IQFeed export of CME futures).
+ *
+ * Accepted columns (header optional, any order when a header is present):
+ *   ts | time | timestamp   — epoch ms, epoch seconds, or ISO-8601
+ *   price
+ *   size | qty | volume
+ *   side | aggressor        — buy/sell, b/s, 1/-1 (aggressor side)
+ */
+export function parseTradesCsv(text: string): Trade[] {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return [];
+
+  let idx = { ts: 0, price: 1, size: 2, side: 3 };
+  const first = lines[0].toLowerCase().split(',').map((s) => s.trim());
+  const hasHeader = first.some((c) => /[a-z]/.test(c) && Number.isNaN(Number(c)) && !/^\d{4}-/.test(c));
+  if (hasHeader) {
+    const find = (...names: string[]) => first.findIndex((c) => names.includes(c));
+    idx = {
+      ts: find('ts', 'time', 'timestamp'),
+      price: find('price'),
+      size: find('size', 'qty', 'volume', 'quantity'),
+      side: find('side', 'aggressor'),
+    };
+    if (Object.values(idx).some((i) => i < 0)) throw new Error('CSV header must include ts/time, price, size/qty, side');
+  }
+
+  const out: Trade[] = [];
+  for (let i = hasHeader ? 1 : 0; i < lines.length; i++) {
+    const c = lines[i].split(',').map((s) => s.trim());
+    const side = parseSide(c[idx.side]);
+    const price = Number(c[idx.price]);
+    const size = Number(c[idx.size]);
+    const ts = parseTs(c[idx.ts]);
+    if (!side || !Number.isFinite(price) || !Number.isFinite(size) || !Number.isFinite(ts)) continue;
+    out.push({ ts, price, size, side });
+  }
+  return out.sort((a, b) => a.ts - b.ts);
+}
+
+function parseSide(s: string | undefined): Side | undefined {
+  if (!s) return undefined;
+  const v = s.toLowerCase();
+  if (v === 'buy' || v === 'b' || v === '1' || v === 'a' /* hit the ask */) return 'buy';
+  if (v === 'sell' || v === 's' || v === '-1') return 'sell';
+  return undefined;
+}
+
+function parseTs(s: string | undefined): number {
+  if (!s) return NaN;
+  const n = Number(s);
+  if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+  return Date.parse(s);
+}
+
+export class ReplayFeed extends FeedBase {
+  readonly name: string;
+  readonly hasDepth = false;
+  private timer?: ReturnType<typeof setInterval>;
+  private i = 0;
+
+  constructor(
+    private readonly trades: Trade[],
+    readonly symbol = 'REPLAY',
+    readonly rowSizeHint = 1,
+    /** Simulated ms per real ms; Infinity = as fast as possible (chunked so the UI stays responsive). */
+    private readonly speed = 60,
+  ) {
+    super();
+    this.name = `CSV replay (${trades.length.toLocaleString()} trades)`;
+  }
+
+  start(): void {
+    if (this.trades.length === 0) return this.emitStatus('error', 'no trades in file');
+    this.emitStatus('live', 'replaying');
+    let clock = this.trades[0].ts;
+    const tickMs = 30;
+    this.timer = setInterval(() => {
+      if (this.speed === Infinity) {
+        const end = Math.min(this.trades.length, this.i + 20_000);
+        while (this.i < end) this.emitTrade(this.trades[this.i++]);
+      } else {
+        clock += tickMs * this.speed;
+        while (this.i < this.trades.length && this.trades[this.i].ts <= clock) this.emitTrade(this.trades[this.i++]);
+      }
+      if (this.i >= this.trades.length) {
+        clearInterval(this.timer);
+        this.emitStatus('done', 'replay finished');
+      }
+    }, tickMs);
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.emitStatus('stopped');
+  }
+}

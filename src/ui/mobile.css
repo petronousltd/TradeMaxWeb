@@ -1,0 +1,160 @@
+/*
+ * TradeMax — phone / small-tablet layout (< 900 px). Loaded after styles.css; every rule is scoped
+ * to the media query, so desktop and Electron (min width 900) are unaffected.
+ *  - Ribbon: tab row scrolls horizontally, tabs become icon buttons; ribbon panes scroll sideways.
+ *  - Sidebar: bottom sheet (tabs on top, drag handle, collapsed = only the tab row visible).
+ *    The handle and the open/close state are added by attachBottomSheet() in src/ui/touch.ts.
+ *  - Chart: full width; touch-action none so touch.ts gets one-finger pan / pinch zoom.
+ *  - Touch targets ≥ 40 px; inputs 16 px so iOS does not zoom on focus.
+ */
+@media (max-width: 900px) {
+  :root {
+    --sheet-peek: 52px;
+    --sheet-h: 46vh;
+    --touch: 40px;
+  }
+
+  html, body { overscroll-behavior: none; }
+  body { padding-bottom: env(safe-area-inset-bottom); }
+
+  /* ── Ribbon → scrollable icon tab row ─────────────────────────────── */
+  .ribbonTop {
+    height: auto;
+    min-height: 48px;
+    gap: 6px;
+    padding: 0 6px;
+    padding-top: env(safe-area-inset-top);
+    overflow: hidden;
+  }
+  .ribbonTop .brand span { display: none; }
+  .ribbonTop .status { display: none; }
+  .rtabs {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .rtabs::-webkit-scrollbar { display: none; }
+  .rtab {
+    flex: 0 0 auto;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 52px;
+    min-height: 48px;
+    padding: 2px 6px;
+    font-size: 9px;
+    line-height: 1.1;
+    scroll-snap-align: start;
+  }
+  .rtab::before {
+    display: block;
+    font-size: 18px;
+    line-height: 22px;
+    content: '•';
+  }
+  .rtab[data-rtab='file']::before { content: '\1F4C1'; }        /* folder */
+  .rtab[data-rtab='home']::before { content: '\2302'; }         /* house */
+  .rtab[data-rtab='chartR']::before { content: '\1F4C8'; }      /* chart */
+  .rtab[data-rtab='indicators']::before { content: '\223F'; }  /* sine */
+  .rtab[data-rtab='drawing']::before { content: '\270F'; }      /* pencil */
+  .rtab[data-rtab='tradeR']::before { content: '\21C5'; }       /* up-down arrows */
+  .rtab[data-rtab='analysis']::before { content: '\1F50E'; }    /* magnifier */
+  .rtab[data-rtab='toolsR']::before { content: '\2699'; }       /* gear */
+  .rtab[data-rtab='view']::before { content: '\25A3'; }         /* window */
+  .rtab[data-rtab='help']::before { content: '?'; }
+  .rcollapse { min-width: var(--touch); min-height: var(--touch); }
+
+  .rbody { min-height: 0; }
+  .rpane { padding: 4px 2px 0; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+  .rgroup { min-height: 0; padding: 0 8px; scroll-snap-align: start; }
+  .rbig { min-width: 52px; min-height: 48px; height: auto; }
+
+  /* ── Touch targets ────────────────────────────────────────────────── */
+  button, select { min-height: var(--touch); }
+  button { padding: 6px 12px; }
+  select, input:not([type='checkbox']):not([type='radio']) { font-size: 16px; min-height: var(--touch); }
+  input[type='checkbox'], input[type='radio'] { width: 22px; height: 22px; }
+  label { min-height: var(--touch); }
+  .paneBar { height: 36px; }
+  .paneBar select, .paneBar input, .paneBar button { min-height: 30px; font-size: 13px; }
+  .cell.sub canvas { top: 36px; height: calc(100% - 36px); }
+
+  /* ── Chart full width; the sheet peeks over the bottom ────────────── */
+  .layout, .layout.noside {
+    display: block;
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+  .chartWrap { position: absolute; inset: 0 0 var(--sheet-peek) 0; }
+  .chartWrap[data-layout='2h'], .chartWrap[data-layout='4'], .chartWrap[data-layout='3'] { grid-template: repeat(2, 1fr) / 1fr; }
+  .chartWrap[data-layout='3'] .cell.main { grid-row: auto; }
+  .chartWrap[data-layout='4'] .cell:nth-child(n + 3) { display: none; }
+  .layout.noside .chartWrap { bottom: 0; }
+  .cell canvas { touch-action: none; }
+
+  /* ── Sidebar → bottom sheet ───────────────────────────────────────── */
+  .side {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    height: var(--sheet-h);
+    max-height: calc(100% - 96px);
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 12px 12px 0 0;
+    background: var(--panel);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
+    transform: translateY(calc(100% - var(--sheet-peek)));
+    transition: transform 0.22s ease;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .side.sheetOpen { transform: none; }
+  .side.sheetDragging { transition: none; }
+  .sheetHandle {
+    flex: 0 0 auto;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    touch-action: none;
+  }
+  .sheetHandle::before { content: ''; width: 40px; height: 4px; border-radius: 2px; background: var(--muted); opacity: 0.6; }
+
+  /* Tabs first in the sheet, one scrollable row of big targets. */
+  .side .tabs {
+    order: -1;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .side .tabs::-webkit-scrollbar { display: none; }
+  .side .sheetHandle { order: -2; }
+  .tab { flex: 0 0 auto; min-height: 34px; padding: 6px 12px; font-size: 13px; }
+  .domPanel { flex: 0 0 38%; }
+  .domPanel h3 button { min-height: 28px; }
+  .logPanel { flex: 1 1 90px; }
+  .side:has(#tapeTab:not([hidden])) .logPanel,
+  .side:has(#vistaTab:not([hidden])) .logPanel { flex: 0 0 60px; }
+
+  /* Pop-overs fit the screen. */
+  .symList { width: min(320px, calc(100vw - 16px)); max-height: 50vh; }
+  dialog { max-width: calc(100vw - 24px); }
+}
+
+@media (max-width: 900px) and (orientation: landscape) and (max-height: 500px) {
+  :root { --sheet-h: 70vh; --sheet-peek: 44px; }
+  .rtab { min-height: 40px; font-size: 0; }
+  .rtab::before { font-size: 16px; }
+}

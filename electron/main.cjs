@@ -1,0 +1,439 @@
+// TradeMax desktop shell: loads the static Vite build in a sandboxed window.
+// Also hosts the local MT5 bridge listener (MQL5 can only open outgoing TCP sockets, so the
+// desktop app listens on 127.0.0.1 and forwards newline-delimited JSON to the UI via the preload API).
+const { app, BrowserWindow, Menu, shell, ipcMain, safeStorage } = require('electron');
+const net = require('node:net');
+const path = require('node:path');
+const { createDtcServer } = require('./dtcServer.cjs');
+const { createRecorderStore } = require('./recorderStore.cjs');
+const { registerSecureDns } = require('./secureDns.cjs');
+const { registerPublicRest } = require('./publicRest.cjs');
+const { createTvWebhookServer, postTestAlert } = require('./tvWebhook.cjs');
+const fs = require('node:fs');
+const bridgeSetup = require('./bridgeSetup.cjs');
+const { createVendorNet } = require('./vendorNet.cjs');
+const { registerUserStore } = require('./userStore.cjs');
+const { createSso } = require('./sso.cjs');
+const { registerTradeArchive } = require('./tradeArchive.cjs');
+const { registerCcxt, stopAll: stopCcxt } = require('./ccxtFeeds.cjs');
+
+// TRADEMAX_MT5_PORT: test override (the EA input Port must match); default 8766.
+const MT5_PORT = Number(process.env.TRADEMAX_MT5_PORT) || 8766;
+// DTC market-data server (JSON encoding) so Sierra Chart and other DTC clients can consume TradeMax data.
+const dtc = createDtcServer({ port: 11099 });
+let win;
+/** Petronous SSO (created when the app is ready). The trading UI only loads for a verified, authorised user. */
+let sso;
+let ssoTimer;
+const LOGIN_PAGE = path.join(__dirname, 'login.html');
+const APP_PAGE = path.join(__dirname, '..', 'dist', 'index.html');
+/** Developer escape hatch: unpackaged builds only (the installed app always requires sign-in). */
+const SSO_OFF = !app.isPackaged && process.env.TRADEMAX_SSO === 'off';
+
+function showLogin() {
+  clearInterval(ssoTimer);
+  ssoTimer = undefined;
+  if (win && !win.isDestroyed()) win.loadFile(LOGIN_PAGE);
+}
+
+/** Loads the trading UI — only with a verified user — and re-checks the session every 15 min. */
+function showApp() {
+  if (!SSO_OFF && !(sso && sso.currentUser())) return false;
+  if (win && !win.isDestroyed()) win.loadFile(APP_PAGE);
+  clearInterval(ssoTimer);
+  if (!SSO_OFF)
+    ssoTimer = setInterval(async () => {
+      const s = await sso.recheck();
+      if (!s.signedIn) showLogin(); // disabled user, ended session or removed role
+    }, sso.RECHECK_MS);
+  return true;
+}
+
+function registerSso() {
+  sso = createSso({ app, shell, safeStorage });
+  ipcMain.handle('sso-status', () => sso.status());
+  ipcMain.handle('sso-sign-in', async () => {
+    const s = await sso.signIn();
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+    return s;
+  });
+  ipcMain.handle('sso-enter', () => showApp());
+  ipcMain.handle('sso-user', () => (sso.currentUser() ? { ...sso.currentUser() } : null));
+  ipcMain.handle('sso-sign-out', async () => {
+    await sso.signOut();
+    showLogin();
+    return true;
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1600,
+    height: 950,
+    minWidth: 900,
+    minHeight: 600,
+    title: 'TradeMax',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    backgroundColor: '#0b1018',
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      // Keep feed watchdogs, timers and alert handling running while the window is minimized/hidden.
+      backgroundThrottling: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
+  });
+  // External links open in the user's browser, never inside the app. The only in-app windows allowed are
+  // TradeMax's own pop-out panels: a blank same-origin window named "tm-pop-…" that the page fills itself.
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url === 'about:blank' && /^tm-pop-[\w:-]{1,80}$/.test(frameName)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 560,
+          minWidth: 260,
+          minHeight: 160,
+          title: 'TradeMax',
+          icon: path.join(__dirname, '..', 'build', 'icon.png'),
+          backgroundColor: '#0e0a09',
+          autoHideMenuBar: true,
+          webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+        },
+      };
+    }
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('did-create-window', (child) => {
+    child.setMenu(null);
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    child.webContents.on('will-navigate', (e) => e.preventDefault());
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // A reloaded renderer forgets its vendor connections: close them here too.
+  win.webContents.on('did-start-loading', () => vendorNet && vendorNet.closeAll());
+  // localStorage is written to disk lazily: flush it when the window closes so the last changes (templates, layouts,
+  // settings) are never lost on exit.
+  win.on('close', () => {
+    try {
+      win.webContents.session.flushStorageData();
+    } catch {
+      /* already gone */
+    }
+  });
+  if (SSO_OFF) showApp();
+  else win.loadFile(LOGIN_PAGE);
+}
+
+/**
+ * Loopback-only TCP listener for the MT5 EA; each line is one JSON message. The most recent connection (or the
+ * last one that sent a hello) is the active one; only its lines are forwarded, and TradeMax commands (resync,
+ * ping, accounts, orders) are written back to it.
+ */
+const mt5 = { server: undefined, listening: false, error: undefined, conns: new Map(), activeId: 0, seq: 0 };
+function mt5Active() {
+  return mt5.conns.get(mt5.activeId);
+}
+function sendToWin(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+function startMt5Listener() {
+  const server = net.createServer((sock) => {
+    if (sock.remoteAddress !== '127.0.0.1' && sock.remoteAddress !== '::ffff:127.0.0.1') return sock.destroy();
+    const id = ++mt5.seq;
+    const conn = { id, sock, since: Date.now(), lastMsgAt: 0, hello: undefined };
+    mt5.conns.set(id, conn);
+    // A new socket only becomes the active EA by sending a hello (below) — or when no EA is connected at all — so a
+    // port scanner or stray local tool cannot take over the running EA's fills, positions and order channel.
+    if (mt5.activeId === undefined || !mt5.conns.has(mt5.activeId)) mt5.activeId = id;
+    sock.setNoDelay(true);
+    sendToWin('mt5-conn', { connected: true, id });
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.on('data', (chunk) => {
+      buf += chunk;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        conn.lastMsgAt = Date.now();
+        if (line.startsWith('{"t":"hello"')) {
+          conn.hello = line.slice(0, 400);
+          mt5.activeId = id; // a hello makes this EA the active one
+        }
+        if (mt5.activeId === id) sendToWin('mt5-bridge', line);
+      }
+      if (buf.length > 4_000_000) buf = ''; // malformed sender guard
+    });
+    const drop = () => {
+      if (!mt5.conns.delete(id)) return;
+      if (mt5.activeId === id) {
+        // Hand over only to a connection that identified itself as an EA (sent a hello).
+        const rest = [...mt5.conns.values()].filter((c) => c.hello).map((c) => c.id);
+        mt5.activeId = rest.length ? rest[rest.length - 1] : 0;
+      }
+      sendToWin('mt5-conn', { connected: false, id });
+    };
+    sock.on('close', drop);
+    sock.on('error', drop);
+  });
+  server.on('error', (e) => {
+    mt5.listening = false;
+    mt5.error = e && e.code === 'EADDRINUSE' ? `port ${MT5_PORT} is in use (another TradeMax?)` : String(e && e.message);
+  });
+  server.on('listening', () => {
+    mt5.listening = true;
+    mt5.error = undefined;
+  });
+  server.listen(MT5_PORT, '127.0.0.1');
+  mt5.server = server;
+}
+function mt5Status() {
+  const a = mt5Active();
+  return {
+    listening: mt5.listening,
+    port: MT5_PORT,
+    error: mt5.error,
+    connections: mt5.conns.size,
+    active: a ? { id: a.id, since: a.since, lastMsgAt: a.lastMsgAt, hello: a.hello } : undefined,
+  };
+}
+/** Writes one TradeMax → EA command line to the active EA connection. Only JSON objects with a known t. */
+const MT5_COMMANDS = new Set(['resync', 'ping', 'pong', 'accounts', 'order', 'modify', 'cancel', 'flatten']);
+function mt5Send(line) {
+  const a = mt5Active();
+  if (!a || typeof line !== 'string' || line.length > 10_000 || line.includes('\n')) return false;
+  try {
+    const m = JSON.parse(line);
+    if (!m || typeof m !== 'object' || !MT5_COMMANDS.has(m.t)) return false;
+  } catch {
+    return false;
+  }
+  a.sock.write(line + '\n');
+  return true;
+}
+
+/** Tools → Bridges: detection, install, MetaEditor compile. Every action is an explicit button click. */
+function registerBridgeSetup() {
+  const root = bridgeSetup.bridgesRoot(app);
+  const docs = () => app.getPath('documents');
+  const terminals = async () => bridgeSetup.detectMt5Terminals({ appData: app.getPath('appData'), running: await bridgeSetup.runningTerminals() });
+  const findTerm = async (id) => {
+    const t = (await terminals()).find((x) => x.id === id);
+    if (!t) throw new Error('terminal not found');
+    return t;
+  };
+  const fail = (e) => ({ ok: false, error: String((e && e.message) || e) });
+  const atasDetect = async () =>
+    bridgeSetup.detectAtas({
+      programFilesX86: process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+      programFiles: process.env.ProgramFiles || 'C:\\Program Files',
+      appData: app.getPath('appData'),
+      running: await bridgeSetup.atasRunning(),
+    });
+  ipcMain.handle('bridge-detect', async () => ({
+    root,
+    mt5: await terminals(),
+    nt8: bridgeSetup.detectNt8(docs()),
+    atas: await atasDetect(),
+    mt5Steps: bridgeSetup.MT5_STEPS,
+    nt8Steps: bridgeSetup.NT8_STEPS,
+    atasSteps: bridgeSetup.ATAS_STEPS,
+    listener: mt5Status(),
+  }));
+  ipcMain.handle('bridge-mt5-install', async (_e, id) => {
+    try {
+      const term = await findTerm(String(id));
+      const file = bridgeSetup.installMt5(term, root);
+      const compile = await bridgeSetup.compileMt5(term, file);
+      return { ok: compile.ok, file, compile };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('bridge-mt5-compile', async (_e, id) => {
+    try {
+      const term = await findTerm(String(id));
+      return { ok: true, compile: await bridgeSetup.compileMt5(term, path.join(term.expertsDir, 'TradeMaxBridge.mq5')) };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  // Explicit button only: starts the terminal the user picked (TradeMax never closes a terminal).
+  ipcMain.handle('bridge-mt5-launch', async (_e, id) => {
+    try {
+      const term = await findTerm(String(id));
+      if (!term.terminal64) return { ok: false, error: 'terminal64.exe not found' };
+      if (term.running) return { ok: true, already: true };
+      const err = await shell.openPath(term.terminal64);
+      return err ? { ok: false, error: err } : { ok: true };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('bridge-mt5-reveal', async (_e, id) => {
+    try {
+      const term = await findTerm(String(id));
+      fs.mkdirSync(term.expertsDir, { recursive: true });
+      return (await shell.openPath(term.expertsDir)) === '';
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.handle('bridge-nt8-install', () => {
+    try {
+      const nt = bridgeSetup.detectNt8(docs());
+      if (!nt.found) return { ok: false, error: 'NinjaTrader 8 not found (no Documents\\NinjaTrader 8)' };
+      return { ok: true, file: bridgeSetup.installNt8(nt, root) };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  // Copies only TradeMax.AtasBridge.dll into %APPDATA%\ATAS\Indicators (never starts / closes ATAS).
+  ipcMain.handle('bridge-atas-install', async () => {
+    try {
+      const det = await atasDetect();
+      return { ok: true, file: bridgeSetup.installAtas(det, root), running: det.running };
+    } catch (e) {
+      return fail(e);
+    }
+  });
+  ipcMain.handle('mt5-send', (_e, line) => mt5Send(line));
+  ipcMain.handle('mt5-status', () => mt5Status());
+}
+
+/**
+ * Tools → Connections: native broker / data-vendor connections (IB, IQFeed, dxFeed + resellers, Exante). Settings and
+ * secrets live in userDataendor-connections.json (secrets via safeStorage); sockets / streams run here and their
+ * bytes are forwarded to the renderer by connection id. Secrets never go to the renderer and are never logged.
+ */
+let vendorNet;
+function registerVendorNet() {
+  vendorNet = createVendorNet({ file: path.join(app.getPath('userData'), 'vendor-connections.json'), safeStorage, send: (ch, payload) => sendToWin(ch, payload) });
+  ipcMain.handle('vendor-config-get', () => vendorNet.view());
+  ipcMain.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('vendor-open', (_e, id, vendor, channel, opts) => vendorNet.open(String(id), String(vendor), String(channel), opts && typeof opts === 'object' ? { path: String(opts.path || '') } : {}));
+  ipcMain.on('vendor-write', (_e, id, data) => {
+    vendorNet.write(String(id), typeof data === 'string' ? data : data instanceof Uint8Array ? data : undefined);
+  });
+  ipcMain.on('vendor-close', (_e, id) => vendorNet.close(String(id)));
+  ipcMain.handle('vendor-request', (_e, vendor, p) => vendorNet.request(String(vendor), String(p)));
+  ipcMain.handle('vendor-broker-request', (_e, broker, req) => vendorNet.brokerRequest(String(broker), req && typeof req === 'object' ? req : {}));
+  app.on('before-quit', () => vendorNet.closeAll());
+}
+
+/** TradingView alert → trade signals (electron/tvSignalHook.cjs): off by default, 127.0.0.1 only, passphrase-checked. */
+const { createTvWebhook } = require('./tvSignalHook.cjs');
+let tvSig;
+function registerTvSignals() {
+  tvSig = createTvWebhook({ file: path.join(app.getPath('userData'), 'tv-signals.json'), safeStorage, send: (ch, p) => sendToWin(ch, p) });
+  ipcMain.handle('tvsig-config-get', () => tvSig.config());
+  ipcMain.handle('tvsig-config-set', (_e, patch) =>
+    tvSig.setConfig(patch && typeof patch === 'object' ? { enabled: patch.enabled, port: patch.port, restrictToTvIps: patch.restrictToTvIps, rotatePassphrase: !!patch.rotatePassphrase } : {}),
+  );
+  ipcMain.handle('tvsig-status', () => tvSig.status());
+  ipcMain.handle('tvsig-reveal', () => tvSig.revealPassphrase()); // only behind an explicit Show / Copy click
+  if (tvSig.config().enabled) tvSig.start();
+  app.on('before-quit', () => void tvSig.stop());
+}
+
+Menu.setApplicationMenu(null);
+app.setAppUserModelId('com.trademax.app');
+app.whenReady().then(() => {
+  // Before the window loads, so the first feed reachability check already uses the user's DNS choice.
+  registerSecureDns(ipcMain);
+  registerPublicRest(ipcMain);
+  registerUserStore(ipcMain, app.getPath('userData'));
+  registerSso();
+  // Backtests: free Binance Data Vision / Bybit trade archives → exact footprint bars (cached in userData/archives).
+  registerTradeArchive(ipcMain, { cacheDir: path.join(app.getPath('userData'), 'archives'), send: (ch, p) => sendToWin(ch, p) });
+  registerCcxt(ipcMain, { send: (ch, p) => sendToWin(ch, p) });
+  app.on('before-quit', stopCcxt);
+  registerVendorNet();
+  registerTvSignals();
+  createWindow();
+  startMt5Listener();
+  registerBridgeSetup();
+  dtc.start().catch(() => undefined); // port busy → DTC simply unavailable (same policy as MT5)
+  ipcMain.on('dtc-publish', (_e, msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.kind === 'symbol' && msg.data && typeof msg.data.symbol === 'string') {
+      dtc.setSymbol(msg.data.symbol, { tickSize: Number(msg.data.tickSize) || undefined, description: msg.data.description });
+    } else if (msg.kind === 'trades' && Array.isArray(msg.data)) {
+      for (const t of msg.data) dtc.publishTrade(t);
+    } else if (msg.kind === 'book' && msg.data) {
+      dtc.publishBook(msg.data);
+    }
+  });
+  ipcMain.handle('dtc-status', () => dtc.clientCount());
+  // Continuous recorder: Documents\TradeMax\recordings\<SYMBOL>\*.ndjson.gz
+  const rec = createRecorderStore({ root: path.join(app.getPath('documents'), 'TradeMax', 'recordings') });
+  ipcMain.handle('rec-open', (_e, symbol, header) => rec.open(symbol, header));
+  ipcMain.on('rec-append', (_e, lines) => rec.append(lines));
+  ipcMain.handle('rec-close', () => rec.close());
+  ipcMain.handle('rec-list', () => ({ root: rec.root, current: rec.current(), files: rec.list() }));
+  ipcMain.handle('rec-read', (_e, id) => rec.read(id));
+  ipcMain.handle('rec-delete', (_e, id) => rec.remove(id));
+  ipcMain.handle('rec-reveal', () => shell.openPath(rec.root));
+  app.on('before-quit', () => rec.close());
+  // Economic calendar (no CORS on the feed, so the main process fetches it). Fixed URL; nothing user-supplied.
+  ipcMain.handle('calendar', async () => {
+    const r = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', { headers: { 'User-Agent': 'TradeMax' } });
+    if (r.status === 429) throw new Error('calendar provider is rate-limiting this network (HTTP 429) — try Refresh in a few minutes');
+    if (!r.ok) throw new Error(`calendar HTTP ${r.status}`);
+    return r.text();
+  });
+  // "Open in TradingView": only tradingview.com chart URLs (and the NinjaTrader / MetaTrader web sites) go to the external browser.
+  ipcMain.handle('open-external', (_e, url) => {
+    const allowed =
+      typeof url === 'string' &&
+      (/^https:\/\/(www\.)?tradingview\.com\/chart\/\?symbol=[A-Za-z0-9%._!:\-]{1,80}$/.test(url) ||
+        /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com)\/[A-Za-z0-9\-\/]{0,80}$/.test(url));
+    if (!allowed) return false;
+    shell.openExternal(url);
+    return true;
+  });
+  // TradingView alert webhooks on 127.0.0.1 (off until the user enables it with a passphrase).
+  ipcMain.handle('tv-webhook-config', async (_e, cfg) => {
+    const c = cfg && typeof cfg === 'object' ? cfg : {};
+    const port = Number.isInteger(c.port) && c.port >= 1024 && c.port <= 65535 ? c.port : 8780;
+    await tvHook.stop();
+    tvSecret = typeof c.secret === 'string' ? c.secret.slice(0, 200) : '';
+    tvHook.configure({ port, secret: tvSecret });
+    if (c.enabled) await tvHook.start().catch(() => undefined);
+    return tvHook.status();
+  });
+  ipcMain.handle('tv-webhook-status', () => tvHook.status());
+  ipcMain.handle('tv-webhook-test', async () => {
+    const st = tvHook.status();
+    if (!st.listening) return { status: 0, body: st.error ?? 'webhook listener is not running' };
+    return postTestAlert(st.port, tvSecret);
+  });
+});
+// Kept in the main process only (the self-test needs it); the renderer holds the user's copy.
+let tvSecret = '';
+const tvHook = createTvWebhookServer({
+  port: 8780,
+  onAlert: (alert) => {
+    if (win && !win.isDestroyed()) win.webContents.send('tv-alert', alert);
+  },
+});
+app.on('before-quit', () => {
+  try {
+    require('electron').session.defaultSession.flushStorageData();
+  } catch {
+    /* not ready */
+  }
+  dtc.stop();
+  void tvHook.stop();
+});
+app.on('window-all-closed', () => app.quit());

@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    TradeMax bridge for ATAS (data only). Build:   dotnet build -c Release
+    Output: bin\Release\net10.0-windows\TradeMax.AtasBridge.dll, also copied to bin\TradeMax.AtasBridge.dll
+    (the prebuilt DLL TradeMax packages via electron-builder extraResources and installs from Tools → Bridges).
+    Deploy:  dotnet build -c Release -p:Deploy=true   (copies the DLL into %APPDATA%\ATAS\Indicators; restart ATAS).
+    Same setup as ..\..\..\AtasIndicators\AtasIndicators.csproj: compiled against the installed ATAS Platform,
+    no ATAS assembly is copied or redistributed.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>TradeMax.AtasBridge</AssemblyName>
+    <RootNamespace>TradeMax.AtasBridge</RootNamespace>
+    <Version>2.0.0</Version>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Folder of the installed ATAS Platform; override with -p:AtasDir=... -->
+    <AtasDir Condition="'$(AtasDir)' == ''">C:\Program Files (x86)\ATAS Platform</AtasDir>
+    <!-- Where ATAS loads user indicators from -->
+    <AtasIndicatorsDir>$(APPDATA)\ATAS\Indicators</AtasIndicatorsDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <!-- Compile against the installed SDK; never copy ATAS assemblies into the output. -->
+  <ItemGroup>
+    <Reference Include="ATAS.Indicators"><HintPath>$(AtasDir)\ATAS.Indicators.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ATAS.Types"><HintPath>$(AtasDir)\ATAS.Types.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ATAS.DataFeedsCore"><HintPath>$(AtasDir)\ATAS.DataFeedsCore.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OFT.Attributes"><HintPath>$(AtasDir)\OFT.Attributes.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OFT.Rendering"><HintPath>$(AtasDir)\OFT.Rendering.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Utils.Common"><HintPath>$(AtasDir)\Utils.Common.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Prebuilt copy that TradeMax ships (bridges/atas/bin/*.dll is in package.json extraResources). -->
+  <Target Name="CopyPrebuilt" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildProjectDirectory)\bin" />
+  </Target>
+
+  <!-- dotnet build -c Release -p:Deploy=true copies the DLL into ATAS's Indicators folder (restart ATAS afterwards). -->
+  <Target Name="DeployToAtas" AfterTargets="Build" Condition="'$(Deploy)' == 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(AtasIndicatorsDir)" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) to $(AtasIndicatorsDir)" />
+  </Target>
+
+</Project>

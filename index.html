@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+    <title>TradeMax</title>
+    <link rel="stylesheet" href="./src/ui/styles.css" />
+    <link rel="stylesheet" href="./src/ui/mobile.css" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#15100e" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+  </head>
+  <body>
+    <header class="ribbon" id="ribbon">
+      <div class="ribbonTop">
+        <div class="brand"><img src="./logo.svg" alt="" width="22" height="22" /><span>TradeMax</span><small class="poweredBy" title="TradeMax is powered by Petronous Ltd">Powered by Petronous Ltd</small></div>
+        <nav class="rtabs" role="tablist">
+          <button class="rtab" data-rtab="file">File</button>
+          <button class="rtab active" data-rtab="home">Home</button>
+          <button class="rtab" data-rtab="chartR">Chart</button>
+          <button class="rtab" data-rtab="indicators">Indicators</button>
+          <button class="rtab" data-rtab="drawing">Drawing</button>
+          <button class="rtab" data-rtab="tradeR">Trade</button>
+          <button class="rtab" data-rtab="analysis">Analysis</button>
+          <button class="rtab" data-rtab="toolsR">Tools</button>
+          <button class="rtab" data-rtab="view">View</button>
+          <button class="rtab" data-rtab="help">Help</button>
+        </nav>
+        <button class="rcollapse" id="ribbonCollapse" title="Collapse / expand the ribbon (Ctrl+F1)">⌃</button>
+        <div class="status" id="status">stopped</div>
+      </div>
+
+      <div class="rbody">
+      <!-- FILE -->
+      <section class="rpane" data-rpane="file" hidden>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" id="wsSave"><span>💾</span>Save workspace</button>
+          <button class="rbig" id="wsLoad"><span>📂</span>Load workspace</button>
+          <div class="rcol"><select id="wsList" title="Saved workspaces"></select><button id="wsDelete">Delete</button></div>
+        </div><div class="rcap">Workspace</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" id="wsExport"><span>⬇</span>Export file</button>
+          <label class="rbig filebtn"><span>⬆</span>Import file<input id="wsImport" type="file" accept=".json" hidden /></label>
+        </div><div class="rcap">Workspace file</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" data-click="recSave"><span>⏺</span>Save recording</button>
+          <button class="rbig" data-click="jExport"><span>📒</span>Export journal</button>
+          <button class="rbig" id="snapshot"><span>📷</span>Chart snapshot</button>
+        </div><div class="rcap">Export</div></div>
+      </section>
+
+      <!-- HOME -->
+      <section class="rpane" data-rpane="home">
+        <div class="rgroup"><div class="rrow">
+        <label>Feed
+          <select id="feed">
+            <optgroup label="Offline">
+              <option value="synthetic">Synthetic demo (offline)</option>
+              <option value="csv">CSV replay (your data)</option>
+            </optgroup>
+            <optgroup label="Free live crypto">
+              <option value="binance">Binance USD-M futures</option>
+              <option value="bybit">Bybit linear</option>
+              <option value="okx">OKX perpetual</option>
+              <option value="bitget">Bitget USDT-M</option>
+              <option value="coinbase">Coinbase spot (US)</option>
+              <option value="kraken">Kraken Futures</option>
+              <option value="deribit">Deribit perpetual</option>
+              <option value="hyperliquid">Hyperliquid</option>
+              <option value="bitstamp">Bitstamp spot</option>
+              <option value="bitfinex">Bitfinex</option>
+              <option value="phemex">Phemex USDT-M</option>
+              <option value="whitebit">WhiteBIT</option>
+            </optgroup>
+            <optgroup label="More crypto (CCXT, desktop app)">
+              <option value="cx-gate">Gate perpetual</option>
+              <option value="cx-mexc">MEXC perpetual</option>
+              <option value="cx-htx">HTX perpetual</option>
+              <option value="cx-kucoin">KuCoin spot</option>
+              <option value="cx-kucoinfutures">KuCoin Futures</option>
+              <option value="cx-cryptocom">Crypto.com perpetual</option>
+              <option value="cx-bingx">BingX perpetual</option>
+              <option value="cx-dydx">dYdX (on-chain perp)</option>
+              <option value="cx-lighter">Lighter (on-chain perp)</option>
+              <option value="cx-aster">Aster (on-chain perp)</option>
+              <option value="cx-apex">ApeX (on-chain perp)</option>
+              <option value="cx-backpack">Backpack perpetual</option>
+              <option value="cx-upbit">Upbit (KRW)</option>
+              <option value="cx-bithumb">Bithumb (KRW)</option>
+              <option value="cx-coinone">Coinone (KRW)</option>
+              <option value="cx-coincheck">Coincheck (JPY)</option>
+              <option value="cx-bitvavo">Bitvavo (EUR)</option>
+              <option value="cx-gemini">Gemini (USD)</option>
+            </optgroup>
+            <optgroup label="Forex with real trades (CCXT, desktop app)">
+              <option value="cx-kraken">Kraken FX — EUR/USD, GBP/USD, USD/JPY … (real trades)</option>
+            </optgroup>
+            <optgroup label="Oil &amp; gas (energy)">
+              <option value="energy">Oil &amp; Gas — WTI, Brent, Nat gas (Hyperliquid)</option>
+            </optgroup>
+            <optgroup label="Aggregated / synthetic instruments">
+              <option value="multi-open">Multi-exchange BTC (Deribit+Hyperliquid+Bitstamp)</option>
+              <option value="multi">Multi-exchange BTC (Binance+Bybit+OKX+Coinbase)</option>
+              <option value="spread">Spread BTC − 20×ETH (Binance)</option>
+            </optgroup>
+            <optgroup label="Forex · indices · synthetics (Deriv, free)">
+              <option value="deriv">Deriv — forex, indices, synthetics (tick data)</option>
+            </optgroup>
+            <optgroup label="Stocks (free key)">
+              <option value="finnhub">Finnhub — US stocks / forex (free API key)</option>
+              <option value="alpaca">Alpaca IEX — US stocks (free key + secret)</option>
+              <option value="oanda">OANDA — forex / CFDs (your v20 token, Tools → Connections)</option>
+            </optgroup>
+            <optgroup label="TradingView (symbol → free source; webhooks in Tools)">
+              <option value="tradingview">TradingView symbol (EXCHANGE:SYMBOL → Hyperliquid)</option>
+            </optgroup>
+            <optgroup label="Your licensed data">
+              <option value="ninja">NinjaTrader 8 bridge</option>
+              <option value="apex">Apex (via NinjaTrader bridge — Rithmic/Tradovate data from your NT8)</option>
+              <option value="mt5">MetaTrader 5 bridge (desktop app)</option>
+              <option value="atas">ATAS bridge — Rithmic/CQG/crypto data from your ATAS</option>
+              <option value="atas:rithmic">Rithmic (via ATAS)</option>
+              <option value="atas:rithmic-ext">Rithmic extended (via ATAS)</option>
+              <option value="atas:cqg">CQG (via ATAS)</option>
+              <option value="atas:amp-cqg">AMP/CQG (via ATAS)</option>
+              <option value="atas:stonex-cqg">StoneX-CQG (via ATAS)</option>
+              <option value="atas:cts">CTS (via ATAS)</option>
+              <option value="atas:taipan">TAI-PAN (via ATAS)</option>
+            </optgroup>
+            <optgroup label="Brokers &amp; data vendors (your account)">
+              <option value="rithmic">Rithmic (direct, R | Protocol API)</option>
+              <option value="ib">Interactive Brokers (TWS / IB Gateway)</option>
+              <option value="iqfeed">IQFeed (DTN IQConnect on this PC)</option>
+              <option value="dxfeed">dxFeed (dxLink, your token)</option>
+              <option value="dxfeed:dfprime">DataFeed Prime (dxFeed / dxLink)</option>
+              <option value="dxfeed:dprimevu">DPrimeVU (dxFeed / dxLink)</option>
+              <option value="dxfeed:ttp">TheTradingPit dxFeed (dxLink)</option>
+              <option value="exante">Exante (HTTP API, your app id + key)</option>
+            </optgroup>
+          </select>
+        </label>
+        <label id="symbolWrap" hidden>Symbol
+          <span class="symPick"><input id="symbol" value="BTCUSDT" size="14" placeholder="search…" /><button type="button" id="symDrop" title="Browse symbols">▾</button><div id="symList" class="symList" hidden></div></span>
+          <button type="button" id="openTv" title="Open this symbol in TradingView (your browser)">TV ↗</button>
+        </label>
+        <label id="speedWrap">Speed
+          <select id="speed"><option value="30">30×</option><option value="60" selected>60×</option><option value="180">180×</option><option value="600">600×</option></select>
+        </label>
+        <label id="fileWrap" hidden>File <input id="file" type="file" accept=".csv,.txt" /></label>
+        <label id="finnhubKeyWrap" hidden title="Free key from finnhub.io — stored only in this browser, sent only to Finnhub">Finnhub key <input id="finnhubKey" type="password" autocomplete="off" spellcheck="false" size="14" placeholder="API key" /></label>
+        <label id="alpacaKeyWrap" hidden title="Free paper-account keys from alpaca.markets — stored only in this browser, sent only to Alpaca">Alpaca <input id="alpacaKey" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="key ID" /> <input id="alpacaSecret" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="secret" /></label>
+        </div><div class="rcap">Data feed</div></div>
+        <div class="rgroup"><div class="rrow">
+        <label>TF
+          <select id="tf" title="Bar timeframe. Seconds build from live trades; minutes and above also load venue history. Non-time bars close on activity (trades, volume, notional or net delta) and build from trades only."><optgroup label="Seconds"><option value="1000">1s</option><option value="5000">5s</option><option value="10000">10s</option><option value="15000">15s</option><option value="30000">30s</option></optgroup><optgroup label="Minutes"><option value="60000">1m</option><option value="120000">2m</option><option value="180000">3m</option><option value="300000" selected>5m</option><option value="600000">10m</option><option value="900000">15m</option><option value="1800000">30m</option></optgroup><optgroup label="Hours"><option value="3600000">1h</option><option value="7200000">2h</option><option value="14400000">4h</option><option value="21600000">6h</option><option value="43200000">12h</option></optgroup><optgroup label="Days"><option value="86400000">1D</option></optgroup><optgroup label="Non-time bars (from trades)"><option value="bars:tick:100:1">100 ticks</option><option value="bars:tick:500:1">500 ticks</option><option value="bars:tick:1000:1">1000 ticks</option><option value="bars:tick:0:1">Tick ≈1m (auto)</option><option value="bars:volume:0:1">Volume ≈1m (auto)</option><option value="bars:volume:0:5">Volume ≈5m (auto)</option><option value="bars:dollar:0:1">Dollar ≈1m (auto)</option><option value="bars:dollar:0:5">Dollar ≈5m (auto)</option><option value="bars:imbalance:0:1">Imbalance ≈1m (auto)</option><option value="bars:imbalance:0:5">Imbalance ≈5m (auto)</option></optgroup></select>
+        </label>
+        <label>Row <input id="row" type="number" step="any" min="0" value="0" title="Price per footprint row (0 = auto)" style="width:64px" /></label>
+        <label>Layout
+          <select id="layout"><option value="1">1 chart</option><option value="2h">2 side by side</option><option value="2v">2 stacked</option><option value="3">3 (1+2)</option><option value="4">4 grid</option></select>
+        </label>
+        </div><div class="rcap">Chart setup</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button id="start" class="rbig primary" title="Start (Ctrl+Enter)"><span>▶</span>Start</button>
+          <button id="stop" class="rbig" title="Stop (Ctrl+.)"><span>■</span>Stop</button>
+        </div><div class="rcap">Connection</div></div>
+      </section>
+
+      <!-- CHART -->
+      <section class="rpane views" data-rpane="chartR" hidden>
+        <div class="rgroup"><div class="rrow">
+          <label class="rbig radio"><input type="radio" name="mode" value="footprint" /><span>▦</span>Footprint</label>
+          <label class="rbig radio"><input type="radio" name="mode" value="candles" checked /><span>🕯</span>Candles</label>
+        </div><div class="rcap">Chart type</div></div>
+        <div class="rgroup"><div class="rrow">
+          <label>Profile
+            <select id="profile"><option value="volume">Volume</option><option value="tpo">Market (TPO)</option><option value="off">Off</option></select>
+          </label>
+        </div><div class="rcap">Profile</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" id="zoomIn"><span>＋</span>Zoom in</button>
+          <button class="rbig" id="zoomOut"><span>－</span>Zoom out</button>
+          <button class="rbig" id="zoomReset"><span>⟲</span>Reset view</button>
+        </div><div class="rcap">Navigate</div></div>
+      </section>
+
+      <!-- INDICATORS -->
+      <section class="rpane views" data-rpane="indicators" hidden>
+        <div class="rgroup"><div class="rcol2">
+          <label><input type="checkbox" id="heatmap" /> Liquidity heatmap</label>
+          <label><input type="checkbox" id="nodes" /> HVN / LVN</label>
+          <label><input type="checkbox" id="cvd" checked /> Cumulative delta</label>
+        </div><div class="rcap">Order flow</div></div>
+        <div class="rgroup"><div class="rcol2">
+          <label><input type="checkbox" id="vwap" checked /> VWAP ±σ</label>
+          <label><input type="checkbox" id="prints" /> Big prints / sweeps</label>
+          <label><input type="checkbox" id="liqs" /> Liquidations</label>
+          <label title="Iceberg, stop-run and power-trade markers on the chart"><input type="checkbox" id="detMarks" /> Icebergs / stop runs</label>
+          <label title="Text next to chart markers (dots stay)"><input type="checkbox" id="markLabels" checked /> Marker labels</label>
+        </div><div class="rcap">Institutional</div></div>
+        <div class="rgroup"><div class="rcol2">
+          <label title="Estimated liquidation clusters (model, not observed data)"><input type="checkbox" id="liqEst" /> Liq levels (est.)</label>
+          <label title="Auto-Fib, harmonic and Elliott candidates (heuristic)"><input type="checkbox" id="patterns" /> Patterns</label>
+          <label title="The Creamer strategy's Fibonacci entry zone (0.705 / 0.786 / 0.886) on the current leg"><input type="checkbox" id="stratZone" /> Strategy zone</label>
+          <label><input type="checkbox" id="newsLines" checked /> News events</label>
+        </div><div class="rcap">Models</div></div>
+      </section>
+
+      <!-- DRAWING -->
+      <section class="rpane" data-rpane="drawing" hidden>
+        <div class="rgroup"><div class="rrow drawbar">
+          <button class="rbig" data-tool="hline" title="Horizontal line"><span>─</span>H-line</button>
+          <button class="rbig" data-tool="trendline" title="Trend line (2 clicks)"><span>╱</span>Trend</button>
+          <button class="rbig" data-tool="rect" title="Rectangle (2 clicks)"><span>▭</span>Zone</button>
+          <button class="rbig" data-tool="fib" title="Fib retracement (2 clicks)"><span>𝐅</span>Fib</button>
+          <button class="rbig" data-tool="avwap" title="Anchored VWAP (click anchor)"><span>〰</span>AVWAP</button>
+          <button class="rbig" data-tool="text" title="Text note"><span>T</span>Note</button>
+        </div><div class="rcap">Tools (Esc cancels, Del removes selected)</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" data-gann="fan" title="Gann fan (click pivot; 1x1 = one ATR per bar)"><span>⟋</span>Gann fan</button>
+          <button class="rbig" data-gann="box" title="Gann box (2 clicks)"><span>⊠</span>Gann box</button>
+          <button class="rbig" data-gann="sq9" title="Square of 9 levels from a price (click)"><span>◫</span>Square 9</button>
+          <button class="rbig" data-gann="cycles" title="Time cycles from a pivot (click)"><span>⏲</span>Cycles</button>
+          <button class="rbig" id="gannClear" title="Remove all Gann items"><span>🗑</span>Clear Gann</button>
+        </div><div class="rcap">Gann</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" id="drawClear" title="Clear drawings"><span>🗑</span>Clear all</button>
+        </div><div class="rcap">Edit</div></div>
+      </section>
+
+      <!-- TRADE -->
+      <section class="rpane" data-rpane="tradeR" hidden>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig buy" data-click="atmBuy" data-open-tab="tradeTab"><span>▲</span>Buy market</button>
+          <button class="rbig sell" data-click="atmSell" data-open-tab="tradeTab"><span>▼</span>Sell market</button>
+          <button class="rbig" data-click="atmFlat"><span>⏹</span>Flatten</button>
+        </div><div class="rcap">Paper order (ATM bracket)</div></div>
+      </section>
+
+      <!-- ANALYSIS -->
+      <section class="rpane" data-rpane="analysis" hidden>
+      </section>
+
+      <!-- TOOLS -->
+      <section class="rpane" data-rpane="toolsR" hidden>
+      </section>
+
+      <!-- VIEW -->
+      <section class="rpane" data-rpane="view" hidden>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" id="fullscreen" title="F11"><span>⛶</span>Full screen</button>
+          <button class="rbig" id="toggleSide"><span>◨</span>Side panel</button>
+          <button class="rbig" data-click="domMode"><span>🧊</span>DOM 2D / 3D</button>
+        </div><div class="rcap">Window</div></div>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" data-layout="1"><span>▢</span>1</button>
+          <button class="rbig" data-layout="2h"><span>◫</span>2</button>
+          <button class="rbig" data-layout="3"><span>⊞</span>3</button>
+          <button class="rbig" data-layout="4"><span>⊞</span>4</button>
+        </div><div class="rcap">Layout (Ctrl+1…4)</div></div>
+      </section>
+
+      <!-- HELP -->
+      <section class="rpane" data-rpane="help" hidden>
+        <div class="rgroup"><div class="rrow">
+          <button class="rbig" data-open-tab="lessonsTab"><span>🎓</span>Lessons</button>
+          <button class="rbig" id="helpKeys"><span>⌨</span>Shortcuts</button>
+          <button class="rbig" id="helpAbout"><span>ℹ</span>About</button>
+        </div><div class="rcap">Help</div></div>
+      </section>
+      </div>
+    </header>
+    <dialog id="helpDialog"><div id="helpBody"></div><form method="dialog"><button>Close</button></form></dialog>
+
+    <main class="layout">
+      <section class="chartWrap" id="charts" data-layout="1"><div class="cell main"><canvas id="chart"></canvas></div></section>
+      <aside class="side">
+        <div class="panel domPanel"><h3>DOM <button id="domMode" title="Switch between the price ladder and the 3D depth-history surface">3D surface</button></h3><canvas id="dom"></canvas><canvas id="domSurface" hidden></canvas></div>
+        <nav class="tabs">
+          <button class="tab active" data-tab="strategyTab">Strategy</button>
+          <button class="tab" data-tab="positioningTab">Position</button>
+          <button class="tab" data-tab="tradeTab">Trade</button>
+          <button class="tab" data-tab="journalTab">Journal</button>
+          <button class="tab" data-tab="alertsTab">Alerts</button>
+          <button class="tab" data-tab="backtestTab">Backtest</button>
+          <button class="tab" data-tab="scannerTab">Scanner</button>
+          <button class="tab" data-tab="optionsTab">Options</button>
+          <button class="tab" data-tab="calendarTab">Calendar</button>
+          <button class="tab" data-tab="builderTab">Builder</button>
+          <button class="tab" data-tab="onchainTab">On-chain</button>
+          <button class="tab" data-tab="lessonsTab">Learn</button>
+          <button class="tab" data-tab="tapeTab">Tape</button>
+          <button class="tab" data-tab="vistaTab">Vista</button>
+          <button class="tab" data-tab="toolsTab">Tools</button>
+        </nav>
+        <div class="panel tabPane scroll" id="onchainTab" hidden>
+          <h3>Bitcoin on-chain (mempool.space, free)</h3>
+          <div id="onchainRoot"></div>
+        </div>
+        <div class="panel tabPane scroll" id="lessonsTab" hidden>
+          <h3>Learn order flow</h3>
+          <div id="lessonsRoot"></div>
+        </div>
+        <div class="panel tabPane scroll" id="builderTab" hidden>
+          <h3>Strategy builder (no-code rules)</h3>
+          <div class="muted">Data source, commission and slippage come from the Backtest tab.</div>
+          <div id="builderRoot"></div>
+        </div>
+        <div class="panel tabPane tapePane" id="tapeTab" hidden>
+          <h3>Time &amp; Sales (reconstructed)</h3>
+          <div id="tsRoot" class="tsRoot"></div>
+          <h3>Depth &amp; Sales</h3>
+          <canvas id="dsCanvas" class="tapeCanvas"></canvas>
+        </div>
+        <div class="panel tabPane tapePane" id="vistaTab" hidden>
+          <h3>Auction Vista (5 s slices)</h3>
+          <canvas id="avCanvas" class="tapeCanvas"></canvas>
+          <h3>Liquidity Tracker</h3>
+          <canvas id="ltCanvas" class="tapeCanvas"></canvas>
+        </div>
+        <div class="panel tabPane scroll" id="calendarTab" hidden>
+          <h3>Economic calendar (this week)</h3>
+          <div class="btnrow">
+            <select id="calImpact"><option value="High">High impact</option><option value="Medium">Medium +</option><option value="Low">All</option></select>
+            <select id="calCcy"><option value="">All currencies</option><option selected>USD</option><option>EUR</option><option>GBP</option><option>JPY</option><option>CNY</option></select>
+            <button id="calLoad" class="primary">Refresh</button>
+          </div>
+          <label><span><input id="calBlackout" type="checkbox" checked /> Strategy news blackout: no new entries</span></label>
+          <div class="form"><label>Minutes before / after <span><input id="calBefore" type="number" value="5" style="width:44px" /> / <input id="calAfter" type="number" value="5" style="width:44px" /></span></label></div>
+          <div id="calNext" class="crowd"></div>
+          <div id="calList" class="crowd muted">Loading…</div>
+          <div class="muted">Data: ForexFactory weekly calendar (faireconomy.media), times shown in your local time.</div>
+        </div>
+        <div class="panel tabPane scroll" id="tradeTab" hidden>
+          <h3>Manual paper trading — ATM brackets</h3>
+          <div class="form">
+            <label>Template <select id="atmTemplate"></select></label>
+            <label>Qty <input id="atmQty" type="number" value="2" min="1" /></label>
+          </div>
+          <div class="btnrow"><button id="atmBuy" class="buy">Buy mkt</button><button id="atmSell" class="sell">Sell mkt</button><button id="atmFlat">Flatten</button></div>
+          <div id="atmInfo" class="crowd">flat</div>
+          <h3>Bracket template editor</h3>
+          <div class="form">
+            <label>Name <input id="btName" /></label>
+            <label>Stop (rows) <input id="btStop" type="number" min="1" /></label>
+            <label title="ticks:fraction pairs, e.g. 8:0.5, 16:0.5">Targets <input id="btTargets" placeholder="8:0.5, 16:0.5" /></label>
+            <label>Breakeven at / offset <span><input id="btBeAt" type="number" style="width:52px" /> / <input id="btBeOff" type="number" style="width:52px" /></span></label>
+            <label>Trail start / distance <span><input id="btTrailStart" type="number" style="width:52px" /> / <input id="btTrailDist" type="number" style="width:52px" /></span></label>
+          </div>
+          <div class="btnrow"><button id="btSaveTpl">Save template</button><button id="btDelTpl">Delete custom</button></div>
+          <div id="btTplMsg" class="crowd"></div>
+          <div class="muted">Stops/targets are in price rows (the footprint row size). Partial targets, breakeven and trailing are managed automatically; fills are simulated on the live tape.</div>
+        </div>
+        <div class="panel tabPane scroll" id="journalTab" hidden>
+          <h3>Journal</h3>
+          <div id="jSummary" class="crowd">Loading…</div>
+          <div class="form">
+            <label>Today's session grade <select id="jSessionGrade"><option>A</option><option selected>B</option><option>C</option></select></label>
+            <label>Notes <input id="jSessionNotes" placeholder="execution, not P&amp;L" /></label>
+          </div>
+          <div class="btnrow"><button id="jSessionSave">Save session review</button><button id="jExport">Export CSV</button></div>
+          <div id="jList" class="crowd"></div>
+        </div>
+        <div class="panel tabPane scroll" id="alertsTab" hidden>
+          <h3>New alert rule</h3>
+          <div class="form">
+            <label>Type <select id="alType">
+              <option value="price-cross">Price crosses level (v1)</option>
+              <option value="price-zone">Price enters zone (v1–v2)</option>
+              <option value="absorption">Absorption (min score v1)</option>
+              <option value="large-print">Big print/sweep (≥ v1× normal, v2=1 sweeps only)</option>
+              <option value="liquidation">Liquidation ≥ v1 USD</option>
+              <option value="strategy-event">Strategy event matches text</option>
+            </select></label>
+            <label>v1 <input id="alV1" type="number" step="any" /></label>
+            <label>v2 <input id="alV2" type="number" step="any" /></label>
+            <label>Text <input id="alText" placeholder="regex, e.g. ENTRY" /></label>
+            <label><span><input id="alSound" type="checkbox" checked /> sound <input id="alDesk" type="checkbox" checked /> desktop</span></label>
+            <label>Webhook <input id="alHook" placeholder="https://… (optional, yours)" /></label>
+          </div>
+          <div class="btnrow"><button id="alAdd">Add rule</button></div>
+          <h3>Rules</h3>
+          <div id="alRules" class="crowd"></div>
+          <h3>Recently fired</h3>
+          <div id="alHistory" class="crowd"></div>
+        </div>
+        <div class="panel tabPane scroll" id="backtestTab" hidden>
+          <h3>Backtest the Creamer strategy</h3>
+          <div class="form">
+            <label>Data <select id="btSource"><option value="synthetic">Synthetic (hours →)</option><option value="csv">CSV / recording file</option><option value="recording">Current live recording</option></select></label>
+            <label>Hours <input id="btHours" type="number" value="36" /></label>
+            <label>File <input id="btFile" type="file" accept=".csv,.txt,.ndjson,.gz" /></label>
+            <label>Commission / contract <input id="btComm" type="number" step="any" value="1.24" /></label>
+            <label>Slippage (rows) <input id="btSlip" type="number" step="any" value="0.25" /></label>
+            <label>Starting capital <input id="btCap" type="number" value="25000" /></label>
+            <label><span><input id="btRelax" type="checkbox" /> relax filters (all-day, no bias/value gates)</span></label>
+          </div>
+          <div class="btnrow"><button id="btRun" class="primary">Run</button><button id="btMc">Monte Carlo</button><button id="btWf">Walk-forward</button></div>
+          <canvas id="btEquity" style="width:100%;height:70px"></canvas>
+          <div id="btOut" class="crowd"></div>
+        </div>
+        <div class="panel tabPane scroll" id="scannerTab" hidden>
+          <h3>Binance USDⓈ-M scanner</h3>
+          <div class="btnrow"><button id="scanRun" class="primary">Scan</button><input id="scanSearch" placeholder="filter symbol" /></div>
+          <div id="scanStatus" class="muted">Click Scan (top 25 by volume get OI / RVol / VWAP).</div>
+          <div id="scanTable" class="crowd"></div>
+        </div>
+        <div class="panel tabPane scroll" id="optionsTab" hidden>
+          <h3>Options · GEX (Deribit, free)</h3>
+          <div class="btnrow"><select id="optCcy"><option>BTC</option><option>ETH</option></select><button id="optLoad" class="primary">Load chain</button><button id="optApply" title="Set the strategy's gamma regime from spot vs. gamma flip">Use regime</button></div>
+          <label><span><input id="optLines" type="checkbox" checked /> Show walls / flip on chart</span></label>
+          <div id="optSummary" class="crowd muted">Load the chain to compute call/put walls, gamma flip and max pain.</div>
+          <canvas id="optGex" style="width:100%;height:220px"></canvas>
+          <h3>Strategy builder · payoff</h3>
+          <div class="form">
+            <label>Expiry <select id="pfExp"></select></label>
+            <label>Strike <select id="pfStrike"></select></label>
+            <label>Type <select id="pfType"><option value="call">Call</option><option value="put">Put</option></select></label>
+            <label>Qty (− = sell) <input id="pfQty" type="number" value="1" step="any" /></label>
+            <label>T+ days <input id="pfDays" type="number" value="7" min="0" /></label>
+          </div>
+          <div class="btnrow"><button id="pfAdd">Add leg</button><button id="pfStraddle">ATM straddle</button><button id="pfVert">Call spread</button><button id="pfClear">Clear</button></div>
+          <div id="pfLegs" class="crowd muted">Load the chain, then add legs.</div>
+          <canvas id="pfChart" style="width:100%;height:190px"></canvas>
+        </div>
+        <div class="panel tabPane scroll" id="toolsTab" hidden>
+          <h3>Market recorder</h3>
+          <label><span><input id="recOn" type="checkbox" /> Record live feed (applies on Start)</span></label>
+          <div id="recInfo" class="muted">not recording</div>
+          <div class="btnrow"><button id="recSave">Save recording</button></div>
+          <div class="form">
+            <label>Replay file <input id="recLoad" type="file" accept=".ndjson,.gz" /></label>
+            <label>Replay speed <select id="recSpeed"><option value="1">1×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="Infinity">max</option></select></label>
+          </div>
+          <h3>DTC server (desktop app)</h3>
+          <div class="muted">Sierra Chart / DTC clients: 127.0.0.1:11099, JSON encoding. Streams the main chart's feed. Clients: <span id="dtcClients">–</span></div>
+          <h3>Feed health</h3>
+          <div class="btnrow"><button id="feedTest" class="primary">Test all feeds (≈10 s)</button></div>
+          <div id="feedHealth" class="crowd muted">Connects every free feed briefly and reports whether data flows.</div>
+          <h3>Continuous recording to disk</h3>
+          <label><span><input id="diskRecOn" type="checkbox" /> Record every live feed to disk (trades + depth)</span></label>
+          <div id="diskRecInfo" class="muted">off</div>
+          <div class="btnrow"><button id="recLibRefresh">Refresh library</button><button id="recLibOpen">Open folder</button></div>
+          <div id="recLib" class="crowd"></div>
+          <h3>Spread / synthetic instrument</h3>
+          <div class="form">
+            <label>Leg A <span><select id="spAKind"><option value="binance">Binance</option><option value="bybit">Bybit</option><option value="okx">OKX</option><option value="coinbase">Coinbase</option><option value="hyperliquid">Hyperliquid</option><option value="deribit">Deribit</option></select> <input id="spASym" value="BTCUSDT" size="12" /></span></label>
+            <label>Leg B <span><select id="spBKind"><option value="binance">Binance</option><option value="bybit">Bybit</option><option value="okx">OKX</option><option value="coinbase">Coinbase</option><option value="hyperliquid">Hyperliquid</option><option value="deribit">Deribit</option></select> <input id="spBSym" value="ETHUSDT" size="12" /></span></label>
+            <label>Mode <select id="spMode"><option value="difference">A − k·B</option><option value="ratio">A / B</option></select></label>
+            <label>k <input id="spK" type="number" step="any" value="20" /></label>
+            <label>Row size <input id="spRow" type="number" step="any" placeholder="auto" /></label>
+          </div>
+          <div class="btnrow"><button id="spGo" class="primary">Open spread chart</button></div>
+          <h3>Plugins (JavaScript)</h3>
+          <label>Load .js <input id="plugFile" type="file" accept=".js" /></label>
+          <div id="plugList" class="crowd muted">No plugins loaded.</div>
+          <h3>Python API bridge</h3>
+          <div class="form">
+            <label><span><input id="pyOn" type="checkbox" /> Connect to Python</span></label>
+            <label>Port <input id="pyPort" type="number" value="8770" /></label>
+          </div>
+          <div class="muted">Status: <span id="pyStatus">off</span> · run <code>python bridges/python/example_orderflow.py</code></div>
+        </div>
+        <div class="panel tabPane scroll" id="positioningTab" hidden>
+          <h3>Crowd vs large traders <small id="crowdSym"></small></h3>
+          <div id="crowd" class="crowd">Start a crypto feed to load positioning.</div>
+          <h3>Aggregated OI &amp; funding (5 venues)</h3>
+          <div id="aggDeriv" class="crowd muted">Start a crypto feed.</div>
+          <h3>Cross-exchange delta</h3>
+          <div id="venueCvd" class="crowd"></div>
+          <h3>Liquidations (last 60 min)</h3>
+          <div id="liqSummary" class="crowd">—</div>
+          <h3>CFTC COT / TFF (futures, weekly)</h3>
+          <div class="form">
+            <label>Report file <input id="cotFile" type="file" accept=".txt,.csv" /></label>
+            <label>Market <select id="cotMarket"></select></label>
+          </div>
+          <div id="cot" class="crowd muted">Download "Traders in Financial Futures – Futures Only" from cftc.gov (free) and load it here.</div>
+        </div>
+        <div class="panel tabPane" id="strategyTab">
+          <h3>Strategy — Creamer process (paper)</h3>
+          <div class="form">
+            <label>Gamma regime
+              <select id="gamma"><option value="unknown">Unknown</option><option value="positive">Positive (dampened)</option><option value="negative">Negative (amplified)</option></select>
+            </label>
+            <label>Bias
+              <select id="bias"><option value="auto">Auto (value migration)</option><option value="long">Long only</option><option value="short">Short only</option><option value="both">Both</option></select>
+            </label>
+            <label>Min bar volume <input id="participation" type="number" value="20000" /></label>
+            <label>Window (NY) <span><input id="winStart" value="09:30" size="5" /> + <input id="winMin" type="number" value="90" style="width:52px" /> min</span></label>
+            <label>Risk / trade <input id="riskPer" type="number" value="200" /></label>
+            <label>Point value <input id="pointValue" type="number" step="any" value="2" /></label>
+            <label><span><input id="outsideVa" type="checkbox" checked /> Zone outside prior value</span></label>
+          </div>
+          <dl class="stats" id="stats"></dl>
+        </div>
+        <div class="panel logPanel"><h3>Signals &amp; trades</h3><ol id="log"></ol></div>
+      </aside>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

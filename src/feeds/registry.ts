@@ -1,0 +1,215 @@
+import { AggregateFeed } from './aggregate';
+import { AlpacaIexFeed } from './alpaca';
+import { OANDA_DEFAULT_SYMBOL, OandaFeed, oandaInstrument, oandaRowSize } from './oanda';
+import { desktopBrokerTransport } from '../exec/brokers/attach';
+import { BinanceFuturesFeed } from './binance';
+import { BitstampFeed, normalizeBitstampPair } from './bitstamp';
+import { BybitLinearFeed } from './bybit';
+import { CCXT_VENUES, CcxtFeed, ccxtFxRow, ccxtQuoteScale, isCcxtKind } from './ccxtFeed';
+import { DerivFeed, derivRowSize, normalizeDerivSymbol } from './deriv';
+import { BitgetFeed, CoinbaseFeed, DeribitFeed, EnergyFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
+import { MarketFeed } from './feed';
+import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
+import { FinnhubFeed } from './finnhub';
+import { futuresTick } from './futuresSpecs';
+import { ApexBridgeFeed } from './ninjaBridge';
+import { AtasBridgeFeed } from './atasBridge';
+import { createAtasPresetFeed, isAtasPreset } from './atasPresets';
+import { createVendorFeed, isVendorKind, VENDOR_DEFAULT_SYMBOL, vendorRowSize } from './vendors';
+import { SpreadFeed } from './spread';
+import { cachedPrice, cachedSymbol, rowSizeForPrice } from './symbols';
+import { SyntheticFeed } from './synthetic';
+import { resolveTradingViewSymbol, TradingViewNoSourceFeed, TradingViewPresetFeed } from './tradingview';
+
+/**
+ * DOM-free feed factory shared by the app (main.ts makeFeedFor) and scripts/feedHealth.ts.
+ * Covers every network / composite / synthetic kind plus the Apex / ATAS bridge presets; the other local-bridge
+ * kinds (NT8, MT5) and CSV stay in main.ts (they reuse the remembered bridge hello).
+ */
+
+/** Default symbol per kind that has a symbol picker. */
+export const DEFAULT_SYMBOL: Record<string, string> = {
+  binance: 'BTCUSDT',
+  bybit: 'BTCUSDT',
+  okx: 'BTC-USDT-SWAP',
+  bitget: 'BTCUSDT',
+  coinbase: 'BTC-USD',
+  kraken: 'PF_XBTUSD',
+  deribit: 'BTC-PERPETUAL',
+  hyperliquid: 'BTC',
+  bitstamp: 'btcusd',
+  bitfinex: 'tBTCUSD',
+  bitmex: 'XBTUSD',
+  phemex: 'BTCUSDT',
+  whitebit: 'BTC_PERP',
+  deriv: 'R_100',
+  finnhub: 'AAPL',
+  alpaca: 'SPY',
+  oanda: OANDA_DEFAULT_SYMBOL,
+  energy: 'xyz:CL',
+  tradingview: 'NYMEX:CL1!',
+  apex: 'NQ',
+  ...Object.fromEntries(CCXT_VENUES.map((v) => [v.kind, v.symbol])),
+};
+
+export interface FeedKeys {
+  finnhubKey?: string;
+  alpacaKey?: string;
+  alpacaSecret?: string;
+}
+
+export interface CreateFeedOptions {
+  /** Footprint row size; 0/undefined = automatic. */
+  rowSize?: number;
+  keys?: FeedKeys;
+  /** Deriv legacy app_id (empty = Deriv's public gateway, no app id needed). */
+  derivAppId?: string;
+  /** Synthetic demo speed (simulated seconds per real second). */
+  speed?: number;
+}
+
+/** Symbol in the exact form the venue expects (case matters for Deriv and Bitstamp). */
+export function normalizeSymbol(kind: string, raw: string): string {
+  const s = raw.trim() || DEFAULT_SYMBOL[kind] || (isVendorKind(kind) ? VENDOR_DEFAULT_SYMBOL : 'BTCUSDT');
+  if (kind === 'deriv') return normalizeDerivSymbol(s);
+  if (kind === 'oanda') return oandaInstrument(s);
+  if (kind === 'bitstamp') return normalizeBitstampPair(s);
+  // Bitfinex trading pairs carry a lowercase 't' prefix (tBTCUSD, tBTCF0:USTF0).
+  if (kind === 'bitfinex') return /^t[A-Za-z0-9]/.test(s) ? `t${s.slice(1).toUpperCase()}` : `t${s.toUpperCase()}`;
+  // Hyperliquid HIP-3 markets: lowercase dex prefix, uppercase asset ("xyz:CL").
+  const dex = /^([a-z0-9]+):(.+)$/i.exec(s);
+  if (dex && (kind === 'energy' || kind === 'hyperliquid')) return `${dex[1].toLowerCase()}:${dex[2].toUpperCase()}`;
+  if (kind === 'energy') return `xyz:${s.toUpperCase()}`;
+  // TradingView (NYMEX:CL1!) and CME roots are upper case; ! : . are kept verbatim.
+  return s.toUpperCase();
+}
+
+/** Automatic footprint row size for an instrument. */
+export function autoRowSize(kind: string, symbol: string): number {
+  if (kind === 'deriv') return derivRowSize(symbol, cachedSymbol('deriv', symbol)?.pip);
+  if (kind === 'oanda') return oandaRowSize(symbol);
+  // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
+  if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
+  if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
+  // ATAS: the bridge hello's tick size wins; until then the CME tick table for a typed futures root.
+  if (kind === 'atas' || isAtasPreset(kind)) return futuresTick(symbol) ?? 0.25;
+  // Brokers & data vendors: the CME tick of the root inside the vendor symbol (the vendor's own tick wins in the hello).
+  if (isVendorKind(kind)) return vendorRowSize(kind, symbol);
+  if (kind === 'tradingview') {
+    const r = resolveTradingViewSymbol(symbol);
+    if (r.row) return r.row;
+    return r.kind === 'none' ? 0.01 : autoRowSize(r.kind, normalizeSymbol(r.kind, r.symbol));
+  }
+  // Currency pairs on a CCXT venue (Kraken FX): one pip, whatever the price.
+  const fxRow = isCcxtKind(kind) ? ccxtFxRow(symbol) : undefined;
+  if (fxRow) return fxRow;
+  const px = cachedPrice(kind, symbol);
+  if (px) return rowSizeForPrice(px);
+  if (kind === 'finnhub' || kind === 'alpaca') {
+    if (/^OANDA:.*JPY/i.test(symbol)) return 0.01;
+    if (/^OANDA:XAU/i.test(symbol)) return 0.1;
+    if (/^OANDA:/i.test(symbol)) return 0.0001;
+    if (/BTC/i.test(symbol)) return 5;
+    return 0.01; // US stocks / ETFs: one cent
+  }
+  if (kind === 'bitstamp' && /^(eur|gbp|usd)(usd|eur|gbp)$/i.test(symbol)) return 0.0001;
+  // CCXT KRW / JPY markets: prices ~1400× / 150× the USD price until the symbol list brings the real one.
+  const scale = isCcxtKind(kind) ? ccxtQuoteScale(symbol) : 1;
+  return (/BTC|XBT/i.test(symbol) ? 5 : /ETH/i.test(symbol) ? 0.5 : 0.01) * scale;
+}
+
+export function createFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions = {}): MarketFeed | undefined {
+  const feed = buildFeed(kind, rawSymbol, opts);
+  // Lets other modules ask which preset is running (e.g. the prop tracker checks feedKind === 'apex').
+  if (feed && feed.feedKind === undefined) feed.feedKind = kind;
+  return feed;
+}
+
+function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): MarketFeed | undefined {
+  const symbol = normalizeSymbol(kind, rawSymbol);
+  const row = opts.rowSize && opts.rowSize > 0 ? opts.rowSize : autoRowSize(kind, symbol);
+  const keys = opts.keys ?? {};
+  // ATAS-routed presets (Rithmic, CQG… via ATAS) and the native broker / data-vendor connectors.
+  if (isAtasPreset(kind)) return createAtasPresetFeed(kind, rawSymbol.trim() ? symbol : 'ATAS', row);
+  if (isVendorKind(kind)) return createVendorFeed(kind, symbol, row);
+  if (isCcxtKind(kind)) return new CcxtFeed(kind, symbol, row);
+  switch (kind) {
+    case 'binance':
+      return new BinanceFuturesFeed(symbol, row);
+    case 'bybit':
+      return new BybitLinearFeed(symbol, row);
+    case 'okx':
+      return new OkxFeed(symbol, row);
+    case 'bitget':
+      return new BitgetFeed(symbol, row);
+    case 'coinbase':
+      return new CoinbaseFeed(symbol, row);
+    case 'kraken':
+      return new KrakenFuturesFeed(symbol, row);
+    case 'deribit':
+      return new DeribitFeed(symbol, row);
+    case 'hyperliquid':
+      return new HyperliquidFeed(symbol, row);
+    case 'energy':
+      return new EnergyFeed(symbol, row);
+    case 'bitstamp':
+      return new BitstampFeed(symbol, row);
+    case 'bitfinex':
+      return new BitfinexFeed(symbol, row);
+    case 'bitmex':
+      return new BitmexFeed(symbol, row);
+    case 'phemex':
+      return new PhemexFeed(symbol, row);
+    case 'whitebit':
+      return new WhitebitFeed(symbol, row);
+    case 'deriv':
+      return new DerivFeed(symbol, row, { appId: opts.derivAppId || undefined });
+    case 'finnhub':
+      return new FinnhubFeed(symbol, keys.finnhubKey ?? '', row);
+    case 'oanda':
+      return new OandaFeed(symbol, row, desktopBrokerTransport());
+    case 'alpaca':
+      return new AlpacaIexFeed(symbol, keys.alpacaKey ?? '', keys.alpacaSecret ?? '', row);
+    case 'apex':
+      return new ApexBridgeFeed(symbol, row);
+    case 'atas':
+      // Label until the indicator's hello names the chart instrument (main.ts restarts the feed on it).
+      return new AtasBridgeFeed(rawSymbol.trim() ? symbol : 'ATAS', row);
+    case 'tradingview': {
+      const r = resolveTradingViewSymbol(symbol);
+      if (r.kind === 'none') return new TradingViewNoSourceFeed(symbol, r);
+      const inner = createFeed(r.kind, r.symbol, { ...opts, rowSize: row });
+      return inner && new TradingViewPresetFeed(symbol, inner, r);
+    }
+    case 'multi':
+      return new AggregateFeed(
+        [
+          { venue: 'Binance', feed: new BinanceFuturesFeed('BTCUSDT') },
+          { venue: 'Bybit', feed: new BybitLinearFeed('BTCUSDT') },
+          { venue: 'OKX', feed: new OkxFeed('BTC-USDT-SWAP') },
+          { venue: 'Coinbase', feed: new CoinbaseFeed('BTC-USD') },
+        ],
+        { name: 'Multi-exchange BTC', symbol: 'BTC-MULTI', rowSizeHint: 5, tick: 0.5 },
+      );
+    case 'multi-open':
+      // Venues that are not region-blocked on common ISP filters: Deribit perp, Hyperliquid perp, Bitstamp spot.
+      return new AggregateFeed(
+        [
+          { venue: 'Deribit', feed: new DeribitFeed('BTC-PERPETUAL') },
+          { venue: 'Hyperliquid', feed: new HyperliquidFeed('BTC') },
+          { venue: 'Bitstamp', feed: new BitstampFeed('btcusd') },
+        ],
+        { name: 'Multi-exchange BTC (open)', symbol: 'BTC-MULTI-OPEN', rowSizeHint: 5, tick: 0.5 },
+      );
+    case 'spread':
+      return new SpreadFeed(new BinanceFuturesFeed('BTCUSDT'), new BinanceFuturesFeed('ETHUSDT'), { k: 20, symbol: 'BTC-20xETH', rowSizeHint: 5 });
+    case 'synthetic': {
+      // Start the day before so the prior session's value area exists when the 09:30 window opens.
+      const live = Date.UTC(2026, 0, 5, 13, 30); // 08:30 New York
+      const backfill = 20.5 * 3600;
+      return new SyntheticFeed({ seed: 7, speed: opts.speed ?? 60, startTs: live - backfill * 1000, backfillSeconds: backfill });
+    }
+    default:
+      return undefined;
+  }
+}

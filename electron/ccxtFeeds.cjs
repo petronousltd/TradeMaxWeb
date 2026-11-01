@@ -1,0 +1,273 @@
+// Extra crypto venues through CCXT (MIT, github.com/ccxt/ccxt): public trades (with the taker side), order book,
+// symbol lists and OHLCV for exchanges TradeMax has no native feed for. CCXT's REST calls are CORS-blocked in a
+// page, so everything runs here in the main process and only plain arrays reach the renderer:
+//   ccxt-start {sid, exchange, symbol}  → 'ccxt-data' events {sid, k:'trades', t:[[ts, price, size, ±1]]}
+//                                                             {sid, k:'book', ts, bids:[[p, s]], asks:[[p, s]]}
+//                                                             {sid, k:'market', symbol, tick, spot}
+//                                                             {sid, k:'status', s, d}
+//   ccxt-stop {sid} · ccxt-symbols {exchange} · ccxt-ohlcv {exchange, symbol, tfMs, limit}
+// Public endpoints only — no keys, no orders. Contract markets report sizes in contracts: every size and volume is
+// multiplied by the market's contractSize so the feed speaks base units like the native feeds.
+
+/** Exchanges evaluated live for real trade sides + WebSocket trades and book (docs/research/CCXT_Exchange_Evaluation.md). */
+const VENUES = {
+  gate: ['BTC/USDT:USDT', 'BTC/USDT'],
+  mexc: ['BTC/USDT:USDT', 'BTC/USDT'],
+  htx: ['BTC/USDT:USDT', 'BTC/USDT'],
+  kucoin: ['BTC/USDT'],
+  kucoinfutures: ['BTC/USDT:USDT'],
+  cryptocom: ['BTC/USD:USD', 'BTC/USDT'],
+  bingx: ['BTC/USDT:USDT', 'BTC/USDT'],
+  dydx: ['BTC/USD:USDC', 'BTC/USDC:USDC'],
+  lighter: ['BTC/USDC:USDC'],
+  aster: ['BTC/USDT:USDT'],
+  apex: ['BTC/USDT:USDT'],
+  backpack: ['BTC/USDC:USDC', 'BTC/USDC'],
+  upbit: ['BTC/KRW', 'BTC/USDT'],
+  bithumb: ['BTC/KRW'],
+  coinone: ['BTC/KRW'],
+  coincheck: ['BTC/JPY'],
+  bitvavo: ['BTC/EUR'],
+  gemini: ['BTC/USD', 'BTC/USDC:USDC'],
+  // Kraken spot, for its fiat currency pairs (real exchange trades on forex pairs); the symbol list shows only those.
+  kraken: ['EUR/USD'],
+};
+const FIAT = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'MXN', 'BRL', 'ZAR', 'TRY', 'PLN', 'SEK', 'NOK', 'DKK']);
+/** Venues added for forex: their symbol list is limited to fiat/fiat pairs. */
+const FX_ONLY = new Set(['kraken']);
+/** Load only the market types TradeMax streams (Gate's full list — options, dated futures — takes ~20 s). */
+const OPTIONS = {
+  gate: { fetchMarkets: { types: ['spot', 'swap'] } },
+  htx: { fetchMarkets: { types: { spot: true, linear: true, inverse: false } } },
+};
+const make = (id, Cls) => new Cls({ enableRateLimit: true, timeout: 20_000, options: OPTIONS[id] || {} });
+const TF = { 60e3: '1m', 180e3: '3m', 300e3: '5m', 900e3: '15m', 1800e3: '30m', 3600e3: '1h', 7200e3: '2h', 14400e3: '4h', 21600e3: '6h', 43200e3: '12h', 86400e3: '1d' };
+const BOOK_LEVELS = 200;
+/** Book depth to request where the venue's default is shallow (Kraken: 10 a side). */
+const BOOK_LIMIT = { kraken: 100 };
+const BOOK_MIN_GAP_MS = 100;
+
+let ccxtLib;
+/** CCXT's ESM build: its CommonJS build require()s ESM-only dependencies, which Electron's Node 20 cannot load. */
+const lib = async () => (ccxtLib ??= await import('ccxt').then((m) => m.default ?? m));
+const rest = new Map();
+const subs = new Map();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function restFor(id) {
+  let ex = rest.get(id);
+  if (!ex) rest.set(id, (ex = make(id, (await lib())[id])));
+  return ex;
+}
+
+/** CCXT unified symbol for what the user typed: exact, case-folded, exchange id, or compact BASEQUOTE (perp first). */
+function resolveSymbol(markets, raw) {
+  const s = String(raw || '').trim();
+  if (markets[s]) return s;
+  const up = s.toUpperCase();
+  if (markets[up]) return up;
+  const list = Object.values(markets).filter((m) => m.active !== false && (m.spot || m.swap));
+  const byId = list.find((m) => String(m.id).toUpperCase() === up);
+  if (byId) return byId.symbol;
+  const compact = up.replace(/[^A-Z0-9]/g, '');
+  const hits = list.filter((m) => `${m.base}${m.quote}`.toUpperCase() === compact || `${m.base}${m.settle ?? m.quote}`.toUpperCase() === compact);
+  hits.sort((a, b) => Number(!!b.swap) - Number(!!a.swap));
+  return hits[0]?.symbol;
+}
+
+async function marketFor(id, raw) {
+  const ex = await restFor(id);
+  const markets = await ex.loadMarkets();
+  const symbol = raw ? resolveSymbol(markets, raw) : VENUES[id].find((s) => markets[s] && markets[s].active !== false);
+  if (!symbol) throw new Error(`${ex.name} has no market "${raw}"`);
+  return { ex, symbol, market: markets[symbol] };
+}
+
+const contractSize = (m) => (m && m.contract && Number(m.contractSize) > 0 ? Number(m.contractSize) : 1);
+
+/** CCXT trade → [ts, price, base size, +1 buy / -1 sell] (undefined without a side or price). */
+function wireTrade(t, cs) {
+  const side = t.side === 'buy' ? 1 : t.side === 'sell' ? -1 : 0;
+  const price = Number(t.price);
+  const size = Number(t.amount) * cs;
+  if (!side || !(price > 0) || !(size > 0) || !(t.timestamp > 0)) return undefined;
+  return [t.timestamp, price, size, side];
+}
+
+function wireBook(b, cs) {
+  const side = (rows) => rows.slice(0, BOOK_LEVELS).map((r) => [Number(r[0]), Number(r[1]) * cs]);
+  return { ts: b.timestamp || Date.now(), bids: side(b.bids || []), asks: side(b.asks || []) };
+}
+
+/** OHLCV rows of `nativeMs` → candles of tfMs (base-unit volume). */
+function aggregateOhlcv(rows, tfMs, cs) {
+  const out = [];
+  for (const k of rows) {
+    const t = Math.floor(k[0] / tfMs) * tfMs;
+    const v = Number(k[5]) * cs;
+    const last = out[out.length - 1];
+    if (last && last.t === t) {
+      last.h = Math.max(last.h, k[2]);
+      last.l = Math.min(last.l, k[3]);
+      last.c = k[4];
+      last.v += v;
+    } else out.push({ t, o: k[1], h: k[2], l: k[3], c: k[4], v });
+  }
+  return out;
+}
+
+/** Candles of tfMs: the exchange's own timeframe, or the largest supported one that divides it, aggregated. */
+async function ohlcv(id, raw, tfMs, limit) {
+  const { ex, symbol, market } = await marketFor(id, raw);
+  const has = ex.timeframes || TF;
+  const native = Object.keys(TF)
+    .map(Number)
+    .sort((a, b) => b - a)
+    .find((ms) => ms <= tfMs && tfMs % ms === 0 && has[TF[ms]] !== undefined);
+  if (!native) throw new Error(`${ex.name} has no candles for this timeframe`);
+  const want = Math.min(1000, Math.ceil((limit * tfMs) / native));
+  let rows;
+  try {
+    rows = await ex.fetchOHLCV(symbol, TF[native], undefined, want);
+  } catch (e) {
+    if (want <= 200) throw e;
+    rows = await ex.fetchOHLCV(symbol, TF[native], undefined, 200);
+  }
+  return { symbol, candles: aggregateOhlcv(rows, tfMs, contractSize(market)) };
+}
+
+async function symbols(id) {
+  const ex = await restFor(id);
+  const markets = await ex.loadMarkets();
+  let tickers = {};
+  try {
+    tickers = await Promise.race([ex.fetchTickers(), sleep(15_000).then(() => ({}))]);
+  } catch {
+    /* list without volumes */
+  }
+  const out = [];
+  for (const m of Object.values(markets)) {
+    if (m.active === false || !(m.spot || m.swap)) continue;
+    if (FX_ONLY.has(id) && !(FIAT.has(m.base) && FIAT.has(m.quote))) continue;
+    const t = tickers[m.symbol] || {};
+    const last = Number(t.last) || undefined;
+    const qv = Number(t.quoteVolume) || (last && Number(t.baseVolume) ? last * Number(t.baseVolume) * contractSize(m) : undefined);
+    out.push({ symbol: m.symbol, base: m.base, quote: m.quote, last, quoteVolume: qv, market: m.swap ? 'perp' : 'spot' });
+  }
+  return out;
+}
+
+function stop(sid) {
+  const s = subs.get(sid);
+  if (!s) return;
+  s.stopped = true;
+  subs.delete(sid);
+  if (s.pro) s.pro.close().catch(() => undefined);
+}
+
+function start(sid, id, raw, send) {
+  stop(sid);
+  const s = { stopped: false, pro: undefined };
+  subs.set(sid, s);
+  const status = (st, d) => !s.stopped && send({ sid, k: 'status', s: st, d });
+  let live = false;
+  void (async () => {
+    let m;
+    let c;
+    try {
+      c = await lib();
+      m = await marketFor(id, raw);
+    } catch (e) {
+      return status('error', String(e.message || e));
+    }
+    if (s.stopped) return;
+    s.pro = make(id, c.pro[id]);
+    // Reuse the REST instance's markets: loading them twice doubles the start-up wait (Gate ~10 s each).
+    try {
+      s.pro.setMarkets(m.ex.markets, m.ex.currencies);
+    } catch {
+      /* the socket client loads its own */
+    }
+    const cs = contractSize(m.market);
+    send({ sid, k: 'market', symbol: m.symbol, tick: Number(m.market.precision && m.market.precision.price) || undefined, spot: !!m.market.spot });
+    const loop = async (what, once) => {
+      let fails = 0;
+      while (!s.stopped) {
+        try {
+          await once();
+          fails = 0;
+          if (!live) {
+            live = true;
+            status('live', `${s.pro.name} via CCXT · ${m.symbol}`);
+          }
+        } catch (e) {
+          if (s.stopped) return;
+          const msg = String(e.message || e).slice(0, 160);
+          // A venue without this stream: trades are essential, a missing book only loses the DOM.
+          if (e instanceof c.NotSupported || e instanceof c.BadSymbol) return status(what === 'trades' ? 'error' : 'live', `${what}: ${msg}`);
+          fails++;
+          live = false;
+          status('reconnecting', `${what}: ${msg}`);
+          await sleep(Math.min(30_000, 1000 * 2 ** Math.min(fails, 5)) * (0.75 + Math.random() / 2));
+        }
+      }
+    };
+    void loop('trades', async () => {
+      const trades = await s.pro.watchTrades(m.symbol);
+      const t = [];
+      for (const x of trades) {
+        const w = wireTrade(x, cs);
+        if (w) t.push(w);
+      }
+      if (t.length && !s.stopped) send({ sid, k: 'trades', t });
+    });
+    let lastBook = 0;
+    void loop('book', async () => {
+      const b = await s.pro.watchOrderBook(m.symbol, BOOK_LIMIT[id]);
+      const now = Date.now();
+      if (now - lastBook < BOOK_MIN_GAP_MS || s.stopped) return;
+      lastBook = now;
+      send({ sid, k: 'book', ...wireBook(b, cs) });
+    });
+  })();
+}
+
+function registerCcxt(ipcMain, { send }) {
+  const ok = (id) => Object.prototype.hasOwnProperty.call(VENUES, id);
+  ipcMain.handle('ccxt-start', (_e, req) => {
+    const id = String(req && req.exchange);
+    const sid = String(req && req.sid);
+    if (!ok(id) || !sid) return { error: 'Unknown CCXT exchange.' };
+    start(sid, id, req.symbol, (p) => send('ccxt-data', p));
+    return { ok: true };
+  });
+  ipcMain.handle('ccxt-stop', (_e, req) => {
+    stop(String(req && req.sid));
+    return { ok: true };
+  });
+  ipcMain.handle('ccxt-symbols', async (_e, req) => {
+    const id = String(req && req.exchange);
+    if (!ok(id)) return { error: 'Unknown CCXT exchange.' };
+    try {
+      return { symbols: await symbols(id) };
+    } catch (e) {
+      return { error: String(e.message || e) };
+    }
+  });
+  ipcMain.handle('ccxt-ohlcv', async (_e, req) => {
+    const id = String(req && req.exchange);
+    const tfMs = Number(req && req.tfMs);
+    const limit = Math.round(Number(req && req.limit));
+    if (!ok(id)) return { error: 'Unknown CCXT exchange.' };
+    if (!(tfMs >= 60_000 && tfMs <= 86_400_000) || !(limit >= 1 && limit <= 5000)) return { error: 'Bad timeframe or count.' };
+    try {
+      return await ohlcv(id, req.symbol, tfMs, limit);
+    } catch (e) {
+      return { error: String(e.message || e) };
+    }
+  });
+}
+
+const stopAll = () => [...subs.keys()].forEach(stop);
+
+module.exports = { registerCcxt, stopAll, symbols, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };

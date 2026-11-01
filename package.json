@@ -1,0 +1,93 @@
+{
+  "name": "trademax",
+  "version": "1.21.0",
+  "private": true,
+  "type": "module",
+  "description": "Open-source order-flow and volume-analysis platform (footprint, profiles, CVD, heatmap, DOM, absorption, Creamer-style strategy engine).",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "icons": "node scripts/make-icons.mjs",
+    "electron:dev": "vite build && electron .",
+    "dist:win": "npm run icons && vite build && electron-builder --win nsis --x64",
+    "dist:linux": "npm run icons && vite build && electron-builder --linux AppImage deb",
+    "dist:mac": "npm run icons && vite build && electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "png-to-ico": "^2.1.8",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.4"
+  },
+  "productName": "TradeMax",
+  "main": "electron/main.cjs",
+  "author": "Petronous Ltd",
+  "build": {
+    "appId": "com.trademax.app",
+    "productName": "TradeMax",
+    "copyright": "Copyright © 2026 Petronous Ltd",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bridges",
+        "to": "bridges",
+        "filter": [
+          "mt5/*.mq5",
+          "ninjatrader/*.cs",
+          "python/*.py",
+          "atas/*.cs",
+          "atas/*.csproj",
+          "atas/bin/*.dll"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "artifactName": "TradeMax-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TradeMax",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "uninstallDisplayName": "TradeMax"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Finance",
+      "icon": "build/icon.png",
+      "maintainer": "TradeMax"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.finance",
+      "icon": "build/icon.png"
+    }
+  },
+  "dependencies": {
+    "ccxt": "4.5.91"
+  }
+}

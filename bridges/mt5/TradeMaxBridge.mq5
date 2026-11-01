@@ -1,0 +1,651 @@
+//+------------------------------------------------------------------+
+//| TradeMaxBridge.mq5 v2 - streams ticks (with buy/sell flags),      |
+//| market depth and recent history from MetaTrader 5 to the TradeMax |
+//| desktop app, and (only when you allow it) executes TradeMax order |
+//| commands on this terminal's account.                              |
+//|                                                                   |
+//| Install: TradeMax -> Tools -> Bridges -> MT5 -> Install bridge     |
+//| (copies + compiles it), or copy to <MT5 data>\MQL5\Experts\ and   |
+//| compile in MetaEditor. Then attach "TradeMaxBridge" to a chart,    |
+//| turn Algo Trading on, and in Tools -> Options -> Expert Advisors    |
+//| tick "Allow WebRequest for listed URL" and add 127.0.0.1 (MT5      |
+//| applies this list to socket connections too).                      |
+//| In TradeMax choose Feed -> "MetaTrader 5 bridge".                   |
+//|                                                                   |
+//| Protocol v2 (newline-delimited JSON over TCP 127.0.0.1:8766, EA is |
+//| the client and reconnects on a timer):                             |
+//|  EA -> TradeMax: hello, hbars (M1), hticks, history-end, trade,     |
+//|                  book, ping, pong, account, position, fill,         |
+//|                  order-ack, order-reject                            |
+//|  TradeMax -> EA: resync, ping, accounts, order, modify, cancel,     |
+//|                  flatten                                            |
+//| All timestamps are sent as UTC ms (server time - server offset).   |
+//|                                                                   |
+//| Real aggressor flags (TICK_FLAG_BUY/SELL) exist only on exchange   |
+//| symbols; forex/CFD symbols have no last price, so the EA streams   |
+//| bid changes as 1-unit "quote ticks" classified by the tick rule.   |
+//|                                                                   |
+//| ORDER COMMANDS ARE OFF BY DEFAULT ("Allow order commands from      |
+//| TradeMax" = false): every order/modify/cancel/flatten is rejected. |
+//| Every order must carry a stop-loss. Orders are only accepted from  |
+//| the TradeMax app this EA itself connected to on 127.0.0.1.         |
+//+------------------------------------------------------------------+
+#property copyright "TradeMax"
+#property version   "2.00"
+#property strict
+
+#include <Trade\Trade.mqh>
+
+input string Host = "127.0.0.1";                 // TradeMax host (loopback only)
+input uint   Port = 8766;                        // TradeMax port
+input int    BookThrottleMs = 100;               // Min ms between depth snapshots
+input int    HistoryHours = 4;                   // Tick history sent on connect (hours, 0 = none)
+input int    HistoryDays = 2;                    // M1 candle history sent on connect (days, 0 = none)
+input int    HeartbeatSec = 5;                   // Ping interval (s)
+input int    ReconnectSec = 3;                   // Reconnect interval (s)
+input bool   AllowOrderCommands = false;         // Allow order commands from TradeMax
+input long   MagicNumber = 8766001;              // Magic number of TradeMax orders
+input int    MaxDeviationPoints = 20;            // Max slippage for market orders (points)
+
+int      sock = INVALID_HANDLE;
+ulong    lastTickMsc = 0;      // server-time msc of the newest tick already processed
+int      sentAtLast = 0;       // ticks with time_msc == lastTickMsc already processed
+double   lastPrice = 0;
+int      lastDir = 1;
+ulong    lastBookMs = 0;
+ulong    lastHbMs = 0;
+ulong    lastConnTryMs = 0;
+ulong    lastAcctMs = 0;
+long     tzOff = 0;            // server time - UTC, seconds
+bool     quoteMode = false;    // no last prices -> bid ticks
+string   rx = "";
+string   lastPosMsg = "";
+string   lastAcctMsg = "";
+CTrade   trade;
+
+// TradeMax order id <-> MT5 order ticket
+string   mapIds[];
+ulong    mapTickets[];
+
+//+------------------------------------------------------------------+
+string Esc(string s)
+{
+   StringReplace(s, "\\", "\\\\");
+   StringReplace(s, "\"", "\\\"");
+   return s;
+}
+
+string D(double x) { return StringFormat("%.10g", x); }
+
+long UtcMsL(long serverMsc) { return serverMsc - tzOff * 1000; }
+
+void ComputeTzOffset()
+{
+   long off = (long)(TimeTradeServer() - TimeGMT());
+   tzOff = (long)MathRound(off / 900.0) * 900;
+}
+
+string AccountId() { return IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)); }
+
+//+------------------------------------------------------------------+
+//| Why order commands are refused right now ("" = allowed).         |
+//+------------------------------------------------------------------+
+string OrdersBlockReason()
+{
+   if(!AllowOrderCommands) return "Allow order commands from TradeMax is off in the EA inputs";
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return "terminal not connected to the trade server";
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) return "Algo Trading is off in the terminal (toolbar button)";
+   if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return "Allow Algo Trading is off in the EA properties";
+   if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)) return "trading is not allowed on this account";
+   if(!AccountInfoInteger(ACCOUNT_TRADE_EXPERT)) return "the broker does not allow expert advisors on this account";
+   return "";
+}
+
+//+------------------------------------------------------------------+
+bool SendRaw(string json)
+{
+   if(sock == INVALID_HANDLE) return false;
+   uchar data[];
+   int n = StringToCharArray(json + "\n", data, 0, WHOLE_ARRAY, CP_UTF8) - 1; // drop terminating \0
+   if(n <= 0) return false;
+   int sent = SocketSend(sock, data, n);
+   if(sent != n) { SocketClose(sock); sock = INVALID_HANDLE; rx = ""; return false; }
+   return true;
+}
+
+void SendLine(string json) { SendRaw(json); }
+
+//+------------------------------------------------------------------+
+bool Connect()
+{
+   if(sock != INVALID_HANDLE) return true;
+   ulong now = GetTickCount64();
+   if(lastConnTryMs != 0 && now - lastConnTryMs < (ulong)MathMax(1, ReconnectSec) * 1000) return false;
+   lastConnTryMs = now;
+   sock = SocketCreate();
+   if(sock == INVALID_HANDLE) return false;
+   if(!SocketConnect(sock, Host, Port, 1000)) { SocketClose(sock); sock = INVALID_HANDLE; return false; }
+   rx = "";
+   lastPosMsg = "";
+   lastAcctMsg = "";
+   OnConnected();
+   return sock != INVALID_HANDLE;
+}
+
+void OnConnected()
+{
+   SendHello();
+   SendAccount(true);
+   SendHistory();
+   SendPosition(true);
+}
+
+//+------------------------------------------------------------------+
+void SendHello()
+{
+   ComputeTzOffset();
+   long chartMode = SymbolInfoInteger(_Symbol, SYMBOL_CHART_MODE);
+   quoteMode = (chartMode != SYMBOL_CHART_MODE_LAST);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   if(tickSize <= 0) tickSize = point;
+   string allowed = (OrdersBlockReason() == "") ? "true" : "false";
+   SendLine(StringFormat("{\"t\":\"hello\",\"v\":2,\"src\":\"mt5\",\"symbol\":\"%s\",\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,\"mode\":\"%s\",\"hbMs\":%d,\"tzOffsetSec\":%I64d,\"orders\":{\"allowed\":%s},\"accounts\":[\"%s\"]}",
+                         Esc(_Symbol), (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS), D(point), D(tickSize),
+                         D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE)), D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE)),
+                         quoteMode ? "quote" : "trade", MathMax(1, HeartbeatSec) * 1000, tzOff, allowed, AccountId()));
+}
+
+void SendAccount(bool force)
+{
+   string reason = OrdersBlockReason();
+   bool demo = AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO;
+   string msg = StringFormat("{\"t\":\"account\",\"id\":\"%s\",\"name\":\"%s\",\"holder\":\"%s\",\"server\":\"%s\",\"balance\":%s,\"equity\":%s,\"upnl\":%s,\"currency\":\"%s\",\"allowOrders\":%s,\"reason\":\"%s\",\"demo\":%s}",
+                             AccountId(), AccountId(), Esc(AccountInfoString(ACCOUNT_NAME)), Esc(AccountInfoString(ACCOUNT_SERVER)),
+                             D(AccountInfoDouble(ACCOUNT_BALANCE)), D(AccountInfoDouble(ACCOUNT_EQUITY)), D(AccountInfoDouble(ACCOUNT_PROFIT)),
+                             Esc(AccountInfoString(ACCOUNT_CURRENCY)), reason == "" ? "true" : "false", Esc(reason), demo ? "true" : "false");
+   if(!force && msg == lastAcctMsg) return;
+   lastAcctMsg = msg;
+   SendLine(msg);
+}
+
+void SendPosition(bool force)
+{
+   double qty = 0, notional = 0, upnl = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      double v = PositionGetDouble(POSITION_VOLUME);
+      double s = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1.0 : -1.0;
+      qty += s * v;
+      notional += s * v * PositionGetDouble(POSITION_PRICE_OPEN);
+      upnl += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+   }
+   double avg = MathAbs(qty) > 1e-12 ? notional / qty : 0;
+   string msg = StringFormat("{\"t\":\"position\",\"account\":\"%s\",\"symbol\":\"%s\",\"qty\":%s,\"avg\":%s,\"upnl\":%s}", AccountId(), Esc(_Symbol), D(qty), D(avg), D(upnl));
+   if(!force && msg == lastPosMsg) return;
+   lastPosMsg = msg;
+   SendLine(msg);
+}
+
+//+------------------------------------------------------------------+
+//| Tick -> trade. Returns false for ticks that are not prints.      |
+//+------------------------------------------------------------------+
+bool Classify(const MqlTick &k, double &price, double &vol, int &dir)
+{
+   if(quoteMode)
+   {
+      if((k.flags & TICK_FLAG_BID) == 0 || k.bid <= 0 || k.bid == lastPrice) return false;
+      price = k.bid;
+      vol = 1;
+      dir = price > lastPrice ? 1 : (price < lastPrice ? -1 : lastDir);
+   }
+   else
+   {
+      if(k.last <= 0) return false;
+      price = k.last;
+      vol = k.volume_real > 0 ? k.volume_real : (double)k.volume;
+      if(vol <= 0) return false;
+      if((k.flags & TICK_FLAG_BUY) != 0 && (k.flags & TICK_FLAG_SELL) == 0) dir = 1;
+      else if((k.flags & TICK_FLAG_SELL) != 0 && (k.flags & TICK_FLAG_BUY) == 0) dir = -1;
+      else dir = price > lastPrice ? 1 : (price < lastPrice ? -1 : lastDir); // tick rule fallback
+   }
+   lastDir = dir;
+   lastPrice = price;
+   return true;
+}
+
+uint TickFlagsMode() { return quoteMode ? COPY_TICKS_INFO : COPY_TICKS_TRADE; }
+
+//+------------------------------------------------------------------+
+void SendHistory()
+{
+   int nb = 0, nt = 0;
+   // 1) M1 candles (approximate footprint in TradeMax).
+   if(HistoryDays > 0)
+   {
+      MqlRates r[];
+      datetime to = TimeCurrent();
+      int n = CopyRates(_Symbol, PERIOD_M1, to - (datetime)HistoryDays * 86400, to, r);
+      string chunk = "";
+      int inChunk = 0;
+      for(int i = 0; i < n; i++)
+      {
+         double v = r[i].real_volume > 0 && !quoteMode ? (double)r[i].real_volume : (double)r[i].tick_volume;
+         string row = StringFormat("[%I64d,%s,%s,%s,%s,%s]", ((long)r[i].time - tzOff) * 1000, D(r[i].open), D(r[i].high), D(r[i].low), D(r[i].close), D(v));
+         chunk = inChunk == 0 ? row : chunk + "," + row;
+         if(++inChunk >= 500 || i == n - 1)
+         {
+            if(!SendRaw("{\"t\":\"hbars\",\"tf\":60000,\"stamp\":\"open\",\"d\":[" + chunk + "]}")) return;
+            chunk = "";
+            inChunk = 0;
+         }
+         nb++;
+      }
+   }
+   // 2) Recent ticks (exact footprint in TradeMax).
+   MqlTick cur;
+   if(SymbolInfoTick(_Symbol, cur))
+   {
+      lastTickMsc = (ulong)cur.time_msc;
+      sentAtLast = 0;
+   }
+   if(HistoryHours > 0)
+   {
+      MqlTick ticks[];
+      ulong toMsc = (ulong)cur.time_msc;
+      ulong fromMsc = toMsc > (ulong)HistoryHours * 3600000 ? toMsc - (ulong)HistoryHours * 3600000 : 0;
+      int n = CopyTicksRange(_Symbol, ticks, TickFlagsMode(), fromMsc, toMsc);
+      lastPrice = 0;
+      lastDir = 1;
+      string chunk = "";
+      int inChunk = 0;
+      ulong lastT = 0;
+      int atLast = 0;
+      for(int i = 0; i < n; i++)
+      {
+         ulong tm = (ulong)ticks[i].time_msc;
+         if(tm == lastT) atLast++; else { lastT = tm; atLast = 1; }
+         double p, v; int dir;
+         if(Classify(ticks[i], p, v, dir))
+         {
+            string row = StringFormat("[%I64d,%s,%s,%d,%u]", UtcMsL(ticks[i].time_msc), D(p), D(v), dir, ticks[i].flags);
+            chunk = inChunk == 0 ? row : chunk + "," + row;
+            inChunk++;
+            nt++;
+         }
+         if(inChunk >= 400 || (i == n - 1 && inChunk > 0))
+         {
+            if(!SendRaw("{\"t\":\"hticks\",\"d\":[" + chunk + "]}")) return;
+            chunk = "";
+            inChunk = 0;
+         }
+      }
+      if(n > 0)
+      {
+         lastTickMsc = lastT;     // live ticks continue right after the history
+         sentAtLast = atLast;
+      }
+   }
+   SendLine(StringFormat("{\"t\":\"history-end\",\"ticks\":%d,\"bars\":%d}", nt, nb));
+}
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   // Also runs after a chart symbol change (globals survive): start clean, the hello announces the new symbol.
+   if(sock != INVALID_HANDLE) { SocketClose(sock); sock = INVALID_HANDLE; }
+   lastTickMsc = 0; sentAtLast = 0; lastPrice = 0; lastDir = 1; lastConnTryMs = 0; rx = "";
+   ArrayResize(mapIds, 0);
+   ArrayResize(mapTickets, 0);
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(MaxDeviationPoints);
+   trade.SetTypeFilling(FillingMode());
+   trade.LogLevel(LOG_LEVEL_ERRORS);
+   MarketBookAdd(_Symbol);
+   EventSetMillisecondTimer(250);
+   ComputeTzOffset();
+   quoteMode = SymbolInfoInteger(_Symbol, SYMBOL_CHART_MODE) != SYMBOL_CHART_MODE_LAST;
+   MqlTick t;
+   if(SymbolInfoTick(_Symbol, t)) lastTickMsc = (ulong)t.time_msc;
+   Connect();
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   MarketBookRelease(_Symbol);
+   EventKillTimer();
+   if(sock != INVALID_HANDLE) { SocketClose(sock); sock = INVALID_HANDLE; }
+}
+
+//+------------------------------------------------------------------+
+void OnTimer()
+{
+   if(sock == INVALID_HANDLE) { Connect(); return; }
+   ReadCommands();
+   if(sock == INVALID_HANDLE) return;
+   ulong now = GetTickCount64();
+   if(now - lastHbMs >= (ulong)MathMax(1, HeartbeatSec) * 1000)
+   {
+      lastHbMs = now;
+      SendLine(StringFormat("{\"t\":\"ping\",\"ts\":%I64d}", (long)TimeGMT() * 1000));
+   }
+   if(now - lastAcctMs >= 2000)
+   {
+      lastAcctMs = now;
+      SendAccount(false);
+      SendPosition(false);
+   }
+}
+
+void OnTick()
+{
+   MqlTick ticks[];
+   int n = CopyTicks(_Symbol, ticks, TickFlagsMode(), lastTickMsc, 5000);
+   int skip = sentAtLast;
+   for(int i = 0; i < n; i++)
+   {
+      MqlTick k = ticks[i];
+      ulong tm = (ulong)k.time_msc;
+      if(tm < lastTickMsc) continue;
+      if(tm == lastTickMsc && skip > 0) { skip--; continue; } // already processed
+      if(tm == lastTickMsc) sentAtLast++; else { lastTickMsc = tm; sentAtLast = 1; }
+      double p, v; int dir;
+      if(!Classify(k, p, v, dir)) continue;
+      if(sock != INVALID_HANDLE)
+         SendLine(StringFormat("{\"t\":\"trade\",\"ts\":%I64d,\"p\":%s,\"s\":%s,\"side\":\"%s\"}", UtcMsL(k.time_msc), D(p), D(v), dir > 0 ? "buy" : "sell"));
+   }
+}
+
+void OnBookEvent(const string &symbol)
+{
+   if(symbol != _Symbol || sock == INVALID_HANDLE) return;
+   ulong now = GetTickCount64();
+   if(now - lastBookMs < (ulong)BookThrottleMs) return;
+   lastBookMs = now;
+   MqlBookInfo book[];
+   if(!MarketBookGet(_Symbol, book)) return;
+   string bids = "", asks = "";
+   for(int i = 0; i < ArraySize(book); i++)
+   {
+      double vol = book[i].volume_real > 0 ? book[i].volume_real : (double)book[i].volume;
+      string lvl = StringFormat("[%s,%s]", D(book[i].price), D(vol));
+      if(book[i].type == BOOK_TYPE_SELL || book[i].type == BOOK_TYPE_SELL_MARKET) asks = (asks == "" ? lvl : lvl + "," + asks); // MT5 lists asks high->low
+      else bids = (bids == "" ? lvl : bids + "," + lvl);
+   }
+   SendLine(StringFormat("{\"t\":\"book\",\"ts\":%I64d,\"bids\":[%s],\"asks\":[%s]}", (long)TimeGMT() * 1000, bids, asks));
+}
+
+//+------------------------------------------------------------------+
+//| Commands from TradeMax                                            |
+//+------------------------------------------------------------------+
+void ReadCommands()
+{
+   uint avail = SocketIsReadable(sock);
+   if(avail == 0) return;
+   uchar buf[];
+   int r = SocketRead(sock, buf, avail, 50);
+   if(r <= 0) return;
+   rx += CharArrayToString(buf, 0, r, CP_UTF8);
+   int nl;
+   while((nl = StringFind(rx, "\n")) >= 0)
+   {
+      string line = StringSubstr(rx, 0, nl);
+      rx = StringSubstr(rx, nl + 1);
+      StringTrimLeft(line);
+      StringTrimRight(line);
+      if(StringLen(line) > 0) HandleCommand(line);
+      if(sock == INVALID_HANDLE) return;
+   }
+   if(StringLen(rx) > 65536) rx = ""; // malformed sender guard
+}
+
+// Minimal JSON field readers for the flat command objects TradeMax sends.
+int JPos(const string &s, const string key)
+{
+   int i = StringFind(s, "\"" + key + "\":");
+   return i < 0 ? -1 : i + StringLen(key) + 3;
+}
+
+string JStr(const string &s, const string key)
+{
+   int i = JPos(s, key);
+   if(i < 0 || StringGetCharacter(s, i) != '"') return "";
+   string out = "";
+   for(int k = i + 1; k < StringLen(s); k++)
+   {
+      ushort c = StringGetCharacter(s, k);
+      if(c == '\\' && k + 1 < StringLen(s)) { k++; out += ShortToString(StringGetCharacter(s, k)); continue; }
+      if(c == '"') break;
+      out += ShortToString(c);
+   }
+   return out;
+}
+
+bool JNum(const string &s, const string key, double &v)
+{
+   int i = JPos(s, key);
+   if(i < 0) return false;
+   int k = i;
+   while(k < StringLen(s))
+   {
+      ushort c = StringGetCharacter(s, k);
+      if(c == ',' || c == '}' || c == ' ') break;
+      k++;
+   }
+   string num = StringSubstr(s, i, k - i);
+   if(num == "" || num == "null") return false;
+   v = StringToDouble(num);
+   return true;
+}
+
+void Reject(string id, string reason)
+{
+   SendLine(StringFormat("{\"t\":\"order-reject\",\"id\":\"%s\",\"account\":\"%s\",\"reason\":\"%s\"}", Esc(id), AccountId(), Esc(reason)));
+}
+
+void Ack(string id, string status, ulong brokerId)
+{
+   SendLine(StringFormat("{\"t\":\"order-ack\",\"id\":\"%s\",\"account\":\"%s\",\"status\":\"%s\",\"brokerId\":\"%I64u\"}", Esc(id), AccountId(), Esc(status), brokerId));
+}
+
+void HandleCommand(string line)
+{
+   string t = JStr(line, "t");
+   if(t == "ping")
+   {
+      double id = 0;
+      JNum(line, "id", id);
+      SendLine(StringFormat("{\"t\":\"pong\",\"id\":%I64d,\"ts\":%I64d}", (long)id, (long)TimeGMT() * 1000));
+      return;
+   }
+   if(t == "pong") return;
+   if(t == "resync") { OnConnected(); return; }
+   if(t == "accounts") { SendAccount(true); SendPosition(true); return; }
+   if(t != "order" && t != "modify" && t != "cancel" && t != "flatten") return;
+
+   string id = JStr(line, "id");
+   if(id == "") id = t;
+   string block = OrdersBlockReason();
+   if(block != "") { Reject(id, block); return; }
+   string acct = JStr(line, "account");
+   if(acct != "" && acct != AccountId()) { Reject(id, "account " + acct + " is not the account of this terminal (" + AccountId() + ")"); return; }
+
+   if(t == "order") DoOrder(line, id);
+   else if(t == "modify") DoModify(line, id);
+   else if(t == "cancel") DoCancel(id);
+   else DoFlatten(id, JStr(line, "symbol"));
+}
+
+ENUM_ORDER_TYPE_FILLING FillingMode()
+{
+   long fm = SymbolInfoInteger(_Symbol, SYMBOL_FILLING_MODE);
+   if((fm & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK) return ORDER_FILLING_FOK;
+   if((fm & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC) return ORDER_FILLING_IOC;
+   return ORDER_FILLING_RETURN;
+}
+
+double NormPrice(double p)
+{
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts > 0) p = MathRound(p / ts) * ts;
+   return NormalizeDouble(p, (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS));
+}
+
+void MapAdd(string id, ulong ticket)
+{
+   int n = ArraySize(mapIds);
+   if(n >= 500) { ArrayRemove(mapIds, 0, 100); ArrayRemove(mapTickets, 0, 100); n -= 100; }
+   ArrayResize(mapIds, n + 1);
+   ArrayResize(mapTickets, n + 1);
+   mapIds[n] = id;
+   mapTickets[n] = ticket;
+}
+
+ulong MapTicket(string id)
+{
+   for(int i = ArraySize(mapIds) - 1; i >= 0; i--) if(mapIds[i] == id) return mapTickets[i];
+   return 0;
+}
+
+string MapId(ulong ticket)
+{
+   for(int i = ArraySize(mapTickets) - 1; i >= 0; i--) if(mapTickets[i] == ticket) return mapIds[i];
+   return "";
+}
+
+void DoOrder(string line, string id)
+{
+   string sym = JStr(line, "symbol");
+   if(sym != _Symbol) { Reject(id, "symbol " + sym + " is not this EA's chart symbol " + _Symbol); return; }
+   string side = JStr(line, "side");
+   string type = JStr(line, "type");
+   double qty = 0, price = 0, sl = 0, tp = 0;
+   if(!JNum(line, "qty", qty) || qty <= 0) { Reject(id, "invalid qty"); return; }
+   if(!JNum(line, "sl", sl) || sl <= 0) { Reject(id, "stop-loss required"); return; }
+   JNum(line, "tp", tp);
+   JNum(line, "price", price);
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double vol = step > 0 ? MathFloor(qty / step + 1e-9) * step : qty;
+   vol = NormalizeDouble(vol, 8);
+   if(vol < vmin || vol > vmax) { Reject(id, StringFormat("volume %s outside %s..%s (step %s)", D(qty), D(vmin), D(vmax), D(step))); return; }
+   sl = NormPrice(sl);
+   if(tp > 0) tp = NormPrice(tp);
+   string comment = "TM:" + id;
+   trade.SetTypeFilling(FillingMode());
+   bool ok;
+   if(type == "market")
+      ok = side == "buy" ? trade.Buy(vol, _Symbol, 0.0, sl, tp, comment) : trade.Sell(vol, _Symbol, 0.0, sl, tp, comment);
+   else if(type == "limit" && price > 0)
+      ok = side == "buy" ? trade.BuyLimit(vol, NormPrice(price), _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment) : trade.SellLimit(vol, NormPrice(price), _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+   else if(type == "stop" && price > 0)
+      ok = side == "buy" ? trade.BuyStop(vol, NormPrice(price), _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment) : trade.SellStop(vol, NormPrice(price), _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+   else { Reject(id, "unsupported order type " + type); return; }
+   uint rc = trade.ResultRetcode();
+   if(ok && (rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_DONE_PARTIAL || rc == TRADE_RETCODE_PLACED))
+   {
+      ulong ticket = trade.ResultOrder();
+      MapAdd(id, ticket);
+      Ack(id, rc == TRADE_RETCODE_PLACED ? "working" : "filled", ticket);
+   }
+   else Reject(id, StringFormat("%u %s", rc, trade.ResultRetcodeDescription()));
+}
+
+// Position opened by the TradeMax order `id` (hedging: identifier = opening order ticket; netting: the symbol's position).
+ulong FindPosition(string id)
+{
+   ulong orderTicket = MapTicket(id);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(orderTicket != 0 && (ulong)PositionGetInteger(POSITION_IDENTIFIER) == orderTicket) return ticket;
+      if(PositionGetString(POSITION_COMMENT) == "TM:" + id) return ticket;
+   }
+   if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING && PositionSelect(_Symbol)) return (ulong)PositionGetInteger(POSITION_TICKET);
+   return 0;
+}
+
+void DoModify(string line, string id)
+{
+   double sl = 0, tp = 0, price = 0;
+   bool hasSl = JNum(line, "sl", sl), hasTp = JNum(line, "tp", tp), hasPrice = JNum(line, "price", price);
+   ulong orderTicket = MapTicket(id);
+   if(orderTicket != 0 && OrderSelect(orderTicket))
+   {
+      double p = hasPrice ? NormPrice(price) : OrderGetDouble(ORDER_PRICE_OPEN);
+      double s = hasSl ? NormPrice(sl) : OrderGetDouble(ORDER_SL);
+      double t = hasTp ? NormPrice(tp) : OrderGetDouble(ORDER_TP);
+      if(trade.OrderModify(orderTicket, p, s, t, ORDER_TIME_GTC, 0)) Ack(id, "modified", orderTicket);
+      else Reject(id, StringFormat("modify: %u %s", trade.ResultRetcode(), trade.ResultRetcodeDescription()));
+      return;
+   }
+   ulong pos = FindPosition(id);
+   if(pos == 0 || !PositionSelectByTicket(pos)) { Reject(id, "no working order or position for " + id); return; }
+   double s = hasSl ? NormPrice(sl) : PositionGetDouble(POSITION_SL);
+   double t = hasTp ? NormPrice(tp) : PositionGetDouble(POSITION_TP);
+   if(trade.PositionModify(pos, s, t)) Ack(id, "modified", pos);
+   else Reject(id, StringFormat("modify: %u %s", trade.ResultRetcode(), trade.ResultRetcodeDescription()));
+}
+
+void DoCancel(string id)
+{
+   ulong orderTicket = MapTicket(id);
+   if(orderTicket == 0 || !OrderSelect(orderTicket)) { Reject(id, "no working order " + id); return; }
+   if(trade.OrderDelete(orderTicket)) Ack(id, "cancelled", orderTicket);
+   else Reject(id, StringFormat("cancel: %u %s", trade.ResultRetcode(), trade.ResultRetcodeDescription()));
+}
+
+// Closes positions and deletes pending orders: one symbol, or (symbol empty) the whole account = kill switch.
+void DoFlatten(string id, string sym)
+{
+   int closed = 0, deleted = 0, failed = 0;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(sym != "" && OrderGetString(ORDER_SYMBOL) != sym) continue;
+      if(trade.OrderDelete(ticket)) deleted++; else failed++;
+   }
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(sym != "" && PositionGetString(POSITION_SYMBOL) != sym) continue;
+      if(trade.PositionClose(ticket)) closed++; else failed++;
+   }
+   if(failed > 0) Reject(id, StringFormat("flatten: %d positions closed, %d orders deleted, %d FAILED (%u %s)", closed, deleted, failed, trade.ResultRetcode(), trade.ResultRetcodeDescription()));
+   else Ack(id, StringFormat("flattened: %d positions closed, %d orders deleted", closed, deleted), 0);
+   SendPosition(true);
+}
+
+//+------------------------------------------------------------------+
+//| Fills -> TradeMax                                                 |
+//+------------------------------------------------------------------+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+{
+   if(sock == INVALID_HANDLE) return;
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
+   if(!HistoryDealSelect(trans.deal)) return;
+   string sym = HistoryDealGetString(trans.deal, DEAL_SYMBOL);
+   long dtype = HistoryDealGetInteger(trans.deal, DEAL_TYPE);
+   if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL) return;
+   long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+   long reason = HistoryDealGetInteger(trans.deal, DEAL_REASON);
+   ulong order = (ulong)HistoryDealGetInteger(trans.deal, DEAL_ORDER);
+   ulong posId = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+   string id = MapId(order);
+   if(id == "") id = MapId(posId);
+   string role = entry == DEAL_ENTRY_IN ? "entry" : (reason == DEAL_REASON_SL ? "sl" : (reason == DEAL_REASON_TP ? "tp" : "exit"));
+   SendLine(StringFormat("{\"t\":\"fill\",\"id\":\"%s\",\"account\":\"%s\",\"symbol\":\"%s\",\"side\":\"%s\",\"qty\":%s,\"price\":%s,\"ts\":%I64d,\"role\":\"%s\",\"brokerId\":\"%I64u\"}",
+                         Esc(id), AccountId(), Esc(sym), dtype == DEAL_TYPE_BUY ? "buy" : "sell",
+                         D(HistoryDealGetDouble(trans.deal, DEAL_VOLUME)), D(HistoryDealGetDouble(trans.deal, DEAL_PRICE)),
+                         UtcMsL(HistoryDealGetInteger(trans.deal, DEAL_TIME_MSC)), role, trans.deal));
+   if(sym == _Symbol) SendPosition(true);
+   SendAccount(true);
+}
+//+------------------------------------------------------------------+

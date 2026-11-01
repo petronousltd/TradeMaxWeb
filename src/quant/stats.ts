@@ -1,0 +1,447 @@
+/**
+ * Statistics toolkit for the Strategy Lab (pure functions, no I/O).
+ * Conventions: series are plain number arrays, oldest first. Rolling outputs have the same length as
+ * their input and hold NaN until the window is full. Annualisation uses `periodsPerYear`.
+ */
+
+export const mean = (x: readonly number[]): number => {
+  let s = 0;
+  let n = 0;
+  for (const v of x) if (Number.isFinite(v)) (s += v), n++;
+  return n ? s / n : NaN;
+};
+
+/** Sample standard deviation (n − 1). */
+export const std = (x: readonly number[]): number => {
+  const m = mean(x);
+  let s = 0;
+  let n = 0;
+  for (const v of x) if (Number.isFinite(v)) (s += (v - m) ** 2), n++;
+  return n > 1 ? Math.sqrt(s / (n - 1)) : NaN;
+};
+
+export function logReturns(prices: readonly number[]): number[] {
+  const out: number[] = [];
+  for (let i = 1; i < prices.length; i++) out.push(prices[i] > 0 && prices[i - 1] > 0 ? Math.log(prices[i] / prices[i - 1]) : 0);
+  return out;
+}
+
+export function simpleReturns(prices: readonly number[]): number[] {
+  const out: number[] = [];
+  for (let i = 1; i < prices.length; i++) out.push(prices[i - 1] ? prices[i] / prices[i - 1] - 1 : 0);
+  return out;
+}
+
+/** Rolling sample standard deviation over `window` points (NaN until full). */
+export function rollingStd(x: readonly number[], window: number): number[] {
+  const out = new Array<number>(x.length).fill(NaN);
+  for (let i = window - 1; i < x.length; i++) out[i] = std(x.slice(i - window + 1, i + 1));
+  return out;
+}
+
+/** Rolling annualised volatility of a return series. */
+export function rollingVol(rets: readonly number[], window: number, periodsPerYear = 365): number[] {
+  return rollingStd(rets, window).map((v) => v * Math.sqrt(periodsPerYear));
+}
+
+/**
+ * EWMA (RiskMetrics-style) annualised volatility: σ²_t = λσ²_{t−1} + (1−λ)r²_t, seeded with the
+ * mean square of the first `seed` returns. NaN before the seed is complete.
+ */
+export function ewmaVol(rets: readonly number[], lambda = 0.94, periodsPerYear = 365, seed = 10): number[] {
+  const out = new Array<number>(rets.length).fill(NaN);
+  if (rets.length < seed) return out;
+  let v = 0;
+  for (let i = 0; i < seed; i++) v += rets[i] ** 2;
+  v /= seed;
+  out[seed - 1] = Math.sqrt(v * periodsPerYear);
+  for (let i = seed; i < rets.length; i++) {
+    v = lambda * v + (1 - lambda) * rets[i] ** 2;
+    out[i] = Math.sqrt(v * periodsPerYear);
+  }
+  return out;
+}
+
+/** Rolling z-score of x against its own trailing mean/std (window includes the current point). */
+export function zscore(x: readonly number[], window: number): number[] {
+  const out = new Array<number>(x.length).fill(NaN);
+  for (let i = window - 1; i < x.length; i++) {
+    const w = x.slice(i - window + 1, i + 1);
+    const s = std(w);
+    out[i] = s > 0 ? (x[i] - mean(w)) / s : 0;
+  }
+  return out;
+}
+
+export interface OlsResult {
+  alpha: number;
+  beta: number;
+  r2: number;
+  resid: number[];
+  /** Standard error of beta. */
+  seBeta: number;
+}
+
+/** Simple OLS y = α + βx + ε. */
+export function ols(y: readonly number[], x: readonly number[]): OlsResult {
+  const n = Math.min(y.length, x.length);
+  let mx = 0;
+  let my = 0;
+  for (let i = 0; i < n; i++) (mx += x[i]), (my += y[i]);
+  mx /= n;
+  my /= n;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxx += (x[i] - mx) ** 2;
+    sxy += (x[i] - mx) * (y[i] - my);
+    syy += (y[i] - my) ** 2;
+  }
+  const beta = sxx > 0 ? sxy / sxx : 0;
+  const alpha = my - beta * mx;
+  const resid: number[] = [];
+  let sse = 0;
+  for (let i = 0; i < n; i++) {
+    const e = y[i] - alpha - beta * x[i];
+    resid.push(e);
+    sse += e * e;
+  }
+  const seBeta = n > 2 && sxx > 0 ? Math.sqrt(sse / (n - 2) / sxx) : NaN;
+  return { alpha, beta, r2: syy > 0 ? 1 - sse / syy : 0, resid, seBeta };
+}
+
+/** Rolling OLS beta (hedge ratio) of y on x over `window` points. */
+export function rollingBeta(y: readonly number[], x: readonly number[], window: number): number[] {
+  const out = new Array<number>(y.length).fill(NaN);
+  for (let i = window - 1; i < y.length; i++) out[i] = ols(y.slice(i - window + 1, i + 1), x.slice(i - window + 1, i + 1)).beta;
+  return out;
+}
+
+/**
+ * Multiple regression y = Xb + e via normal equations (Gaussian elimination with partial pivoting).
+ * Returns coefficients, their standard errors and residuals. X rows are observations.
+ */
+export function multiOls(y: readonly number[], X: readonly number[][]): { b: number[]; se: number[]; resid: number[] } {
+  const n = y.length;
+  const k = X[0]?.length ?? 0;
+  const xtx = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  const xty = new Array<number>(k).fill(0);
+  for (let r = 0; r < n; r++) {
+    const row = X[r];
+    for (let i = 0; i < k; i++) {
+      xty[i] += row[i] * y[r];
+      for (let j = 0; j < k; j++) xtx[i][j] += row[i] * row[j];
+    }
+  }
+  const inv = invert(xtx);
+  const b = inv.map((row) => row.reduce((s, v, j) => s + v * xty[j], 0));
+  const resid: number[] = [];
+  let sse = 0;
+  for (let r = 0; r < n; r++) {
+    const e = y[r] - X[r].reduce((s, v, j) => s + v * b[j], 0);
+    resid.push(e);
+    sse += e * e;
+  }
+  const s2 = n > k ? sse / (n - k) : NaN;
+  return { b, se: inv.map((row, i) => Math.sqrt(Math.max(0, row[i] * s2))), resid };
+}
+
+/** Matrix inverse (Gauss-Jordan). Singular pivots get a tiny ridge so callers never see Infinity. */
+export function invert(a: readonly number[][]): number[][] {
+  const n = a.length;
+  const m = a.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+    [m[c], m[p]] = [m[p], m[c]];
+    let piv = m[c][c];
+    if (Math.abs(piv) < 1e-12) piv = m[c][c] = 1e-12;
+    for (let j = 0; j < 2 * n; j++) m[c][j] /= piv;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = m[r][c];
+      if (f) for (let j = 0; j < 2 * n; j++) m[r][j] -= f * m[c][j];
+    }
+  }
+  return m.map((row) => row.slice(n));
+}
+
+// ── Unit-root / cointegration ────────────────────────────────────────────────
+
+export interface CriticalValues {
+  '1%': number;
+  '5%': number;
+  '10%': number;
+}
+
+export interface AdfResult {
+  /** t-statistic of γ in Δy_t = a + γ y_{t−1} + Σφ_i Δy_{t−i} + e. */
+  stat: number;
+  gamma: number;
+  lags: number;
+  nobs: number;
+  crit: CriticalValues;
+  /** Rough p-value interpolated between the critical values (clamped to [0.001, 0.5+]). */
+  pApprox: number;
+  /** Unit root rejected at 5% (series looks stationary). */
+  stationary: boolean;
+}
+
+/**
+ * MacKinnon (2010) response-surface coefficients, constant / no trend: cv(T) = b0 + b1/T + b2/T².
+ * N = 1 is the plain ADF case; N = 2 is the Engle-Granger residual test with one regressor.
+ * Values are the published approximations, so treat results near the boundary as indicative.
+ */
+const MACKINNON: Record<1 | 2, Record<keyof CriticalValues, [number, number, number]>> = {
+  1: { '1%': [-3.43035, -6.5393, -16.786], '5%': [-2.86154, -2.8903, -4.234], '10%': [-2.56677, -1.5384, -2.809] },
+  2: { '1%': [-3.89644, -10.9519, -22.527], '5%': [-3.33613, -6.1101, -6.823], '10%': [-3.04445, -4.2412, -2.72] },
+};
+
+export function mackinnonCrit(nobs: number, nVars: 1 | 2 = 1): CriticalValues {
+  const c = MACKINNON[nVars];
+  const f = ([b0, b1, b2]: [number, number, number]) => b0 + b1 / nobs + b2 / nobs ** 2;
+  return { '1%': f(c['1%']), '5%': f(c['5%']), '10%': f(c['10%']) };
+}
+
+function approxP(stat: number, crit: CriticalValues): number {
+  // Piecewise-linear interpolation between (1%, 5%, 10%) and a loose anchor at ~50% for stat ≈ crit10 + 1.5.
+  const pts: Array<[number, number]> = [
+    [crit['1%'] - 1, 0.001],
+    [crit['1%'], 0.01],
+    [crit['5%'], 0.05],
+    [crit['10%'], 0.1],
+    [crit['10%'] + 1.5, 0.5],
+    [crit['10%'] + 4, 0.99],
+  ];
+  if (stat <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (stat <= pts[i][0]) {
+      const [x0, y0] = pts[i - 1];
+      const [x1, y1] = pts[i];
+      return y0 + ((stat - x0) / (x1 - x0)) * (y1 - y0);
+    }
+  }
+  return 0.99;
+}
+
+/** Augmented Dickey-Fuller test with a constant and `lags` lagged differences. */
+export function adfTest(series: readonly number[], lags = 1, nVars: 1 | 2 = 1): AdfResult {
+  const dy = series.slice(1).map((v, i) => v - series[i]);
+  const y: number[] = [];
+  const X: number[][] = [];
+  for (let t = lags; t < dy.length; t++) {
+    const row = [1, series[t]];
+    for (let i = 1; i <= lags; i++) row.push(dy[t - i]);
+    y.push(dy[t]);
+    X.push(row);
+  }
+  const nobs = y.length;
+  if (nobs < lags + 5) {
+    const crit = mackinnonCrit(Math.max(nobs, 10), nVars);
+    return { stat: NaN, gamma: NaN, lags, nobs, crit, pApprox: NaN, stationary: false };
+  }
+  const { b, se } = multiOls(y, X);
+  const stat = se[1] > 0 ? b[1] / se[1] : NaN;
+  const crit = mackinnonCrit(nobs, nVars);
+  return { stat, gamma: b[1], lags, nobs, crit, pApprox: approxP(stat, crit), stationary: stat < crit['5%'] };
+}
+
+export interface CointResult {
+  /** Hedge ratio: spread = y − α − βx. */
+  beta: number;
+  alpha: number;
+  adf: AdfResult;
+  resid: number[];
+  cointegrated: boolean;
+}
+
+/** Engle-Granger two-step: OLS y on x, then ADF on the residuals with EG (N = 2) critical values. */
+export function engleGranger(y: readonly number[], x: readonly number[], lags = 1): CointResult {
+  const r = ols(y, x);
+  const adf = adfTest(r.resid, lags, 2);
+  return { beta: r.beta, alpha: r.alpha, adf, resid: r.resid, cointegrated: adf.stationary };
+}
+
+/** Ornstein-Uhlenbeck half-life in bars from Δy_t = a + λ y_{t−1}: −ln 2 / λ (Infinity if λ ≥ 0). */
+export function halfLife(series: readonly number[]): number {
+  if (series.length < 4) return NaN;
+  const lag = series.slice(0, -1);
+  const d = series.slice(1).map((v, i) => v - series[i]);
+  const { beta } = ols(d, lag);
+  return beta < 0 ? -Math.LN2 / Math.log(1 + beta) : Infinity;
+}
+
+/**
+ * Hurst exponent from the scaling of lagged differences: std(x_{t+τ} − x_t) ∝ τ^H.
+ * Pass a level series (e.g. log prices). ~0.5 random walk, < 0.5 mean-reverting, > 0.5 trending.
+ */
+export function hurst(series: readonly number[], maxLag = 20): number {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let lag = 2; lag <= Math.min(maxLag, Math.floor(series.length / 4)); lag++) {
+    const d: number[] = [];
+    for (let i = lag; i < series.length; i++) d.push(series[i] - series[i - lag]);
+    const s = std(d);
+    if (s > 0) xs.push(Math.log(lag)), ys.push(Math.log(s));
+  }
+  return xs.length >= 3 ? ols(ys, xs).beta : NaN;
+}
+
+// ── Correlation ──────────────────────────────────────────────────────────────
+
+export function correlation(a: readonly number[], b: readonly number[]): number {
+  const n = Math.min(a.length, b.length);
+  if (n < 3) return NaN;
+  const ma = mean(a.slice(0, n));
+  const mb = mean(b.slice(0, n));
+  let sab = 0;
+  let saa = 0;
+  let sbb = 0;
+  for (let i = 0; i < n; i++) {
+    sab += (a[i] - ma) * (b[i] - mb);
+    saa += (a[i] - ma) ** 2;
+    sbb += (b[i] - mb) ** 2;
+  }
+  return saa > 0 && sbb > 0 ? sab / Math.sqrt(saa * sbb) : 0;
+}
+
+/** Correlation matrix of column series (cols[j] is one asset's returns). */
+export function correlationMatrix(cols: readonly number[][]): number[][] {
+  return cols.map((a, i) => cols.map((b, j) => (i === j ? 1 : correlation(a, b))));
+}
+
+/** Sample covariance matrix of column series. */
+export function covarianceMatrix(cols: readonly number[][]): number[][] {
+  const ms = cols.map((c) => mean(c));
+  const n = cols[0]?.length ?? 0;
+  return cols.map((a, i) =>
+    cols.map((b, j) => {
+      let s = 0;
+      for (let t = 0; t < n; t++) s += (a[t] - ms[i]) * (b[t] - ms[j]);
+      return n > 1 ? s / (n - 1) : 0;
+    }),
+  );
+}
+
+export interface LagCorr {
+  lag: number;
+  corr: number;
+}
+
+/**
+ * Lead-lag cross-correlation for lags −k…k: corr(x_t, y_{t+lag}). A significant positive-lag value
+ * means x leads y. Significance band for white noise ≈ ±2/√n.
+ */
+export function crossCorrelation(x: readonly number[], y: readonly number[], maxLag: number): LagCorr[] {
+  const out: LagCorr[] = [];
+  const n = Math.min(x.length, y.length);
+  for (let lag = -maxLag; lag <= maxLag; lag++) {
+    const a: number[] = [];
+    const b: number[] = [];
+    for (let t = 0; t < n; t++) {
+      const u = t + lag;
+      if (u < 0 || u >= n) continue;
+      a.push(x[t]);
+      b.push(y[u]);
+    }
+    out.push({ lag, corr: correlation(a, b) });
+  }
+  return out;
+}
+
+/** First principal component (unit vector) of a covariance matrix by power iteration. */
+export function firstPrincipalComponent(cov: readonly number[][], iters = 100): number[] {
+  const n = cov.length;
+  let v = new Array<number>(n).fill(1 / Math.sqrt(n || 1));
+  for (let k = 0; k < iters; k++) {
+    const w = cov.map((row) => row.reduce((s, c, j) => s + c * v[j], 0));
+    const norm = Math.hypot(...w);
+    if (!(norm > 0)) break;
+    v = w.map((x) => x / norm);
+  }
+  // Orient so the loadings are mostly positive (a "market" factor).
+  return v.reduce((s, x) => s + x, 0) < 0 ? v.map((x) => -x) : v;
+}
+
+// ── Performance ──────────────────────────────────────────────────────────────
+
+export function sharpe(rets: readonly number[], periodsPerYear = 365): number {
+  const s = std(rets);
+  return s > 0 ? (mean(rets) / s) * Math.sqrt(periodsPerYear) : 0;
+}
+
+export function sortino(rets: readonly number[], periodsPerYear = 365): number {
+  let dd = 0;
+  for (const r of rets) if (r < 0) dd += r * r;
+  const down = Math.sqrt(dd / Math.max(1, rets.length));
+  return down > 0 ? (mean(rets) / down) * Math.sqrt(periodsPerYear) : 0;
+}
+
+/** Drawdown series (≤ 0) of an equity curve. */
+export function drawdowns(equity: readonly number[]): number[] {
+  let peak = -Infinity;
+  return equity.map((e) => {
+    peak = Math.max(peak, e);
+    return peak > 0 ? e / peak - 1 : 0;
+  });
+}
+
+/** Maximum drawdown as a positive fraction. */
+export function maxDrawdown(equity: readonly number[]): number {
+  return -Math.min(0, ...drawdowns(equity));
+}
+
+export function cagr(equity: readonly number[], periodsPerYear = 365): number {
+  if (equity.length < 2 || !(equity[0] > 0)) return 0;
+  const years = (equity.length - 1) / periodsPerYear;
+  const end = equity[equity.length - 1];
+  return end > 0 && years > 0 ? (end / equity[0]) ** (1 / years) - 1 : -1;
+}
+
+export function calmar(equity: readonly number[], periodsPerYear = 365): number {
+  const mdd = maxDrawdown(equity);
+  return mdd > 0 ? cagr(equity, periodsPerYear) / mdd : 0;
+}
+
+/** Average one-way turnover per period: mean over t of Σ|w_t − w_{t−1}| / 2. */
+export function turnover(weights: readonly number[][]): number {
+  if (weights.length < 2) return 0;
+  let s = 0;
+  for (let t = 1; t < weights.length; t++) {
+    let d = 0;
+    for (let j = 0; j < weights[t].length; j++) d += Math.abs((weights[t][j] || 0) - (weights[t - 1][j] || 0));
+    s += d / 2;
+  }
+  return s / (weights.length - 1);
+}
+
+/** Cross-sectional ranks scaled to [0, 1] (NaN entries stay NaN; ties get the average rank). */
+export function csRank(values: readonly number[]): number[] {
+  const idx = values.map((v, i) => [v, i] as const).filter(([v]) => Number.isFinite(v));
+  idx.sort((a, b) => a[0] - b[0]);
+  const out = new Array<number>(values.length).fill(NaN);
+  const n = idx.length;
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && idx[j + 1][0] === idx[i][0]) j++;
+    const r = n > 1 ? (i + j) / 2 / (n - 1) : 0.5;
+    for (let k = i; k <= j; k++) out[idx[k][1]] = r;
+    i = j + 1;
+  }
+  return out;
+}
+
+/** Average return by UTC weekday (0 = Sunday) or hour, from bar open times and per-bar returns. */
+export function seasonalityProfile(times: readonly number[], rets: readonly number[], by: 'weekday' | 'hour'): Array<{ key: number; mean: number; n: number }> {
+  const buckets = new Map<number, number[]>();
+  times.forEach((t, i) => {
+    if (!Number.isFinite(rets[i])) return;
+    const d = new Date(t);
+    const k = by === 'weekday' ? d.getUTCDay() : d.getUTCHours();
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k)!.push(rets[i]);
+  });
+  return [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([key, v]) => ({ key, mean: mean(v), n: v.length }));
+}

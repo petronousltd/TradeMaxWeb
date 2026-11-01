@@ -1,0 +1,590 @@
+# TradeMax roadmap — ATAS parity and the best of its competitors
+
+Status key: ✅ built and tested · 🟡 partial · 🔜 planned (phase) · ⛔ not buildable as software (needs a licence, brokerage, regulator approval or third-party data contract)
+
+Every ✅ item is covered by unit tests or was verified against live data. Phases are ordered by value per effort.
+
+---
+
+## Done so far (v0.1 → v0.2)
+
+| Area | Feature | Status |
+|---|---|---|
+| Charts | Footprint (bid×ask, POC, 400% diagonal imbalances, stacked imbalances, delta/volume footer), cluster heat mode, candles | ✅ |
+| Profiles | Session volume profile, value area, HVN/LVN zones; TPO market profile, IB, single prints | ✅ |
+| Delta | Cumulative delta pane, swing and single-bar delta divergence | ✅ |
+| Liquidity | Full-depth heatmap (Binance 1,000-level local book, OKX/Bitget/Deribit/Kraken/Coinbase full books), DOM ladder with pulling/stacking (Δliq), book imbalance | ✅ |
+| Absorption | Footprint absorption and book absorption (iceberg/refill) | ✅ |
+| Institutional | Session VWAP ±1σ/±2σ, anchored VWAP (engine), block prints and sweeps reconstructed from child fills (**tape reconstruction**, Jigsaw-style), OI regime (new longs/shorts, covering, liquidation) | ✅ |
+| Positioning | Crowd (all accounts) vs. top traders (accounts and size), Bybit ratio, OI 1h/4h, funding (annualised), taker ratio, rule-based read | ✅ live |
+| Positioning | Live liquidation stream + chart diamonds + 60-min totals (Coinglass-style) | ✅ live |
+| Positioning | CFTC COT: TFF (dealers/banks, asset managers, hedge funds, other, retail) and Legacy; net, weekly change, %OI, 3-year COT index, smart-vs-retail notes | ✅ parser tested (auto-download blocked by CFTC from this network → file import) |
+| Strategy | Creamer process state machine, risk manager, paper broker, scripted A+ test | ✅ |
+| Feeds | Binance, Bybit, OKX, Bitget, Coinbase, Kraken Futures, Deribit, Hyperliquid (free); synthetic; CSV replay | ✅ live-verified, aggressor side checked per venue |
+| Feeds | NinjaTrader 8 bridge (NinjaScript → local WebSocket) | 🟡 written, not compiled here (NT8 not installed) |
+| Desktop | Windows installer, per-user install, TradeMax icon | ✅ |
+
+## Status after v0.3 (all phases built)
+
+| Phase | Item | Status |
+|---|---|---|
+| 3 | Backtester (same engine/broker path as live, commissions, slippage, MAE/MFE, equity) | ✅ `src/backtest`, Backtest tab |
+| 3 | Monte Carlo (shuffle/bootstrap, ruin probability), grid + genetic optimiser, rolling walk-forward with overfit guard | ✅ |
+| 3 | Market recorder (trades + depth, gzip NDJSON) and depth-aware replay | ✅ `src/workflow/recorder.ts`, Tools tab |
+| 3 | Trade journal (auto-import of strategy + manual round trips, A/B/C grades, mistakes, cost of mistakes, session reviews, CSV) | ✅ Journal tab (IndexedDB) |
+| 3 | ATM brackets (partial targets, breakeven, trailing) for manual paper trading | ✅ Trade tab |
+| 3 | Alerts (price, zone, absorption, sweeps, liquidations, strategy events) → sound, desktop, user webhook | ✅ Alerts tab |
+| 4 | Multi-exchange aggregated feed + merged book (Binance+Bybit+OKX+Coinbase) | ✅ live-verified (4/4 venues) |
+| 4 | Cross-exchange delta / volume share | ✅ Position tab |
+| 4 | Aggregated OI & funding across Binance, Bybit, OKX, Bitget, Deribit | ✅ live ($18.8B BTC OI) |
+| 4 | Estimated liquidation-level heat (model, labelled ESTIMATE) | ✅ "Liq est." toggle |
+| 4 | Iceberg, stop-run and power-trade detectors | ✅ chart markers + log |
+| 4 | Spread instrument (BTC − 20×ETH) | ✅ feed option |
+| 4 | DOM Surface (3D depth history, WebGL with 2D fallback) | ✅ DOM panel → "3D surface" |
+| 4 | MBO visualisation | 🔜 needs an MBO feed (Rithmic/Databento) |
+| 5 | Market scanner (756 Binance perps: RVol, funding, OI change, VWAP distance, regime) | ✅ Scanner tab, click-through to chart |
+| 5 | Options: Black-Scholes Greeks, chain, naive GEX, call/put walls, gamma flip, max pain, P/C, payoff engine | ✅ Options tab; "Use regime" feeds the strategy |
+| 5 | Patterns: auto-Fib, harmonics (Gartley/Bat/Butterfly/Crab), Elliott candidates (heuristic) | ✅ "Patterns" toggle |
+| 5 | Drawing tools: H-line, trend, rectangle, Fib, anchored VWAP, text; per-symbol persistence | ✅ toolbar |
+| 5 | Multi-chart layouts (1/2/3/4 panes, linked or independent symbols and timeframes) | ✅ Layout selector |
+| 5 | Options strategy builder with payoff at expiry and T+n, breakevens, max P/L | ✅ Options tab |
+| 5 | Economic calendar (ForexFactory weekly feed via desktop main process / dev proxy), chart event markers, 5-min warnings, strategy news blackout | ✅ Calendar tab |
+| UI | Office-style ribbon (File/Home/Chart/Indicators/Drawing/Trade/Analysis/Tools/View/Help), collapsible | ✅ |
+| UI | Searchable symbol dropdown populated live from the selected venue (8 venues, sorted by 24h volume, offline fallback) + price-based footprint row size | ✅ |
+| UI | Named workspaces (save/load/export/import), chart PNG snapshot, full screen, side-panel toggle, keyboard shortcuts | ✅ |
+| 6 | JS plugin API (markers, lines, alerts; error isolation) | ✅ Tools tab |
+| 6 | Python API (dependency-free SDK + example), end-to-end tested | ✅ `bridges/python` |
+| 6 | MT5 bridge EA (compiles 0 errors/0 warnings in MetaEditor) + desktop TCP listener | ✅ built; not run against a live MT5 chart |
+| 6 | NinjaTrader 8 bridge | 🟡 written; NT8 not installed here |
+| 6 | Linux (AppImage/deb) and macOS (dmg) build targets | 🟡 configured; must be built on those OSes |
+| 6 | DTC protocol server (JSON encoding, 127.0.0.1:11099: logon, market data, depth, security definitions) | ✅ desktop app; handshake verified against the installed app; not yet tested with Sierra Chart |
+| 6 | Web Worker analytics | 🔜 not needed yet (render 3–14 ms) |
+
+Test suite: 136 tests across 11 files (v0.5.0).
+
+## v0.6 additions
+
+| Item | Status |
+|---|---|
+| Time & Sales with reconstructed parent prints (size filter, large-print highlight, pause on hover) | ✅ Tape tab |
+| Depth & Sales: added / pulled / traded per price (pulls = size drops not explained by trades) | ✅ Tape tab |
+| Auction Vista (5 s slices, bid/ask aggression per price) and Liquidity Tracker (added/pulled/net per window, level persistence) | ✅ Vista tab |
+| Full-resolution tick-by-tick heatmap: every book change, exact time-weighted per pixel, WebGL2 with Canvas fallback, BBO line, trade dots | ✅ replaces the 500 ms sampled heatmap |
+| No-code rule strategy builder (text conditions, 3 presets), rule backtest, grid/genetic optimizer UI, walk-forward, multi-symbol portfolio backtest with correlation, Run live (paper) | ✅ Builder tab |
+| Continuous recording to disk (Documents\TradeMax\recordings, gzip NDJSON, hourly roll) with replay/delete library | ✅ Tools tab (desktop) |
+| Custom spread / ratio instrument builder (any two venue symbols) | ✅ Tools tab |
+| ATM bracket template editor (custom templates saved locally) | ✅ Trade tab |
+
+Test suite: 202 tests across 15 files.
+
+## v0.7 additions
+
+| Item | Status |
+|---|---|
+| Feed health check (Tools → Test all feeds; `npx vite-node scripts/feedHealth.ts`), blocked venues flagged in the feed list, 6 feed bugs fixed (OKX port/contract size, socket leak, half-open watchdog, late frames) | ✅ |
+| New free feeds: Deriv (official API: forex, indices, commodities, crypto, synthetic indices; tick-based footprint), Bitstamp, Finnhub (free key), Alpaca IEX (free key), Multi-exchange BTC from Deribit+Hyperliquid+Bitstamp | ✅ (Finnhub/Alpaca unverified live without keys) |
+| Gann fan / box / Square of 9 / time cycles | ✅ Drawing ribbon |
+| BTC on-chain metrics (mempool.space: fees, mempool, hashrate, difficulty, height) | ✅ On-chain tab (exchange-flow data is paid — not included) |
+| 10 interactive order-flow lessons with quizzes | ✅ Learn tab |
+| Analytics in a Web Worker (~97% less main-thread time), installable PWA, mobile layout, touch gestures, Multibook coloured by venue | ✅ |
+| Pocket Option / IQ Option | ⛔ no public API; unofficial clients use account credentials and break their terms |
+
+---
+
+## v1.6 additions
+
+- **Feeds**: Bitfinex, BitMEX, Phemex (USDT perps), WhiteBIT (live trades with taker side, books, candles, real trade history); desktop public-REST helper for CORS-less venues.
+- **Your-account connectors** (desktop): Interactive Brokers (TWS/IB Gateway), IQFeed (IQConnect), dxFeed dxLink (+ DataFeed Prime, DPrimeVU, TheTradingPit presets), Exante; credentials encrypted with Windows DPAPI in the main process; Tools → Connections. "via ATAS" presets for Rithmic, CQG, AMP/CQG, StoneX-CQG, CTS, TAI-PAN.
+- **Mini screens as OS windows** (⇱, drag to another monitor); **free chart drag** (time + price) and price-scale stretch.
+
+## v1.5 additions
+
+- **Video strategies** (Setups): Absorption at HVN, HVN level test + absorption confirmation, Footprint absorption (delta divergence + max delta); real big prints wired into the Setups engine (`ctx.fp`, `ctx.bigPrints`).
+- **Indicator templates** CRUD (save / apply / merge / rename / overwrite / duplicate / delete / undo / default / per-symbol / import-export, six built-ins).
+- **Chart clarity**: shared label board (right-edge price column, merging, priorities), density Clean / Normal / Detailed, duplicate suppression, Clean chart, Hide overlays (H), Info dock, tick-accurate price formatting, cleaner defaults; video-style Big prints and HVN zones.
+- **Data-quality badges** on every indicator (real / real on recent bars / estimated / not meaningful).
+- **ATAS bridge**: ATAS indicator (compiled against ATAS 8.0.14) streaming real trades, depth and exact cluster (footprint) history; Feed → ATAS bridge; Tools → Bridges install.
+
+## v1.4 additions
+
+- **Bridges v2** (NinjaTrader 8 / Apex, MetaTrader 5): Tools → Bridges one-click setup (MT5 terminal detection, install + MetaEditor compile; NT8 install + checklist), hello handshake with automatic symbol / tick size / point value, history over the bridge (MT5: M1 bars + recent ticks; NT8: chart bars or ticks) through the normal backfill/replay, heartbeat, auto-reconnect, instrument-change restart. v1 bridges still work.
+- **Live order routing** (`src/exec/liveBroker.ts`, `routing.ts`, `liveRisk.ts`): PAPER (every start) / LIVE MANUAL / LIVE AUTO; typed account confirmation; bridge-side "allow orders" switch (default off); per-source opt-in for automation; mandatory stop-loss and hard limits (qty, position, order rate, daily loss + lock, consecutive losses, $ risk, hours, symbol whitelist); kill switch (Ctrl+Shift+K); disarm on disconnect / stale data; prop-firm guard with Apex rules; full audit log.
+
+## v1.3.2 additions
+
+- **Walk-forward optimizer** (Setups → Optimize, `src/setups/optimize*.ts`): per-detector parameter search scored on out-of-sample expectancy (not win rate), neighbourhood robustness, coin-flip check; recommends only robust out-of-sample improvements, otherwise "keep defaults"; apply / revert per detector; Web Worker pool.
+- **Icons8 command icons** (Fluency style, `public/icons`, `src/ui/icons.ts`, fetched by `scripts/fetch-icons.py`) replace every ribbon emoji; icons8.com credited in Help → About.
+- Deriv / candle history: retries, 20 s socket timeout, background re-fetch when candles fail but real trades succeed.
+
+## v1.3 additions
+
+- **Real trade-history backfill** (`src/feeds/tradeHistory.ts`): on connect the last hours are rebuilt from real aggressor-tagged trades (Bitstamp, Deriv ~4 h; Deribit ~2–3 h; Coinbase, Binance, Kraken shorter; OKX/Bybit minutes; Hyperliquid none) and replayed through the normal pipeline with strategy, broker and alerts muted; older bars stay candle-approximate. 12 s cap on the wait.
+- **HVN Profile**: per-period (1 min–weekly / session) volume profiles, smoothed + clustered HVN zones with POC, extended until touched, touch alerts.
+- **Profiles & VWAP / Structure & sessions** (`profilePack*`): session VP/TPO with developing POC and naked POCs, swing profiles + anchored VWAP, VWAP trend (σ bands, touches, trend state), HTF candles + profile, Darvas boxes, IB classifier (SMALL/MEDIUM/BIG), time-range Fibonacci, failed auctions FA/FAE, untested session levels.
+- **Delta & pressure / Cross-market / Trade manager** (`flowPack*`): CVD price divergence (regular + hidden, price and CVD panes), delta analysis pane, absorption candles, market pressure (book imbalance series), volume-extreme setups, correlation engine, volatility table (Deribit DVOL + realised vol; no free VIX), ATR risk calculator (current / historical / picked bar), Smart Trade Manager (paper: risk sizing, auto SL/TP, breakeven, trailing, daily lock).
+- Indicator audit: all 60 library indicators and every overlay verified on live data; chart zoom per mode, footprint falls back to normal width when cells can't be read; Candles is the default mode.
+
+## v1.2 additions
+
+- **Creamer on live data** (Strategy tab): LIVE / SIMULATED / STALE data badge with stale-feed alerts; session presets (NY open, NY session, London, Asia, all day — 24/7 venues default to all day); auto participation (p60 of the last 100 bars' volume, instrument-neutral); settings apply to the running strategy without a restart; the strategy warms up from venue history (prior value area, bias, swing leg) instead of waiting a session.
+- **Creamer alerts**: zone armed, absorption, dominance shift, entry, fill, breakeven, exit, trading locked → toast, sound, desktop notification, optional Discord/Telegram/webhook (shared Setups notification settings).
+- **Paper monitor**: open paper position marked to the live price ($, R, distance to stop/target), today's paper results with equity curve and drawdown, recent fills from every paper source. Paper only — no order routing.
+- **Chart zoom per mode**: candles and other chart types default to ~150 bars on screen (footprint keeps wide bars), so overlays show across the history instead of only the last candles. Setup toasts are compact, bottom-right, max 3.
+
+## v1.1 additions
+
+- **Setup monitor** (Setups tab, `src/setups/*`): 190 rule-based strategy detectors from the three retail / social playbooks (indicator systems, named systems, breakouts, price action, chart patterns, SMC/ICT, Wyckoff, supply/demand, volume/order flow, Fibonacci/harmonics, sessions, index/futures/prop, Deriv synthetics, gold, crypto). Each alert: forming → triggered, entry type and price, stop, TP1–TP4 with R, size and $ risk, how / invalidation / management, ✓/☐ checklist, backtested edge on the symbol. Live tracking to won/lost in R; history and per-strategy stats.
+- Notifications: event log, toasts, sounds, desktop notifications, optional Discord / Telegram / webhook (user-configured, off by default), quiet hours.
+- Backtest & rank vs a deterministic coin-flip baseline, repaint check, presets (Higher-survival, Scalper, Swing, SMC/ICT, Deriv, Social: worth testing); watchlist with peer pairs (SMT); money management, prop-rule tracker (Apex-style), claim checker, options structure builder; playbook of all 291 list items with account-killer flags.
+- **Secure DNS** (Tools → Network): optional DNS-over-HTTPS resolver for networks that hide exchange domains; direct connections only, exchange region restrictions reported and respected.
+- **Mini screens**: pop out / dock / minimise / maximise any side panel, DOM, signals log, quote board.
+- **TradingView** symbol mapping to free sources, alert webhooks (paper only), Open-in-TradingView; **Apex** via the NinjaTrader bridge. Yahoo Finance removed.
+- Chart: hide iceberg / stop-run markers and marker labels; overlapping labels skipped.
+
+## v1.0 additions
+
+- **Quant tab / Strategy Lab** (`src/quant/*`, `src/ui/quantLab*`): multi-asset Hyperliquid universes (commodities, indices, FX and bond proxies, stocks, crypto); 16 strategies (trend/CTA, cross-sectional momentum, mean reversion, pairs/cointegration, stat-arb basket, funding carry, FX carry proxy, factor tilts, sector rotation, risk parity, vol targeting, Brent–WTI, crack spread, lead-lag, seasonality, equal-weight); portfolio backtester with costs/funding, walk-forward, grid search, Monte Carlo; pairs scanner and correlation heatmap.
+- **Strategy catalogue**: the 11 institutional families (90 entries) with live / backtest / scanner / info status, where each runs in TradeMax and what data is missing for the rest; reality check and the six retail-replicable strategies.
+- **Arb & Vol tab** (`src/quant/arb/*`, `src/ui/arbDesk*`): funding-rate arbitrage scanner, basis/term structure + cash-and-carry, cross-exchange and triangular scanner, Deribit options & vol (smile, term structure, 25Δ RR/fly, VRP, variance-swap strike, tail-hedge cost, implied-correlation proxy, gamma-scalping / short-vol simulator), paper execution algos (TWAP, VWAP, POV, iceberg, IS), order-book imbalance/microprice, queue estimate, lead-lag, market-making simulator.
+
+## v0.9 additions
+
+- **Oil & Gas feed** (`energy` kind → `EnergyFeed`): WTI (`xyz:CL`), Brent, Henry Hub natural gas, TTF gas, heating oil, XLE, Chevron perps on Hyperliquid's HIP-3 xyz market — free, real taker trades + l2Book + candle history. Oracle-tracked proxies of the futures, not CME/ICE data.
+- **Red & gold theme**, new logo/icon colours, "Powered by Petronous Ltd" branding (top bar, About, installer metadata).
+- **Indicators ribbon dropdowns** (`src/ui/ribbonDropdowns.ts`): Order flow, Institutional, Models and the suites collapse into dropdown buttons with an active-count badge.
+
+## v0.8 additions
+
+- **History backfill on connect** (`src/feeds/history.ts`): recent venue OHLCV candles become approximate footprint bars (`approx: true`) before the first live bar — Hyperliquid, Deribit (via its WebSocket, REST lacks CORS), OKX, Bitstamp, Deriv; Binance/Bybit/Bitget/Coinbase/Kraken wired but DNS-blocked here. Fixes "only one bar" on live feeds.
+- **Order-flow suite** (8 indicators, `src/indicators/orderflowSuite.ts`): big-print absorption (σ threshold), delta surge, HVN reactions, imbalance zones, directional POC pivots, pressure toolkit, pulse arrows, naked swing levels.
+- **Levels, sessions, flow & risk suite** (16 indicators, `src/indicators/marketplaceSuite.ts`): open range, initial balance (quartiles/extensions/day type), key levels + ADR, multi-anchor VWAP with frozen levels, reaction zones, session gaps, flow control, CVD VWAP, wick POC, volume ladders, unfinished auctions/exhaustion, equal H/L, structure BOS/CHoCH, volume spikes, delta reversal, dual long/short position sizing.
+
+## Phase 3 (original plan) — Trading workflow (next)
+
+| Feature | Inspired by | Plan |
+|---|---|---|
+| **Backtester** on recorded/replayed data: costs, slippage, R stats, equity curve, MAE/MFE | NinjaTrader Strategy Analyzer, MultiCharts | Event-driven replay through the *same* engine (no separate code path, no look-ahead) |
+| **Walk-forward + Monte Carlo** (trade-order shuffles, drawdown distribution) | NT8, MultiCharts, MotiveWave | On top of the backtester; report out-of-sample only |
+| **Parameter optimisation** (grid + genetic) with overfitting guardrails | NT8, MT5 | Deflated Sharpe / minimum-trades filters |
+| **Market recorder**: save live trades + depth to disk, replay later at any speed | Sierra Chart depth history, Bookmap replay | Compressed binary files per day/symbol |
+| **Trade journal** with auto-import of paper/live fills, tags, screenshots, A/B/C session grading (the Creamer process) | Journalytix, ATAS journal | Local SQLite/IndexedDB |
+| **ATM-style brackets**: attached stop/target templates, breakeven + trail rules | NT8 ATM, Sierra OCO | Applies to paper now, live broker later |
+| **Alerts**: price/indicator/absorption/sweep/liquidation conditions → sound, desktop notification, **webhook** | TradingView webhooks | Webhook URL is user-supplied |
+
+## Phase 4 — Data depth
+
+| Feature | Inspired by | Plan |
+|---|---|---|
+| **Multibook / aggregated crypto book** across venues (normalised to coins, per-venue colours) | Bookmap Multibook, Aggr.trade | Merge `BookSnapshot`s by price; already have 8 venue adapters |
+| **Cross-exchange aggregated CVD and tape** | Aggr.trade, Velo | Merge trade streams; per-venue delta breakdown |
+| **Aggregated OI / funding across exchanges** | Coinglass, Velo | OKX, Bybit, Bitget, Deribit public REST stats |
+| **Estimated liquidation-level heatmap** (leverage bands from OI changes) | Coinglass, Hyblock | Clearly labelled as a *model*, not observed data |
+| **Stops & icebergs detector** (refill and stop-run signatures) | Bookmap add-on | Extend `BookAbsorptionDetector` |
+| **Power-trade clustering** (aggressive volume bursts in a time window) | Quantower Power Trades | Extend `LargeTradeDetector` |
+| **MBO visualisation** where the feed provides it | Bookmap, ATAS | Needs an MBO feed (Rithmic/Databento) |
+| **DOM Surface (3D depth history)** | Quantower | WebGL view over the recorder data |
+| **Spread / synthetic instruments** (A − k·B) | Quantower, CQG | Combine two feeds on a shared clock |
+
+## Phase 5 — Analysis breadth
+
+| Feature | Inspired by | Plan |
+|---|---|---|
+| Multi-chart layouts, linked symbols, saved workspaces | ATAS, all | Layout manager |
+| **Scanner / market analyzer** (columns: delta, OI change, funding, rel. volume, VWAP distance) | NT8 Market Analyzer, RadarScreen | Polls REST stats for many symbols |
+| Drawing tools (trend lines, Fib, ranges, anchored VWAP from a click) | all | Canvas overlay layer |
+| Pattern tools: harmonic / auto-Fib / Elliott (labelled as heuristic) | MotiveWave | Pivot engine already exists |
+| **Options analytics**: chain, Greeks, payoff diagram, GEX from Deribit's free options data | Quantower, OptionStation | Deribit public options API (free) → real GEX for BTC/ETH; CME options need licensed data |
+| Economic calendar | TradingView | Free calendar source TBD |
+
+## Phase 6 — Extensibility and reach
+
+| Feature | Inspired by | Plan |
+|---|---|---|
+| **Plugin API** (JavaScript in-app; **Python** via a local bridge) | Bookmap Python API, ACSIL | Indicators get `onTrade`/`onBar`/`onBook` and a draw context |
+| **DTC-protocol server** so other apps can consume TradeMax data | Sierra Chart | Local TCP server in the desktop shell |
+| Browser-hosted version (the app already runs in a browser) | Daytradr, Exocharts | Static hosting; crypto feeds work directly |
+| Linux and macOS builds | MotiveWave | electron-builder targets |
+| MT5 bridge (EA → local socket) | MT5 | Same pattern as the NT8 bridge; FX volume is tick volume, so no true footprint |
+| Rithmic / CQG / IB live adapters | ATAS connectors | Need your broker credentials and each vendor's API agreement |
+| Web Worker analytics + WebGL heatmap for many charts | Sierra's low resource use | `core/` is already DOM-free |
+
+## ⛔ Out of scope for software alone
+
+| Feature | Why |
+|---|---|
+| Cheap **direct exchange feed** (Sierra Denali) and own order routing (Teton) | Requires exchange licensing, co-location and a regulated FCM/ISV relationship. TradeMax connects to the data you license (Rithmic/CQG via NT8 bridge, Databento CSV). |
+| Integrated **brokerage**, low margins, lifetime broker licence | Regulated business (FCM/broker-dealer). |
+| Signals / copy-trading marketplace, EA store, VPS | Regulated in most jurisdictions plus hosted infrastructure. |
+| Social layer, public script library, cloud sync accounts | Needs a hosted backend, moderation and user accounts. Possible later as a separate service. |
+| Seeing the **actual positions of banks/hedge funds in real time** | No such data exists publicly. The legitimate proxies are already built: CFTC TFF (weekly, by trader class), exchange top-trader ratios, OI regime, block prints and sweeps, iceberg/absorption detection and liquidations. |
+| "Guaranteed accurate" strategy profits | Accuracy here means the *implementation* is correct and tested. Edge must be proven out-of-sample with the Phase 3 backtester and walk-forward. |
+
+Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CONNECT_GUIDE.md).
+
+## v1.7 — Direct Rithmic connector
+- **Rithmic (direct, R | Protocol API)**: TradeMax logs in to Rithmic over its WebSocket + Protocol Buffers API (own dependency-free codec). LastTrade with the exchange aggressor side, order book, BBO, 1-minute bars (3 days) and real 1-tick trade history (2 hours, paged). Front month via RequestFrontMonthContract.
+- Credentials stay in the main process: the renderer sends `{{user}}` / `{{password}}` placeholders, filled only into RequestLogin (electron/rithmicLogin.cjs).
+- Works on the "Rithmic Test" system now (system list verified against the live test gateway); live / prop-firm systems need Rithmic's conformance test, then the gateway, system and app name go in Tools → Connections.
+- BitMEX removed from the feed list (refuses this location).
+
+## v1.8 — IV walls + market-maker ceiling / floor (Tools → Options levels)
+- **IV walls**: the session's expected range (68 / 80 / 90 / 95 %) from the session open and Deribit at-the-money implied volatility (BTC / ETH); other markets use realised volatility of the loaded bars, labelled HV (estimate).
+- **Ceiling / Floor**: naive dealer-gamma call wall / put wall from Deribit expiries ≤ 7 days; a band marks where a wall and a ceiling / floor line up.
+- **Wall alerts**: a closed bar that reaches a wall and closes back inside → toast / desktop / webhook alert with entry, stop and targets (halfway to the open, the open); optional "aligned only".
+- **Levels ⚙**: shows how many loaded sessions actually stayed inside their walls. Off-screen levels are pinned to the chart edge with their distance.
+
+## v1.9 — Strategies on the Tools tab + real wall test
+- **Tools → Strategies ▾**: all 193 setup strategies in one dropdown (19 families, search, All / None, live ● forming / ▶ triggered state). Ticking one runs it on the live chart with alerts.
+- **On chart**: the newest live setups of the enabled strategies draw their entry / stop / targets automatically; **Setups panel** opens the full monitor.
+- **IV walls → Levels ⚙**: the hit rate now comes from ~200 days of daily candles, with σ = Deribit DVOL at each day's open (BTC / ETH) or 20-day realised vol, including how often days that reached a wall closed back inside.
+
+## v1.10 — Drawing dock + volume profile toggle
+- **Drawing dock**: icon toolbar on the chart's left edge with every drawing tool group (▸ opens the group's tools), magnet, keep, lock, hide, undo / redo, remove all and the object tree. Drag the ⋮⋮ grip to move it; it snaps to the left, right, top or bottom edge (or floats), wraps when the window is short, double-click collapses it, and the position is remembered.
+- **View → Volume profile** button toggles the right-edge volume profile (same as Chart → Profile); the Profile choice is now remembered across restarts.
+
+## v1.11 — Real trading with your broker + more timeframes
+- **Trade with your broker (Tools → Connections)**: direct API connections that plug into the existing LIVE safety controller (PAPER by default, typed account confirmation, stop-loss on every order, risk limits, audit, kill switch):
+  - **Deriv** — multiplier contracts (stake = order size, SL/TP converted to Deriv amounts); new v1 OTP login (default) or legacy token login; demo account unless an account id is set.
+  - **Binance USDⓈ-M futures** — signed REST; SL/TP through the algo-order endpoint (Binance change of Dec 2025); demo-fapi supported.
+  - **Bybit v5 linear** — order with stopLoss / takeProfit, trading-stop modify; testnet / demo hosts supported.
+  - **OANDA v20** — new OANDA feed (pricing poll + M1 history) and orders with stopLossOnFill / takeProfitOnFill; practice by default.
+  - **Alpaca** — bracket / OTO orders for whole-share US stocks; paper by default.
+  - Keys are OS-encrypted in the main process, which signs requests against per-broker path allow-lists; secrets never reach the renderer. Tested against simulated servers only.
+- **TradingView alerts → trades**: 127.0.0.1 receiver (off by default, passphrase, rate limit, optional TradingView IP filter) feeding the 'tv' source; user-run tunnel required.
+- **Timeframes**: 1s–30s, 1m–30m, 1h–12h and 1D.
+
+## v1.12 — Candle Pressure Flip
+- **Indicators → Reversal engines → Pressure flip**: exhaustion move + rejection wick + close pressure + volume burst + RSI turn, scored 0–100; ATR×4 / wick / hybrid stop, one target in R; crimson spine + echo cloud, BULLISH / BEARISH FLIP labels, target / risk boxes with WIN / LOSS stamps, mini dashboard, alerts. Auto best (81-grid) uses only past virtual trades (no look-ahead). Idea: trade_w_samet (TradingView).
+- Also a strategy (Tools → Strategies ▾ → Price action → Candle Pressure Flip) with Rank / backtest and LIVE routing.
+
+## v1.12.3 — Review fixes
+- Flatten / kill switch (Binance, Bybit) never cancel protective orders when positions cannot be read: retry, then report and leave the stops in place.
+- Live broker: a protective / exit fill that arrives after the flat position snapshot is booked as the exit (P&L reaches the risk gate) instead of a phantom entry.
+- LIVE AUTO on direct broker links: the staleness watchdog now sees the feed data (was disarming immediately).
+- Deriv: risk gate / open P&L use stake × multiplier / price.
+- MT5 listener: only a connection that sent a hello becomes the active EA.
+- Changing a Rithmic / dxFeed / Exante endpoint to an unknown host wipes the stored secrets (unless new ones are saved with it).
+- Paper ledger table escapes symbol / source text; recorder survives disk errors.
+- Bitget real trade history (~1.5 h); footprint merges ticks per row when zoomed out; candle-estimated bars drawn as ≈ candles.
+
+## v1.12.4 — Connections (ATAS style)
+- Home → Connection: status light + Connections mini screen (status, Disconnect / Reconnect, recent feeds, all feeds), Recent ▾ (last 8 feed + symbol + timeframe), **Auto-connect last feed** checkbox; Panels group (Trade, Journal, Alerts, Tape, Scanner; Shift+click = mini screen).
+- Tools → Connections → Rithmic laid out like the ATAS dialog: Basic (Connection name, Login, Password, Server = System + Gateway, "List systems" from the gateway) and Advanced (Aggregated quotes — sent in RequestLogin, default on; Connection timeout; App name / version). Pre-connect checklist and rejected-login steps.
+- Rithmic: a rejected login or "logged in from elsewhere" is no longer retried (repeated attempts can block the login; reconnecting would keep kicking the other session).
+
+## v1.12.5 — Connect window, panels on Home
+- Home feed bar removed: **Home → Connect** opens the Connections window with the Connect form (feed, symbol, TV, feed keys, Connect / Disconnect), a status light and the current symbol on the button.
+- **Saved connections**: create (name + feed + symbol + timeframe), edit (✎ → Update), delete (🗑), connect; also in Recent ▾.
+- **🔑 Keys / login** on every feed that needs credentials opens that account's settings (Save / Test / Forget) as its own mini screen; Finnhub / Alpaca keys appear in the Connect form.
+- Side-panel tabs moved to **Home → Panels**: a click pops the panel out as a mini screen; the sidebar keeps the DOM and the signals log.
+
+## v1.12.6 — Chart ribbon dropdowns
+- Chart tab: Chart type, Profile, Navigate and Snapshot stay as buttons; Style, Price scale, Crosshair, Compare, Bar replay, Time and Timeframe are dropdowns ("Chart settings"). Ribbon menus open above floating mini screens.
+
+## v1.12.7 — Drawing objects, TradingView-style editing
+- **Floating toolbar** over the selected drawing(s): template ▾, line / background / text colour, width, line style, ⚙ settings, 🔔 alert, lock, clone, hide, delete, ⋯ more. Drag it by ⠿ (double-click ⠿ = follow the drawing again).
+- **Settings dialog** with tabs — Style (name, line, background, extend, price labels, fib levels add / edit / remove, position sizing), Text (text, colour, size, bold, italic), Coordinates (exact price and date / time of every point), Visibility (Seconds / Minutes / Hours / Days with from–to ranges). Live preview; OK = one undo step, Cancel / Esc restores.
+- **Templates**: Save as…, apply, delete; Save as default (new drawings of that tool use it), Apply default, Reset to factory look.
+- **Multi-select**: Ctrl+click (chart or object tree), Ctrl+A; move, restyle, lock, hide, clone, copy and delete the whole selection.
+- **Ctrl+drag clones**; arrow keys nudge (← → one bar, ↑ ↓ one pixel, Shift ×10); context menu: Coordinates…, Visibility…, Template…, Select all.
+
+## v1.12.8 — Real orders to MetaTrader 5 and Deriv from the Trade ribbon
+- Trade ribbon → **Send orders to**: Paper (simulated) · MetaTrader 5 · Deriv, with a status light. Choosing MT5 / Deriv switches the chart to that platform's feed, so orders are priced on the data you see.
+- **⚡ Go LIVE** mini screen: readiness checklist (MT5: EA connected, account with "Allow order commands"; Deriv: token with Trade scope saved, connection open, account allows trading) with one-click fixes (Switch the chart, 🔑 Enter token), account + mode (LIVE MANUAL / LIVE AUTO), typed account confirmation, Arm, Back to PAPER, FLATTEN ALL + DISARM.
+- When armed, Buy market / Sell market send real market orders with the bracket's stop-loss and first target; Flatten closes the real position. Caption shows "LIVE → MT5 / Deriv · account". Same safety as the Live panel: every start PAPER, confirmation dialog, hard risk limits, kill switch (Ctrl+Shift+K).
+
+## v1.12.9 — Panels ▾ drill-down, TradeSaber indicators, duplicate commands removed
+- Home → **Panels ▾**: one drill-down menu with search — Trading · Order flow · Research · Market context · Tools & learning (each panel pops out as a mini screen) and **Indicators ▸ category ▸ indicator** (click toggles it on the chart; the menu stays open to tick several). Badge = open panels.
+- **TradeSaber indicator pack** (new category; ideas by TradeSaber, reimplemented in TypeScript, no NinjaTrader code): Advanced Trading Signal, Candle MACD, Inside Bar, Reversal Bar (simple / wick), Pullback Trigger, Volume Signal, Opening Range Breakout (time zone, mid / quarters / targets, signal codes ±1…±9), Multi-Series High / Low (prev 60m / 240m / day / week + current day / week), TTM Squeeze (John F. Carter), TS SuperTrend (smoothed, ATR / DualThrust), Auto Qty + R:R target. Fixes vs the originals: AutoQTY sizes in ticks and rounds down (risk ≤ budget); TTM exits only the open side; ORB levels once the range is complete. No look-ahead (tested).
+- Duplicate commands removed (all still reachable from Panels ▾): Trade → Panels (Brackets, Strategy, Journal, Alerts) and Tape (4 buttons opening 2 panels), Trade → "Live trading" (= Go LIVE), Analysis → Research / Market context, Analysis → Quant lab and "Arb & Vol", Tools → Extensions (4 buttons opening the Tools panel), Tools → "Setups panel" (= Home → Setups), View → "Pop out ▾".
+
+## v1.13.0 — Indicators & Strategies tab, TradingView chart features (batch 1)
+- **Indicators & Strategies** ribbon tab (was Indicators): every indicator, level, signal engine and strategy in named groups — Indicators (library, favourites, templates) · Order flow · Levels & profiles (incl. the Volume / TPO profile and the volume-profile toggle) · Signals & models · Options levels (IV walls…) · Strategies (Strategies ▾, On chart, Setups, Rank, Risk, Risk overlays, Trade manager). Compact two-row layout. Moved from Home, Chart, Tools, View and Analysis; the empty Analysis tab is gone and its research desks (Funding, Options & vol, Exec algos) are in Tools → Research.
+- **Command palette** (Ctrl+K or /): find and run any ribbon command, open any panel, toggle any indicator, switch feed or timeframe, or type a symbol to put it on the chart.
+- **Chart → Display ▾**: bar-close countdown, previous-day close line, visible high / low labels, session breaks, symbol watermark, time zone. **Colours ▾**: up / down candles, background, grid, scale text (Reset). **Export CSV** of the chart's bars.
+- Gap audit vs TradingView recorded; next batches: drag-to-modify order lines + click-to-trade DOM, fixed / visible-range volume profile, multi-chart crosshair / time / drawing sync, indicator-value alerts with frequency / expiry, backtest trades on the chart + trade list, watchlist, scale on the left, custom spread / ratio symbols.
+
+## v1.13.1 — Trade from the chart and DOM, market dropdown, OTE
+- **Drag order lines**: drag the stop / target lines of the manual position on the chart (paper and LIVE; LIVE asks to confirm unless skipped). A stop can't be dragged through the market; a target stays on the profit side. LIVE positions and working orders now show on the chart.
+- **DOM click-to-trade**: left-click a ladder row = limit order at that price (bid side buys, ask side sells) with the Trade panel's qty and bracket; right-click = cancel the working order. Paper limit entries fill at the limit; LIVE sends a real limit order with SL/TP (risk checked at the limit) and cancels at the platform. Working orders, entries, stops and targets are tagged on the ladder.
+- **Market dropdown on the chart legend**: click "SYMBOL ▾ · TF · type" → market (feed) selector, timeframe chips, searchable symbol list of that venue (Deriv names included).
+- **Fixed range volume profile** drawing tool (Projection): profile of the bars in the range with POC, 70 % value area and total volume.
+- **Multi-chart crosshair sync**: hovering one chart marks the same time on the other layout panes.
+- **ICT / SMC indicators**: **ICT OTE** (62 / 70.5 / 79 % zone of the impulse after a break of structure, stop at the origin, targets extreme / −27 % / −62 %, entry dot at the 70.5 % tap) and **OTE + Break & Retest** (entry only when the broken level inside the zone is retested and held). **OTE drawing tool** in Fib & Gann. The "ICT OTE" strategy remains in Strategies ▾ → SMC.
+
+## v1.13.2 — Verified strategies (backtest study) on the Trade tab
+- Trade → **Verified strategies**: 🎯 Strategies ▾ opens the study table (Asset · TF · Strategy · Trades · Win rate · New-data win rate · Avg R; filter This chart / Profitable / All; sortable). Per row: **Chart** (switch to that market + timeframe, enable the strategy, draw its setups) and **Auto** (also a LIVE AUTO source when LIVE AUTO is armed; disabled for strategies that lost money on average).
+- **Verified only (70 %+)** (default on): the setup engine fires a strategy only on the venue + symbol + timeframe where it won 70 %+ of 30+ trades AND was profitable in the study (21,340 backtests over Deriv and 12 crypto / energy feeds). Signals, alerts, paper and LIVE AUTO orders all follow the gate. Data: src/setups/verifiedStudy.json.
+
+## v1.13.3 — Buyers vs Sellers (liquidity)
+- ICT / SMC → **Buyers vs Sellers (liquidity)**: sellers zone (top of the recent range) and buyers zone (bottom) shaded, with Sellers % / Buyers % (share of aggressive volume: delta, else down/up-candle volume) in the legend.
+
+## v1.13.4 — Buyers vs Sellers drawn as zones
+
+- The indicator now draws two solid boxes over the current range only (last `len` bars, running past the last bar):
+  a red sellers box (top zone) and a green buyers box (bottom zone), each with a solid "Sellers xx.x%" / "Buyers xx.x%" tag.
+  The faint rolling step lines and fills across the whole history are no longer drawn (renderer `bsZones` in indicatorPanes.ts).
+
+## v1.13.5 — Buyers vs Sellers baseline
+
+- Laid out like the reference: the current price is the baseline (dotted line). The red sellers zone runs from it up to the range high and the green buyers zone from it down to the range low; both extend to the right edge of the chart, with the Sellers % / Buyers % tags beside the last bar.
+
+## v1.13.6 — Buyers vs Sellers: volume-profile basis
+
+- New "Basis" setting. Order flow (default, as before): buy vs sell volume over the lookback. Volume profile: the
+  lookback's volume profile split at the current price — volume traded above it is Sellers %, below it is Buyers %.
+
+## v1.13.7 — Buyers vs Sellers: order-book (resting liquidity) basis
+
+- New Basis "Order book": resting asks above the price vs resting bids below it, inside the range, from the live depth
+  (src/indicators/liveBook.ts, fed by app.onBook). The higher % is the side holding more liquidity. Tags show
+  "· book"; without fresh depth (no DOM feed, or older than 15 s) it falls back to the volume profile ("· profile").
+
+## v1.13.8 — Buyers vs Sellers: range-position basis
+
+- New Basis "Range position": the % is where the price sits in the range (share of the range above the price =
+  Sellers %, below = Buyers %), so it always equals the zone sizes. No volume involved.
+
+## v1.13.9 — Session Bayesian Particle Filter (TradingIQ port)
+
+- New Volume indicator "Session Bayesian Particle Filter (TradingIQ)" — a TypeScript port of "IQ Session Bayesian
+  Particle Filter" by Trading-IQ (MPL-2.0, src/indicators/bayesSession.ts keeps that licence and credit). Forecasts
+  where each session's volume will trade: heatmap, predicted vs realised profile, bull / bear bias badge, expected
+  bull / bear levels and expected HVNs (POC always shown). Session D / 4h / 1h / W; quality Fast … Max (100–4 000
+  particles); last 5 000 bars like the original. Renderer `bayesSession` in indicatorPanes.ts; the filter state at the
+  current session's open is cached, so live ticks only replay the current session.
+
+## v1.13.10 — Deriv closed markets; particle-filter profile fit
+
+- Deriv: `MarketIsClosed` (forex, commodities, stock indices and the WLD basket indices at weekends / holidays) is no
+  longer an error. The feed loads the last session's ticks without subscribing, reports the new feed state `closed`
+  ("Market closed — opens <time> UTC"), shows MARKET CLOSED (amber) instead of STALE, raises no stale alert, and
+  subscribes again automatically at the reopen time (+5 s; every 10 min if no time is given). Checked live against all
+  89 Deriv symbols on 2026-10-31: 43 open (streaming), 46 closed (all return history without a subscription).
+- Session Bayesian Particle Filter: the [predicted | badge | realised] block is kept inside the plot (each half ≤ 15 %
+  of the plot width; slides left when the last bar is near the price scale) instead of running under the price scale.
+
+## v1.13.11 — Liquidity Draw
+
+- New ICT / SMC indicator "Liquidity Draw" (port of the user's LIQDRAW Lua script): untouched swing highs in the last
+  `look` candles = buy-side pools, untouched swing lows = sell-side pools; Buy-side % = pools above / all pools. The
+  nearest three pools each side are drawn as flat lines across the chart with "Buy-side xx% (n)" / "Sell-side xx% (n)"
+  tags; No CALL / PUT signals (removed on request). Swings confirmed after
+  `side` closed candles (no repaint). Renderer `liqDraw` in indicatorPanes.ts.
+
+## v1.13.12 — Crash fix: connecting MT5 bridge (Deriv BOOM1000) froze the app
+
+- Cause: the order-flow suite's HVN levels ran `Math.max(...profile)` over the session volume profile. On the MT5
+  bridge with Deriv's Boom 1000 (0.001 tick over thousands of points of history) the profile spans hundreds of
+  thousands of rows → "Maximum call stack size exceeded" on every bar and a frozen window.
+- `VolumeProfile.binned()` (≤ 4 000 bins, visits only traded rows); `valueArea` and `volumeNodes` use it and map bins
+  back to rows — identical results for profiles of ≤ 4 000 rows. New `core/arrayStats` maxOf / minOf replace the
+  array spreads over data-sized arrays (profiles, equity curves, price series, IB ticks, drawing ranges, COT).
+- Approximate (candle-built) history bars get at most 120 price levels (`MAX_APPROX_LEVELS`, evenly spaced rows;
+  volume and delta preserved). One level per row turned two days of Boom 1000 M1 candles at a 0.001 tick into
+  hundreds of millions of cells (renderer at 3 GB, frozen window).
+- TPO (market) profile: at most 600 rows per session (`MAX_TPO_ROWS`, every k-th grid row) — one letter per row per
+  30-min bracket was 13 % of the startup CPU on MT5 Boom 1000 (≈ 3 s of blocked UI).
+- IV walls ribbon: buttons are kept by reference, so the ribbon dropdowns moving them no longer throws
+  "Cannot read properties of null (reading 'classList')".
+
+## v1.13.13 — Go LIVE: typed confirmation no longer wiped
+
+- The Go LIVE window re-rendered (empty) whenever the bridge reported an account update, wiping the typed
+  confirmation, so Arm LIVE kept failing with "type the account name … exactly to confirm". The typed text, the
+  chosen mode and the focus now survive re-renders.
+- The confirmation accepts the account name or its login/id, still case-sensitive and exact; leading/trailing spaces
+  and pasted zero-width characters are ignored. A person's name is not accepted (it does not identify the account).
+
+## v1.14.0 — Stable connections
+
+- ReconnectingSocket (every WebSocket feed: Deriv, Binance, Bybit, Alpaca, Finnhub, the exchanges, ATAS / NT8 bridges,
+  liquidations, Python bridge):
+  - connect timeout (12 s): a hanging connect is abandoned and retried instead of "connecting" forever;
+  - reconnects at once, backoff reset, when the network comes back (`online`) or the PC wakes from sleep (a > 30 s
+    wall-clock jump between 5 s beats) — sockets that survive a sleep are half-open;
+  - backoff 0.5 s → 30 s with ±20 % jitter; one retry scheduled at a time;
+  - socket errors show "reconnecting" (no false ERROR / stale alarms) until 3 retries in a row have failed.
+- MT5 bridge: a silent EA is asked to `resync` (hello + history refills the gap) at most every 30 s, not just reported.
+- Checked live on Deriv R_100: a dropped socket is live again in ~1 s with the gap refilled, the chart is not reset,
+  no duplicate or out-of-order ticks. Also: Trade panel shows the armed mode / account; the only reported account is
+  preselected; the confirm field says "account number — not your name".
+
+## v1.14.1 — Timeframe buttons change the chart
+
+- Changing the Home TF (legend picker 1s … 1D buttons, command palette, Home ribbon, Connections hub) only updated
+  the selector; the chart kept its timeframe until the next Connect. The Home TF change now restarts the running feed
+  on the new timeframe right away (Chart Engine's own TF selector restarts it once, not twice). Checked: Deriv R_100
+  5m → 4h gives 400 four-hour bars, live.
+
+## v1.15.0 — Reversal Confirm (gap + retest); chart off-screen after a symbol change
+
+- New ICT / SMC indicator "Reversal Confirm (gap + retest)" (src/indicators/reversalPack.ts): a copy of the Session Gap
+  logic (closure gaps drawn until filled; the original Session Gap is unchanged) plus the backtested reversal engine —
+  trend ≥ 3 ATR, RSI exhaustion, structure break, MACD flip, then a failed retest of the broken level. SELL / BUY dots
+  on the retest candle, stop and 2R target lines, "gap fade" when the reversal heads to an unfilled gap. Identical
+  signals to the research backtest (docs/research/Reversal_Backtest_Deriv.html): ~51 % reach 1R, 37 % reach 2R,
+  +0.10R / trade (+0.17R unseen) before spread — not 100 %.
+- Chart: the vertical pan is in price units, so a pan made on one symbol put the next symbol's candles off-screen
+  (R_75 at ~40 000 on a 32 900–33 700 axis). A new feed / symbol now starts auto-fitted at the live edge; a reconnect
+  or timeframe change on the same symbol keeps the view.
+
+## v1.15.1 — Saved templates survive closing the app
+
+- Templates were saved only to localStorage, which Chromium writes to disk lazily; closing (or force-closing) the app
+  shortly after saving lost them. Now: (1) the window flushes storage on close and before quit
+  (`session.flushStorageData()`); (2) every template save is also written atomically to
+  `%APPDATA%\TradeMax\store-templates.json` (electron/userStore.cjs, IPC `tm-store-get/set`, whitelisted key), and on
+  startup templates missing from localStorage are restored from that file (default template included).
+
+## v1.15.2 — Chart re-fits after a timeframe change
+
+- Going from a higher timeframe to a lower one kept the vertical pan / zoom sized for the big candles, so the small
+  candles sat off-screen (R_25 ~2 972 on a 2 980–3 030 axis). A timeframe change now re-fits the chart like a symbol
+  change; a plain reconnect on the same symbol and timeframe still keeps the view.
+
+## v1.15.3 — Reversal Confirm always shows its state
+
+- The full reversal signal fires about once in 700 candles, so on a 400-candle chart it usually had nothing to draw
+  and looked broken. It now draws (after its dots and lines) a status tag: an active trade (stop / 2R target), a setup
+  waiting for its retest (blue "watch" line at the level), or "last BUY/SELL n candles ago" / "no signal in the n
+  loaded candles — watching". New outputs `watch` / `watchDir`; generic `drawAfter` hook on IndicatorDef.
+
+## v1.16.0 — Reversal scanner
+
+- Indicators & Strategies → 🔎 Reversal scan (src/ui/reversalScanMount.ts): runs Reversal Confirm (gap + retest) on
+  every asset of the current market (top 30 / 80 / 150 / all, any timeframe 1m–1D) from each venue's public candle
+  history — no feed is started — and lists active trades (stop / 2R target), setups waiting for a retest (level) and
+  signals in the last 50 candles with their outcome (hit 2R / stopped / open). "📈 View" switches the main chart to the
+  asset at the scanned timeframe. Checked: all 89 Deriv assets on 5m in ~40 s. Pure summary `reversalStatus()` in
+  reversalPack.ts (tested).
+
+## v1.16.1 — Shorter text
+
+- Reversal scanner: short controls (timeframe / Top N / Scan / All), rows like "BUY setup · retest 9561.1",
+  "SELL · 15 bars ago · SL hit", 📈 opens the chart, no footnote. Chart status tag: "Reversal · watching",
+  "SELL setup · retest …", "BUY · SL … · TP …". Go LIVE / Trade panel: "Account #" with the number as placeholder;
+  arm error "type "41310911" to arm".
+
+## v1.16.2 — Options levels removed; shorter status text
+
+- Removed the Tools → Options levels group (IV walls, Wall alerts, Ceiling / Floor, Levels) and its chart overlay
+  (mountIvWalls no longer mounted; analysis/ivWalls.ts kept).
+- Status line "R_100 · live" (full detail on hover); live-data line "● LIVE · R_100 · 2s" / "STALE · …" /
+  "CLOSED · …" / "Not connected"; Signals & Trades "History: 7051 trades since 08:50", "History: 400 bars",
+  "Ready · 399 bars · bias both". Reversal scanner follows the chart's market while idle.
+
+## v1.16.3 — Setups / Rank / Risk inside Strategies ▾
+
+- The Setups / Rank / Risk buttons moved from the Strategies ribbon group into the existing "Strategies ▾" dropdown
+  (a row under its search box); clicking one opens the Setup Monitor section and closes the menu. The whole group is
+  moved so its click handler comes along — before, only the buttons were moved and they no longer opened anything.
+
+## v1.17.0 — Petronous SSO login
+
+- TradeMax opens on a login page (electron/login.html) and loads the trading UI only after a verified Petronous SSO
+  sign-in: Keycloak `https://sso.petronous.com/realms/petronous`, client `petro-ai-workforce` (shared with Petro AI
+  Workforce), role `petro-ai-workforce-user`. electron/sso.cjs is a port of Petro AI Workforce's sso.rs: Authorization
+  Code + PKCE S256 with the registered loopback redirect `http://127.0.0.1:53682/callback`, state + nonce, access / ID
+  tokens verified against the realm JWKS (issuer, azp / audience, expiry; RS / PS / ES only, never HS), role on the
+  realm or this client. Refresh token encrypted with safeStorage in userData (`sso-session.bin`); session restored at
+  launch, re-checked every 15 min (revoked access → back to the login page; a network blip keeps the session).
+  Unreachable SSO at start-up → "Try again". File → Account shows the user + Sign out (ends the Keycloak session).
+  The lock lives in the main process (the UI page only loads for a verified user). Dev only: `TRADEMAX_SSO=off` with an
+  unpackaged build skips it; the installed app always requires sign-in.
+
+## v1.17.1 — Verified strategies: opportunity scan
+
+- 🔎 Scan in the Verified strategies window checks every listed row now: candles are fetched once per market +
+  timeframe (public history, no feed started) and each row's strategy runs on the latest closed candles
+  (src/setups/opportunity.ts, same context as the backtest). New "Now" column: BUY / SELL with entry · SL · TP for a
+  signal triggered in the last 3 candles, "forming" for a setup still building, "—" otherwise; rows with an
+  opportunity sort first. Checked: 46 markets, 64 profitable rows in ~40 s.
+
+## v1.17.2 — Chart no longer shakes
+
+- Zoomed in (always in footprint mode), the vertical centre followed the live candle's mid on every tick, and the
+  footprint auto-zoom was recomputed every frame — the chart shook with each price change. Now the centre stays put
+  until the live candle reaches the edge of the view (92 %) and the auto-zoom only changes on a > 15 % difference.
+  Measured on Volatility 100 (1s): candles 0 view moves in 14 ticks (zoomed: 0 in 15); footprint 4 in 20 ticks (only
+  when the candle ran off screen).
+
+## v1.18.0 — Fuller liquidations; real-trade archives for backtests
+
+- Liquidations now merge three free streams (src/positioning/liquidations.ts): Binance USD-M `!forceOrder@arr`
+  (sampled, ≤ 1 per symbol per second), Bybit `allLiquidation.<SYM>` and OKX `liquidation-orders` (every one; OKX
+  contracts × ctVal). Each carries its venue; the per-venue side conventions were checked against live OKX data and
+  Bybit's docs (Bybit "Buy" = a long was liquidated, Binance SELL order = a long). Live check: OKX BTC long
+  liquidations ($3,848, $77) came through.
+- Backtests → Bars: "Real trades archive (Binance / Bybit)" + Archive days (1–30). electron/tradeArchive.cjs downloads
+  the free Binance Data Vision aggTrades / Bybit public trading files (T+1, no key) once into userData/archives (4 GB
+  LRU cap), stream-decompresses them and aggregates every trade with its real aggressor side into exact footprint bars
+  (bid / ask per row, delta, intrabar max / min delta). Verified: TRXUSDT day = awk totals exactly (Binance 607,222
+  trades, Bybit 463,625; volume + delta equal); BTCUSDT day = 2.11 M trades, 10 s first time / 1.5 s cached; the
+  order-flow strategies backtest on it with 0 approximate bars.
+
+## v1.19.0 — 18 more crypto venues (CCXT); non-time bars; spoof / wall-pull detection
+
+- Feed → "More crypto (CCXT, desktop app)": Gate, MEXC, HTX, KuCoin, KuCoin Futures, Crypto.com, BingX, dYdX, Lighter,
+  Aster, ApeX, Backpack, Upbit / Bithumb / Coinone (KRW), Coincheck (JPY), Bitvavo (EUR), Gemini (USD). CCXT 4.5.91
+  (MIT, github.com/ccxt/ccxt) runs in the main process (electron/ccxtFeeds.cjs — its REST calls are CORS-blocked in a
+  page): public WebSocket trades with the taker side + order book (≤ 10 / s, 200 levels a side), symbol lists with 24 h
+  volume, candle history (aggregated in the main process when a venue lacks the timeframe). Contract sizes are converted
+  to base units (MEXC/Gate 0.0001 BTC, HTX/KuCoin Futures 0.001). Public endpoints only — no keys, no orders.
+  Live check (Saturday): every venue went live with trades + book; Coinone / Coincheck have no candles in CCXT.
+  Luno was dropped: its WebSocket needs an API key.
+- Timeframe → "Non-time bars (from trades)": tick (100 / 500 / 1000 or auto), volume, dollar and imbalance (|net delta|)
+  bars. Auto size: the first 3 minutes are measured and the size set so bars average ≈ 1 or 5 minutes (imbalance:
+  mean |1-minute delta| × √minutes). Built from real trades only (candle history is skipped); exchange trade history
+  is replayed into them. Backtests → Real trades archive → Bar type uses the same rules in the main process
+  (tests check both builders give identical bars).
+- Spoof / wall-pull detection (src/core/wallPull.ts): a resting order ≥ 5× the median level size, resting ≥ 3 s, that
+  falls to ≤ 30 % of its peak without trades at its price explaining it. Pulled within 3 rows of the best price after
+  price came closer = "spoof?" (chart marker + log; pulled bid = fake support, pulled ask = fake resistance);
+  cancelled while far away = grey marker only. Live check with looser thresholds: Lighter BTC showed ask walls of
+  5–13 BTC pulled 0–3 rows before price reached them.
+
+## v1.19.1 — Forex with real trades: Kraken FX
+
+- Feed → "Forex with real trades": Kraken spot fiat pairs through CCXT — EUR/USD, GBP/USD, USD/JPY, USD/CHF, USD/CAD,
+  AUD/USD, EUR/GBP, EUR/JPY, EUR/CHF, EUR/CAD, EUR/AUD, AUD/JPY. Real exchange trades with the taker side and a
+  100-level book (unlike OANDA / Deriv quotes, where volume and side are estimated). Rows are one pip (0.0001; 0.01 for
+  JPY quotes); forex session start, no crypto positioning streams. The symbol list shows only fiat pairs.
+  Small venue: 24 h volume EUR/USD ≈ $12 M, GBP/USD ≈ $6 M, USD/CAD ≈ $2 M, the crosses far less (JPY pairs have wide
+  spreads). Live check (Saturday): all 12 streamed book + candles; EUR/USD, GBP/USD, USD/CAD printed trades in 40 s.
+
+## v1.20.0 — Winning setups per asset class (Forex / Crypto / Gold / Stocks / Indices)
+
+- Quant Edge pack (src/setups/detectors/ind/quantEdge.ts, 24 original detectors): RSI(2) and IBS trend pullbacks,
+  three-bar exhaustion, ATR stretch, VWAP z-score, regression channel, Hurst-regime band fade, Kalman pullback,
+  Fisher turn, Stoch-RSI hook, Keltner / Donchian-midline / Heikin-Ashi / squeeze continuation, HTF-trend dip,
+  liquidity sweep, capitulation and volume-climax reversals, opening-range false break, real order-flow delta
+  divergence / absorption / cumulative-delta trend, and "Quantum Confluence" (≥ 3 of 6 reversion edges agree).
+- Study (scripts/quantStudy: fetch → run → merge): every strategy (217 incl. the pack) replayed with no look-ahead
+  and trading costs over 54 real markets × 15m / 1h (≈ 5,000 bars each): Kraken + Deriv forex (12 pairs), Binance
+  crypto with real taker delta (8), gold (Hyperliquid xyz:GOLD, Binance PAXG, Deriv XAU), Hyperliquid xyz stocks
+  (10) and indices (Hyperliquid + Deriv, 9) — 22,724 runs. Rule: ≥ 70 % winners AND avg R > 0 after costs AND
+  PF ≥ 1.15 AND the newest 30 % (never used for selection) still ≥ 65 % winners with avg R > 0.
+- Result (src/setups/quantStudy.json): no strategy passed for a whole class; 35 passed on single markets
+  (Forex 14, Crypto 12, Indices 7, Gold 1, Stocks 1). The highest-hit-rate ideas (three-bar exhaustion 76–77 %,
+  RSI(2) 72 %) lose money after costs across classes, so they are only kept where they also made money.
+  Persistence check: of runs that looked good on the first 70 %, 23 % held on the newest 30 % (vs 6.5 % for any
+  run) — real but not certain; some single-market passes may still be luck.
+- Trade ribbon → "Winning setups (70 %+)": 💱 Forex, ₿ Crypto, 🥇 Gold, 📈 Stocks, 📊 Indices dropdowns. Pick a setup →
+  chart switches to its market + timeframe, strategy enabled and drawn. "Scan all … markets" checks every listed
+  setup for a trade now. The setups also join the "Verified only" gate.
+- Fixed before release: qe_htfdip read the still-forming higher-timeframe bar (caught by the existing look-ahead test).
+
+## v1.21.0 — Synthetics and Commodities & Metals classes
+
+- Trade ribbon → 🎲 Synthetics (Deriv) and 🛢 Commodities & Metals dropdowns, same rule as the other classes.
+- Study extended (scripts/quantStudy, `fetch.mjs <dir> "^(synthetic|commodities)$"`): 20 Deriv synthetic indices
+  (Volatility 10–100 and 1s, Boom / Crash 500 & 1000, Jump 10 / 50 / 100, Step, Daily Bull / Bear) and 10 commodity /
+  metal markets (Deriv silver / platinum / palladium; Hyperliquid silver, platinum, palladium, copper, WTI, Brent,
+  natural gas — aluminium, corn, wheat and uranium have no candle history there) × 15m / 1h, all 217 strategies:
+  12,784 more runs (35,508 in total).
+- Passed: Synthetics 34, Commodities & Metals 5 (single-market; none class-wide). Persistence (first 70 % good →
+  newest 30 % held): synthetics 33 % vs 9.5 % for any run, commodities 12 % vs 4.5 %.
+- Gold keeps its own class; Deriv XAG / XPT / XPD and Hyperliquid silver / platinum / palladium / energy / grains map to
+  Commodities & Metals; every Deriv synthetic (R_, 1HZ, BOOM, CRASH, JD, stpRNG, RB, RDB, WLD) maps to Synthetics.
+- The Synthetics window warns that Deriv generates these prices with a random-number process.

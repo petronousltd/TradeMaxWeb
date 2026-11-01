@@ -1,0 +1,528 @@
+import { ccxtSymbols, ccxtVenue, isCcxtKind } from './ccxtFeed';
+import { DERIV_PUBLIC_WS } from './deriv';
+import { publicFetch } from './publicRest';
+import { APEX_SYMBOLS } from './ninjaBridge';
+import { isVendorKind, vendorPickerSymbols } from './vendors';
+import { TRADINGVIEW_POPULAR } from './tradingview';
+
+/**
+ * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
+ * both the tradable symbols and 24h volume, so the list can be sorted by liquidity. Every parser is pure
+ * (tested on recorded shapes); `fetchSymbols` falls back to a static popular list when a venue is unreachable
+ * (blocked region, DNS filter, offline).
+ */
+
+export interface SymbolInfo {
+  /** Exact symbol the venue's feed expects (BTCUSDT, BTC-USDT-SWAP, PF_XBTUSD, BTC-PERPETUAL, BTC…). */
+  symbol: string;
+  base: string;
+  quote: string;
+  last?: number;
+  /** 24h volume in quote currency (USD-ish), for sorting. */
+  quoteVolume?: number;
+  /** Non-monetary activity measure used for sorting when there is no quote volume (e.g. Deriv trade_count). */
+  activity?: number;
+  /** Human-readable instrument name (Deriv: "Volatility 100 (1s) Index"). */
+  name?: string;
+  /** Price increment / pip (Deriv active_symbols pip_size), used for the auto row size. */
+  pip?: number;
+  /** Venue category (Deriv market: forex, indices, synthetic_index, commodities, cryptocurrency; stocks...). */
+  market?: string;
+}
+
+export interface SymbolList {
+  venue: string;
+  symbols: SymbolInfo[];
+  /** True when the live list could not be fetched and the static fallback is shown. */
+  fallback: boolean;
+  error?: string;
+  at: number;
+}
+
+type Json = Record<string, unknown>;
+const n = (x: unknown) => (x === undefined || x === null || x === '' ? undefined : Number(x));
+const byVolume = (a: SymbolInfo, b: SymbolInfo) =>
+  (b.quoteVolume ?? -1) - (a.quoteVolume ?? -1) || (b.activity ?? -1) - (a.activity ?? -1) || a.symbol.localeCompare(b.symbol);
+
+/** Binance USDⓈ-M /fapi/v1/ticker/24hr — only USDT/USDC perps (dated futures contain "_"). */
+export function parseBinance(rows: Json[]): SymbolInfo[] {
+  return rows
+    .filter((r) => !String(r.symbol).includes('_') && /(USDT|USDC)$/.test(String(r.symbol)))
+    .map((r) => {
+      const s = String(r.symbol);
+      return { symbol: s, base: s.replace(/(USDT|USDC)$/, ''), quote: s.endsWith('USDC') ? 'USDC' : 'USDT', last: n(r.lastPrice), quoteVolume: n(r.quoteVolume) };
+    });
+}
+
+/** Bybit /v5/market/tickers?category=linear → result.list (turnover24h = quote volume). Dated futures contain "-". */
+export function parseBybit(body: Json): SymbolInfo[] {
+  const list = ((body.result as Json | undefined)?.list as Json[] | undefined) ?? [];
+  return list
+    .filter((r) => !String(r.symbol).includes('-'))
+    .map((r) => {
+      const s = String(r.symbol);
+      return { symbol: s, base: s.replace(/(USDT|USDC|PERP)$/, ''), quote: s.endsWith('USDC') ? 'USDC' : 'USDT', last: n(r.lastPrice), quoteVolume: n(r.turnover24h) };
+    });
+}
+
+/** OKX /api/v5/market/tickers?instType=SWAP → data (volCcy24h is in base coin → × last). */
+export function parseOkx(body: Json): SymbolInfo[] {
+  return ((body.data as Json[] | undefined) ?? []).map((r) => {
+    const s = String(r.instId);
+    const [base, quote] = s.split('-');
+    const last = n(r.last);
+    const baseVol = n(r.volCcy24h);
+    return { symbol: s, base, quote, last, quoteVolume: last !== undefined && baseVol !== undefined ? last * baseVol : undefined };
+  });
+}
+
+/** Bitget /api/v2/mix/market/tickers?productType=USDT-FUTURES → data. */
+export function parseBitget(body: Json): SymbolInfo[] {
+  return ((body.data as Json[] | undefined) ?? []).map((r) => {
+    const s = String(r.symbol);
+    return { symbol: s, base: s.replace(/USDT$/, ''), quote: 'USDT', last: n(r.lastPr), quoteVolume: n(r.quoteVolume ?? r.usdtVolume) };
+  });
+}
+
+/** Coinbase Exchange /products (+ optional /products/stats for 24h volume & last). */
+export function parseCoinbase(products: Json[], stats: Record<string, Json> = {}): SymbolInfo[] {
+  return products
+    .filter((p) => p.status === 'online' && !p.trading_disabled)
+    .map((p) => {
+      const s = String(p.id);
+      const st = stats[s]?.stats_24hour as Json | undefined;
+      const last = n(st?.last);
+      const vol = n(st?.volume);
+      return { symbol: s, base: String(p.base_currency), quote: String(p.quote_currency), last, quoteVolume: last !== undefined && vol !== undefined ? last * vol : undefined };
+    });
+}
+
+/** Kraken Futures /derivatives/api/v3/tickers → tickers (perpetuals only: PF_ prefix). */
+export function parseKraken(body: Json): SymbolInfo[] {
+  return ((body.tickers as Json[] | undefined) ?? [])
+    .filter((t) => /^PF_/.test(String(t.symbol)) && !t.suspended)
+    .map((t) => {
+      const s = String(t.symbol);
+      const base = s.replace(/^PF_/, '').replace(/USD$/, '');
+      return { symbol: s, base: base === 'XBT' ? 'BTC' : base, quote: 'USD', last: n(t.last), quoteVolume: n(t.volumeQuote) };
+    });
+}
+
+/** Deribit public/get_book_summary_by_currency?kind=future (per currency) → perpetuals only. */
+export function parseDeribit(rows: Json[]): SymbolInfo[] {
+  return rows
+    .filter((r) => String(r.instrument_name).endsWith('PERPETUAL'))
+    .map((r) => {
+      const s = String(r.instrument_name);
+      return { symbol: s, base: s.split(/[-_]/)[0], quote: s.includes('_USDC') ? 'USDC' : 'USD', last: n(r.last), quoteVolume: n(r.volume_usd) };
+    });
+}
+
+/** Hyperliquid info {type:'metaAndAssetCtxs'} → [meta.universe, assetCtxs] aligned by index. */
+export function parseHyperliquid(body: unknown): SymbolInfo[] {
+  const [meta, ctxs] = body as [{ universe: Array<{ name: string; isDelisted?: boolean }> }, Json[]];
+  return meta.universe
+    .map((u, i) => ({ u, c: ctxs[i] ?? {} }))
+    .filter(({ u }) => !u.isDelisted)
+    .map(({ u, c }) => ({ symbol: u.name, base: u.name, quote: 'USD', last: n(c.markPx), quoteVolume: n(c.dayNtlVlm) }));
+}
+
+/**
+ * Deriv `active_symbols` ("brief") response -> symbols. Field names differ by gateway: the public gateway
+ * returns `underlying_symbol` / `underlying_symbol_name`, the legacy v3 API `symbol` / `display_name`.
+ * Suspended instruments are dropped; closed markets (forex at weekends) are kept. `pip_size` here is the
+ * price increment (0.00001), unlike the tick stream's `pip_size` which is a decimal count.
+ */
+export function parseDerivActiveSymbols(body: Json): SymbolInfo[] {
+  const rows = (body.active_symbols as Json[] | undefined) ?? [];
+  return rows
+    .filter((r) => !r.is_trading_suspended)
+    .map((r) => {
+      const s = String(r.underlying_symbol ?? r.symbol);
+      const fx = /^(frx|cry)([A-Z]{3,4})([A-Z]{3})$/.exec(s);
+      return {
+        symbol: s,
+        base: fx ? fx[2] + fx[3] : s,
+        quote: fx ? fx[3] : '',
+        name: String(r.underlying_symbol_name ?? r.display_name ?? s),
+        market: String(r.market ?? ''),
+        pip: n(r.pip_size),
+        activity: n(r.trade_count),
+      };
+    });
+}
+
+/**
+ * Bitstamp GET /api/v2/trading-pairs-info/ (+ optional GET /api/v2/ticker/ for last & 24h volume).
+ * Only pairs with trading "Enabled". Ticker rows are matched by `pair` ("BTC/USD") = pairs-info `name`.
+ */
+export function parseBitstamp(pairs: Json[], tickers: Json[] = []): SymbolInfo[] {
+  const byPair = new Map(tickers.map((t) => [String(t.pair), t]));
+  return pairs
+    .filter((p) => p.trading === 'Enabled')
+    .map((p) => {
+      const name = String(p.name);
+      const [base, quote] = name.split('/');
+      const t = byPair.get(name);
+      const last = n(t?.last);
+      const vol = n(t?.volume);
+      return { symbol: String(p.url_symbol), base, quote, last, quoteVolume: last !== undefined && vol !== undefined ? last * vol : undefined };
+    });
+}
+
+const USDISH = /^(USD|USDT|UST|USDC|PERP)$/;
+
+/** Bitfinex asset codes → common tickers (UST = Tether; perp legs end in F0). */
+function bitfinexAsset(code: string): string {
+  const c = code.replace(/F0$/, '');
+  return c === 'UST' ? 'USDT' : c === 'UDC' ? 'USDC' : c;
+}
+
+/**
+ * Bitfinex GET /v2/tickers?symbols=ALL → trading pairs ('t…'; funding 'f…' rows are skipped).
+ * Row: [SYMBOL, BID, BID_SIZE, ASK, ASK_SIZE, DAILY_CHANGE, DAILY_CHANGE_REL, LAST_PRICE, VOLUME (base), HIGH, LOW].
+ * Pairs with 4+ letter assets use a colon (tDOGE:USD, perps tBTCF0:USTF0). Test pairs are dropped.
+ */
+export function parseBitfinexTickers(rows: unknown[][]): SymbolInfo[] {
+  return rows
+    .filter((r) => typeof r[0] === 'string' && /^t/.test(r[0]) && !/TEST/.test(r[0]))
+    .map((r) => {
+      const s = String(r[0]);
+      const pair = s.slice(1);
+      const [b, q] = pair.includes(':') ? pair.split(':') : [pair.slice(0, 3), pair.slice(3)];
+      const base = bitfinexAsset(b);
+      const quote = bitfinexAsset(q);
+      const last = n(r[7]);
+      const vol = n(r[8]);
+      return { symbol: s, base, quote, last, quoteVolume: USDISH.test(quote) && last !== undefined && vol !== undefined ? last * vol : undefined, market: /F0$/.test(q) ? 'perp' : 'spot' };
+    });
+}
+
+/** BitMEX GET /api/v1/instrument/active → open perpetuals (FFWCSX) and dated futures (FFCCSX). XBT shown as BTC. */
+export function parseBitmexInstruments(rows: Json[]): SymbolInfo[] {
+  return rows
+    .filter((r) => r.state === 'Open' && (r.typ === 'FFWCSX' || r.typ === 'FFCCSX'))
+    .map((r) => {
+      const root = String(r.rootSymbol ?? r.underlying ?? '');
+      return {
+        symbol: String(r.symbol),
+        base: root === 'XBT' ? 'BTC' : root,
+        quote: String(r.quoteCurrency ?? ''),
+        last: n(r.lastPrice),
+        // foreignNotional24h is in the quote currency (USD for XBTUSD, USDT for XBTUSDT).
+        quoteVolume: n(r.foreignNotional24h),
+        market: r.typ === 'FFWCSX' ? 'perp' : 'futures',
+      };
+    });
+}
+
+/** Phemex GET /md/v3/ticker/24hr/all → USDⓈ-M perpetuals (unscaled "Rp"/"Rv" fields; turnoverRv = quote volume). */
+export function parsePhemexTickers(body: Json): SymbolInfo[] {
+  return ((body.result as Json[] | undefined) ?? [])
+    .filter((r) => /^[A-Z0-9]+(USDT|USDC)$/.test(String(r.symbol)))
+    .map((r) => {
+      const s = String(r.symbol);
+      return { symbol: s, base: s.replace(/(USDT|USDC)$/, ''), quote: s.endsWith('USDC') ? 'USDC' : 'USDT', last: n(r.lastRp), quoteVolume: n(r.turnoverRv) };
+    });
+}
+
+/** WhiteBIT GET /api/v4/public/ticker → {MARKET: {last_price, quote_volume, base_volume, isFrozen}}; BASE_PERP = USDT perps. */
+export function parseWhitebitTickers(body: Record<string, Json>): SymbolInfo[] {
+  return Object.entries(body)
+    .filter(([s, r]) => s.includes('_') && !r.isFrozen)
+    .map(([s, r]) => {
+      const [base, q] = s.split('_');
+      const quote = q === 'PERP' ? 'USDT' : q;
+      return { symbol: s, base, quote, last: n(r.last_price), quoteVolume: USDISH.test(q) ? n(r.quote_volume) : undefined, market: q === 'PERP' ? 'perp' : 'spot' };
+    });
+}
+
+/** Finnhub free-tier websocket symbols (US stocks; OANDA forex; crypto - may be geo-blocked upstream). */
+/** Energy markets on Hyperliquid's HIP-3 "xyz" dex (symbol prefix is case-sensitive). */
+export const ENERGY_MARKETS: SymbolInfo[] = [
+  { symbol: 'xyz:CL', base: 'WTI', quote: 'USD', name: 'WTI crude oil' },
+  { symbol: 'xyz:BRENTOIL', base: 'BRENT', quote: 'USD', name: 'Brent crude oil' },
+  { symbol: 'xyz:NATGAS', base: 'NATGAS', quote: 'USD', name: 'Natural gas (Henry Hub)' },
+  { symbol: 'xyz:TTF', base: 'TTF', quote: 'EUR', name: 'Dutch TTF natural gas' },
+  { symbol: 'xyz:HO', base: 'HO', quote: 'USD', name: 'Heating oil / diesel' },
+  { symbol: 'xyz:XLE', base: 'XLE', quote: 'USD', name: 'Energy sector ETF (XLE)' },
+  { symbol: 'xyz:CVX', base: 'CVX', quote: 'USD', name: 'Chevron' },
+];
+
+export const FINNHUB_POPULAR: SymbolInfo[] = [
+  ...['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'NFLX', 'SPY', 'QQQ', 'IWM'].map((s) => ({ symbol: s, base: s, quote: 'USD', market: 'stocks' })),
+  ...['EUR_USD', 'GBP_USD', 'USD_JPY', 'AUD_USD', 'USD_CAD', 'XAU_USD'].map((p) => ({ symbol: `OANDA:${p}`, base: p.replace('_', ''), quote: p.split('_')[1], market: 'forex' })),
+  ...['BTCUSDT', 'ETHUSDT'].map((p) => ({ symbol: `BINANCE:${p}`, base: p, quote: 'USDT', market: 'crypto' })),
+];
+
+/** Alpaca IEX: US stocks and ETFs. */
+export const ALPACA_POPULAR: SymbolInfo[] = ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'NFLX', 'IWM', 'DIA', 'GLD', 'TLT'].map(
+  (s) => ({ symbol: s, base: s, quote: 'USD', market: 'stocks' }),
+);
+
+const DERIV_POPULAR = ['R_100', 'R_75', 'R_50', 'R_25', 'R_10', '1HZ100V', '1HZ75V', '1HZ50V', 'BOOM1000', 'CRASH1000', 'BOOM500', 'CRASH500', 'JD10', 'stpRNG', 'frxEURUSD', 'frxGBPUSD', 'frxUSDJPY', 'frxAUDUSD', 'frxXAUUSD', 'OTC_NDX', 'OTC_SPC', 'OTC_DJI', 'OTC_GDAXI', 'cryBTCUSD', 'cryETHUSD'];
+
+const POPULAR = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'SUI', 'TON', 'DOT', 'ARB', 'OP', 'PEPE'];
+
+/** Static fallback in each venue's symbol format. */
+export function fallbackSymbols(kind: string): SymbolInfo[] {
+  const cx = ccxtVenue(kind);
+  if (cx) return [{ symbol: cx.symbol, base: cx.symbol.split('/')[0], quote: cx.symbol.split('/')[1].split(':')[0] }];
+  const fmt: Record<string, (b: string) => SymbolInfo> = {
+    binance: (b) => ({ symbol: `${b}USDT`, base: b, quote: 'USDT' }),
+    bybit: (b) => ({ symbol: `${b}USDT`, base: b, quote: 'USDT' }),
+    bitget: (b) => ({ symbol: `${b}USDT`, base: b, quote: 'USDT' }),
+    okx: (b) => ({ symbol: `${b}-USDT-SWAP`, base: b, quote: 'USDT' }),
+    coinbase: (b) => ({ symbol: `${b}-USD`, base: b, quote: 'USD' }),
+    kraken: (b) => ({ symbol: `PF_${b === 'BTC' ? 'XBT' : b}USD`, base: b, quote: 'USD' }),
+    deribit: (b) => ({ symbol: `${b}-PERPETUAL`, base: b, quote: 'USD' }),
+    hyperliquid: (b) => ({ symbol: b, base: b, quote: 'USD' }),
+    phemex: (b) => ({ symbol: `${b}USDT`, base: b, quote: 'USDT' }),
+  };
+  if (kind === 'bitfinex')
+    return [
+      ...['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'LTC', 'DOT'].map((b) => ({ symbol: b.length === 3 ? `t${b}USD` : `t${b}:USD`, base: b, quote: 'USD', market: 'spot' })),
+      ...['BTC', 'ETH', 'SOL', 'XRP'].map((b) => ({ symbol: `t${b}F0:USTF0`, base: b, quote: 'USDT', market: 'perp' })),
+    ];
+  if (kind === 'bitmex')
+    return ['XBTUSD', 'ETHUSD', 'XBTUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'LINKUSDT', 'LTCUSDT', 'ADAUSDT'].map((s) => ({
+      symbol: s,
+      base: s.startsWith('XBT') ? 'BTC' : s.replace(/USDT?$/, ''),
+      quote: s.endsWith('USDT') ? 'USDT' : 'USD',
+      market: 'perp',
+    }));
+  if (kind === 'whitebit')
+    return [
+      ...['BTC', 'ETH', 'SOL', 'XRP', 'DOGE'].map((b) => ({ symbol: `${b}_PERP`, base: b, quote: 'USDT', market: 'perp' })),
+      ...POPULAR.slice(0, 12).map((b) => ({ symbol: `${b}_USDT`, base: b, quote: 'USDT', market: 'spot' })),
+    ];
+  if (kind === 'deriv') return DERIV_POPULAR.map((s) => ({ symbol: s, base: s.replace(/^(frx|cry)/, ''), quote: '' }));
+  if (kind === 'bitstamp')
+    // Bitstamp REST sends no CORS headers, so in a browser renderer the live list fails and this list is used.
+    return ['btcusd', 'ethusd', 'xrpusd', 'solusd', 'dogeusd', 'adausd', 'linkusd', 'ltcusd', 'avaxusd', 'usdcusd', 'btceur', 'etheur', 'btcgbp', 'eurusd', 'gbpusd'].map((s) => ({ symbol: s, base: s.slice(0, -3).toUpperCase(), quote: s.slice(-3).toUpperCase() }));
+  if (kind === 'finnhub') return FINNHUB_POPULAR.slice();
+  if (kind === 'energy') return ENERGY_MARKETS.map((m) => ({ ...m }));
+  if (kind === 'alpaca') return ALPACA_POPULAR.slice();
+  if (kind === 'tradingview') return TRADINGVIEW_POPULAR.map((x) => ({ ...x }));
+  if (kind === 'apex') return APEX_SYMBOLS.map((s) => ({ symbol: s, base: s, quote: 'USD', market: 'futures' }));
+  // Brokers & data vendors: CME roots (front month resolved at connect) + vendor-format examples; any symbol can be typed.
+  if (isVendorKind(kind)) return vendorPickerSymbols(kind).map((x) => ({ symbol: x.symbol, base: x.symbol, quote: 'USD', name: x.name, market: 'futures' }));
+  const f = fmt[kind];
+  if (!f) return [];
+  return (kind === 'deribit' ? ['BTC', 'ETH'] : POPULAR).map(f);
+}
+
+type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+async function getJson(fetchFn: FetchLike, url: string, init?: RequestInit): Promise<unknown> {
+  const r = await fetchFn(url, init);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+const cache = new Map<string, SymbolList>();
+
+/** Last price of a symbol from the most recent live list for that venue (for auto row size). */
+export function cachedPrice(kind: string, symbol: string): number | undefined {
+  const l = cache.get(kind);
+  return l && !l.fallback ? l.symbols.find((s) => s.symbol === symbol)?.last : undefined;
+}
+
+/** Full entry for a symbol from the most recent live list for that venue (pip size, name …). */
+export function cachedSymbol(kind: string, symbol: string): SymbolInfo | undefined {
+  const l = cache.get(kind);
+  return l && !l.fallback ? l.symbols.find((s) => s.symbol === symbol) : undefined;
+}
+
+/**
+ * Footprint row size from price: ~0.006% of price rounded to a 1/2/5 step
+ * (BTC 81,000 → 5, ETH 3,000 → 0.2, SOL 180 → 0.01, DOGE 0.2 → 0.00001).
+ */
+export function rowSizeForPrice(price: number): number {
+  const raw = price * 0.00006;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const m = raw / p;
+  return Number(((m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p).toPrecision(6));
+}
+
+/** Live symbol list for a feed kind, sorted by 24h quote volume; cached for `maxAgeMs`. */
+export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxAgeMs?: number } = {}): Promise<SymbolList> {
+  const { maxAgeMs = 5 * 60_000 } = opts;
+  const fetchFn: FetchLike = opts.fetch ?? ((u, i) => fetch(u, i));
+  const pub: FetchLike = opts.fetch ?? publicFetch;
+  const hit = cache.get(kind);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit;
+
+  let symbols: SymbolInfo[];
+  try {
+    switch (kind) {
+      case 'binance':
+        symbols = parseBinance((await getJson(fetchFn, 'https://fapi.binance.com/fapi/v1/ticker/24hr')) as Json[]);
+        break;
+      case 'bybit':
+        symbols = parseBybit((await getJson(fetchFn, 'https://api.bybit.com/v5/market/tickers?category=linear')) as Json);
+        break;
+      case 'okx':
+        symbols = parseOkx((await getJson(fetchFn, 'https://www.okx.com/api/v5/market/tickers?instType=SWAP')) as Json);
+        break;
+      case 'bitget':
+        symbols = parseBitget((await getJson(fetchFn, 'https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES')) as Json);
+        break;
+      case 'coinbase': {
+        const products = (await getJson(fetchFn, 'https://api.exchange.coinbase.com/products')) as Json[];
+        const stats = (await getJson(fetchFn, 'https://api.exchange.coinbase.com/products/stats').catch(() => ({}))) as Record<string, Json>;
+        symbols = parseCoinbase(products, stats);
+        break;
+      }
+      case 'kraken':
+        symbols = parseKraken((await getJson(fetchFn, 'https://futures.kraken.com/derivatives/api/v3/tickers')) as Json);
+        break;
+      case 'deribit': {
+        const parts = await Promise.all(
+          ['BTC', 'ETH', 'USDC'].map((c) =>
+            getJson(fetchFn, `https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=${c}&kind=future`).then(
+              (j) => ((j as Json).result as Json[]) ?? [],
+            ),
+          ),
+        );
+        symbols = parseDeribit(parts.flat());
+        break;
+      }
+      case 'hyperliquid':
+        symbols = parseHyperliquid(
+          await getJson(fetchFn, 'https://api.hyperliquid.xyz/info', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'metaAndAssetCtxs' }),
+          }),
+        );
+        break;
+      case 'energy': {
+        const live = parseHyperliquid(
+          await getJson(fetchFn, 'https://api.hyperliquid.xyz/info', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'metaAndAssetCtxs', dex: 'xyz' }),
+          }),
+        );
+        symbols = ENERGY_MARKETS.map((m) => ({ ...m, ...pick(live.find((l) => l.symbol === m.symbol)) }));
+        break;
+      }
+      // No CORS on these four: publicFetch goes through the desktop main process / dev proxy.
+      case 'bitfinex':
+        symbols = parseBitfinexTickers((await getJson(pub, 'https://api-pub.bitfinex.com/v2/tickers?symbols=ALL')) as unknown[][]);
+        break;
+      case 'bitmex':
+        symbols = parseBitmexInstruments((await getJson(pub, 'https://www.bitmex.com/api/v1/instrument/active')) as Json[]);
+        break;
+      case 'phemex':
+        symbols = parsePhemexTickers((await getJson(pub, 'https://api.phemex.com/md/v3/ticker/24hr/all')) as Json);
+        break;
+      case 'whitebit':
+        symbols = parseWhitebitTickers((await getJson(pub, 'https://whitebit.com/api/v4/public/ticker')) as Record<string, Json>);
+        break;
+      case 'deriv':
+        symbols = parseDerivActiveSymbols(await fetchDerivActiveSymbols());
+        break;
+      case 'bitstamp': {
+        const pairs = (await getJson(fetchFn, 'https://www.bitstamp.net/api/v2/trading-pairs-info/')) as Json[];
+        const tickers = (await getJson(fetchFn, 'https://www.bitstamp.net/api/v2/ticker/').catch(() => [])) as Json[];
+        symbols = parseBitstamp(pairs, Array.isArray(tickers) ? tickers : []);
+        break;
+      }
+      case 'finnhub':
+      case 'alpaca':
+      case 'tradingview':
+      case 'apex':
+        // No free symbol-search endpoint (or keyed): curated static list; any ticker can be typed.
+        symbols = fallbackSymbols(kind);
+        break;
+      default:
+        if (isVendorKind(kind)) {
+          symbols = fallbackSymbols(kind);
+          break;
+        }
+        if (isCcxtKind(kind)) {
+          symbols = await ccxtSymbols(kind);
+          break;
+        }
+        return { venue: kind, symbols: [], fallback: false, at: Date.now() };
+    }
+    if (!symbols.length) throw new Error('empty list');
+  } catch (e) {
+    // Fallbacks are cached briefly so a blocked venue isn't hammered on every keystroke.
+    const fb: SymbolList = { venue: kind, symbols: fallbackSymbols(kind), fallback: true, error: String(e), at: Date.now() - maxAgeMs + 30_000 };
+    cache.set(kind, fb);
+    return fb;
+  }
+  const list: SymbolList = { venue: kind, symbols: symbols.sort(byVolume), fallback: false, at: Date.now() };
+  cache.set(kind, list);
+  return list;
+}
+
+/**
+ * Deriv instrument list over the public WebSocket gateway (Deriv has no public REST for this).
+ * Resolves with the raw `active_symbols` response; rejects on error/timeout.
+ */
+export function fetchDerivActiveSymbols(url = DERIV_PUBLIC_WS, timeoutMs = 8000): Promise<Json> {
+  return new Promise((resolve, reject) => {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      return reject(e);
+    }
+    const done = (fn: () => void) => {
+      clearTimeout(timer);
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+      fn();
+    };
+    const timer = setTimeout(() => done(() => reject(new Error('timeout'))), timeoutMs);
+    ws.onopen = () => ws.send(JSON.stringify({ active_symbols: 'brief' }));
+    ws.onerror = () => done(() => reject(new Error('websocket error (blocked or offline?)')));
+    ws.onmessage = (ev) => {
+      try {
+        const m = JSON.parse(String(ev.data)) as Json;
+        if (m.error) done(() => reject(new Error(String((m.error as Json).message))));
+        else if (m.msg_type === 'active_symbols') done(() => resolve(m));
+      } catch (e) {
+        done(() => reject(e));
+      }
+    };
+  });
+}
+
+/** Clears the cache for one venue (or all) — the picker's refresh button. */
+export function clearSymbolCache(kind?: string): void {
+  if (kind) cache.delete(kind);
+  else cache.clear();
+}
+
+/**
+ * Search ranking: exact symbol > exact base asset > prefix of symbol/base > substring; ties keep volume order.
+ * Matching ignores case and separators, so "btc usdt", "btc-usdt" and "BTCUSDT" all find BTCUSDT.
+ */
+export function searchSymbols(list: SymbolInfo[], query: string, limit = 80): SymbolInfo[] {
+  const q = query.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!q) return list.slice(0, limit);
+  const scored: Array<[number, number, SymbolInfo]> = [];
+  list.forEach((s, i) => {
+    const sym = s.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const base = s.base.toUpperCase();
+    const score = sym === q ? 0 : base === q ? 1 : sym.startsWith(q) || base.startsWith(q) ? 2 : sym.includes(q) ? 3 : -1;
+    if (score >= 0) scored.push([score, i, s]);
+  });
+  return scored
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .slice(0, limit)
+    .map((x) => x[2]);
+}
+
+/** Live price/volume fields of a listing row (keeps the curated name and base). */
+function pick(x: SymbolInfo | undefined): Partial<SymbolInfo> {
+  return x ? { last: x.last, quoteVolume: x.quoteVolume } : {};
+}

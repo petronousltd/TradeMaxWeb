@@ -1,0 +1,67 @@
+/**
+ * GET access to public market-data REST APIs that send no CORS headers (verified 2026-10-30 from a
+ * http://localhost:5173 page: Bitfinex api-pub, BitMEX, Phemex and WhiteBIT REST all fail with "Failed to fetch").
+ * Routing, in order:
+ *  1. desktop app: the Electron main process fetches it (electron/publicRest.cjs, host allow-list, Secure DNS);
+ *  2. dev server: the same-origin Vite proxy `/xrest/<alias>/…` (vite.config.ts);
+ *  3. direct fetch (Node scripts/tests; a plain static web build, where the browser blocks it).
+ * Only the allow-listed hosts below are routed; anything else is a plain fetch. GET only, no credentials.
+ */
+
+/** Host → proxy alias. Keep in sync with vite.config.ts and electron/publicRest.cjs. */
+export const PUBLIC_REST_HOSTS: Record<string, string> = {
+  'api-pub.bitfinex.com': 'bitfinex',
+  'www.bitmex.com': 'bitmex',
+  'api.phemex.com': 'phemex',
+  'whitebit.com': 'whitebit',
+};
+
+interface DesktopRest {
+  publicGet?: (url: string) => Promise<{ status: number; body: string; retryAfter?: string | null }>;
+}
+
+function abortable<T>(p: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(new Error('aborted'));
+  return new Promise((resolve, reject) => {
+    const on = () => reject(new Error('aborted'));
+    signal.addEventListener('abort', on, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', on);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', on);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** Drop-in `fetch` for the allow-listed public REST hosts (see module comment). */
+export async function publicFetch(url: string, init?: RequestInit): Promise<Response> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return fetch(url, init);
+  }
+  const alias = PUBLIC_REST_HOSTS[u.host];
+  if (!alias || typeof window === 'undefined' || (init?.method && init.method !== 'GET')) return fetch(url, init);
+  const desktop = (window as unknown as { trademaxDesktop?: DesktopRest }).trademaxDesktop;
+  if (desktop?.publicGet) {
+    const r = await abortable(desktop.publicGet(url), init?.signal);
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (r.retryAfter) headers['retry-after'] = r.retryAfter;
+    return new Response(r.body, { status: r.status, headers });
+  }
+  try {
+    const r = await fetch(`/xrest/${alias}${u.pathname}${u.search}`, init);
+    // A static build answers unknown paths with index.html (or 404): fall through to the direct request.
+    if (r.status !== 404 && /json/i.test(r.headers.get('content-type') ?? '')) return r;
+  } catch (e) {
+    if (init?.signal?.aborted) throw e;
+  }
+  return fetch(url, init);
+}
