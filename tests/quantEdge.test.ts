@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { backtestDetector } from '../src/setups/backtest';
 import { QUANT_EDGE_DETECTORS } from '../src/setups/detectors/ind/quantEdge';
-import { categoryOf, isQuantVerified, QUANT, QUANT_CATS, quantSetupsFor, quantTfMs } from '../src/setups/quantStudy';
+import { categoryOf, ForwardRecord, forwardKey, forwardStats, isQuantVerified, QUANT, QUANT_CATS, quantSetupsFor, quantTfMs, setQuantDegraded } from '../src/setups/quantStudy';
+import { capReason, exposureKeys } from '../src/setups/exposure';
 import { detectorById } from '../src/setups/registry';
 import type { SBar } from '../src/setups/types';
 import { isVerified } from '../src/setups/verified';
@@ -111,5 +112,48 @@ describe('category study (Forex / Crypto / Gold / Stocks / Indices)', () => {
     expect(isQuantVerified(s!.id, s!.venue!, s!.symbol!, tf)).toBe(true);
     expect(isVerified(s!.id, s!.venue!, s!.symbol!, tf, true)).toBe(true);
     expect(isQuantVerified(s!.id, s!.venue!, s!.symbol!, tf === 900_000 ? 3_600_000 : 900_000)).toBe(false);
+  });
+});
+
+describe('live forward tracking', () => {
+  const rec = (resultR: number, i: number, extra: Partial<ForwardRecord> = {}): ForwardRecord => ({ detector: 'qe_rsi2', venue: 'deriv', symbol: 'R_100', tfMs: 900_000, resultR, firstSeen: 1000 + i, approx: false, ...extra });
+
+  it('counts only live, exact records after tracking began', () => {
+    const rs = [rec(1, 0), rec(-1, 1), rec(1, 2, { approx: true }), rec(1, -2000)];
+    const st = forwardStats(rs, 1000).get(forwardKey('qe_rsi2', 'deriv', 'R_100', 900_000))!;
+    expect(st.n).toBe(2);
+    expect(st.winRate).toBe(0.5);
+    expect(st.degraded).toBe(false); // fewer than 10 live trades: no verdict yet
+  });
+
+  it('flags a setup that falls short live and drops it from the verified gate', () => {
+    const s = QUANT_CATS.flatMap((c) => QUANT.categories[c].setups).find((x) => x.scope === 'market')!;
+    const tf = quantTfMs(s.tf);
+    const rs = Array.from({ length: 12 }, (_, i) => rec(i < 4 ? 0.5 : -1, i, { detector: s.id, venue: s.venue!, symbol: s.symbol!, tfMs: tf }));
+    const st = forwardStats(rs, 0).get(forwardKey(s.id, s.venue!, s.symbol!, tf))!;
+    expect(st.degraded).toBe(true);
+    setQuantDegraded([forwardKey(s.id, s.venue!, s.symbol!, tf)]);
+    expect(isQuantVerified(s.id, s.venue!, s.symbol!, tf)).toBe(false);
+    setQuantDegraded([]);
+    expect(isQuantVerified(s.id, s.venue!, s.symbol!, tf)).toBe(true);
+  });
+});
+
+describe('portfolio risk cap', () => {
+  it('groups forex by both currencies, crypto together, synthetics apart', () => {
+    expect(exposureKeys('cx-kraken', 'EUR/USD')).toEqual(['fx:EUR', 'fx:USD']);
+    expect(exposureKeys('deriv', 'frxGBPUSD')).toEqual(['fx:GBP', 'fx:USD']);
+    expect(exposureKeys('binance', 'ETHUSDT')).toEqual(['crypto']);
+    expect(exposureKeys('deriv', 'R_100')).not.toEqual(exposureKeys('deriv', 'R_75'));
+  });
+
+  it('caps the total and each correlated group', () => {
+    const eu = { venue: 'cx-kraken', symbol: 'EUR/USD' };
+    const gu = { venue: 'deriv', symbol: 'frxGBPUSD' };
+    const aj = { venue: 'deriv', symbol: 'frxAUDJPY' };
+    expect(capReason(aj, [eu, gu], 5, 2)).toBeUndefined(); // AUD/JPY shares no currency with them
+    expect(capReason({ venue: 'deriv', symbol: 'frxUSDCAD' }, [eu, gu], 5, 2)).toMatch(/USD/); // third USD trade
+    expect(capReason(aj, [eu, gu, eu, gu, eu], 5, 0)).toMatch(/5 setups already open/);
+    expect(capReason(aj, [eu, gu, eu, gu, eu], 0, 0)).toBeUndefined();
   });
 });

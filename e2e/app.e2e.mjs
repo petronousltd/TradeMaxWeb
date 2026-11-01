@@ -1,0 +1,55 @@
+// End-to-end: launches the real Electron app (built renderer in dist/, sign-in bypassed — unpackaged builds only)
+// in a throwaway profile and clicks through the Trade ribbon's winning-setup dropdowns and the CCXT feed list.
+//   npm run test:e2e
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { _electron as electron } from 'playwright-core';
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'trademax-e2e-'));
+const app = await electron.launch({ args: ['.'], env: { ...process.env, TRADEMAX_SSO: 'off', TRADEMAX_USER_DATA: profile } });
+let failed = 0;
+const check = (ok, what) => {
+  console.log(`${ok ? '✓' : '✗'} ${what}`);
+  if (!ok) failed++;
+};
+try {
+  const win = await app.firstWindow();
+  await win.waitForSelector('[data-rtab="tradeR"]', { timeout: 30_000 });
+  check(true, 'main window loaded');
+
+  // Trade ribbon: seven class dropdowns, each with its setups.
+  await win.click('[data-rtab="tradeR"]');
+  const buttons = await win.$$eval('.qc-btn', (bs) => bs.map((b) => b.textContent.trim()));
+  check(buttons.length === 7, `7 class buttons (${buttons.join(' · ')})`);
+  for (const cat of ['forex', 'crypto', 'gold', 'stocks', 'indices', 'synthetic', 'commodities']) {
+    await win.click(`[data-qc="${cat}"]`);
+    const menu = await win.waitForSelector('.qc-menu', { timeout: 5000 });
+    const rows = await menu.$$('.qc-row[data-i]');
+    const head = await menu.$eval('h5', (h) => h.textContent);
+    check(/winning setups/i.test(head) && rows.length > 0, `${cat}: menu opens with ${rows.length} setups`);
+    await win.keyboard.press('Escape');
+  }
+
+  // Class window opens from the menu.
+  await win.click('[data-qc="forex"]');
+  await win.click('.qc-menu [data-qa="window"]');
+  const table = await win.waitForSelector('.qc-t', { timeout: 5000 });
+  const cols = await table.$$eval('th', (th) => th.map((t) => t.textContent));
+  check(cols.includes('Live') && cols.includes('Now'), `Forex window table (${cols.join(', ')})`);
+
+  // Feed list: CCXT venues and Kraken FX present.
+  const feeds = await win.$$eval('#feed option', (o) => o.map((x) => x.value));
+  check(feeds.includes('cx-kraken') && feeds.filter((f) => f.startsWith('cx-')).length >= 19, `feed list has Kraken FX + ${feeds.filter((f) => f.startsWith('cx-')).length} CCXT venues`);
+
+  // The desktop bridge is there (CCXT runs in the main process).
+  const bridge = await win.evaluate(() => typeof window.trademaxDesktop?.ccxt?.trades === 'function');
+  check(bridge, 'desktop CCXT bridge exposed (incl. trade backfill)');
+} catch (e) {
+  check(false, `exception: ${e.message}`);
+} finally {
+  await app.close();
+  fs.rmSync(profile, { recursive: true, force: true });
+}
+console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
+process.exit(failed ? 1 : 0);

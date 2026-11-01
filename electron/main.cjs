@@ -29,6 +29,9 @@ const LOGIN_PAGE = path.join(__dirname, 'login.html');
 const APP_PAGE = path.join(__dirname, '..', 'dist', 'index.html');
 /** Developer escape hatch: unpackaged builds only (the installed app always requires sign-in). */
 const SSO_OFF = !app.isPackaged && process.env.TRADEMAX_SSO === 'off';
+// Unpackaged builds only: a separate profile folder (end-to-end tests), so a dev run never touches the installed
+// app's settings — in development the default folder is %APPDATA%/trademax, the same as the installed TradeMax.
+if (!app.isPackaged && process.env.TRADEMAX_USER_DATA) app.setPath('userData', process.env.TRADEMAX_USER_DATA);
 
 function showLogin() {
   clearInterval(ssoTimer);

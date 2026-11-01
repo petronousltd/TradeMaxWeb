@@ -39,6 +39,12 @@ describe('CCXT venues (main process)', () => {
     expect(cx.wireBook({ timestamp: 9, bids: [[1, 10]], asks: [[2, 20]] }, 0.5)).toEqual({ ts: 9, bids: [[1, 5]], asks: [[2, 10]] });
   });
 
+  it('FX archive merge keeps every candle once, newer source winning', () => {
+    const older = [[1, 1, 1, 1, 1, 1], [2, 2, 2, 2, 2, 2]];
+    const newer = [[2, 9, 9, 9, 9, 9], [3, 3, 3, 3, 3, 3]];
+    expect(cx.mergeRows(older, newer)).toEqual([[1, 1, 1, 1, 1, 1], [2, 9, 9, 9, 9, 9], [3, 3, 3, 3, 3, 3]]);
+  });
+
   it('aggregates finer candles into the requested timeframe', () => {
     const m = 60_000;
     const rows = [
