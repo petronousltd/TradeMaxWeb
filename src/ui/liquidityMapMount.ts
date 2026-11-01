@@ -360,7 +360,8 @@ ${act.kind === 'plan' ? `<div class="mu" style="margin-top:4px">Entry ${act.entr
 </div>`
     : ''
 }
-<h4>This market · ${esc(app.feed?.symbol ?? '')} ${tfLabel}${B ? ` · ${B.b.bars.toLocaleString()} candles (${esc(B.source)})` : ''}</h4>
+<p style="margin:0 0 6px"><button data-lmscan="1" title="Run this WAIT / WATCH / PLAN analysis on every asset of the selected feed">🔎 Scan all assets on this feed</button></p>
+<h4>This market ·${esc(app.feed?.symbol ?? '')} ${tfLabel}${B ? ` · ${B.b.bars.toLocaleString()} candles (${esc(B.source)})` : ''}</h4>
 ${B ? behaviourCharts(B.b) : `<p class="mu">${behBusy ? 'Measuring this market’s history…' : 'Loading history…'}</p>`}
 <h4>Next draw on liquidity</h4>
 ${
@@ -394,6 +395,10 @@ ${
     app.dirty = true;
   };
   document.addEventListener('change', onToggle);
+  const onScanClick = (e: Event) => {
+    if ((e.target as HTMLElement | null)?.closest?.('[data-lmscan]')) document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'liquidity-scan' } }));
+  };
+  document.addEventListener('click', onScanClick);
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -442,6 +447,7 @@ ${
       clearInterval(timer);
       clearInterval(panelTimer);
       document.removeEventListener('change', onToggle);
+      document.removeEventListener('click', onScanClick);
     },
   };
 }

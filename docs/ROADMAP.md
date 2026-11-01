@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.29.0 — Liquidity scan (WAIT / WATCH / PLAN on every asset)
+
+- Liquidity Map panel → "🔎 Scan all assets on this feed" (also Indicators → Institutional): the panel's analysis
+  (liquidityBehaviour.ts analyzeMarket, shared with the panel) on every asset of the selected feed — 5m / 15m / 1h /
+  4h / 1D, top 30 / 80 / 150 / all assets, 500 / 1000 / 2000 candles each from the venue's public history (no feeds
+  started; 3 requests at a time). PLANs first by strength of evidence, then WATCH; WAIT optional; 📈 opens the chart.
+- Master guide 11.6 documents the scanner.
+
 ## v1.28.0 — Liquidity behaviour per asset + next action
 
 - Liquidity Map panel now measures the chart's own market and timeframe (up to ~3000 candles of venue history, else

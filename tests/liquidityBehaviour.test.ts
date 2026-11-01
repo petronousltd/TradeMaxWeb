@@ -78,3 +78,14 @@ describe('next action', () => {
     expect(reverses.target!).toBeLessThan(100.5);
   });
 });
+
+describe('analyzeMarket (panel + scanner)', () => {
+  it('returns pools, behaviour and an action from candles alone', async () => {
+    const { analyzeMarket } = await import('../src/indicators/liquidityBehaviour');
+    const a = analyzeMarket(walk(1200), H, undefined, fmt)!;
+    expect(a.behaviour.bars).toBe(1200);
+    expect(['wait', 'watch', 'plan']).toContain(a.action.kind);
+    expect(a.engine.pools.length).toBeGreaterThan(0);
+    expect(analyzeMarket(walk(100), H)).toBeUndefined();
+  });
+});

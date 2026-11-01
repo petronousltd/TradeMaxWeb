@@ -11,7 +11,8 @@
  * suggestNextAction() turns the current pools, the latest sweep / break and this behaviour into a plain plan.
  */
 import { candleExpansion, ExpBar } from './expansion';
-import { DrawFeatures, firstTouch, LiquidityEngine, Pool, Sweep } from './liquidityMap';
+import { DrawFeatures, DrawModel, drawProbability, firstTouch, LiquidityEngine, Pool, Sweep } from './liquidityMap';
+import { analyzeTf, resampleBars } from './mtf';
 
 export const AWAY_BARS = [5, 10, 20, 50];
 
@@ -219,6 +220,35 @@ export function suggestNextAction(c: ActionContext): NextAction {
   }
   steps.push('Not enough untaken pools on both sides yet (needs more history or a fresh swing).');
   return { kind: 'wait', headline: 'Building the liquidity picture', steps };
+}
+
+export interface MarketAnalysis {
+  engine: LiquidityEngine;
+  behaviour: Behaviour;
+  action: NextAction;
+  price: number;
+  pUp?: number;
+  /** Higher-timeframe trend (+1 / −1 / 0) from 12× the bar timeframe. */
+  htf: number;
+}
+
+/**
+ * Everything the Liquidity Map panel shows for one market, from its closed candles: current pools, this market's
+ * behaviour, and the next action (used by the panel and by the all-assets scanner, so both say the same thing).
+ */
+export function analyzeMarket(bars: readonly ExpBar[], tfMs: number, model?: DrawModel, fmt: (p: number) => string = (p) => String(p)): MarketAnalysis | undefined {
+  if (bars.length < 150) return undefined;
+  const engine = new LiquidityEngine();
+  for (const b of bars.slice(-3000)) engine.push(b);
+  if (!(engine.atr > 0)) return undefined;
+  const behaviour = measureBehaviour(bars);
+  const h = analyzeTf('HTF', resampleBars(bars, tfMs * 12).slice(-200));
+  const htf = h ? (h.trend === 'up' ? 1 : h.trend === 'down' ? -1 : 0) : 0;
+  const price = bars[bars.length - 1].c;
+  const f = engine.drawFeatures();
+  const pUp = f ? drawProbability(f, model) : undefined;
+  const action = suggestNextAction({ engine, price, behaviour, pUp, features: f, pBig: latestExpansion(bars), htf, fmt });
+  return { engine, behaviour, action, price, pUp, htf };
 }
 
 /** Expansion forecast for the latest bar (NaN while learning). */

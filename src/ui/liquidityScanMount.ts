@@ -1,0 +1,257 @@
+/**
+ * Liquidity scanner — runs the Liquidity Map's WAIT / WATCH / PLAN analysis (src/indicators/liquidityBehaviour.ts
+ * analyzeMarket, the same code the panel uses) over every asset of the selected feed, at a chosen timeframe, and lists
+ * PLANs first (strongest evidence first), then WATCHes, then WAITs. 📈 opens that asset on the chart.
+ *
+ * History comes from each venue's public candle endpoint (fetchHistoryBars) — no feed is started while scanning;
+ * three requests at a time with a short pause, so public rate limits are respected.
+ *
+ * Usage (main.ts, before mountRibbonDropdowns): mountLiquidityScan({ app });
+ */
+import type { OrderflowApp } from '../app';
+import { PriceGrid } from '../core/types';
+import { fetchHistoryBars } from '../feeds/history';
+import { createFeed } from '../feeds/registry';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { ExpBar } from '../indicators/expansion';
+import { analyzeMarket, MarketAnalysis, rate } from '../indicators/liquidityBehaviour';
+import type { DrawModel } from '../indicators/liquidityMap';
+import study from '../indicators/liquidityDraw.json';
+import { categoryOf } from '../setups/quantStudy';
+
+const KEY = 'trademax.liqscan.v1';
+const TFS: Array<[number, string]> = [
+  [300_000, '5m'],
+  [900_000, '15m'],
+  [3_600_000, '1h'],
+  [14_400_000, '4h'],
+  [86_400_000, '1D'],
+];
+const MODELS = (study as unknown as { classes: Record<string, { model: DrawModel }> }).classes;
+const RANK = { plan: 0, watch: 1, wait: 2 } as const;
+
+interface Row {
+  info: SymbolInfo;
+  a?: MarketAnalysis;
+  err?: string;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
+
+/** |z| of the statistic behind a PLAN (ranks PLANs by strength of evidence). */
+function planZ(a: MarketAnalysis): number {
+  const s = a.engine.sweeps[a.engine.sweeps.length - 1];
+  return s ? Math.abs(rate(a.behaviour[s.how]).z) || 0 : 0;
+}
+
+export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void } {
+  const { app } = ctx;
+  const feedSel = () => document.getElementById('feed') as HTMLSelectElement | null;
+  const symEl = () => document.getElementById('symbol') as HTMLInputElement | null;
+  const tfSel = () => document.getElementById('tf') as HTMLSelectElement | null;
+  const kindNow = () => app.feed?.feedKind ?? feedSel()?.value ?? 'deriv';
+  const saved = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; bars?: number; showAll?: boolean };
+    } catch {
+      return {};
+    }
+  })();
+  let tfMs = saved.tf ?? (TFS.some(([v]) => v === app.cfg.timeframeMs) ? app.cfg.timeframeMs : 900_000);
+  let max = saved.max ?? 80;
+  let nBars = saved.bars ?? 1000;
+  let showAll = saved.showAll ?? false;
+  let rows: Row[] = [];
+  let kind = '';
+  let running: AbortController | undefined;
+  let progress = '';
+  const bodies = new Set<HTMLElement>();
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars, showAll }));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  const kindCell = (r: Row): string => {
+    if (r.err) return `<span class="rs-muted">${esc(r.err)}</span>`;
+    const a = r.a?.action;
+    if (!a) return '<span class="rs-muted">…</span>';
+    const col = a.kind === 'plan' ? '#26a69a' : a.kind === 'watch' ? '#ffb74d' : '#90a4ae';
+    const side = a.kind === 'plan' ? (a.dir === 1 ? ' LONG' : ' SHORT') : '';
+    return `<b style="color:${col}">${a.kind.toUpperCase()}${side}</b>`;
+  };
+  const detailCell = (r: Row): string => {
+    const a = r.a;
+    if (!a) return '';
+    const act = a.action;
+    const levels = act.kind === 'plan' ? `<div class="rs-muted">entry ${fmtP(act.entry)} · stop ${fmtP(act.stop)} · target ${fmtP(act.target)} · |z| ${planZ(a).toFixed(1)}</div>` : '';
+    return `${esc(act.headline)}${levels}<div class="rs-muted">${a.behaviour.bars.toLocaleString()} candles · sweeps ${a.behaviour.sweep.n} · breaks ${a.behaviour.break.n}${a.htf ? ` · HTF ${a.htf > 0 ? 'up' : 'down'}` : ''}</div>`;
+  };
+
+  const render = () => {
+    const sorted = [...rows].sort((x, y) => {
+      const kx = x.a ? RANK[x.a.action.kind] : 3;
+      const ky = y.a ? RANK[y.a.action.kind] : 3;
+      if (kx !== ky) return kx - ky;
+      return x.a && y.a && kx === 0 ? planZ(y.a) - planZ(x.a) : 0;
+    });
+    const shown = showAll ? sorted : sorted.filter((r) => r.a && r.a.action.kind !== 'wait');
+    const counts = { plan: 0, watch: 0, wait: 0 };
+    for (const r of rows) if (r.a) counts[r.a.action.kind]++;
+    for (const body of bodies) {
+      body.innerHTML = `<div class="rs-win">
+        <div class="rs-bar">
+          <b>${esc(kind || kindNow())}</b>
+          <label><select data-ls="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label><select data-ls="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All assets' : `Top ${n}`}</option>`).join('')}</select></label>
+          <label title="Candles of history per asset (more = more sweeps / breaks to judge, slower)"><select data-ls="bars">${[500, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select></label>
+          ${running ? '<button data-ls="stop">■ Stop</button>' : '<button data-ls="scan" class="rs-go">Scan</button>'}
+          <label class="rs-chk"><input type="checkbox" data-ls="all"${showAll ? ' checked' : ''}> Show WAIT too</label>
+        </div>
+        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.watch} WATCH · ${counts.wait} WAIT` : ''}</div>
+        <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Why</th><th></th></tr></thead><tbody>
+        ${
+          shown.length
+            ? shown
+                .map(
+                  (r) =>
+                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.a?.price)}</td><td>${kindCell(r)}</td><td>${detailCell(r)}</td><td><button data-ls="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                )
+                .join('')
+            : `<tr><td colspan="5" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No PLAN or WATCH right now — tick “Show WAIT too” to see every asset.') : 'Press Scan.'}</td></tr>`
+        }
+        </tbody></table>
+        <p class="rs-muted rs-note">Same analysis as the Liquidity Map panel, on each asset's own history. PLAN appears only when that asset's past behaviour after the sweep / break that just happened differs from chance (≥ 30 cases, ≥ 2 standard errors) — confirm with order flow and paper trade first; not financial advice.</p>
+      </div>`;
+    }
+  };
+
+  const scan = async () => {
+    running?.abort();
+    const ac = new AbortController();
+    running = ac;
+    kind = kindNow();
+    rows = [];
+    progress = 'Loading symbols…';
+    render();
+    try {
+      const list = await fetchSymbols(kind);
+      rows = list.symbols.slice(0, max).map((info) => ({ info }));
+      let done = 0;
+      let next = 0;
+      const grid = new PriceGrid(1);
+      const worker = async () => {
+        while (!ac.signal.aborted && next < rows.length) {
+          const r = rows[next++];
+          try {
+            const feed = createFeed(kind, r.info.symbol);
+            if (!feed) throw new Error('not available');
+            const now = Date.now();
+            const bars: ExpBar[] = (await fetchHistoryBars(feed, tfMs, grid, nBars, ac.signal))
+              .map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }))
+              .filter((b) => b.t + tfMs <= now);
+            if (bars.length < 150) throw new Error('not enough history');
+            const cat = categoryOf(kind, r.info.symbol);
+            r.a = analyzeMarket(bars, tfMs, cat ? MODELS[cat]?.model : undefined, fmtP);
+            if (!r.a) throw new Error('no liquidity picture yet');
+          } catch (e) {
+            if (ac.signal.aborted) return;
+            r.err = String((e as Error)?.message ?? e).slice(0, 60);
+          }
+          done++;
+          progress = `${done}/${rows.length}`;
+          render();
+          await new Promise((res) => setTimeout(res, 150)); // gentle on public rate limits
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${TFS.find(([v]) => v === tfMs)?.[1]}`;
+    } catch (e) {
+      progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
+    }
+    if (running === ac) running = undefined;
+    render();
+  };
+
+  const view = (symbol: string) => {
+    const fs = feedSel();
+    if (fs && fs.value !== kind) {
+      fs.value = kind;
+      fs.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const tf = tfSel();
+    if (tf) {
+      if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
+        const o = document.createElement('option');
+        o.value = String(tfMs);
+        o.textContent = TFS.find(([v]) => v === tfMs)?.[1] ?? String(tfMs);
+        tf.appendChild(o);
+      }
+      tf.value = String(tfMs);
+    }
+    const s = symEl();
+    if (!s) return;
+    s.value = symbol;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    if (app.feed) document.getElementById('stop')?.click();
+    document.getElementById('start')?.click();
+  };
+
+  const onWin = (e: Event) => {
+    const t = e.target as HTMLElement;
+    const act = t.closest<HTMLElement>('[data-ls]')?.dataset.ls;
+    if (!act) return;
+    if (e.type === 'change') {
+      if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
+      else if (act === 'max') max = Number((t as HTMLSelectElement).value);
+      else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
+      else if (act === 'all') showAll = (t as HTMLInputElement).checked;
+      else return;
+      save();
+      render();
+      return;
+    }
+    if (act === 'scan') void scan();
+    else if (act === 'stop') {
+      running?.abort();
+      running = undefined;
+      render();
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+  };
+
+  document.dispatchEvent(
+    new CustomEvent('trademax:mini-register', {
+      detail: {
+        key: 'liquidity-scan',
+        title: '🔎 Liquidity scan — WAIT / WATCH / PLAN',
+        build: (body: HTMLElement) => {
+          bodies.add(body);
+          body.addEventListener('click', onWin);
+          body.addEventListener('change', onWin);
+          render();
+          return () => {
+            bodies.delete(body);
+            body.removeEventListener('click', onWin);
+            body.removeEventListener('change', onWin);
+          };
+        },
+      },
+    }),
+  );
+  const open = () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'liquidity-scan' } }));
+
+  const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
+  const group = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup') ?? []).find((g) => g.querySelector('.rcap')?.textContent?.trim() === 'Institutional');
+  const col = group?.querySelector<HTMLElement>('.rcol2');
+  if (col) {
+    const btn = document.createElement('button');
+    btn.textContent = '🔎 Liquidity scan (all assets)';
+    btn.title = 'WAIT / WATCH / PLAN for every asset of the selected feed';
+    btn.addEventListener('click', open);
+    col.append(btn);
+  }
+  return { open };
+}

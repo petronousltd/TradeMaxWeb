@@ -836,6 +836,8 @@ import { mountFxVenues } from './ui/fxVenuesMount';
 mountFxVenues({ app });
 import { mountLiquidityMap } from './ui/liquidityMapMount';
 mountLiquidityMap({ app, chart });
+import { mountLiquidityScan } from './ui/liquidityScanMount';
+mountLiquidityScan({ app });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 
