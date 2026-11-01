@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.32.0 — Custom indicators and plugins run sandboxed
+
+- Uploaded JavaScript no longer runs inside the app page: every custom .js indicator and every plugin runs in its own
+  locked-down Web Worker with no access to the page, storage, network or the desktop bridge (no orders, no saved
+  credentials). A script that loops or hangs is stopped after its time budget and reported instead of freezing the app.
+- Indicator results are computed in the background and cached (the chart redraws when they arrive); plugin hooks are
+  batched, with their lines / alerts passed back to the app. JSON indicators keep the safe formula evaluator.
+- The bundled examples in docs/custom-indicators run unchanged.
+
 ## v1.31.1 — Kumo AI survives retired NVIDIA models
 
 - NVIDIA retired meta/llama-3.3-70b-instruct (HTTP 410 "end of life"). When the chosen model is gone, Kumo AI now
