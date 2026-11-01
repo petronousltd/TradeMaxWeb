@@ -135,7 +135,58 @@ async function ohlcv(id, raw, tfMs, limit) {
     if (want <= 200) throw e;
     rows = await ex.fetchOHLCV(symbol, TF[native], undefined, 200);
   }
+  // Kraken serves only its last 720 candles: older ones come from the local FX archive.
+  if (id === 'kraken' && fxDir) rows = mergeRows(readArchive(symbol, TF[native]), rows).slice(-Math.max(want, rows.length));
   return { symbol, candles: aggregateOhlcv(rows, tfMs, contractSize(market)) };
+}
+
+// ── Kraken FX candle archive ─────────────────────────────────────────────────
+// Kraken's OHLC endpoint returns only the last 720 candles of a timeframe, so forex history on Kraken stays short.
+// The desktop app saves those candles every 6 hours into userData/fx-archive/<PAIR>_<tf>.json ({ rows: [[t,o,h,l,c,v]] },
+// t in ms), so the history grows day by day; charts and later studies read the merged archive.
+const FX_PAIRS = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'USD/CAD', 'AUD/USD', 'EUR/GBP', 'EUR/JPY', 'EUR/CHF', 'EUR/CAD', 'EUR/AUD', 'AUD/JPY'];
+const FX_TFS = ['5m', '15m', '1h', '4h'];
+let fxDir;
+let fxTimer;
+const archiveFile = (pair, tf) => require('node:path').join(fxDir, `${pair.replace('/', '')}_${tf}.json`);
+function readArchive(pair, tf) {
+  try {
+    return JSON.parse(require('node:fs').readFileSync(archiveFile(pair, tf), 'utf8')).rows || [];
+  } catch {
+    return [];
+  }
+}
+/** Rows by open time; the newer source wins for the same candle (the last one may have been still forming). */
+function mergeRows(older, newer) {
+  const m = new Map();
+  for (const r of older) m.set(r[0], r);
+  for (const r of newer) m.set(r[0], r);
+  return [...m.values()].sort((a, b) => a[0] - b[0]);
+}
+async function archiveFx() {
+  const fs = require('node:fs');
+  const ex = await restFor('kraken');
+  for (const pair of FX_PAIRS)
+    for (const tf of FX_TFS) {
+      try {
+        const rows = await ex.fetchOHLCV(pair, tf, undefined, 720);
+        if (!rows.length) continue;
+        const merged = mergeRows(readArchive(pair, tf), rows.slice(0, -1)); // the last candle is still forming
+        const f = archiveFile(pair, tf);
+        fs.writeFileSync(`${f}.tmp`, JSON.stringify({ pair, tf, rows: merged }));
+        fs.renameSync(`${f}.tmp`, f);
+      } catch {
+        /* offline / rate limited: next round */
+      }
+    }
+}
+/** Starts the archive: first save a minute after start, then every 6 hours. */
+function startFxArchive(dir) {
+  fxDir = dir;
+  require('node:fs').mkdirSync(dir, { recursive: true });
+  clearInterval(fxTimer);
+  setTimeout(() => void archiveFx(), 60_000);
+  fxTimer = setInterval(() => void archiveFx(), 6 * 3_600_000);
 }
 
 async function symbols(id) {
@@ -268,7 +319,8 @@ function start(sid, id, raw, send) {
   })();
 }
 
-function registerCcxt(ipcMain, { send }) {
+function registerCcxt(ipcMain, { send, fxArchiveDir }) {
+  if (fxArchiveDir) startFxArchive(fxArchiveDir);
   const ok = (id) => Object.prototype.hasOwnProperty.call(VENUES, id);
   ipcMain.handle('ccxt-start', (_e, req) => {
     const id = String(req && req.exchange);
@@ -316,6 +368,9 @@ function registerCcxt(ipcMain, { send }) {
   });
 }
 
-const stopAll = () => [...subs.keys()].forEach(stop);
+const stopAll = () => {
+  [...subs.keys()].forEach(stop);
+  clearInterval(fxTimer);
+};
 
-module.exports = { registerCcxt, stopAll, symbols, recentTrades, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };
+module.exports = { registerCcxt, stopAll, symbols, recentTrades, mergeRows, archiveFx, startFxArchive, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };

@@ -17,6 +17,8 @@ const require = createRequire(import.meta.url);
 const ccxt = require('ccxt');
 const OUT = process.argv[2];
 const ONLY = process.argv[3] ? new RegExp(process.argv[3]) : undefined;
+/** The desktop app's Kraken FX candle archive (grows every 6 h while TradeMax runs). */
+const FX_ARCHIVE = process.env.FX_ARCHIVE ?? path.join(process.env.APPDATA ?? '', 'TradeMax', 'fx-archive');
 if (!OUT) throw new Error('usage: fetch.mjs <outDir>');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -112,9 +114,17 @@ const FX = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'USD/CAD', 'AUD/USD', 'E
 const kraken = new ccxt.kraken({ enableRateLimit: true });
 for (const p of FX) {
   const pip = p.endsWith('JPY') ? 0.01 : 0.0001;
-  job({ cat: 'forex', venue: 'cx-kraken', symbol: p, label: `${p} (Kraken)`, tick: pip / 10, cost: pip, source: 'Kraken spot candles' }, async (tfMs, tf) =>
-    (await kraken.fetchOHLCV(p, tf, undefined, 720)).map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] })),
-  );
+  job({ cat: 'forex', venue: 'cx-kraken', symbol: p, label: `${p} (Kraken)`, tick: pip / 10, cost: pip, source: 'Kraken spot candles + TradeMax FX archive' }, async (tfMs, tf) => {
+    // Kraken serves 720 candles; the desktop app's FX archive (userData/fx-archive; FX_ARCHIVE overrides) holds older ones.
+    const rows = new Map();
+    try {
+      for (const r of JSON.parse(fs.readFileSync(path.join(FX_ARCHIVE, `${p.replace('/', '')}_${tf}.json`), 'utf8')).rows) rows.set(r[0], r);
+    } catch {
+      /* no archive yet */
+    }
+    for (const r of await kraken.fetchOHLCV(p, tf, undefined, 720)) rows.set(r[0], r);
+    return [...rows.values()].map((k) => ({ t: k[0], o: k[1], h: k[2], l: k[3], c: k[4], v: k[5] }));
+  });
   const d = `frx${p.replace('/', '')}`;
   job({ cat: 'forex', venue: 'deriv', symbol: d, label: `${p} (Deriv)`, tick: pip / 10, cost: pip, source: 'Deriv forex candles' }, (tfMs) => derivCandles(d, tfMs / 1000, N));
 }
