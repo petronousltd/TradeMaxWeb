@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
     stop: (req) => ipcRenderer.invoke('ccxt-stop', req),
     symbols: (req) => ipcRenderer.invoke('ccxt-symbols', req),
     ohlcv: (req) => ipcRenderer.invoke('ccxt-ohlcv', req),
+    trades: (req) => ipcRenderer.invoke('ccxt-trades', req),
     onData(cb) {
       const listener = (_e, p) => cb(p);
       ipcRenderer.on('ccxt-data', listener);

@@ -54,6 +54,7 @@ interface CcxtApi {
   stop(req: { sid: string }): Promise<unknown>;
   symbols(req: { exchange: string }): Promise<{ symbols?: SymbolInfo[]; error?: string }>;
   ohlcv(req: { exchange: string; symbol: string; tfMs: number; limit: number }): Promise<{ candles?: Candle[]; error?: string }>;
+  trades(req: { exchange: string; symbol: string; since: number; maxTrades: number; deadlineMs: number }): Promise<{ trades?: Array<[number, number, number, number, string]>; error?: string }>;
   onData(cb: (p: Wire) => void): () => void;
 }
 
@@ -142,4 +143,16 @@ export async function ccxtCandles(feed: CcxtFeed, tfMs: number, limit: number, s
   if (signal.aborted) throw new Error('aborted');
   if (r.error || !r.candles) throw new Error(r.error ?? 'no candles');
   return r.candles;
+}
+
+/** True when the desktop app can backfill this CCXT venue's recent real trades. */
+export const ccxtHasTrades = (): boolean => !!api();
+
+/** Recent real trades of a CCXT venue (oldest first, contiguous to now) as [ts, price, size, ±1, id]. */
+export async function ccxtRecentTrades(feed: CcxtFeed, since: number, maxTrades: number, deadlineMs: number): Promise<Array<[number, number, number, number, string]>> {
+  const a = api();
+  if (!a) return [];
+  const r = await a.trades({ exchange: feed.exchange, symbol: feed.symbol, since, maxTrades, deadlineMs });
+  if (r.error) throw new Error(r.error);
+  return r.trades ?? [];
 }

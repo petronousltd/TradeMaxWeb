@@ -1,3 +1,4 @@
+import { CcxtFeed, ccxtHasTrades, ccxtRecentTrades } from './ccxtFeed';
 import { FootprintBar, Side, Trade } from '../core/types';
 import { MarketFeed } from './feed';
 import { BinanceFuturesFeed } from './binance';
@@ -303,7 +304,7 @@ export function planReplay(candles: readonly FootprintBar[], trades: readonly Tr
 
 // ───────────────────────────────────── Venue routing ─────────────────────────────────────
 
-type Kind = 'binance' | 'okx' | 'coinbase' | 'bitstamp' | 'bybit' | 'kraken' | 'deribit' | 'deriv' | 'bitfinex' | 'bitmex' | 'phemex' | 'whitebit' | 'bitget';
+type Kind = 'binance' | 'okx' | 'coinbase' | 'bitstamp' | 'bybit' | 'kraken' | 'deribit' | 'deriv' | 'bitfinex' | 'bitmex' | 'phemex' | 'whitebit' | 'bitget' | 'ccxt';
 
 function unwrap(feed: MarketFeed): MarketFeed {
   return feed instanceof TradingViewPresetFeed ? unwrap(feed.inner) : feed;
@@ -325,6 +326,8 @@ function kindOf(feed: MarketFeed): Kind | undefined {
   if (f instanceof PhemexFeed) return 'phemex';
   if (f instanceof WhitebitFeed) return 'whitebit';
   if (f instanceof BitgetFeed) return 'bitget';
+  // CCXT venues: recent trades through the desktop main process.
+  if (f instanceof CcxtFeed && ccxtHasTrades()) return 'ccxt';
   return undefined;
 }
 
@@ -849,6 +852,14 @@ async function bitget(c: Ctx, symbol: string): Promise<HTrade[]> {
   });
 }
 
+/** CCXT venue: the main process pages recent trades back while the venue allows; see electron/ccxtFeeds.cjs. */
+async function ccxtHistory(c: Ctx, feed: CcxtFeed, deadline: number): Promise<HTrade[]> {
+  const rows = await ccxtRecentTrades(feed, c.since, c.maxTrades, Math.max(1000, deadline - Date.now() - 500));
+  const t: HTrade[] = rows.map(([ts, price, size, sd, id], seq) => ({ ts, price, size, side: side(sd > 0), id, seq }));
+  c.progress(t.length, minTs(t));
+  return t.filter(ok);
+}
+
 async function whitebit(c: Ctx, market: string): Promise<HTrade[]> {
   const rpc = c.rpc('wss://api.whitebit.com/ws', c.signal);
   try {
@@ -943,6 +954,9 @@ export async function fetchTradeHistory(feed: MarketFeed, sinceMs: number, until
         break;
       case 'bitget':
         raw = await bitget(c, f.symbol);
+        break;
+      case 'ccxt':
+        raw = await ccxtHistory(c, f as CcxtFeed, deadline);
         break;
     }
     if (outer.aborted) throw new Error('aborted');

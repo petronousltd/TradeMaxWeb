@@ -6,6 +6,8 @@
 //                                                             {sid, k:'market', symbol, tick, spot}
 //                                                             {sid, k:'status', s, d}
 //   ccxt-stop {sid} · ccxt-symbols {exchange} · ccxt-ohlcv {exchange, symbol, tfMs, limit}
+//   ccxt-trades {exchange, symbol, since, maxTrades, deadlineMs} → recent real trades, newest page first, walked back
+//     with CCXT's `until` while the venue supports it (contiguous: it stops at the first page that does not go back)
 // Public endpoints only — no keys, no orders. Contract markets report sizes in contracts: every size and volume is
 // multiplied by the market's contractSize so the feed speaks base units like the native feeds.
 
@@ -157,6 +159,40 @@ async function symbols(id) {
   return out;
 }
 
+/** Recent public trades in [since, now] as [ts, price, base size, ±1, id], oldest first, contiguous to now. */
+async function recentTrades(id, raw, since, maxTrades, deadlineMs) {
+  const end = Date.now() + Math.min(Math.max(deadlineMs, 1000), 20_000);
+  // The chart parks live prints while it waits, so loading the market list counts against the deadline too.
+  const mf = await Promise.race([marketFor(id, raw), sleep(end - Date.now()).then(() => null)]);
+  if (!mf) return [];
+  const { ex, symbol, market } = mf;
+  const cs = contractSize(market);
+  const out = [];
+  let until;
+  for (let page = 0; page < 200 && Date.now() < end && out.length < maxTrades; page++) {
+    let rows;
+    try {
+      // Hard per-page timeout: the client's own rate-limit waits must not stretch past the deadline.
+      const left = end - Date.now();
+      rows = await Promise.race([ex.fetchTrades(symbol, undefined, 1000, until === undefined ? {} : { until }), sleep(Math.max(left, 500)).then(() => null)]);
+    } catch (e) {
+      if (page === 0) throw e;
+      break; // the venue rejects paging back (e.g. `until` unsupported): keep the contiguous part
+    }
+    if (!rows) break;
+    const older = until === undefined ? rows : rows.filter((t) => t.timestamp < until);
+    if (!older.length) break; // the venue does not page back (or nothing older): keep what is contiguous
+    for (const t of older) {
+      const w = wireTrade(t, cs);
+      if (w) out.push([...w, String(t.id ?? `${t.timestamp}:${t.price}:${t.amount}`)]);
+    }
+    const oldest = Math.min(...older.map((t) => t.timestamp));
+    if (oldest <= since) break;
+    until = oldest;
+  }
+  return out.filter((t) => t[0] >= since).sort((a, b) => a[0] - b[0]).slice(-maxTrades);
+}
+
 function stop(sid) {
   const s = subs.get(sid);
   if (!s) return;
@@ -254,6 +290,18 @@ function registerCcxt(ipcMain, { send }) {
       return { error: String(e.message || e) };
     }
   });
+  ipcMain.handle('ccxt-trades', async (_e, req) => {
+    const id = String(req && req.exchange);
+    const since = Number(req && req.since);
+    const maxTrades = Math.min(Math.max(Math.round(Number(req && req.maxTrades)) || 0, 1), 200_000);
+    if (!ok(id)) return { error: 'Unknown CCXT exchange.' };
+    if (!(since > 0)) return { error: 'Bad start time.' };
+    try {
+      return { trades: await recentTrades(id, req.symbol, since, maxTrades, Number(req && req.deadlineMs) || 10_000) };
+    } catch (e) {
+      return { error: String(e.message || e) };
+    }
+  });
   ipcMain.handle('ccxt-ohlcv', async (_e, req) => {
     const id = String(req && req.exchange);
     const tfMs = Number(req && req.tfMs);
@@ -270,4 +318,4 @@ function registerCcxt(ipcMain, { send }) {
 
 const stopAll = () => [...subs.keys()].forEach(stop);
 
-module.exports = { registerCcxt, stopAll, symbols, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };
+module.exports = { registerCcxt, stopAll, symbols, recentTrades, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };
