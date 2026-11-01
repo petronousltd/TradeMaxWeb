@@ -79,9 +79,14 @@ export interface ReversalParams {
   piv: number;
   win: number;
   gapAtr: number;
+  /**
+   * Where the stop goes. 'extreme' (default): beyond the reversal's extreme — scripts/reversalStudy.ts showed the
+   * original 'candle' stop (beyond the retest candle) is so tight that spread + slippage ate ~1 R per 5m trade.
+   */
+  stopAt?: 'extreme' | 'candle';
 }
 
-export const REVERSAL_DEFAULTS: ReversalParams = { look: 30, recent: 10, trendAtr: 3, ob: 70, os: 30, piv: 3, win: 12, gapAtr: 0.25 };
+export const REVERSAL_DEFAULTS: ReversalParams = { look: 30, recent: 10, trendAtr: 3, ob: 70, os: 30, piv: 3, win: 12, gapAtr: 0.25, stopAt: 'extreme' };
 
 /** Session gaps from market closures (copy of the Session Gap idea on plain candles): prior close until filled. */
 export function closureGaps(d: Ohlcv, A: number[], gapAtr: number): { level: number[]; up: number[] } {
@@ -115,7 +120,7 @@ export function closureGaps(d: Ohlcv, A: number[], gapAtr: number): { level: num
 /** Outputs: sell / buy (signal candle), stop / target (active trade), gapLevel, signal (+1 buy, −1 sell, ±2 gap fade). */
 export function reversalConfirm(d: Ohlcv, p: ReversalParams = REVERSAL_DEFAULTS): SeriesOut {
   const n = d.close.length;
-  const out: SeriesOut = { sell: NaNs(n), buy: NaNs(n), stop: NaNs(n), target: NaNs(n), gapLevel: NaNs(n), watch: NaNs(n), watchDir: new Array<number>(n).fill(0), signal: new Array<number>(n).fill(0) };
+  const out: SeriesOut = { sell: NaNs(n), buy: NaNs(n), stop: NaNs(n), target: NaNs(n), gapLevel: NaNs(n), watch: NaNs(n), watchDir: new Array<number>(n).fill(0), signal: new Array<number>(n).fill(0), level: NaNs(n) };
   if (n < p.look + 45) return out;
   const A = wilderAtr(d, 14);
   const R = wilderRsi(d.close, 14);
@@ -159,13 +164,21 @@ export function reversalConfirm(d: Ohlcv, p: ReversalParams = REVERSAL_DEFAULTS)
         keep.push(s);
         continue;
       }
-      const stop = s.dir < 0 ? d.high[i] + 0.1 * s.atr : d.low[i] - 0.1 * s.atr;
+      const stop =
+        p.stopAt === 'candle'
+          ? s.dir < 0
+            ? d.high[i] + 0.1 * s.atr
+            : d.low[i] - 0.1 * s.atr
+          : s.dir < 0
+            ? Math.max(s.extreme, d.high[i]) + 0.1 * s.atr
+            : Math.min(s.extreme, d.low[i]) - 0.1 * s.atr;
       const risk = Math.abs(stop - d.close[i]);
       if (!(risk > 0)) continue;
       const fade = Number.isFinite(gaps.level[i]) && (s.dir < 0 ? gaps.up[i] > 0 && gaps.level[i] < d.close[i] : gaps.up[i] < 0 && gaps.level[i] > d.close[i]);
       if (s.dir < 0) out.sell[i] = d.high[i];
       else out.buy[i] = d.low[i];
       out.signal[i] = s.dir * (fade ? 2 : 1);
+      out.level[i] = s.swing;
       // Planned from this close (the entry is the next open).
       trade = { dir: s.dir, stop, target: d.close[i] + s.dir * 2 * risk, until: i + 100 };
     }
@@ -211,7 +224,7 @@ export const REVERSAL_CONFIRM: IndicatorDef = {
   placement: 'overlay',
   // Status tag (setup / active trade / last signal) after the dots and lines.
   drawAfter: 'reversalStatus',
-  doc: 'Copy of the Session Gap indicator, extended into a reversal signal that fires only when every check agrees: a real trend, RSI exhaustion at the extreme, a structure break, MACD momentum on the new side, and a failed retest of the broken level. Red dot above = SELL, green dot below = BUY (on the retest candle; enter next open), with the stop and a 2R target. Gold line = prior close of an unfilled session gap (markets that close: forex, gold, indices); a reversal toward it is a "gap fade" (signal ±2). NOT 100%: on 24 Deriv symbols (5m/15m/1h, 519 trades) about 51% moved 1R the new way and 37% reached 2R (break-even 33%) — average +0.10R per trade, +0.17R on unseen data, before spread.',
+  doc: 'Copy of the Session Gap indicator, extended into a reversal signal that fires only when every check agrees: a real trend, RSI exhaustion at the extreme, a structure break, MACD momentum on the new side, and a failed retest of the broken level. Red dot above = SELL, green dot below = BUY (on the retest candle; enter next open), with the stop (beyond the reversal extreme by default) and a 2R target. Gold line = prior close of an unfilled session gap (markets that close: forex, gold, indices); a reversal toward it is a "gap fade" (signal ±2). NOT 100% — and not a proven edge: on all 72 study markets per timeframe (forex, crypto, gold, stocks, indices, commodities, synthetics; newest 30% unseen) the signals were about break-even before costs (+0.03R per trade on 5m, −0.03R on 15m, −0.06R on 1h). With the original stop beyond the retest candle, costs made it −1.2R per 5m trade; beyond the extreme it was −0.3R. Use it as a reversal map with your own confirmation, not as a stand-alone system (scripts/reversalStudy.ts).',
   inputs: [
     { id: 'look', label: 'Trend window (candles)', type: 'int', default: 30, min: 10, max: 300, step: 1 },
     { id: 'trendAtr', label: 'Trend size (ATR)', type: 'float', default: 3, min: 0.5, max: 20, step: 0.5 },
@@ -219,6 +232,7 @@ export const REVERSAL_CONFIRM: IndicatorDef = {
     { id: 'piv', label: 'Swing strength (candles each side)', type: 'int', default: 3, min: 1, max: 10, step: 1 },
     { id: 'win', label: 'Retest window (candles)', type: 'int', default: 12, min: 2, max: 60, step: 1 },
     { id: 'gapAtr', label: 'Min session gap (ATR)', type: 'float', default: 0.25, min: 0, max: 5, step: 0.05 },
+    { id: 'stopAt', label: 'Stop', type: 'select', default: 'Beyond the reversal extreme', options: ['Beyond the reversal extreme', 'Beyond the retest candle (original)'] },
   ],
   outputs: [
     { id: 'sell', title: 'SELL (reversal down)', kind: 'dots', color: '#FF1744', width: 6 },
@@ -229,6 +243,7 @@ export const REVERSAL_CONFIRM: IndicatorDef = {
     { id: 'watch', title: 'Setup: level to retest', kind: 'step', color: '#54AAEE', width: 1 },
     { id: 'watchDir', title: 'Setup direction (+1 buy, −1 sell)', kind: 'line', color: '#787B86', hidden: true },
     { id: 'signal', title: 'Signal (+1 buy, −1 sell, ±2 gap fade)', kind: 'line', color: '#787B86', hidden: true },
+    { id: 'level', title: 'Retested level (signal candle)', kind: 'line', color: '#787B86', hidden: true },
   ],
   compute: (d, p) =>
     reversalConfirm(d, {
@@ -240,6 +255,7 @@ export const REVERSAL_CONFIRM: IndicatorDef = {
       piv: Math.round(N(p, 'piv')),
       win: Math.round(N(p, 'win')),
       gapAtr: N(p, 'gapAtr'),
+      stopAt: String(p.stopAt ?? '').startsWith('Beyond the retest') ? 'candle' : 'extreme',
     }),
 };
 

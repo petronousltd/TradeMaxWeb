@@ -757,6 +757,7 @@ import './indicators/tradeSaber';
 import './indicators/ictPack';
 import './indicators/bayesSession';
 import './indicators/reversalPack';
+import './indicators/reversalTrade';
 const indicatorsHandle = mountIndicators({ app, chart });
 
 import { mountOrderflowSuite } from './ui/orderflowSuiteMount';
@@ -833,6 +834,10 @@ import { mountLeadLag } from './ui/leadLagMount';
 mountLeadLag({ app });
 import { mountFxVenues } from './ui/fxVenuesMount';
 mountFxVenues({ app });
+import { mountLiquidityMap } from './ui/liquidityMapMount';
+mountLiquidityMap({ app, chart });
+import { mountMtf } from './ui/mtfMount';
+mountMtf({ app, chart });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

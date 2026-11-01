@@ -1,0 +1,132 @@
+{
+ "generated": "2026-11-01",
+ "horizonHours": 24,
+ "classes": {
+  "commodities": {
+   "reads": 6029,
+   "upShare": 49.7,
+   "htf": {
+    "n": 3820,
+    "right": 51.4,
+    "moveAtr": 0.191
+   },
+   "aligned": {
+    "n": 1555,
+    "right": 49.3,
+    "moveAtr": 0.237
+   },
+   "alignedTest": {
+    "n": 672,
+    "right": 52.7
+   }
+  },
+  "crypto": {
+   "reads": 5040,
+   "upShare": 49.3,
+   "htf": {
+    "n": 3182,
+    "right": 48.9,
+    "moveAtr": 0.213
+   },
+   "aligned": {
+    "n": 1233,
+    "right": 48.7,
+    "moveAtr": 0.422
+   },
+   "alignedTest": {
+    "n": 448,
+    "right": 42.4
+   }
+  },
+  "forex": {
+   "reads": 7560,
+   "upShare": 52.8,
+   "htf": {
+    "n": 4311,
+    "right": 48.4,
+    "moveAtr": -0.23
+   },
+   "aligned": {
+    "n": 1613,
+    "right": 49.3,
+    "moveAtr": -0.146
+   },
+   "alignedTest": {
+    "n": 692,
+    "right": 51.4
+   }
+  },
+  "gold": {
+   "reads": 1890,
+   "upShare": 46.3,
+   "htf": {
+    "n": 1211,
+    "right": 49.4,
+    "moveAtr": 0.822
+   },
+   "aligned": {
+    "n": 539,
+    "right": 46.2,
+    "moveAtr": 1.097
+   },
+   "alignedTest": {
+    "n": 210,
+    "right": 48.6
+   }
+  },
+  "indices": {
+   "reads": 4598,
+   "upShare": 52.8,
+   "htf": {
+    "n": 2617,
+    "right": 46.4,
+    "moveAtr": -0.337
+   },
+   "aligned": {
+    "n": 1019,
+    "right": 45.2,
+    "moveAtr": -0.514
+   },
+   "alignedTest": {
+    "n": 380,
+    "right": 42.9
+   }
+  },
+  "stocks": {
+   "reads": 6300,
+   "upShare": 51.9,
+   "htf": {
+    "n": 3507,
+    "right": 47,
+    "moveAtr": -0.285
+   },
+   "aligned": {
+    "n": 1308,
+    "right": 49,
+    "moveAtr": -0.178
+   },
+   "alignedTest": {
+    "n": 589,
+    "right": 49.9
+   }
+  },
+  "synthetic": {
+   "reads": 10600,
+   "upShare": 49.6,
+   "htf": {
+    "n": 5808,
+    "right": 47.7,
+    "moveAtr": -0.203
+   },
+   "aligned": {
+    "n": 2004,
+    "right": 49.1,
+    "moveAtr": -0.151
+   },
+   "alignedTest": {
+    "n": 900,
+    "right": 50.2
+   }
+  }
+ }
+}

@@ -645,6 +645,28 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.27.0 — Liquidity Map, Top-down MTF, Reversal Entry + Exit (5m); Reversal Confirm re-tested
+
+- 💧 Liquidity Map (Indicators → Institutional; src/indicators/liquidityMap.ts): untaken buy-side / sell-side pools
+  (fractal swings, equal highs / lows stacking, prior day / week H/L), sweeps vs breaks, persistent order-book walls
+  (time-weighted size × persistence — flashed walls drop out), liquidation clusters, and the next draw on liquidity
+  with its probability next to the distance-only number. Study (scripts/liquidityStudy.ts, 336 markets, ~177k
+  out-of-sample calls): the nearer pool is reached first 69–71 % of the time — exactly what distance alone predicts;
+  strength / trend / sweeps add < 1 point (gold +0.8, commodities +0.5). After a stop run, price moved away from the
+  swept side 49–52 % of the time over 10 bars: no reversal edge by itself.
+- 🧭 Top-down MTF (1D → 4H → 1H → 15m → 5m; src/indicators/mtf.ts): trend score, structure, premium / discount, last
+  break of structure, RSI per timeframe; bias, alignment and a plan (location, entry trigger, invalidation, targets);
+  1D / 4H / 1H swing levels on the chart. Study (scripts/mtfStudy.ts): with 1D + 4H + 1H fully aligned, the next 24 h
+  went the bias way 45–53 % of the time — a planning map, not a forecast; the panel says so.
+- Reversal Confirm (gap + retest) re-tested (scripts/reversalStudy.ts, 72 markets × 5m / 15m / 1h, costs + 25 %
+  slippage, newest 30 % unseen): ≈ break-even before costs (+0.03 / −0.03 / −0.06 R); after costs the original stop
+  (beyond the retest candle) lost −1.2 R per 5m trade. Default stop is now beyond the reversal extreme (5m test −1.21 →
+  −0.29 R); original kept as an option; the doc text now states the tested numbers instead of the old claim.
+- Reversal Entry + Exit (5m) (src/indicators/reversalTrade.ts): limit entry halfway back to the retested level,
+  stop beyond the extreme, trailing exit from +1 R (or fixed 1R / 2R), optional spread check. Newest 30 % of the 5m
+  markets: 162 trades, 54 % in profit, +0.13 R before costs, ≈ −0.07 R after — the least-losing structure, not a
+  profitable system on its own.
+
 ## v1.26.0 — Multi-venue institutional FX data model (LMAX, Cboe FX, EBS / Cboe history files)
 
 - Normalisation layer (src/feeds/venue/normalize.ts): every venue event keeps its venue id, venue timestamp, receive
