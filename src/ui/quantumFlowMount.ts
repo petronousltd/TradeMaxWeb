@@ -15,7 +15,7 @@ import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import type { FootprintAggregator } from '../core/footprint';
 import type { BookSnapshot, Trade } from '../core/types';
-import { QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
+import { BookPressure, QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
 import { candleExpansion } from '../indicators/expansion';
 
 const KEY = 'trademax.quantumFlow.v1';
@@ -32,6 +32,9 @@ interface Lane {
   value(b: QfBar, d: QfDerived | undefined): number;
 }
 
+/** Liquidation-cascade risk per bar start (filled by the mount; read by the 'cascade' lane). */
+const cascadeBy = new Map<number, number>();
+
 const LANES: Lane[] = [
   { key: 'qexp', label: 'Q-Expansion (big-move forecast)', short: 'Q-EXP', kind: 'prob', title: 'Self-learning forecast that the NEXT bar moves more than usual. 63.5 % right on real BTC / ETH / SOL tape (5m) vs 57.3 % naive. ⚡ = strong forecast.', value: (_b, d) => d?.pBig ?? NaN },
   { key: 'qprob', label: 'Q-Prob direction (experimental)', short: 'Q-DIR', kind: 'probSigned', title: 'Self-learning next-bar direction probability. No edge found in the study (51 %): arrows only appear after it beats 55 % live on this market.', value: (_b, d) => d?.pUp ?? NaN },
@@ -45,6 +48,8 @@ const LANES: Lane[] = [
   { key: 'burst', label: 'Trade-burst clock', short: 'BURST', kind: 'pct', title: 'Busiest second vs the bar average: sweeps and algo bursts.', value: (b) => b.burst },
   { key: 'eff', label: 'Flow efficiency / absorption', short: 'EFF', kind: 'signed', scale: 2, title: 'Price move per unit of order-flow imbalance. Red = strong flow that did NOT move price (absorbed).', value: (_b, d) => d?.efficiency ?? NaN },
   { key: 'vacuum', label: 'Liquidity vacuum (book)', short: 'VAC', kind: 'signed', scale: 0.5, title: 'Near-side depth vs its own average: green = asks thinned (room up), red = bids thinned (room down). Needs order-book data.', value: (b) => b.vacuum },
+  { key: 'book', label: 'Book pressure (microprice)', short: 'BOOK', kind: 'signed', scale: 0.5, title: 'Average top-5 order-book imbalance during the bar (green = more bid size). The panel shows the live microprice. Needs order-book data.', value: (b) => b.bookImb },
+  { key: 'cascade', label: 'Liquidation-cascade risk', short: 'CASC', kind: 'prob', title: 'Risk gauge (not a tested predictor): forced liquidations in the bar (Binance + Bybit + OKX) × thin liquidity (Kyle λ) × a drained book side. Cascades happen when all three line up.', value: (b) => cascadeBy.get(b.start) ?? NaN },
   { key: 'mi', label: 'Flow → price information', short: 'INFO', kind: 'signed', scale: 0.03, title: 'Mutual information between flow and the next return (bits): green = flow continues, red = flow reverses.', value: (_b, d) => (d ? d.mi * d.miSign : NaN) },
 ];
 
@@ -93,6 +98,7 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
   let stats = { calls: 0, hits: 0, bigCalls: 0, bigHits: 0 };
   let panelOpen = false;
   const vac = new VacuumMeter();
+  const press = new BookPressure();
   const bodies = new Set<HTMLElement>();
   const anyOn = () => LANES.some((l) => on[l.key]) || panelOpen;
   const reset = () => {
@@ -113,11 +119,28 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     const r = qfDerive(bars);
     derived = r.derived;
     stats = { calls: r.calls, hits: r.hits, bigCalls: r.bigCalls, bigHits: r.bigHits };
+    // Cascade risk: percentile of liquidated $ in the bar and of Kyle λ, plus how drained one book side is.
+    cascadeBy.clear();
+    const tf = app.cfg?.timeframeMs ?? 60_000;
+    const liqs = app.liquidations ?? [];
+    if (!liqs.length || !bars.length) return;
+    const usd = bars.map((b) => liqs.reduce((a, l) => (l.ts >= b.start && l.ts < b.start + tf ? a + l.usd : a), 0));
+    const rank = (arr: number[]) => {
+      const s = arr.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+      return (x: number) => (Number.isFinite(x) && s.length ? s.filter((y) => y <= x).length / s.length : 0);
+    };
+    const ru = rank(usd);
+    const rl = rank(bars.map((b) => b.lambdaBp));
+    bars.forEach((b, i) => {
+      const vac = Number.isFinite(b.vacuum) ? Math.min(1, Math.abs(b.vacuum) / 0.5) : 0;
+      cascadeBy.set(b.start, usd[i] > 0 ? 0.45 * ru(usd[i]) + 0.35 * rl(b.lambdaBp) + 0.2 * vac : 0.35 * rl(b.lambdaBp) * 0.5);
+    });
   };
   const MAX_BARS = 3000;
   const closeBar = () => {
     if (!cur) return;
     cur.vacuum = vac.value;
+    cur.bookImb = press.takeBarAverage();
     bars.push(cur.finish());
     if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
     byStart = new Map(bars.map((b, i) => [b.start, i]));
@@ -147,6 +170,7 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     origBook(b);
     try {
       vac.onBook(b);
+      press.onBook(b);
     } catch (e) {
       console.error('[quantum flow]', e);
     }
@@ -258,6 +282,19 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
           g.fill();
         }
       }
+      // Live microprice: a short tick at the right edge of the plot.
+      if (on.book && Number.isFinite(press.micro)) {
+        const y = Math.round(t.pToY(press.micro)) + 0.5;
+        g.strokeStyle = press.offset >= 0 ? '#26a69a' : '#ef5350';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(t.plotRight - 26, y);
+        g.lineTo(t.plotRight - 4, y);
+        g.stroke();
+        g.fillStyle = g.strokeStyle;
+        g.font = '9px system-ui, sans-serif';
+        g.fillText('μP', t.plotRight - 40, y + 3);
+      }
       g.restore();
     } catch (e) {
       console.error('[quantum flow]', e);
@@ -299,6 +336,9 @@ ${row('Round-lot share', pct(b.roundShare), 'round sizes (human / simple algos)'
 ${row('Trade burst', f(b.burst), 'busiest second vs average')}
 ${row('Flow efficiency', f(d?.efficiency ?? NaN), '≤ 0 with strong flow = absorption')}
 ${row('Liquidity vacuum', f(b.vacuum), '+ asks thinned · − bids thinned (needs a book)')}
+${row('Microprice (live)', Number.isFinite(press.micro) ? `${press.micro.toPrecision(8)} · ${press.offset >= 0 ? '+' : ''}${f(press.offset)}` : '—', 'mid nudged toward the thinner side · offset in half-spreads (+ = up-tick pressure)')}
+${row('Book imbalance top-1 / top-5', Number.isFinite(press.imb1) ? `${f(press.imb1)} / ${f(press.imb5)}` : '—', '+ = more bid size (needs order-book data)')}
+${row('Liquidation-cascade risk', pct(cascadeBy.get(b.start) ?? NaN), `${(app.liquidations ?? []).length ? 'liquidations × thin liquidity × drained book (risk gauge)' : 'needs the liquidation streams (crypto feeds)'}`)}
 ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (continuation)' : d.miSign < 0 ? ' (reversal)' : ''}` : '—', 'is flow predictive right now')}
 </table>
 <h4>Evidence on real tape (13.8 M Binance taker orders, BTC / ETH / SOL, 5m bars)</h4>

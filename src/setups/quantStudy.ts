@@ -6,6 +6,7 @@
  * only on the one market listed.
  */
 import study from './quantStudy.json';
+import gatedStudy from './quantGated.json';
 
 export type QuantCat = 'forex' | 'crypto' | 'gold' | 'stocks' | 'indices' | 'synthetic' | 'commodities';
 export const QUANT_CATS: QuantCat[] = ['forex', 'crypto', 'gold', 'stocks', 'indices', 'synthetic', 'commodities'];
@@ -29,6 +30,11 @@ export interface QuantSetup {
   oosAvgR: number;
   breadth?: number;
   marketsTraded?: number;
+  /** Expansion gate: the setup only passed when the candle expansion forecast said 'big' (or 'quiet') next. */
+  gate?: 'big' | 'quiet';
+  /** The same run without the gate (shown for comparison). */
+  baseWinRate?: number;
+  baseAvgR?: number;
 }
 
 export interface QuantCategory {
@@ -38,6 +44,14 @@ export interface QuantCategory {
 }
 
 export const QUANT: { generated: string; rule: { minWinRate: number }; strategiesTested: number; runs: number; categories: Record<QuantCat, QuantCategory> } = study as never;
+
+// Expansion-gated setups (scripts/expansionStudy.ts): runs that pass the 70 % rule only on trades taken when the candle
+// expansion forecast said 'big' (or 'quiet') next — in categories where that forecast has skill — and beat their
+// ungated version. Merged into each category, after its ungated setups.
+for (const g of (gatedStudy as unknown as { setups: Array<QuantSetup & { cat: QuantCat }> }).setups) {
+  const c = QUANT.categories[g.cat];
+  if (c) c.setups.push(g);
+}
 
 const TF_MS: Record<string, number> = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 export const quantTfMs = (tf: string): number => TF_MS[tf] ?? 0;
@@ -90,6 +104,16 @@ export function quantSetupsFor(venue: string, symbol: string, tfMs: number): Qua
   if (!cat) return [];
   const sym = symbol.toUpperCase();
   return QUANT.categories[cat].setups.filter((s) => quantTfMs(s.tf) === tfMs && (s.scope === 'category' || (s.venue === venue && s.symbol?.toUpperCase() === sym)));
+}
+
+/**
+ * The expansion state a setup must see to fire on this market + timeframe, or undefined when it may fire in any state
+ * (it also passed without a gate, or is not a study setup).
+ */
+export function expansionGateFor(id: string, venue: string, symbol: string, tfMs: number): 'big' | 'quiet' | undefined {
+  const rows = quantSetupsFor(venue, symbol, tfMs).filter((s) => s.id === id);
+  if (!rows.length || rows.some((s) => !s.gate)) return undefined;
+  return rows[0].gate;
 }
 
 /** True when strategy `id` passed the quant study (profitably) for this market + timeframe and has not fallen short live. */

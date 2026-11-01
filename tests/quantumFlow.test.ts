@@ -83,7 +83,7 @@ describe('Quantum Flow — self-learning models', () => {
       const o = p;
       p = p + move;
       const next = rnd(); // recorded on this bar, decides the NEXT bar's size
-      bars.push({ start: i * 300_000, trades: 500, open: o, high: Math.max(o, p) + 0.05, low: Math.min(o, p) - 0.05, close: p, volume: 100, delta: (rnd() - 0.5) * 40, entropy: 0.9, persistence: 0, runsZ: 0, lambdaBp: next, benford: 0.05, roundShare: 0.5, burst: 3, vacuum: 0 });
+      bars.push({ start: i * 300_000, trades: 500, open: o, high: Math.max(o, p) + 0.05, low: Math.min(o, p) - 0.05, close: p, volume: 100, delta: (rnd() - 0.5) * 40, entropy: 0.9, persistence: 0, runsZ: 0, lambdaBp: next, benford: 0.05, roundShare: 0.5, burst: 3, vacuum: 0, bookImb: NaN });
       lam = next;
     }
     return bars;

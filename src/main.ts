@@ -790,6 +790,9 @@ mountTradeCalc({ app, chart });
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
 mountQuantumFlow({ app, chart });
+// Indicators → Institutional ▾ → ⚛ Cross-exchange lead-lag window.
+import { mountLeadLag } from './ui/leadLagMount';
+mountLeadLag({ app });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

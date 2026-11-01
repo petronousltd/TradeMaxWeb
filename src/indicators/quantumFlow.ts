@@ -47,6 +47,8 @@ export interface QfBar {
   burst: number;
   /** −1..1: + = ask side thinner than usual (room to move up), − = bid side thinner. NaN without a book. */
   vacuum: number;
+  /** Average top-5 book imbalance during the bar, −1..1 (+ = more bid size). NaN without a book. */
+  bookImb: number;
 }
 
 export interface QfDerived {
@@ -202,6 +204,7 @@ export class QfBarBuilder {
   private vol = 0;
   private dlt = 0;
   vacuum = NaN;
+  bookImb = NaN;
 
   constructor(readonly start: number) {}
 
@@ -249,7 +252,49 @@ export class QfBarBuilder {
       roundShare: this.sizes.length >= 20 ? round / this.sizes.length : NaN,
       burst: burstRatio(this.ts),
       vacuum: this.vacuum,
+      bookImb: this.bookImb,
     };
+  }
+}
+
+/**
+ * Top-of-book pressure: microprice (bid·askSize + ask·bidSize) / (bidSize + askSize) — the mid nudged toward the side
+ * with LESS size, where the next tick tends to go — its offset from the mid in half-spreads, and top-1 / top-5 size
+ * imbalance (+ = more bid size), with the running average over the current bar.
+ */
+export class BookPressure {
+  micro = NaN;
+  mid = NaN;
+  /** (micro − mid) / half-spread, −1..1. */
+  offset = NaN;
+  imb1 = NaN;
+  imb5 = NaN;
+  private sum = 0;
+  private n = 0;
+
+  onBook(b: BookSnapshot): void {
+    const bid = b.bids[0];
+    const ask = b.asks[0];
+    if (!bid || !ask || !(ask[0] > bid[0]) || !(bid[1] + ask[1] > 0)) return;
+    this.mid = (bid[0] + ask[0]) / 2;
+    this.micro = (bid[0] * ask[1] + ask[0] * bid[1]) / (bid[1] + ask[1]);
+    this.offset = (this.micro - this.mid) / ((ask[0] - bid[0]) / 2);
+    this.imb1 = (bid[1] - ask[1]) / (bid[1] + ask[1]);
+    const bd = b.bids.slice(0, 5).reduce((a, x) => a + x[1], 0);
+    const ad = b.asks.slice(0, 5).reduce((a, x) => a + x[1], 0);
+    this.imb5 = bd + ad > 0 ? (bd - ad) / (bd + ad) : NaN;
+    if (this.imb5 === this.imb5) {
+      this.sum += this.imb5;
+      this.n++;
+    }
+  }
+
+  /** Average top-5 imbalance since the last call (one bar), then resets. */
+  takeBarAverage(): number {
+    const v = this.n ? this.sum / this.n : NaN;
+    this.sum = 0;
+    this.n = 0;
+    return v;
   }
 }
 

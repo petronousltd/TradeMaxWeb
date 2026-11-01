@@ -17,6 +17,7 @@ import type { ChartView } from './chart';
 import { autoQuoteToAccount, CalcInput, CalcResult, calcTrade, InstrumentKind, presetFor, StopMode, TargetMode } from '../exec/tradeCalc';
 import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
 import { categoryOf } from '../setups/quantStudy';
+import { candleExpansion } from '../indicators/expansion';
 
 const KEY = 'trademax.tradeCalc.v1';
 
@@ -179,6 +180,14 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
     for (let i = 1; i < b.length; i++) sum += Math.max(b[i].high - b[i].low, Math.abs(b[i].high - b[i - 1].close), Math.abs(b[i].low - b[i - 1].close));
     return sum / 14;
   };
+  /** Candle expansion forecast for the next bar: probability of a big move and its expected size in ATR. */
+  const expansion = (): { p: number; moveAtr: number } | undefined => {
+    const b = closedBars();
+    if (b.length < 150) return undefined;
+    const r = candleExpansion(b.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close, v: x.volume })));
+    const i = b.length - 1;
+    return Number.isFinite(r.pBig[i]) ? { p: r.pBig[i], moveAtr: r.expMoveAtr[i] } : undefined;
+  };
   const bookSpread = (): number | undefined => {
     const bk = app.dom?.book;
     const a = bk?.asks[0]?.[0];
@@ -309,7 +318,13 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
   <div class="row">${num('entry', 'Entry', s.entry)}<button data-act="last" title="Last traded price">Last</button><button data-act="pick" data-v="entry" title="Click a price on the chart">Pick</button></div>
   ${chk('follow', 'Entry follows the live price', s.follow)}
   <div class="row">${sel('stop.mode', 'Stop by', s.stop.mode, STOP_MODES)}${num('stop.value', s.stop.mode === 'atr' ? `× ATR(14)${atr !== undefined ? ` = ${px(atr, tick)}` : ' (no bars yet)'}` : 'Stop value', s.stop.value)}</div>
-  <div class="acts"><button data-act="pick" data-v="stop">Pick stop</button><button data-act="swing" title="Beyond the low / high of the last 10 closed bars">Swing stop</button><button data-act="atrstop" data-v="1">1× ATR</button><button data-act="atrstop" data-v="1.5">1.5×</button><button data-act="atrstop" data-v="2">2×</button></div>
+  ${(() => {
+    const ex = expansion();
+    return ex
+      ? `<div class="note">Next bar: ${Math.round(ex.p * 100)} % chance of a bigger-than-usual move${Number.isFinite(ex.moveAtr) ? `, expected ≈ ${ex.moveAtr.toFixed(2)}× ATR` : ''} (candle expansion forecast).</div>`
+      : '<div class="note">Expansion forecast: needs 150+ chart bars.</div>';
+  })()}
+  <div class="acts"><button data-act="expstop" title="Stop at 1.5× the forecast next-bar move (min 1× ATR): wider before big moves, tighter before quiet bars">Expansion stop</button><button data-act="pick" data-v="stop">Pick stop</button><button data-act="swing" title="Beyond the low / high of the last 10 closed bars">Swing stop</button><button data-act="atrstop" data-v="1">1× ATR</button><button data-act="atrstop" data-v="1.5">1.5×</button><button data-act="atrstop" data-v="2">2×</button></div>
 </fieldset>
 <fieldset><legend>Targets (scale out)</legend>
   ${s.targets
@@ -465,6 +480,12 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
       const pad = s.tickSize > 0 ? s.tickSize : 0;
       s.stop = { mode: 'price', value: s.side === 'long' ? Math.min(...bars.map((x) => x.low)) - pad : Math.max(...bars.map((x) => x.high)) + pad };
     } else if (act === 'atrstop') s.stop = { mode: 'atr', value: Number(v) };
+    else if (act === 'expstop') {
+      const ex = expansion();
+      if (!ex) return app.pushEvent({ ts: Date.now(), level: 'info', text: 'Trade calculator: the expansion forecast needs 150+ chart bars.' });
+      const m = Number.isFinite(ex.moveAtr) ? ex.moveAtr : 0.5 + ex.p;
+      s.stop = { mode: 'atr', value: Number(Math.max(1, 1.5 * m).toFixed(2)) };
+    }
     else if (act === 'addtp') s.targets.push({ mode: 'r', value: s.targets.length + 1, closePct: 0 });
     else if (act === 'deltp') s.targets.splice(Number(v), 1);
     else if (act === 'tprr') {

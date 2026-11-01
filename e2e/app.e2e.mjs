@@ -54,7 +54,7 @@ try {
 
   // Quantum Flow: 13 toggles + panel in the Institutional group.
   const qf = await win.$$eval('[data-qf]', (x) => x.length);
-  check(qf === 13, `Quantum Flow: ${qf} indicators in Institutional`);
+  check(qf === 15, `Quantum Flow: ${qf} indicators in Institutional`);
   await win.evaluate(() => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'quantum-flow' } })));
   check(!!(await win.waitForSelector('.qf-win', { timeout: 5000 })), 'Quantum Flow panel opens');
 

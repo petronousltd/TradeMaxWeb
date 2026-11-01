@@ -13,6 +13,8 @@
  * exactly like a backtest.
  */
 import { capReason } from './exposure';
+import { candleExpansion } from '../indicators/expansion';
+import { expansionGateFor } from './quantStudy';
 import { inWindow } from '../core/session';
 import { FootprintBar } from '../core/types';
 import { equityCurveFilter, sizePosition, SizingResult } from './money';
@@ -41,6 +43,8 @@ export interface EngineSettings {
   /** Higher timeframe = this × chart timeframe. */
   htfMult: number;
   regime: 'any' | 'trend' | 'range';
+  /** Skip every setup when the candle expansion forecast expects a quiet next bar (study: all families did better before big bars). */
+  expansionFilter: boolean;
   session: { on: boolean; start: string; minutes: number };
   exit: ExitModel;
   /** Run detectors on the forming bar (≤ 1×/s) to show setups before they trigger. */
@@ -83,6 +87,7 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   costTicks: 2,
   maxOpen: 5,
   maxPerExposure: 2,
+  expansionFilter: false,
 };
 
 // ── Risk plan ────────────────────────────────────────────────────────────────
@@ -720,6 +725,20 @@ export class SetupEngine {
       if (Number.isFinite(er)) {
         if (st.regime === 'trend' && er < 0.3) return `regime: ranging (ER ${er.toFixed(2)})`;
         if (st.regime === 'range' && er >= 0.3) return `regime: trending (ER ${er.toFixed(2)})`;
+      }
+    }
+    // Expansion: study setups gated to 'big' / 'quiet' next bars, and the optional skip-before-quiet filter.
+    const gate = expansionGateFor(s.detector, inp.venue, inp.symbol, inp.tfMs);
+    if (gate || st.expansionFilter) {
+      const ex = candleExpansion(closed);
+      const p = ex.pBig[ex.pBig.length - 1];
+      if (!Number.isFinite(p)) {
+        if (gate) return 'expansion gate: forecast still learning (needs ~150 bars)';
+      } else {
+        const big = p >= 0.5;
+        if (gate === 'big' && !big) return `expansion gate: quiet bar expected (${Math.round(p * 100)} %) — this setup only qualified before big moves`;
+        if (gate === 'quiet' && big) return `expansion gate: big move expected (${Math.round(p * 100)} %) — this setup only qualified before quiet bars`;
+        if (st.expansionFilter && !gate && !big) return `expansion filter: quiet bar expected (${Math.round(p * 100)} %)`;
       }
     }
     if (st.htfFilter) {

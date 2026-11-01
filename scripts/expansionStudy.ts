@@ -4,6 +4,8 @@
 //     'big' (pBig ≥ 0.5, a big move expected next) or 'quiet'. Per strategy family: average R in each state.
 //  3. Gated setups: a run whose trades in ONE state pass the 70 % rule (same rule as merge.ts, incl. the newest 30 %)
 //     AND beat the run's ungated average R, where the ungated run did not already pass → src/setups/quantGated.json.
+//     Only in categories where the forecast itself has skill (beats "big follows big" by 3+ points): a filter with
+//     no skill (e.g. Deriv's random-number synthetics) can only select trades by luck.
 //   npx vite-node scripts/expansionStudy.ts [dataDir] [outDir]
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,6 +77,8 @@ for (const [cat, c] of Object.entries(catHits)) {
   console.log(`  ${cat.padEnd(12)} ${((c.hits / c.calls) * 100).toFixed(1)}% of ${c.calls} calls · naive ${((c.baseOk / c.base) * 100).toFixed(1)}%`);
 }
 console.log(`  ALL          ${((th / tc) * 100).toFixed(1)}% of ${tc} calls`);
+const skilled = new Set(Object.entries(catHits).filter(([, c]) => c.calls > 0 && c.hits / c.calls >= c.baseOk / c.base + 0.03).map(([k]) => k));
+console.log(`  forecast has skill in: ${[...skilled].join(', ')}`);
 
 // 2 + 3. Trades by forecast state.
 const byId = new Map(DETECTORS.map((d) => [d.id, d]));
@@ -98,7 +102,7 @@ for (const file of fs.readdirSync(outDir).filter((f) => /^shard-\d+\.json$/.test
       part[k].push(t);
       ff[k].push(t[1]);
     }
-    if (passes(base, baseOos)) continue; // already a setup without the filter
+    if (passes(base, baseOos) || !skilled.has(run.cat)) continue; // already a setup / no forecast skill here
     for (const gate of ['big', 'quiet'] as const) {
       const tr = part[gate];
       const a = stats(tr.map((t) => t[1]));

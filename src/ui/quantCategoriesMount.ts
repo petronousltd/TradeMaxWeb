@@ -181,8 +181,9 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
     menuCat = undefined;
     group.querySelectorAll('.qc-btn.open').forEach((b) => b.classList.remove('open'));
   };
+  const gateBadge = (s: QuantSetup) => (s.gate === 'big' ? ' · ⚡ only before big moves' : s.gate === 'quiet' ? ' · 🌙 only before quiet bars' : '');
   const setupLine = (s: QuantSetup) =>
-    `${esc(s.name)}<small>${s.scope === 'category' ? `all ${s.marketsTraded ?? ''} markets · ${esc(s.family)}` : `${esc(s.market ?? s.symbol ?? '')} only · ${esc(s.family)}`}</small>`;
+    `${esc(s.name)}<small>${s.scope === 'category' ? `all ${s.marketsTraded ?? ''} markets · ${esc(s.family)}` : `${esc(s.market ?? s.symbol ?? '')} only · ${esc(s.family)}`}${gateBadge(s)}</small>`;
   const openMenu = (cat: QuantCat, btn: HTMLElement) => {
     closeMenu();
     const c = QUANT.categories[cat];
@@ -341,7 +342,7 @@ export function mountQuantCategories(ctx: { app: OrderflowApp; setups: SetupsHan
         rows
           .map(
             ({ r, i, o }) =>
-              `<tr><td>${esc(r.s.name)}</td><td>${r.s.tf}</td><td>${esc(r.label)}</td><td class="good">${pct(r.s.winRate)}</td><td class="${r.s.oosWinRate >= 0.7 ? 'good' : ''}">${pct(r.s.oosWinRate)} <span class="muted">(${r.s.oosTrades})</span></td><td class="good">${r.s.avgR.toFixed(2)}</td><td>${r.s.trades}</td><td>${liveCell(liveOf(r.s, r.venue, r.symbol))}</td><td>${oppCell(o, !!st?.ac)}</td><td><button data-qw="chart" data-i="${i}">Chart</button></td></tr>`,
+              `<tr><td>${esc(r.s.name)}${r.s.gate ? ` <span title="Only fires when the expansion forecast says ${r.s.gate} next (without the gate: ${pct(r.s.baseWinRate ?? NaN)} winners, ${(r.s.baseAvgR ?? NaN).toFixed(2)} R)">${r.s.gate === 'big' ? '⚡' : '🌙'}</span>` : ''}</td><td>${r.s.tf}</td><td>${esc(r.label)}</td><td class="good">${pct(r.s.winRate)}</td><td class="${r.s.oosWinRate >= 0.7 ? 'good' : ''}">${pct(r.s.oosWinRate)} <span class="muted">(${r.s.oosTrades})</span></td><td class="good">${r.s.avgR.toFixed(2)}</td><td>${r.s.trades}</td><td>${liveCell(liveOf(r.s, r.venue, r.symbol))}</td><td>${oppCell(o, !!st?.ac)}</td><td><button data-qw="chart" data-i="${i}">Chart</button></td></tr>`,
           )
           .join('') || `<tr><td colspan="10" class="muted">No ${esc(c.label.toLowerCase())} strategy passed the 70 % rule with a positive result.</td></tr>`
       }</tbody></table></div>` +
