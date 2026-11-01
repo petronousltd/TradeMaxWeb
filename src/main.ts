@@ -884,6 +884,8 @@ import { mountLiquidityScan } from './ui/liquidityScanMount';
 mountLiquidityScan({ app });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
+import { mountKumoAi } from './ui/kumoAiMount';
+mountKumoAi({ app, chart });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

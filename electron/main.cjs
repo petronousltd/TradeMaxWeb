@@ -443,6 +443,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'notifications');
   // Before the window loads, so the first feed reachability check already uses the user's DNS choice.
   registerSecureDns(ipcMain);
+  // Kumo AI: NVIDIA-hosted model; the user's key stays encrypted in this process.
+  require('./aiForecast.cjs').registerAiForecast({ ipcMain, net: require('electron').net, safeStorage, userData: app.getPath('userData') });
   registerPublicRest(ipcMain);
   registerUserStore(ipcMain, app.getPath('userData'));
   registerSso();

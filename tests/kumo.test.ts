@@ -1,0 +1,139 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { atrOf, baselineChance, buildKumoPrompt, KumoRecord, kumoStats, parseKumo, scoreKumo } from '../src/ai/kumo';
+import type { ExpBar } from '../src/indicators/expansion';
+import { analyzeMarket } from '../src/indicators/liquidityBehaviour';
+import { analyzeTf, topDown } from '../src/indicators/mtf';
+
+const bar = (t: number, o: number, h: number, l: number, c: number, v = 10): ExpBar => ({ t, o, h, l, c, v });
+
+/** Deterministic wavy series so the liquidity / MTF analysis has swings to find. */
+function series(n: number): ExpBar[] {
+  const out: ExpBar[] = [];
+  let p = 100;
+  for (let i = 0; i < n; i++) {
+    const next = 100 + 8 * Math.sin(i / 17) + 3 * Math.sin(i / 5) + i * 0.01;
+    out.push(bar(i * 60_000, p, Math.max(p, next) + 0.4, Math.min(p, next) - 0.4, next));
+    p = next;
+  }
+  return out;
+}
+
+describe('Kumo AI forecast parsing', () => {
+  it('accepts a consistent up forecast wrapped in prose / code fences and clamps fields', () => {
+    const r = parseKumo('Here you go:\n```json\n{"dir":"UP","target":105,"invalidation":98,"horizonBars":500,"confidence":72,"path":[{"price":103,"label":"pool"}],"reasons":["a","b"],"risks":["c"],"summary":"up"}\n```', 100, 1);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.forecast).toMatchObject({ dir: 'up', target: 105, invalidation: 98, horizonBars: 200, confidence: 0.72, reasons: ['a', 'b'] });
+    expect(r.forecast.path).toEqual([{ price: 103, label: 'pool' }]);
+  });
+
+  it('refuses inconsistent or absurd answers instead of drawing them', () => {
+    expect(parseKumo('no json here', 100, 1).ok).toBe(false);
+    expect(parseKumo('{"dir":"up","target":95,"invalidation":90}', 100, 1).ok).toBe(false); // target below price
+    expect(parseKumo('{"dir":"down","target":95,"invalidation":99}', 100, 1).ok).toBe(false); // stop on the same side
+    expect(parseKumo('{"dir":"up","target":200,"invalidation":99}', 100, 1).ok).toBe(false); // 100 ATR away
+    expect(parseKumo('{"dir":"sideways","target":101,"invalidation":99}', 100, 1).ok).toBe(false);
+    expect(parseKumo('{"dir":"range","target":101,"invalidation":99}', 100, 1).ok).toBe(true);
+  });
+});
+
+describe('Kumo AI scoring', () => {
+  const rec = (o: Partial<KumoRecord>): KumoRecord => ({ id: 'x', symbol: 'S', kind: 'k', tfMs: 60_000, at: 0, price: 100, dir: 'up', target: 102, invalidation: 99, horizonBars: 3, confidence: 0.6, model: 'm', ...o });
+
+  it('target first, invalidation first (a candle touching both counts as invalidated), expiry and range', () => {
+    expect(scoreKumo(rec({}), [bar(0, 100, 100, 100, 100), bar(1, 100, 102.5, 99.5, 102)])?.outcome).toBe('target');
+    expect(scoreKumo(rec({}), [bar(1, 100, 102.5, 98.5, 100)])?.outcome).toBe('invalidated');
+    expect(scoreKumo(rec({}), [bar(1, 100, 101, 99.5, 100.5), bar(2, 100.5, 101, 99.5, 100.6), bar(3, 100.6, 101, 99.5, 100.8)])).toMatchObject({ outcome: 'expired', rightSide: true });
+    expect(scoreKumo(rec({}), [bar(1, 100, 101, 99.5, 100.5)])).toBeUndefined(); // still open
+    expect(scoreKumo(rec({ dir: 'range', horizonBars: 2 }), [bar(1, 100, 101, 99.5, 100), bar(2, 100, 101, 99.5, 100)])?.outcome).toBe('target');
+    expect(scoreKumo(rec({ dir: 'range' }), [bar(1, 100, 102.1, 99.5, 100)])?.outcome).toBe('invalidated');
+    expect(scoreKumo(rec({ dir: 'down', target: 98, invalidation: 101 }), [bar(1, 100, 100.5, 97.9, 98)])?.outcome).toBe('target');
+  });
+
+  it('compares the hit rate with the distance-only chance', () => {
+    expect(baselineChance({ dir: 'up', price: 100, target: 102, invalidation: 99 })).toBeCloseTo(1 / 3);
+    const recs = [rec({ outcome: 'target' }), rec({ outcome: 'invalidated' }), rec({ outcome: 'target' }), rec({ outcome: 'expired' }), rec({}), rec({ dir: 'range', outcome: 'target' })];
+    const s = kumoStats(recs);
+    expect(s).toMatchObject({ resolved: 5, open: 1, decided: 3, hits: 2, expired: 1, rangeN: 1, rangeOk: 1 });
+    expect(s.hitRate).toBeCloseTo(2 / 3);
+    expect(s.baseline).toBeCloseTo(1 / 3);
+    expect(s.z).toBeGreaterThan(0);
+  });
+});
+
+describe('Kumo AI prompt', () => {
+  it('carries the measured analysis (pools, behaviour vs chance, MTF, delta, candles) and nothing else', () => {
+    const bars = series(600);
+    const a = analyzeMarket(bars, 60_000)!;
+    expect(a).toBeDefined();
+    const reads = [analyzeTf('1h', bars.filter((_, i) => i % 60 === 0)), analyzeTf('1m', bars)].filter((r): r is NonNullable<typeof r> => !!r);
+    const p = buildKumoPrompt({ symbol: 'BTCUSDT', tfLabel: '1m', tfMs: 60_000, bars, analysis: a, reads, top: topDown(reads), delta: [1, -2, 3] });
+    expect(p).toContain('Market: BTCUSDT · chart timeframe 1m');
+    expect(p).toContain('Liquidity pools');
+    expect(p).toMatch(/nearer pool reached first: (\d+ % of \d+ cases \(distance alone predicts \d+ %\)|no cases)/);
+    expect(p).toContain('after a sweep');
+    expect(p).toContain('Order-flow delta');
+    expect(p).toContain('Last 30 closed candles');
+    expect(p.length).toBeLessThan(12_000);
+    expect(atrOf(bars)).toBeGreaterThan(0);
+  });
+});
+
+describe('Kumo AI main process (NVIDIA key handling)', () => {
+  const { registerAiForecast } = createRequire(import.meta.url)('../electron/aiForecast.cjs') as {
+    registerAiForecast: (d: { ipcMain: unknown; net: { fetch: typeof fetch }; safeStorage: unknown; userData: string }) => void;
+  };
+  const fakeKey = 'nvapi-' + 'T'.repeat(40);
+  function setup(encrypt = true) {
+    const handlers = new Map<string, (...a: unknown[]) => unknown>();
+    const calls: Array<{ url: string; auth: string; body?: string }> = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kumo-'));
+    registerAiForecast({
+      ipcMain: { handle: (ch: string, fn: (...a: unknown[]) => unknown) => handlers.set(ch, fn) },
+      net: {
+        fetch: (async (url: string, init: RequestInit) => {
+          calls.push({ url, auth: String((init.headers as Record<string, string>).Authorization), body: init.body as string | undefined });
+          const body = url.endsWith('/v1/models') ? { data: [{ id: 'meta/llama-3.3-70b-instruct' }, { id: 'bad id' }] } : { model: 'm', choices: [{ message: { content: '{"dir":"up"}' } }] };
+          return new Response(JSON.stringify(body), { status: 200 });
+        }) as typeof fetch,
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => encrypt,
+        encryptString: (s: string) => Buffer.from([...s].reverse().join('')),
+        decryptString: (b: Buffer) => [...b.toString()].reverse().join(''),
+      },
+      userData: dir,
+    });
+    const call = (ch: string, ...a: unknown[]) => handlers.get(ch)!({}, ...a) as Promise<Record<string, unknown>> | Record<string, unknown>;
+    return { call, calls, dir };
+  }
+
+  it('stores the key encrypted, never returns it, and sends it only to NVIDIA', async () => {
+    const t = setup();
+    expect(await t.call('ai-status')).toMatchObject({ hasKey: false });
+    expect(await t.call('ai-set-key', 'sk-not-nvidia')).toHaveProperty('error');
+    const st = await t.call('ai-set-key', fakeKey);
+    expect(st).toEqual({ hasKey: true, model: 'meta/llama-3.3-70b-instruct', stored: 'encrypted' });
+    expect(JSON.stringify(st)).not.toContain(fakeKey);
+    const onDisk = fs.readFileSync(path.join(t.dir, 'ai.json'), 'utf8');
+    expect(onDisk).not.toContain(fakeKey);
+    expect((await t.call('ai-models')).models).toEqual(['meta/llama-3.3-70b-instruct']);
+    const r = await t.call('ai-forecast', { system: 's', user: 'u' });
+    expect(r).toMatchObject({ text: '{"dir":"up"}' });
+    expect(t.calls.every((c) => c.url.startsWith('https://integrate.api.nvidia.com/v1/') && c.auth === `Bearer ${fakeKey}`)).toBe(true);
+    expect(JSON.parse(t.calls.at(-1)!.body!).messages).toEqual([{ role: 'system', content: 's' }, { role: 'user', content: 'u' }]);
+    // Back-to-back forecasts are throttled; removing the key works.
+    expect(await t.call('ai-forecast', { system: 's', user: 'u' })).toHaveProperty('error');
+    expect(await t.call('ai-set-key', '')).toMatchObject({ hasKey: false, stored: 'none' });
+  });
+
+  it('without OS encryption keeps the key for this session only (nothing readable on disk)', async () => {
+    const t = setup(false);
+    expect(await t.call('ai-set-key', fakeKey)).toMatchObject({ hasKey: true, stored: 'session' });
+    expect(fs.readFileSync(path.join(t.dir, 'ai.json'), 'utf8')).not.toContain('TTTT');
+  });
+});

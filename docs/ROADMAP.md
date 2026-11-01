@@ -645,6 +645,21 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.31.0 — Kumo AI (where next, how far) + MSI installer
+
+- Indicators → Institutional → 🔮 Kumo AI forecast: an NVIDIA-hosted model (build.nvidia.com, your own API key,
+  default meta/llama-3.3-70b-instruct, any NVIDIA chat model selectable) reads this app's measured analysis of the
+  chart's market — trend / structure / RSI / EMAs on 1D·4H·1H·15m and the chart timeframe, liquidity pools above and
+  below with this market's sweep / break behaviour vs chance, real order-flow delta, the last 30 candles — and
+  answers with a direction (up / down / range), a target (how far, in price and %), the price that proves it wrong,
+  a horizon in candles, levels on the way, reasons and risks. Drawn on the chart (arrow to the target, invalidation
+  line, off-screen levels marked).
+- Every forecast is scored afterwards (target first / invalidated first / expired) and the track record compares the
+  hit rate with the distance-only chance (z-score; ≥ 30 forecasts needed before judging). Kumo never places orders.
+- The NVIDIA key is entered once in the panel and kept encrypted in the desktop process (OS keychain); the page can
+  only see whether a key is set; requests go only to integrate.api.nvidia.com.
+- MSI installer: `npm run dist:msi` → release/TradeMax-<version>.msi (per-user, upgrades in place).
+
 ## v1.30.0 — Full audit fixes (security, order safety, feeds, stability)
 
 - Security: renderer IPC is accepted only from the app's own pages (sign-in pages only for sign-in channels); the

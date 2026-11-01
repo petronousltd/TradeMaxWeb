@@ -151,6 +151,15 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
   },
 });
 
+/** Kumo AI (NVIDIA-hosted model). The API key goes in and never comes back out: status only says whether one is set. */
+contextBridge.exposeInMainWorld('trademaxAi', {
+  status: () => ipcRenderer.invoke('ai-status'),
+  setKey: (key) => ipcRenderer.invoke('ai-set-key', String(key ?? '')),
+  setModel: (id) => ipcRenderer.invoke('ai-set-model', String(id ?? '')),
+  models: () => ipcRenderer.invoke('ai-models'),
+  forecast: (req) => ipcRenderer.invoke('ai-forecast', { system: String(req?.system ?? ''), user: String(req?.user ?? '') }),
+});
+
 /** Tools → Network: Secure DNS setting and the exchange reachability / region check. */
 contextBridge.exposeInMainWorld('trademaxNet', {
   get: () => ipcRenderer.invoke('net-get'),
