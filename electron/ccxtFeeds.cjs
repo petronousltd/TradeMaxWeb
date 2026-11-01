@@ -42,7 +42,53 @@ const OPTIONS = {
   gate: { fetchMarkets: { types: ['spot', 'swap'] } },
   htx: { fetchMarkets: { types: { spot: true, linear: true, inverse: false } } },
 };
-const make = (id, Cls) => new Cls({ enableRateLimit: true, timeout: 20_000, options: OPTIONS[id] || {} });
+// ── DNS ──
+// CCXT runs on Node, which always asks the operating system's DNS — Tools → Network → Secure DNS only configures
+// Chromium's resolver. Some networks answer "not found" for exchange domains (e.g. api.kraken.com), so when the
+// system lookup fails, the name is resolved again through Chromium (DNS-over-HTTPS when Secure DNS is on). The
+// connection still goes directly to the exchange: no proxy, no VPN.
+const dns = require('node:dns');
+/** Set by registerCcxt in the desktop app (Electron's net.resolveHost). */
+let chromeResolve;
+const DNS_FAIL = /ENOTFOUND|EAI_AGAIN|EAI_NONAME|getaddrinfo/i;
+function lookup(hostname, options, cb) {
+  if (typeof options === 'function') {
+    cb = options;
+    options = {};
+  }
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (!err || !chromeResolve || !DNS_FAIL.test(err.code || err.message || '')) return cb(err, address, family);
+    chromeResolve(hostname).then(
+      (r) => {
+        const list = (r && r.endpoints ? r.endpoints : []).filter((e) => e.address).map((e) => ({ address: e.address, family: e.family === 'ipv6' ? 6 : 4 }));
+        const want = options && options.family ? list.filter((e) => e.family === options.family) : list;
+        if (!want.length) return cb(err);
+        if (options && options.all) cb(null, want);
+        else cb(null, want[0].address, want[0].family);
+      },
+      () => cb(err),
+    );
+  });
+}
+/** Error text, with the way out when the network's DNS cannot find the exchange. */
+function errText(e) {
+  const msg = String((e && e.message) || e);
+  return DNS_FAIL.test(msg)
+    ? `${msg.slice(0, 120)} — this network's DNS cannot find the exchange. Turn on Secure DNS in Tools → Network (DNS-over-HTTPS; direct connection, no proxy).`
+    : msg;
+}
+
+const make = (id, Cls) => {
+  // REST: undici agent with our lookup; WebSocket: `lookup` is passed through to Node's https request.
+  const ex = new Cls({ enableRateLimit: true, timeout: 20_000, options: { ...(OPTIONS[id] || {}), ws: { options: { lookup } } } });
+  const base = ex.getDispatcherOptions.bind(ex);
+  ex.getDispatcherOptions = (plain = false) => {
+    const o = base(plain);
+    if (plain) o.connect = { ...(o.connect || {}), lookup };
+    return o;
+  };
+  return ex;
+};
 const TF = { 60e3: '1m', 180e3: '3m', 300e3: '5m', 900e3: '15m', 1800e3: '30m', 3600e3: '1h', 7200e3: '2h', 14400e3: '4h', 21600e3: '6h', 43200e3: '12h', 86400e3: '1d' };
 const BOOK_LEVELS = 200;
 /** Book depth to request where the venue's default is shallow (Kraken: 10 a side). */
@@ -265,7 +311,7 @@ function start(sid, id, raw, send) {
       c = await lib();
       m = await marketFor(id, raw);
     } catch (e) {
-      return status('error', String(e.message || e));
+      return status('error', errText(e));
     }
     if (s.stopped) return;
     s.pro = make(id, c.pro[id]);
@@ -289,7 +335,7 @@ function start(sid, id, raw, send) {
           }
         } catch (e) {
           if (s.stopped) return;
-          const msg = String(e.message || e).slice(0, 160);
+          const msg = errText(e).slice(0, 300);
           // A venue without this stream: trades are essential, a missing book only loses the DOM.
           if (e instanceof c.NotSupported || e instanceof c.BadSymbol) return status(what === 'trades' ? 'error' : 'live', `${what}: ${msg}`);
           fails++;
@@ -319,7 +365,8 @@ function start(sid, id, raw, send) {
   })();
 }
 
-function registerCcxt(ipcMain, { send, fxArchiveDir }) {
+function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
+  if (resolveHost) chromeResolve = resolveHost;
   if (fxArchiveDir) startFxArchive(fxArchiveDir);
   const ok = (id) => Object.prototype.hasOwnProperty.call(VENUES, id);
   ipcMain.handle('ccxt-start', (_e, req) => {
@@ -339,7 +386,7 @@ function registerCcxt(ipcMain, { send, fxArchiveDir }) {
     try {
       return { symbols: await symbols(id) };
     } catch (e) {
-      return { error: String(e.message || e) };
+      return { error: errText(e) };
     }
   });
   ipcMain.handle('ccxt-trades', async (_e, req) => {
@@ -351,7 +398,7 @@ function registerCcxt(ipcMain, { send, fxArchiveDir }) {
     try {
       return { trades: await recentTrades(id, req.symbol, since, maxTrades, Number(req && req.deadlineMs) || 10_000) };
     } catch (e) {
-      return { error: String(e.message || e) };
+      return { error: errText(e) };
     }
   });
   ipcMain.handle('ccxt-ohlcv', async (_e, req) => {
@@ -363,7 +410,7 @@ function registerCcxt(ipcMain, { send, fxArchiveDir }) {
     try {
       return await ohlcv(id, req.symbol, tfMs, limit);
     } catch (e) {
-      return { error: String(e.message || e) };
+      return { error: errText(e) };
     }
   });
 }
@@ -373,4 +420,4 @@ const stopAll = () => {
   clearInterval(fxTimer);
 };
 
-module.exports = { registerCcxt, stopAll, symbols, recentTrades, mergeRows, archiveFx, startFxArchive, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };
+module.exports = { registerCcxt, stopAll, lookup, errText, symbols, recentTrades, mergeRows, archiveFx, startFxArchive, resolveSymbol, wireTrade, wireBook, aggregateOhlcv, contractSize, VENUES };

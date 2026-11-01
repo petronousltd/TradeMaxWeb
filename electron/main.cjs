@@ -359,7 +359,7 @@ app.whenReady().then(() => {
   registerSso();
   // Backtests: free Binance Data Vision / Bybit trade archives → exact footprint bars (cached in userData/archives).
   registerTradeArchive(ipcMain, { cacheDir: path.join(app.getPath('userData'), 'archives'), send: (ch, p) => sendToWin(ch, p) });
-  registerCcxt(ipcMain, { send: (ch, p) => sendToWin(ch, p), fxArchiveDir: path.join(app.getPath('userData'), 'fx-archive') });
+  registerCcxt(ipcMain, { send: (ch, p) => sendToWin(ch, p), fxArchiveDir: path.join(app.getPath('userData'), 'fx-archive'), resolveHost: (h) => require('electron').net.resolveHost(h) });
   app.on('before-quit', stopCcxt);
   registerVendorNet();
   registerTvSignals();

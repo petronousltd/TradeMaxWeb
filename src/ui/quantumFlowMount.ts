@@ -16,6 +16,7 @@ import type { ChartView } from './chart';
 import type { FootprintAggregator } from '../core/footprint';
 import type { BookSnapshot, Trade } from '../core/types';
 import { QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
+import { candleExpansion } from '../indicators/expansion';
 
 const KEY = 'trademax.quantumFlow.v1';
 
@@ -150,7 +151,12 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
       console.error('[quantum flow]', e);
     }
   };
-  const syncTimer = setInterval(sync, 1000);
+  let tick = 0;
+  const syncTimer = setInterval(() => {
+    sync();
+    // Keep the open panel's progress line current (every 2 s).
+    if (panelOpen && ++tick % 2 === 0) for (const b of bodies) b.innerHTML = panelHtml();
+  }, 1000);
   const onReplayed = () => {
     sync();
     if (anyOn()) recompute();
@@ -265,15 +271,23 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     const d = derived[i];
     const rate = (h: number, c: number) => (c ? `<b class="${h / c >= 0.55 ? 'good' : 'mu'}">${pct(h / c)}</b> <span class="mu">of ${c} calls</span>` : '<span class="mu">learning (needs 100+ bars)</span>');
     const row = (name: string, val: string, what: string) => `<tr><td>${name}</td><td class="v">${val}</td><td class="mu">${what}</td></tr>`;
+    // Candle forecast: ready from the chart's history immediately, on any market (tape models need ~100 bars).
+    const fb = (app.fp?.bars ?? []).slice(0, -1);
+    const ce = fb.length > 150 ? candleExpansion(fb.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close, v: x.volume }))) : undefined;
+    const ceP = ce ? ce.pBig[ce.pBig.length - 1] : NaN;
+    const candleRow = `<tr><td>⚡ Candle forecast</td><td class="v"><span class="big">${pct(ceP)}</span></td><td class="mu">chance the next bar moves more than usual, from ${fb.length} chart candles · ${ce ? rate(ce.hits, ce.calls) : 'needs 150+ candles'}</td></tr>`;
+    const tf = app.cfg?.timeframeMs ?? 60_000;
+    const collecting = cur ? `${cur.trades.toLocaleString()} prints in the current bar · first tape reading at its close (${new Date(cur.start + tf).toLocaleTimeString()})` : app.feed ? 'no prints yet on this feed' : 'no feed running';
     if (!b)
-      return '<div class="qf-win"><p class="mu">Waiting for trades — start a feed with real trade sides (crypto, Kraken FX, Hyperliquid…). Every print is measured, including back-filled history; readings appear when the first bar closes.</p></div>';
+      return `<div class="qf-win"><h4>Ready now</h4><table>${candleRow}</table><h4>Tape models</h4><p class="mu">Collecting — ${esc(collecting)}. They read every print with its real buy / sell side (crypto, Kraken FX, Hyperliquid…); when the venue offers trade history the backfill fills them at once, otherwise the first reading comes when this bar closes and the self-learning models need about 100 bars.</p></div>`;
     return `<div class="qf-win">
 <h4>Next-bar forecasts (self-learning on this market)</h4>
 <table>
 ${row('⚡ Q-Expansion', `<span class="big">${pct(d?.pBig ?? NaN)}</span>`, `chance the next bar moves more than usual · live ${rate(stats.bigHits, stats.bigCalls)}`)}
 ${row('Q-Prob direction', `<span class="big">${pct(d?.pUp ?? NaN)}</span>`, `chance the next bar closes higher · live ${rate(stats.hits, stats.calls)} — experimental (no edge in the study)`)}
 </table>
-<h4>Last closed bar · ${b.trades.toLocaleString()} prints</h4>
+<table>${candleRow}</table>
+<h4>Last closed bar · ${b.trades.toLocaleString()} prints <span class="mu">(${bars.length} bars measured)</span></h4>
 <table>
 ${row('VPIN toxicity', pct(d?.vpinPct ?? NaN), 'percentile of informed-flow pressure')}
 ${row('Kyle λ', `${f(b.lambdaBp, 3)} bp`, 'price impact of an average trade')}
