@@ -588,3 +588,29 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
 - Gold keeps its own class; Deriv XAG / XPT / XPD and Hyperliquid silver / platinum / palladium / energy / grains map to
   Commodities & Metals; every Deriv synthetic (R_, 1HZ, BOOM, CRASH, JD, stpRNG, RB, RDB, WLD) maps to Synthetics.
 - The Synthetics window warns that Deriv generates these prices with a random-number process.
+
+## v1.22.0 — Closing the gaps
+
+- **Version control:** the project is a git repository, pushed to github.com/petronousltd/TradeMax (`main`).
+- **Live forward tracking:** every category setup shows its own live results since tracking began (exact bars only).
+  ≥ 10 live trades with under 55 % winners or a negative average R → flagged ⚠, logged, and removed from
+  "Verified only" (no signals / LIVE AUTO) until it recovers (src/setups/quantStudy.ts forwardStats).
+- **Portfolio risk cap:** Setup Monitor settings "Max open setups" (default 5) and "Max per correlated group"
+  (default 2: each currency — a forex pair counts against both —, crypto, equities, gold, each commodity, each
+  synthetic). Extra setups become shadow trades (tracked, no alerts, no orders). Fixed: LIVE AUTO used to send orders
+  for shadow (equity-paused) setups.
+- **CCXT trade-history backfill:** recent real trades paged back with CCXT `until`, contiguous, within the backfill
+  deadline (market-list loading included). Depth varies by venue (e.g. dYdX ≈ 4 h, Gemini / Gate ≈ 2 h, MEXC / KuCoin /
+  Lighter only their last 100 trades).
+- **Kraken FX archive:** the desktop app saves Kraken's last 720 candles (5m / 15m / 1h / 4h, 12 pairs) every 6 h into
+  userData/fx-archive; charts and the study fetcher merge it, so Kraken FX history grows daily.
+- **Study v2 (npm run study = fetch → run on all cores → merge):** 5m, 15m, 1h and 4h; perpetual funding
+  (0.01 %/8 h for the hours held) and +25 % slippage on every cost; data kept in research-data/ (git-ignored).
+  71,016 runs over 84 markets → 138 setups pass (Synthetics 67, Forex 30, Crypto 15, Commodities & Metals 13, Indices 7,
+  Stocks 4, Gold 2; none class-wide). Persistence: of runs that looked good on the first 70 %, 24 % held on the newest
+  30 % vs 6.5 % for any run.
+- **End-to-end test:** `npm run test:e2e` launches the real Electron app (throwaway profile, dev-only sign-in bypass)
+  and clicks through the seven class dropdowns, the class window and the feed list.
+- **Code signing:** docs/CODE_SIGNING.md — the build signs automatically once Petronous Ltd has a certificate
+  (CSC_LINK / CSC_KEY_PASSWORD, or Azure Trusted Signing). Buying the certificate is the remaining step.
+- Not solvable for free: real interbank forex volume (needs CME FX futures via a paid data vendor).

@@ -17,15 +17,25 @@
   }
  },
  "strategiesTested": 217,
- "runs": 35508,
+ "runs": 71016,
  "categories": {
   "forex": {
    "label": "Forex",
    "markets": [
     {
      "venue": "cx-kraken",
+     "symbol": "EUR/CAD",
+     "label": "EUR/CAD (Kraken)"
+    },
+    {
+     "venue": "cx-kraken",
      "symbol": "EUR/JPY",
      "label": "EUR/JPY (Kraken)"
+    },
+    {
+     "venue": "cx-kraken",
+     "symbol": "USD/CHF",
+     "label": "USD/CHF (Kraken)"
     },
     {
      "venue": "deriv",
@@ -34,28 +44,28 @@
     },
     {
      "venue": "deriv",
+     "symbol": "frxEURGBP",
+     "label": "EUR/GBP (Deriv)"
+    },
+    {
+     "venue": "deriv",
      "symbol": "frxGBPUSD",
      "label": "GBP/USD (Deriv)"
     },
     {
      "venue": "cx-kraken",
-     "symbol": "EUR/CHF",
-     "label": "EUR/CHF (Kraken)"
-    },
-    {
-     "venue": "cx-kraken",
-     "symbol": "USD/JPY",
-     "label": "USD/JPY (Kraken)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "frxEURJPY",
-     "label": "EUR/JPY (Deriv)"
+     "symbol": "EUR/AUD",
+     "label": "EUR/AUD (Kraken)"
     },
     {
      "venue": "cx-kraken",
      "symbol": "EUR/GBP",
      "label": "EUR/GBP (Kraken)"
+    },
+    {
+     "venue": "cx-kraken",
+     "symbol": "USD/CAD",
+     "label": "USD/CAD (Kraken)"
     },
     {
      "venue": "deriv",
@@ -64,8 +74,18 @@
     },
     {
      "venue": "deriv",
+     "symbol": "frxEURCHF",
+     "label": "EUR/CHF (Deriv)"
+    },
+    {
+     "venue": "deriv",
      "symbol": "frxEURUSD",
      "label": "EUR/USD (Deriv)"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "frxUSDJPY",
+     "label": "USD/JPY (Deriv)"
     },
     {
      "venue": "cx-kraken",
@@ -89,6 +109,21 @@
     },
     {
      "venue": "cx-kraken",
+     "symbol": "EUR/CHF",
+     "label": "EUR/CHF (Kraken)"
+    },
+    {
+     "venue": "cx-kraken",
+     "symbol": "USD/JPY",
+     "label": "USD/JPY (Kraken)"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "frxEURJPY",
+     "label": "EUR/JPY (Deriv)"
+    },
+    {
+     "venue": "cx-kraken",
      "symbol": "AUD/USD",
      "label": "AUD/USD (Kraken)"
     },
@@ -106,44 +141,27 @@
      "venue": "deriv",
      "symbol": "frxUSDCHF",
      "label": "USD/CHF (Deriv)"
-    },
-    {
-     "venue": "cx-kraken",
-     "symbol": "EUR/AUD",
-     "label": "EUR/AUD (Kraken)"
-    },
-    {
-     "venue": "cx-kraken",
-     "symbol": "USD/CAD",
-     "label": "USD/CAD (Kraken)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "frxEURCHF",
-     "label": "EUR/CHF (Deriv)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "frxUSDJPY",
-     "label": "USD/JPY (Deriv)"
-    },
-    {
-     "venue": "cx-kraken",
-     "symbol": "EUR/CAD",
-     "label": "EUR/CAD (Kraken)"
-    },
-    {
-     "venue": "cx-kraken",
-     "symbol": "USD/CHF",
-     "label": "USD/CHF (Kraken)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "frxEURGBP",
-     "label": "EUR/GBP (Deriv)"
     }
    ],
    "setups": [
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURCHF",
+     "market": "EUR/CHF (Deriv)",
+     "trades": 55,
+     "winRate": 0.855,
+     "avgR": 0.091,
+     "pf": 1.6,
+     "maxDD": 2.078,
+     "oosTrades": 17,
+     "oosWinRate": 0.882,
+     "oosAvgR": 0.225
+    },
     {
      "id": "ict_killzone_fvg",
      "name": "ICT kill-zone FVG",
@@ -155,12 +173,48 @@
      "market": "GBP/USD (Deriv)",
      "trades": 33,
      "winRate": 0.848,
-     "avgR": 0.429,
-     "pf": 3.58,
-     "maxDD": 2.202,
+     "avgR": 0.405,
+     "pf": 3.383,
+     "maxDD": 2.253,
      "oosTrades": 12,
      "oosWinRate": 0.833,
-     "oosAvgR": 0.53
+     "oosAvgR": 0.504
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURUSD",
+     "market": "EUR/USD (Deriv)",
+     "trades": 77,
+     "winRate": 0.844,
+     "avgR": 0.098,
+     "pf": 1.646,
+     "maxDD": 1.922,
+     "oosTrades": 20,
+     "oosWinRate": 0.95,
+     "oosAvgR": 0.205
+    },
+    {
+     "id": "connors-rsi2",
+     "name": "Connors RSI-2",
+     "family": "Named system",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURUSD",
+     "market": "EUR/USD (Deriv)",
+     "trades": 38,
+     "winRate": 0.842,
+     "avgR": 0.34,
+     "pf": 3.105,
+     "maxDD": 2.041,
+     "oosTrades": 12,
+     "oosWinRate": 0.833,
+     "oosAvgR": 0.389
     },
     {
      "id": "cp_double",
@@ -173,48 +227,66 @@
      "market": "GBP/USD (Deriv)",
      "trades": 31,
      "winRate": 0.839,
-     "avgR": 0.299,
-     "pf": 2.818,
-     "maxDD": 2.034,
+     "avgR": 0.293,
+     "pf": 2.775,
+     "maxDD": 2.043,
      "oosTrades": 10,
      "oosWinRate": 0.9,
-     "oosAvgR": 0.083
+     "oosAvgR": 0.076
     },
     {
-     "id": "qe_3down",
-     "name": "QE · Three-bar exhaustion",
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
      "family": "Quant edge",
-     "tf": "1h",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "frxEURCAD",
-     "market": "EUR/CAD (Deriv)",
-     "trades": 239,
-     "winRate": 0.808,
-     "avgR": 0.035,
-     "pf": 1.179,
-     "maxDD": 5.16,
-     "oosTrades": 80,
-     "oosWinRate": 0.813,
-     "oosAvgR": 0.087
+     "symbol": "frxEURUSD",
+     "market": "EUR/USD (Deriv)",
+     "trades": 70,
+     "winRate": 0.814,
+     "avgR": 0.116,
+     "pf": 1.609,
+     "maxDD": 2.55,
+     "oosTrades": 21,
+     "oosWinRate": 0.905,
+     "oosAvgR": 0.229
     },
     {
-     "id": "soc_amd_any_tf",
-     "name": "AMD on any timeframe",
-     "family": "Social media",
-     "tf": "15m",
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "frxEURJPY",
-     "market": "EUR/JPY (Deriv)",
-     "trades": 37,
-     "winRate": 0.784,
-     "avgR": 0.075,
-     "pf": 1.329,
-     "maxDD": 1.95,
+     "symbol": "frxEURCHF",
+     "market": "EUR/CHF (Deriv)",
+     "trades": 56,
+     "winRate": 0.786,
+     "avgR": 0.103,
+     "pf": 1.464,
+     "maxDD": 3.002,
+     "oosTrades": 18,
+     "oosWinRate": 0.889,
+     "oosAvgR": 0.294
+    },
+    {
+     "id": "qe_regchan",
+     "name": "QE · Regression channel pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "cx-kraken",
+     "symbol": "AUD/USD",
+     "market": "AUD/USD (Kraken)",
+     "trades": 31,
+     "winRate": 0.774,
+     "avgR": 0.186,
+     "pf": 1.841,
+     "maxDD": 2.093,
      "oosTrades": 13,
      "oosWinRate": 0.769,
-     "oosAvgR": 0.077
+     "oosAvgR": 0.247
     },
     {
      "id": "cp_double",
@@ -227,12 +299,102 @@
      "market": "EUR/AUD (Deriv)",
      "trades": 31,
      "winRate": 0.774,
-     "avgR": 0.26,
-     "pf": 2.135,
-     "maxDD": 2.802,
+     "avgR": 0.256,
+     "pf": 2.109,
+     "maxDD": 2.833,
      "oosTrades": 12,
      "oosWinRate": 1,
-     "oosAvgR": 0.615
+     "oosAvgR": 0.609
+    },
+    {
+     "id": "turtle-20",
+     "name": "Turtle System 1 (20/10 Donchian)",
+     "family": "Breakout & momentum",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURAUD",
+     "market": "EUR/AUD (Deriv)",
+     "trades": 34,
+     "winRate": 0.765,
+     "avgR": 0.354,
+     "pf": 2.479,
+     "maxDD": 2.035,
+     "oosTrades": 12,
+     "oosWinRate": 0.917,
+     "oosAvgR": 0.425
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "cx-kraken",
+     "symbol": "EUR/JPY",
+     "market": "EUR/JPY (Kraken)",
+     "trades": 33,
+     "winRate": 0.758,
+     "avgR": 0.208,
+     "pf": 1.837,
+     "maxDD": 7.6,
+     "oosTrades": 18,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.08
+    },
+    {
+     "id": "soc_amd_any_tf",
+     "name": "AMD on any timeframe",
+     "family": "Social media",
+     "tf": "15m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURJPY",
+     "market": "EUR/JPY (Deriv)",
+     "trades": 37,
+     "winRate": 0.757,
+     "avgR": 0.062,
+     "pf": 1.27,
+     "maxDD": 1.973,
+     "oosTrades": 13,
+     "oosWinRate": 0.769,
+     "oosAvgR": 0.065
+    },
+    {
+     "id": "qe_ibs",
+     "name": "QE · Internal bar strength",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURUSD",
+     "market": "EUR/USD (Deriv)",
+     "trades": 106,
+     "winRate": 0.755,
+     "avgR": 0.075,
+     "pf": 1.294,
+     "maxDD": 3.858,
+     "oosTrades": 38,
+     "oosWinRate": 0.737,
+     "oosAvgR": 0.019
+    },
+    {
+     "id": "qe_ibs",
+     "name": "QE · Internal bar strength",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURCHF",
+     "market": "EUR/CHF (Deriv)",
+     "trades": 105,
+     "winRate": 0.752,
+     "avgR": 0.086,
+     "pf": 1.356,
+     "maxDD": 5.167,
+     "oosTrades": 32,
+     "oosWinRate": 0.844,
+     "oosAvgR": 0.283
     },
     {
      "id": "qe_ibs",
@@ -245,12 +407,30 @@
      "market": "AUD/USD (Kraken)",
      "trades": 48,
      "winRate": 0.75,
-     "avgR": 0.063,
-     "pf": 1.276,
-     "maxDD": 3.626,
+     "avgR": 0.051,
+     "pf": 1.223,
+     "maxDD": 3.898,
      "oosTrades": 18,
      "oosWinRate": 0.778,
-     "oosAvgR": 0.108
+     "oosAvgR": 0.101
+    },
+    {
+     "id": "qe_quantum",
+     "name": "QE · Quantum Confluence",
+     "family": "Quant edge",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxAUDJPY",
+     "market": "AUD/JPY (Deriv)",
+     "trades": 71,
+     "winRate": 0.746,
+     "avgR": 0.108,
+     "pf": 1.382,
+     "maxDD": 5.141,
+     "oosTrades": 20,
+     "oosWinRate": 0.75,
+     "oosAvgR": 0.104
     },
     {
      "id": "soc_gold_asia_breakout",
@@ -263,30 +443,12 @@
      "market": "AUD/JPY (Deriv)",
      "trades": 31,
      "winRate": 0.742,
-     "avgR": 0.499,
-     "pf": 2.868,
-     "maxDD": 2.939,
+     "avgR": 0.488,
+     "pf": 2.815,
+     "maxDD": 3.012,
      "oosTrades": 10,
      "oosWinRate": 0.7,
-     "oosAvgR": 0.421
-    },
-    {
-     "id": "soc_amd_any_tf",
-     "name": "AMD on any timeframe",
-     "family": "Social media",
-     "tf": "1h",
-     "scope": "market",
-     "venue": "deriv",
-     "symbol": "frxEURCHF",
-     "market": "EUR/CHF (Deriv)",
-     "trades": 46,
-     "winRate": 0.739,
-     "avgR": 0.156,
-     "pf": 1.558,
-     "maxDD": 4.89,
-     "oosTrades": 11,
-     "oosWinRate": 0.818,
-     "oosAvgR": 0.312
+     "oosAvgR": 0.411
     },
     {
      "id": "pa_three_drives",
@@ -299,12 +461,30 @@
      "market": "AUD/USD (Deriv)",
      "trades": 30,
      "winRate": 0.733,
-     "avgR": 0.186,
-     "pf": 1.668,
-     "maxDD": 2.342,
+     "avgR": 0.17,
+     "pf": 1.605,
+     "maxDD": 2.489,
      "oosTrades": 14,
      "oosWinRate": 0.714,
-     "oosAvgR": 0.038
+     "oosAvgR": 0.02
+    },
+    {
+     "id": "qe_ibs",
+     "name": "QE · Internal bar strength",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxUSDCHF",
+     "market": "USD/CHF (Deriv)",
+     "trades": 97,
+     "winRate": 0.732,
+     "avgR": 0.044,
+     "pf": 1.158,
+     "maxDD": 5.242,
+     "oosTrades": 25,
+     "oosWinRate": 0.76,
+     "oosAvgR": 0.056
     },
     {
      "id": "ibs-reversion",
@@ -317,12 +497,84 @@
      "market": "AUD/USD (Kraken)",
      "trades": 33,
      "winRate": 0.727,
-     "avgR": 0.106,
-     "pf": 1.408,
-     "maxDD": 3.065,
+     "avgR": 0.093,
+     "pf": 1.352,
+     "maxDD": 3.236,
      "oosTrades": 9,
      "oosWinRate": 0.778,
-     "oosAvgR": 0.189
+     "oosAvgR": 0.171
+    },
+    {
+     "id": "qe_ibs",
+     "name": "QE · Internal bar strength",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "cx-kraken",
+     "symbol": "AUD/USD",
+     "market": "AUD/USD (Kraken)",
+     "trades": 43,
+     "winRate": 0.721,
+     "avgR": 0.048,
+     "pf": 1.167,
+     "maxDD": 5.004,
+     "oosTrades": 15,
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.293
+    },
+    {
+     "id": "range-fade",
+     "name": "Range trading (fade the edges)",
+     "family": "Mean reversion",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxGBPUSD",
+     "market": "GBP/USD (Deriv)",
+     "trades": 32,
+     "winRate": 0.719,
+     "avgR": 0.267,
+     "pf": 1.909,
+     "maxDD": 5.393,
+     "oosTrades": 9,
+     "oosWinRate": 0.778,
+     "oosAvgR": 0.405
+    },
+    {
+     "id": "trendline-breakout-volume",
+     "name": "Trendline breakout + volume spike",
+     "family": "Social media",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxUSDJPY",
+     "market": "USD/JPY (Deriv)",
+     "trades": 32,
+     "winRate": 0.719,
+     "avgR": 0.267,
+     "pf": 2.034,
+     "maxDD": 2.021,
+     "oosTrades": 9,
+     "oosWinRate": 0.778,
+     "oosAvgR": 0.415
+    },
+    {
+     "id": "soc_amd_any_tf",
+     "name": "AMD on any timeframe",
+     "family": "Social media",
+     "tf": "1h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURCHF",
+     "market": "EUR/CHF (Deriv)",
+     "trades": 46,
+     "winRate": 0.717,
+     "avgR": 0.139,
+     "pf": 1.491,
+     "maxDD": 5.218,
+     "oosTrades": 11,
+     "oosWinRate": 0.818,
+     "oosAvgR": 0.297
     },
     {
      "id": "soc_turtle_soup_fvg",
@@ -335,12 +587,30 @@
      "market": "EUR/AUD (Deriv)",
      "trades": 42,
      "winRate": 0.714,
-     "avgR": 0.241,
-     "pf": 1.796,
-     "maxDD": 2.662,
+     "avgR": 0.227,
+     "pf": 1.738,
+     "maxDD": 2.749,
      "oosTrades": 15,
      "oosWinRate": 0.667,
-     "oosAvgR": 0.211
+     "oosAvgR": 0.196
+    },
+    {
+     "id": "ao-saucer",
+     "name": "Awesome Oscillator saucer",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxUSDCAD",
+     "market": "USD/CAD (Deriv)",
+     "trades": 35,
+     "winRate": 0.714,
+     "avgR": 0.333,
+     "pf": 2.117,
+     "maxDD": 3.213,
+     "oosTrades": 10,
+     "oosWinRate": 0.8,
+     "oosAvgR": 0.35
     },
     {
      "id": "qe_squeeze",
@@ -353,12 +623,30 @@
      "market": "EUR/CAD (Deriv)",
      "trades": 34,
      "winRate": 0.706,
-     "avgR": 0.176,
-     "pf": 1.575,
-     "maxDD": 3.047,
+     "avgR": 0.169,
+     "pf": 1.55,
+     "maxDD": 3.059,
      "oosTrades": 12,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.112
+     "oosAvgR": 0.104
+    },
+    {
+     "id": "velez-20ma",
+     "name": "Oliver Velez 20 MA pullback",
+     "family": "Named system",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxEURAUD",
+     "market": "EUR/AUD (Deriv)",
+     "trades": 47,
+     "winRate": 0.702,
+     "avgR": 0.088,
+     "pf": 1.287,
+     "maxDD": 5.038,
+     "oosTrades": 15,
+     "oosWinRate": 0.933,
+     "oosAvgR": 0.39
     },
     {
      "id": "supertrend",
@@ -371,12 +659,12 @@
      "market": "EUR/GBP (Deriv)",
      "trades": 57,
      "winRate": 0.702,
-     "avgR": 0.141,
-     "pf": 1.452,
-     "maxDD": 3.671,
+     "avgR": 0.129,
+     "pf": 1.409,
+     "maxDD": 3.789,
      "oosTrades": 16,
      "oosWinRate": 0.813,
-     "oosAvgR": 0.29
+     "oosAvgR": 0.276
     },
     {
      "id": "qe_quantum",
@@ -389,12 +677,12 @@
      "market": "AUD/JPY (Deriv)",
      "trades": 80,
      "winRate": 0.7,
-     "avgR": 0.086,
-     "pf": 1.271,
-     "maxDD": 6.324,
+     "avgR": 0.071,
+     "pf": 1.221,
+     "maxDD": 6.539,
      "oosTrades": 20,
      "oosWinRate": 0.7,
-     "oosAvgR": 0.041
+     "oosAvgR": 0.026
     }
    ]
   },
@@ -408,13 +696,18 @@
     },
     {
      "venue": "binance",
+     "symbol": "ETHUSDT",
+     "label": "ETHUSDT"
+    },
+    {
+     "venue": "binance",
      "symbol": "XRPUSDT",
      "label": "XRPUSDT"
     },
     {
      "venue": "binance",
-     "symbol": "LINKUSDT",
-     "label": "LINKUSDT"
+     "symbol": "DOGEUSDT",
+     "label": "DOGEUSDT"
     },
     {
      "venue": "binance",
@@ -428,38 +721,33 @@
     },
     {
      "venue": "binance",
+     "symbol": "LINKUSDT",
+     "label": "LINKUSDT"
+    },
+    {
+     "venue": "binance",
      "symbol": "BTCUSDT",
      "label": "BTCUSDT"
-    },
-    {
-     "venue": "binance",
-     "symbol": "DOGEUSDT",
-     "label": "DOGEUSDT"
-    },
-    {
-     "venue": "binance",
-     "symbol": "ETHUSDT",
-     "label": "ETHUSDT"
     }
    ],
    "setups": [
     {
-     "id": "cp_double",
-     "name": "Double top / bottom",
-     "family": "Chart pattern",
-     "tf": "1h",
+     "id": "qe_fisher",
+     "name": "QE · Fisher transform turn",
+     "family": "Quant edge",
+     "tf": "4h",
      "scope": "market",
      "venue": "binance",
-     "symbol": "XRPUSDT",
-     "market": "XRPUSDT",
-     "trades": 39,
-     "winRate": 0.795,
-     "avgR": 0.054,
-     "pf": 1.255,
-     "maxDD": 3.331,
-     "oosTrades": 8,
-     "oosWinRate": 0.875,
-     "oosAvgR": 0.338
+     "symbol": "ETHUSDT",
+     "market": "ETHUSDT",
+     "trades": 87,
+     "winRate": 0.805,
+     "avgR": 0.188,
+     "pf": 1.915,
+     "maxDD": 3.606,
+     "oosTrades": 27,
+     "oosWinRate": 0.815,
+     "oosAvgR": 0.206
     },
     {
      "id": "ict_power_of_3",
@@ -472,48 +760,66 @@
      "market": "LINKUSDT",
      "trades": 38,
      "winRate": 0.763,
-     "avgR": 0.069,
-     "pf": 1.278,
-     "maxDD": 4.688,
+     "avgR": 0.049,
+     "pf": 1.194,
+     "maxDD": 5.098,
      "oosTrades": 14,
      "oosWinRate": 0.714,
-     "oosAvgR": 0.112
+     "oosAvgR": 0.099
     },
     {
-     "id": "cp_head_shoulders",
-     "name": "Head & shoulders / inverse",
-     "family": "Chart pattern",
-     "tf": "1h",
+     "id": "qe_fisher",
+     "name": "QE · Fisher transform turn",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "binance",
+     "symbol": "BTCUSDT",
+     "market": "BTCUSDT",
+     "trades": 75,
+     "winRate": 0.76,
+     "avgR": 0.137,
+     "pf": 1.524,
+     "maxDD": 4.314,
+     "oosTrades": 28,
+     "oosWinRate": 0.821,
+     "oosAvgR": 0.198
+    },
+    {
+     "id": "qe_squeeze",
+     "name": "QE · Volatility squeeze release",
+     "family": "Quant edge",
+     "tf": "4h",
      "scope": "market",
      "venue": "binance",
      "symbol": "XRPUSDT",
      "market": "XRPUSDT",
-     "trades": 33,
-     "winRate": 0.758,
-     "avgR": 0.062,
-     "pf": 1.243,
-     "maxDD": 2.183,
-     "oosTrades": 8,
+     "trades": 45,
+     "winRate": 0.733,
+     "avgR": 0.248,
+     "pf": 1.902,
+     "maxDD": 3.059,
+     "oosTrades": 16,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.011
+     "oosAvgR": 0.227
     },
     {
-     "id": "qe_ibs",
-     "name": "QE · Internal bar strength",
-     "family": "Quant edge",
-     "tf": "1h",
+     "id": "squeeze-momentum-lb",
+     "name": "Squeeze Momentum (LazyBear)",
+     "family": "Social media",
+     "tf": "5m",
      "scope": "market",
      "venue": "binance",
-     "symbol": "ADAUSDT",
-     "market": "ADAUSDT",
-     "trades": 277,
-     "winRate": 0.751,
-     "avgR": 0.082,
-     "pf": 1.32,
-     "maxDD": 4.066,
-     "oosTrades": 80,
-     "oosWinRate": 0.688,
-     "oosAvgR": 0.01
+     "symbol": "DOGEUSDT",
+     "market": "DOGEUSDT",
+     "trades": 41,
+     "winRate": 0.732,
+     "avgR": 0.18,
+     "pf": 1.64,
+     "maxDD": 6,
+     "oosTrades": 15,
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.557
     },
     {
      "id": "halftrend-hull",
@@ -526,12 +832,12 @@
      "market": "LINKUSDT",
      "trades": 47,
      "winRate": 0.723,
-     "avgR": 0.24,
-     "pf": 1.821,
-     "maxDD": 5.67,
+     "avgR": 0.207,
+     "pf": 1.694,
+     "maxDD": 6.002,
      "oosTrades": 12,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.289
+     "oosAvgR": 0.264
     },
     {
      "id": "soc_breaker_fvg",
@@ -544,30 +850,30 @@
      "market": "ETHUSDT",
      "trades": 36,
      "winRate": 0.722,
-     "avgR": 0.367,
-     "pf": 2.159,
-     "maxDD": 4.785,
+     "avgR": 0.316,
+     "pf": 1.96,
+     "maxDD": 5.157,
      "oosTrades": 13,
      "oosWinRate": 0.923,
-     "oosAvgR": 0.904
+     "oosAvgR": 0.843
     },
     {
-     "id": "fut_ib",
-     "name": "Initial balance breakout / fade",
-     "family": "Futures / prop",
-     "tf": "15m",
+     "id": "bb-squeeze-breakout",
+     "name": "Bollinger squeeze breakout",
+     "family": "Technical indicator",
+     "tf": "4h",
      "scope": "market",
      "venue": "binance",
-     "symbol": "ETHUSDT",
-     "market": "ETHUSDT",
-     "trades": 43,
+     "symbol": "XRPUSDT",
+     "market": "XRPUSDT",
+     "trades": 61,
      "winRate": 0.721,
-     "avgR": 0.131,
-     "pf": 1.425,
-     "maxDD": 7.547,
-     "oosTrades": 12,
-     "oosWinRate": 0.833,
-     "oosAvgR": 0.165
+     "avgR": 0.105,
+     "pf": 1.357,
+     "maxDD": 3.15,
+     "oosTrades": 20,
+     "oosWinRate": 0.7,
+     "oosAvgR": 0.03
     },
     {
      "id": "soc_amd_any_tf",
@@ -580,48 +886,84 @@
      "market": "XRPUSDT",
      "trades": 43,
      "winRate": 0.721,
-     "avgR": 0.123,
-     "pf": 1.412,
-     "maxDD": 2.652,
+     "avgR": 0.096,
+     "pf": 1.313,
+     "maxDD": 2.794,
      "oosTrades": 16,
      "oosWinRate": 0.813,
-     "oosAvgR": 0.067
+     "oosAvgR": 0.052
     },
     {
-     "id": "macd-divergence",
-     "name": "MACD divergence",
-     "family": "Technical indicator",
-     "tf": "1h",
+     "id": "qe_quantum",
+     "name": "QE · Quantum Confluence",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "binance",
+     "symbol": "ETHUSDT",
+     "market": "ETHUSDT",
+     "trades": 82,
+     "winRate": 0.72,
+     "avgR": 0.122,
+     "pf": 1.422,
+     "maxDD": 3.949,
+     "oosTrades": 26,
+     "oosWinRate": 0.654,
+     "oosAvgR": 0.054
+    },
+    {
+     "id": "qe_quantum",
+     "name": "QE · Quantum Confluence",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "binance",
+     "symbol": "SOLUSDT",
+     "market": "SOLUSDT",
+     "trades": 74,
+     "winRate": 0.716,
+     "avgR": 0.111,
+     "pf": 1.38,
+     "maxDD": 6.31,
+     "oosTrades": 17,
+     "oosWinRate": 0.706,
+     "oosAvgR": 0.169
+    },
+    {
+     "id": "pa_star",
+     "name": "Morning / evening star",
+     "family": "Price action",
+     "tf": "4h",
      "scope": "market",
      "venue": "binance",
      "symbol": "XRPUSDT",
      "market": "XRPUSDT",
-     "trades": 32,
-     "winRate": 0.719,
-     "avgR": 0.338,
-     "pf": 2.133,
-     "maxDD": 3.258,
-     "oosTrades": 10,
-     "oosWinRate": 0.8,
-     "oosAvgR": 0.46
+     "trades": 67,
+     "winRate": 0.716,
+     "avgR": 0.152,
+     "pf": 1.577,
+     "maxDD": 3.46,
+     "oosTrades": 19,
+     "oosWinRate": 0.737,
+     "oosAvgR": 0.197
     },
     {
-     "id": "ema200-macd",
-     "name": "200 EMA + MACD",
+     "id": "soc_turtle_soup_fvg",
+     "name": "Turtle Soup + FVG",
      "family": "Social media",
-     "tf": "15m",
+     "tf": "5m",
      "scope": "market",
      "venue": "binance",
-     "symbol": "BNBUSDT",
-     "market": "BNBUSDT",
-     "trades": 45,
-     "winRate": 0.711,
-     "avgR": 0.081,
-     "pf": 1.242,
-     "maxDD": 5.68,
+     "symbol": "ETHUSDT",
+     "market": "ETHUSDT",
+     "trades": 35,
+     "winRate": 0.714,
+     "avgR": 0.301,
+     "pf": 2.114,
+     "maxDD": 3.977,
      "oosTrades": 10,
-     "oosWinRate": 0.7,
-     "oosAvgR": 0.045
+     "oosWinRate": 0.8,
+     "oosAvgR": 0.442
     },
     {
      "id": "range-breakout",
@@ -634,12 +976,12 @@
      "market": "LINKUSDT",
      "trades": 58,
      "winRate": 0.707,
-     "avgR": 0.191,
-     "pf": 1.6,
-     "maxDD": 2.559,
+     "avgR": 0.165,
+     "pf": 1.506,
+     "maxDD": 2.915,
      "oosTrades": 18,
      "oosWinRate": 0.833,
-     "oosAvgR": 0.377
+     "oosAvgR": 0.351
     },
     {
      "id": "ict_th3_model",
@@ -652,12 +994,12 @@
      "market": "XRPUSDT",
      "trades": 47,
      "winRate": 0.702,
-     "avgR": 0.153,
-     "pf": 1.489,
-     "maxDD": 4.526,
+     "avgR": 0.12,
+     "pf": 1.375,
+     "maxDD": 5.219,
      "oosTrades": 12,
      "oosWinRate": 0.833,
-     "oosAvgR": 0.371
+     "oosAvgR": 0.358
     }
    ]
   },
@@ -665,9 +1007,9 @@
    "label": "Gold",
    "markets": [
     {
-     "venue": "deriv",
-     "symbol": "frxXAUUSD",
-     "label": "Gold spot (Deriv)"
+     "venue": "binance",
+     "symbol": "PAXGUSDT",
+     "label": "PAXG gold (Binance)"
     },
     {
      "venue": "hyperliquid",
@@ -675,12 +1017,30 @@
      "label": "Gold (Hyperliquid)"
     },
     {
-     "venue": "binance",
-     "symbol": "PAXGUSDT",
-     "label": "PAXG gold (Binance)"
+     "venue": "deriv",
+     "symbol": "frxXAUUSD",
+     "label": "Gold spot (Deriv)"
     }
    ],
    "setups": [
+    {
+     "id": "halftrend-hull",
+     "name": "Half Trend + Hull Suite",
+     "family": "Social media",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "binance",
+     "symbol": "PAXGUSDT",
+     "market": "PAXG gold (Binance)",
+     "trades": 30,
+     "winRate": 0.733,
+     "avgR": 0.238,
+     "pf": 1.755,
+     "maxDD": 2.426,
+     "oosTrades": 9,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.23
+    },
     {
      "id": "qe_quantum",
      "name": "QE · Quantum Confluence",
@@ -690,14 +1050,14 @@
      "venue": "deriv",
      "symbol": "frxXAUUSD",
      "market": "Gold spot (Deriv)",
-     "trades": 47,
-     "winRate": 0.723,
-     "avgR": 0.119,
-     "pf": 1.417,
-     "maxDD": 3.064,
-     "oosTrades": 17,
-     "oosWinRate": 0.706,
-     "oosAvgR": 0.119
+     "trades": 54,
+     "winRate": 0.722,
+     "avgR": 0.13,
+     "pf": 1.452,
+     "maxDD": 4.81,
+     "oosTrades": 20,
+     "oosWinRate": 0.7,
+     "oosAvgR": 0.104
     }
    ]
   },
@@ -706,13 +1066,23 @@
    "markets": [
     {
      "venue": "hyperliquid",
+     "symbol": "xyz:AMZN",
+     "label": "AMZN (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
      "symbol": "xyz:META",
      "label": "META (Hyperliquid)"
     },
     {
      "venue": "hyperliquid",
-     "symbol": "xyz:GOOGL",
-     "label": "GOOGL (Hyperliquid)"
+     "symbol": "xyz:TSLA",
+     "label": "TSLA (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
+     "symbol": "xyz:AMD",
+     "label": "AMD (Hyperliquid)"
     },
     {
      "venue": "hyperliquid",
@@ -721,8 +1091,18 @@
     },
     {
      "venue": "hyperliquid",
+     "symbol": "xyz:NVDA",
+     "label": "NVDA (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
      "symbol": "xyz:MSFT",
      "label": "MSFT (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
+     "symbol": "xyz:GOOGL",
+     "label": "GOOGL (Hyperliquid)"
     },
     {
      "venue": "hyperliquid",
@@ -733,29 +1113,27 @@
      "venue": "hyperliquid",
      "symbol": "xyz:MU",
      "label": "MU (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:AMD",
-     "label": "AMD (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:NVDA",
-     "label": "NVDA (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:AMZN",
-     "label": "AMZN (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:TSLA",
-     "label": "TSLA (Hyperliquid)"
     }
    ],
    "setups": [
+    {
+     "id": "elliott_wave3",
+     "name": "Elliott wave-3 entry",
+     "family": "Fibonacci & harmonics",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "hyperliquid",
+     "symbol": "xyz:TSLA",
+     "market": "TSLA (Hyperliquid)",
+     "trades": 42,
+     "winRate": 0.786,
+     "avgR": 0.274,
+     "pf": 2.2,
+     "maxDD": 3.125,
+     "oosTrades": 14,
+     "oosWinRate": 0.857,
+     "oosAvgR": 0.334
+    },
     {
      "id": "supertrend-ema200-rsi",
      "name": "SuperTrend + EMA 200 + RSI",
@@ -767,12 +1145,48 @@
      "market": "AMD (Hyperliquid)",
      "trades": 42,
      "winRate": 0.714,
-     "avgR": 0.19,
-     "pf": 1.649,
-     "maxDD": 3.037,
+     "avgR": 0.166,
+     "pf": 1.551,
+     "maxDD": 3.358,
      "oosTrades": 15,
      "oosWinRate": 0.667,
-     "oosAvgR": 0.283
+     "oosAvgR": 0.256
+    },
+    {
+     "id": "qe_quantum",
+     "name": "QE · Quantum Confluence",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "hyperliquid",
+     "symbol": "xyz:AAPL",
+     "market": "AAPL (Hyperliquid)",
+     "trades": 31,
+     "winRate": 0.71,
+     "avgR": 0.074,
+     "pf": 1.23,
+     "maxDD": 3.16,
+     "oosTrades": 9,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.125
+    },
+    {
+     "id": "ema-cross-9-21",
+     "name": "EMA 9/21 crossover",
+     "family": "Technical indicator",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "hyperliquid",
+     "symbol": "xyz:MU",
+     "market": "MU (Hyperliquid)",
+     "trades": 41,
+     "winRate": 0.707,
+     "avgR": 0.068,
+     "pf": 1.206,
+     "maxDD": 4.126,
+     "oosTrades": 16,
+     "oosWinRate": 0.75,
+     "oosAvgR": 0.18
     }
    ]
   },
@@ -785,14 +1199,19 @@
      "label": "Wall Street 30 (Deriv)"
     },
     {
+     "venue": "deriv",
+     "symbol": "OTC_NDX",
+     "label": "US Tech 100 (Deriv)"
+    },
+    {
      "venue": "hyperliquid",
      "symbol": "xyz:SP500",
      "label": "S&P 500 (Hyperliquid)"
     },
     {
      "venue": "deriv",
-     "symbol": "OTC_SPC",
-     "label": "US 500 (Deriv)"
+     "symbol": "OTC_N225",
+     "label": "Japan 225 (Deriv)"
     },
     {
      "venue": "hyperliquid",
@@ -811,18 +1230,13 @@
     },
     {
      "venue": "deriv",
+     "symbol": "OTC_SPC",
+     "label": "US 500 (Deriv)"
+    },
+    {
+     "venue": "deriv",
      "symbol": "OTC_GDAXI",
      "label": "Germany 40 (Deriv)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "OTC_N225",
-     "label": "Japan 225 (Deriv)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "OTC_NDX",
-     "label": "US Tech 100 (Deriv)"
     }
    ],
    "setups": [
@@ -837,30 +1251,12 @@
      "market": "Japan 225 (Deriv)",
      "trades": 46,
      "winRate": 0.783,
-     "avgR": 0.159,
-     "pf": 1.676,
-     "maxDD": 4.813,
+     "avgR": 0.138,
+     "pf": 1.579,
+     "maxDD": 4.973,
      "oosTrades": 15,
      "oosWinRate": 0.867,
-     "oosAvgR": 0.078
-    },
-    {
-     "id": "ict_killzone_fvg",
-     "name": "ICT kill-zone FVG",
-     "family": "SMC / ICT",
-     "tf": "15m",
-     "scope": "market",
-     "venue": "deriv",
-     "symbol": "OTC_N225",
-     "market": "Japan 225 (Deriv)",
-     "trades": 44,
-     "winRate": 0.75,
-     "avgR": 0.067,
-     "pf": 1.232,
-     "maxDD": 4.423,
-     "oosTrades": 16,
-     "oosWinRate": 0.813,
-     "oosAvgR": 0.222
+     "oosAvgR": 0.055
     },
     {
      "id": "range-fade",
@@ -873,12 +1269,30 @@
      "market": "Wall Street 30 (Deriv)",
      "trades": 67,
      "winRate": 0.746,
-     "avgR": 0.214,
-     "pf": 1.732,
-     "maxDD": 3.121,
+     "avgR": 0.189,
+     "pf": 1.637,
+     "maxDD": 3.224,
      "oosTrades": 23,
      "oosWinRate": 0.739,
-     "oosAvgR": 0.163
+     "oosAvgR": 0.136
+    },
+    {
+     "id": "pa_naked_hl",
+     "name": "Naked HL / LH continuation",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "OTC_NDX",
+     "market": "US Tech 100 (Deriv)",
+     "trades": 36,
+     "winRate": 0.722,
+     "avgR": 0.177,
+     "pf": 1.678,
+     "maxDD": 2.122,
+     "oosTrades": 14,
+     "oosWinRate": 0.786,
+     "oosAvgR": 0.098
     },
     {
      "id": "alma-direction",
@@ -891,12 +1305,12 @@
      "market": "Germany 40 (Deriv)",
      "trades": 36,
      "winRate": 0.722,
-     "avgR": 0.166,
-     "pf": 1.529,
-     "maxDD": 3.331,
+     "avgR": 0.154,
+     "pf": 1.488,
+     "maxDD": 3.377,
      "oosTrades": 14,
      "oosWinRate": 0.786,
-     "oosAvgR": 0.225
+     "oosAvgR": 0.213
     },
     {
      "id": "range-breakout",
@@ -909,30 +1323,30 @@
      "market": "US Tech 100 (Deriv)",
      "trades": 32,
      "winRate": 0.719,
-     "avgR": 0.192,
-     "pf": 1.653,
-     "maxDD": 2.805,
+     "avgR": 0.179,
+     "pf": 1.604,
+     "maxDD": 2.891,
      "oosTrades": 9,
      "oosWinRate": 0.778,
-     "oosAvgR": 0.163
+     "oosAvgR": 0.151
     },
     {
-     "id": "pa_engulfing",
-     "name": "Engulfing",
-     "family": "Price action",
-     "tf": "1h",
+     "id": "ut-bot-ha",
+     "name": "UT Bot alerts + Heikin Ashi",
+     "family": "Social media",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "OTC_N225",
-     "market": "Japan 225 (Deriv)",
-     "trades": 49,
-     "winRate": 0.714,
-     "avgR": 0.07,
-     "pf": 1.31,
-     "maxDD": 3.242,
-     "oosTrades": 18,
-     "oosWinRate": 0.778,
-     "oosAvgR": 0.113
+     "symbol": "OTC_GDAXI",
+     "market": "Germany 40 (Deriv)",
+     "trades": 31,
+     "winRate": 0.71,
+     "avgR": 0.183,
+     "pf": 1.579,
+     "maxDD": 4.098,
+     "oosTrades": 15,
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.282
     },
     {
      "id": "rsi-divergence",
@@ -945,12 +1359,12 @@
      "market": "Wall Street 30 (Deriv)",
      "trades": 48,
      "winRate": 0.708,
-     "avgR": 0.209,
-     "pf": 1.658,
-     "maxDD": 3.952,
+     "avgR": 0.191,
+     "pf": 1.586,
+     "maxDD": 4.083,
      "oosTrades": 17,
      "oosWinRate": 0.824,
-     "oosAvgR": 0.375
+     "oosAvgR": 0.354
     }
    ]
   },
@@ -959,23 +1373,13 @@
    "markets": [
     {
      "venue": "deriv",
-     "symbol": "1HZ75V",
-     "label": "Volatility 75 (1s)"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "JD50",
-     "label": "Jump 50"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "R_75",
-     "label": "Volatility 75"
-    },
-    {
-     "venue": "deriv",
      "symbol": "1HZ25V",
      "label": "Volatility 25 (1s)"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "BOOM500",
+     "label": "Boom 500"
     },
     {
      "venue": "deriv",
@@ -984,8 +1388,43 @@
     },
     {
      "venue": "deriv",
+     "symbol": "RDBULL",
+     "label": "Bull Market"
+    },
+    {
+     "venue": "deriv",
      "symbol": "R_25",
      "label": "Volatility 25"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "1HZ10V",
+     "label": "Volatility 10 (1s)"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "BOOM1000",
+     "label": "Boom 1000"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "CRASH500",
+     "label": "Crash 500"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "RDBEAR",
+     "label": "Bear Market"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "R_10",
+     "label": "Volatility 10"
+    },
+    {
+     "venue": "deriv",
+     "symbol": "stpRNG",
+     "label": "Step Index"
     },
     {
      "venue": "deriv",
@@ -1004,31 +1443,6 @@
     },
     {
      "venue": "deriv",
-     "symbol": "BOOM1000",
-     "label": "Boom 1000"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "RDBEAR",
-     "label": "Bear Market"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "stpRNG",
-     "label": "Step Index"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "BOOM500",
-     "label": "Boom 500"
-    },
-    {
-     "venue": "deriv",
-     "symbol": "RDBULL",
-     "label": "Bull Market"
-    },
-    {
-     "venue": "deriv",
      "symbol": "1HZ100V",
      "label": "Volatility 100 (1s)"
     },
@@ -1044,21 +1458,39 @@
     },
     {
      "venue": "deriv",
-     "symbol": "1HZ10V",
-     "label": "Volatility 10 (1s)"
+     "symbol": "1HZ75V",
+     "label": "Volatility 75 (1s)"
     },
     {
      "venue": "deriv",
-     "symbol": "CRASH500",
-     "label": "Crash 500"
+     "symbol": "JD50",
+     "label": "Jump 50"
     },
     {
      "venue": "deriv",
-     "symbol": "R_10",
-     "label": "Volatility 10"
+     "symbol": "R_75",
+     "label": "Volatility 75"
     }
    ],
    "setups": [
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_100",
+     "market": "Volatility 100",
+     "trades": 95,
+     "winRate": 0.874,
+     "avgR": 0.142,
+     "pf": 2.115,
+     "maxDD": 2.249,
+     "oosTrades": 32,
+     "oosWinRate": 0.844,
+     "oosAvgR": 0.11
+    },
     {
      "id": "qe_fisher",
      "name": "QE · Fisher transform turn",
@@ -1070,12 +1502,120 @@
      "market": "Bear Market",
      "trades": 61,
      "winRate": 0.869,
-     "avgR": 0.031,
-     "pf": 1.231,
-     "maxDD": 3.816,
+     "avgR": 0.029,
+     "pf": 1.223,
+     "maxDD": 3.844,
      "oosTrades": 23,
      "oosWinRate": 1,
-     "oosAvgR": 0.196
+     "oosAvgR": 0.195
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "1h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ10V",
+     "market": "Volatility 10 (1s)",
+     "trades": 97,
+     "winRate": 0.866,
+     "avgR": 0.049,
+     "pf": 1.335,
+     "maxDD": 4.429,
+     "oosTrades": 30,
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.033
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBEAR",
+     "market": "Bear Market",
+     "trades": 34,
+     "winRate": 0.853,
+     "avgR": 0.157,
+     "pf": 2.068,
+     "maxDD": 1.42,
+     "oosTrades": 11,
+     "oosWinRate": 0.909,
+     "oosAvgR": 0.104
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBULL",
+     "market": "Bull Market",
+     "trades": 39,
+     "winRate": 0.846,
+     "avgR": 0.12,
+     "pf": 1.915,
+     "maxDD": 1.826,
+     "oosTrades": 9,
+     "oosWinRate": 0.889,
+     "oosAvgR": 0.221
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "1h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ10V",
+     "market": "Volatility 10 (1s)",
+     "trades": 75,
+     "winRate": 0.84,
+     "avgR": 0.053,
+     "pf": 1.303,
+     "maxDD": 5.018,
+     "oosTrades": 27,
+     "oosWinRate": 0.889,
+     "oosAvgR": 0.108
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_100",
+     "market": "Volatility 100",
+     "trades": 83,
+     "winRate": 0.831,
+     "avgR": 0.138,
+     "pf": 1.814,
+     "maxDD": 2.816,
+     "oosTrades": 24,
+     "oosWinRate": 0.792,
+     "oosAvgR": 0.078
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ25V",
+     "market": "Volatility 25 (1s)",
+     "trades": 92,
+     "winRate": 0.826,
+     "avgR": 0.05,
+     "pf": 1.283,
+     "maxDD": 2.544,
+     "oosTrades": 27,
+     "oosWinRate": 0.815,
+     "oosAvgR": 0.04
     },
     {
      "id": "qe_3down",
@@ -1086,14 +1626,50 @@
      "venue": "deriv",
      "symbol": "R_75",
      "market": "Volatility 75",
-     "trades": 249,
-     "winRate": 0.815,
-     "avgR": 0.047,
-     "pf": 1.252,
-     "maxDD": 5.05,
+     "trades": 250,
+     "winRate": 0.816,
+     "avgR": 0.043,
+     "pf": 1.231,
+     "maxDD": 5.331,
      "oosTrades": 70,
      "oosWinRate": 0.829,
-     "oosAvgR": 0.067
+     "oosAvgR": 0.062
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ25V",
+     "market": "Volatility 25 (1s)",
+     "trades": 84,
+     "winRate": 0.81,
+     "avgR": 0.089,
+     "pf": 1.458,
+     "maxDD": 2.497,
+     "oosTrades": 28,
+     "oosWinRate": 0.786,
+     "oosAvgR": 0.056
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_10",
+     "market": "Volatility 10",
+     "trades": 83,
+     "winRate": 0.807,
+     "avgR": 0.054,
+     "pf": 1.267,
+     "maxDD": 2.784,
+     "oosTrades": 23,
+     "oosWinRate": 0.826,
+     "oosAvgR": 0.084
     },
     {
      "id": "ict_killzone_fvg",
@@ -1106,12 +1682,12 @@
      "market": "Jump 100",
      "trades": 36,
      "winRate": 0.806,
-     "avgR": 0.357,
-     "pf": 2.81,
-     "maxDD": 2.038,
+     "avgR": 0.353,
+     "pf": 2.784,
+     "maxDD": 2.048,
      "oosTrades": 13,
      "oosWinRate": 0.846,
-     "oosAvgR": 0.381
+     "oosAvgR": 0.377
     },
     {
      "id": "ict_power_of_3",
@@ -1124,30 +1700,30 @@
      "market": "Crash 500",
      "trades": 36,
      "winRate": 0.806,
-     "avgR": 0.332,
-     "pf": 2.665,
-     "maxDD": 2.274,
+     "avgR": 0.325,
+     "pf": 2.621,
+     "maxDD": 2.315,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.184
+     "oosAvgR": 0.176
     },
     {
-     "id": "ict_power_of_3",
-     "name": "ICT Power of 3 (AMD)",
-     "family": "SMC / ICT",
-     "tf": "1h",
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "15m",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "R_100",
-     "market": "Volatility 100",
-     "trades": 35,
-     "winRate": 0.8,
-     "avgR": 0.305,
-     "pf": 2.582,
-     "maxDD": 2.009,
-     "oosTrades": 12,
-     "oosWinRate": 0.75,
-     "oosAvgR": 0.166
+     "symbol": "R_75",
+     "market": "Volatility 75",
+     "trades": 200,
+     "winRate": 0.795,
+     "avgR": 0.077,
+     "pf": 1.368,
+     "maxDD": 6.911,
+     "oosTrades": 58,
+     "oosWinRate": 0.776,
+     "oosAvgR": 0.057
     },
     {
      "id": "cp_double",
@@ -1160,30 +1736,66 @@
      "market": "Volatility 50",
      "trades": 44,
      "winRate": 0.795,
-     "avgR": 0.079,
-     "pf": 1.38,
-     "maxDD": 3.973,
+     "avgR": 0.076,
+     "pf": 1.365,
+     "maxDD": 4.018,
      "oosTrades": 11,
      "oosWinRate": 0.818,
-     "oosAvgR": 0.189
+     "oosAvgR": 0.186
     },
     {
-     "id": "qe_rsi2",
-     "name": "QE · RSI(2) trend pullback",
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
      "family": "Quant edge",
-     "tf": "15m",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "R_75",
-     "market": "Volatility 75",
-     "trades": 199,
+     "symbol": "BOOM1000",
+     "market": "Boom 1000",
+     "trades": 102,
      "winRate": 0.794,
-     "avgR": 0.081,
-     "pf": 1.386,
-     "maxDD": 6.755,
-     "oosTrades": 58,
-     "oosWinRate": 0.776,
-     "oosAvgR": 0.061
+     "avgR": 0.054,
+     "pf": 1.267,
+     "maxDD": 8.357,
+     "oosTrades": 34,
+     "oosWinRate": 0.912,
+     "oosAvgR": 0.242
+    },
+    {
+     "id": "range-fade",
+     "name": "Range trading (fade the edges)",
+     "family": "Mean reversion",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBULL",
+     "market": "Bull Market",
+     "trades": 150,
+     "winRate": 0.793,
+     "avgR": 0.431,
+     "pf": 3.964,
+     "maxDD": 3.919,
+     "oosTrades": 48,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.265
+    },
+    {
+     "id": "keltner-breakout",
+     "name": "Keltner channel breakout",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ10V",
+     "market": "Volatility 10 (1s)",
+     "trades": 38,
+     "winRate": 0.789,
+     "avgR": 0.626,
+     "pf": 3.854,
+     "maxDD": 2.081,
+     "oosTrades": 12,
+     "oosWinRate": 1,
+     "oosAvgR": 1.063
     },
     {
      "id": "cp_head_shoulders",
@@ -1196,12 +1808,12 @@
      "market": "Volatility 75",
      "trades": 47,
      "winRate": 0.787,
-     "avgR": 0.216,
-     "pf": 1.99,
-     "maxDD": 3.362,
+     "avgR": 0.21,
+     "pf": 1.96,
+     "maxDD": 3.421,
      "oosTrades": 14,
      "oosWinRate": 0.929,
-     "oosAvgR": 0.701
+     "oosAvgR": 0.695
     },
     {
      "id": "qe_stretch",
@@ -1214,12 +1826,12 @@
      "market": "Bull Market",
      "trades": 47,
      "winRate": 0.787,
-     "avgR": 0.942,
-     "pf": 5.412,
-     "maxDD": 2.007,
+     "avgR": 0.941,
+     "pf": 5.404,
+     "maxDD": 2.009,
      "oosTrades": 15,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.943
+     "oosAvgR": 0.942
     },
     {
      "id": "cp_double",
@@ -1232,12 +1844,30 @@
      "market": "Volatility 50 (1s)",
      "trades": 42,
      "winRate": 0.786,
-     "avgR": 0.048,
-     "pf": 1.217,
-     "maxDD": 2.925,
+     "avgR": 0.042,
+     "pf": 1.19,
+     "maxDD": 2.992,
      "oosTrades": 12,
      "oosWinRate": 0.917,
-     "oosAvgR": 0.221
+     "oosAvgR": 0.216
+    },
+    {
+     "id": "qe_fisher",
+     "name": "QE · Fisher transform turn",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "CRASH500",
+     "market": "Crash 500",
+     "trades": 36,
+     "winRate": 0.778,
+     "avgR": 0.187,
+     "pf": 1.817,
+     "maxDD": 3.433,
+     "oosTrades": 10,
+     "oosWinRate": 0.8,
+     "oosAvgR": 0.243
     },
     {
      "id": "cp_head_shoulders",
@@ -1250,30 +1880,48 @@
      "market": "Volatility 75 (1s)",
      "trades": 45,
      "winRate": 0.778,
-     "avgR": 0.181,
-     "pf": 1.798,
-     "maxDD": 3.357,
+     "avgR": 0.176,
+     "pf": 1.774,
+     "maxDD": 3.391,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.263
+     "oosAvgR": 0.258
     },
     {
-     "id": "cp_double",
-     "name": "Double top / bottom",
-     "family": "Chart pattern",
-     "tf": "1h",
+     "id": "grimes-pullback",
+     "name": "Adam Grimes pullback",
+     "family": "Named system",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "1HZ25V",
-     "market": "Volatility 25 (1s)",
-     "trades": 45,
-     "winRate": 0.778,
-     "avgR": 0.035,
-     "pf": 1.162,
-     "maxDD": 4.554,
-     "oosTrades": 16,
-     "oosWinRate": 0.813,
-     "oosAvgR": 0.149
+     "symbol": "1HZ50V",
+     "market": "Volatility 50 (1s)",
+     "trades": 44,
+     "winRate": 0.773,
+     "avgR": 0.253,
+     "pf": 2.097,
+     "maxDD": 2.024,
+     "oosTrades": 15,
+     "oosWinRate": 0.8,
+     "oosAvgR": 0.195
+    },
+    {
+     "id": "qe_hurst",
+     "name": "QE · Hurst-regime band fade",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBULL",
+     "market": "Bull Market",
+     "trades": 74,
+     "winRate": 0.77,
+     "avgR": 0.365,
+     "pf": 3.259,
+     "maxDD": 3.72,
+     "oosTrades": 22,
+     "oosWinRate": 0.727,
+     "oosAvgR": 0.375
     },
     {
      "id": "ict_power_of_3",
@@ -1286,12 +1934,12 @@
      "market": "Boom 1000",
      "trades": 39,
      "winRate": 0.769,
-     "avgR": 0.268,
-     "pf": 2.105,
-     "maxDD": 2.122,
+     "avgR": 0.257,
+     "pf": 2.046,
+     "maxDD": 2.153,
      "oosTrades": 9,
      "oosWinRate": 0.667,
-     "oosAvgR": 0.116
+     "oosAvgR": 0.106
     },
     {
      "id": "confluence-ema-rsi-macd",
@@ -1304,12 +1952,12 @@
      "market": "Boom 500",
      "trades": 56,
      "winRate": 0.768,
-     "avgR": 0.339,
-     "pf": 2.385,
-     "maxDD": 3.48,
+     "avgR": 0.326,
+     "pf": 2.313,
+     "maxDD": 3.565,
      "oosTrades": 18,
      "oosWinRate": 0.722,
-     "oosAvgR": 0.344
+     "oosAvgR": 0.331
     },
     {
      "id": "cp_double",
@@ -1322,12 +1970,66 @@
      "market": "Volatility 100 (1s)",
      "trades": 43,
      "winRate": 0.767,
-     "avgR": 0.153,
-     "pf": 1.648,
-     "maxDD": 1.678,
+     "avgR": 0.149,
+     "pf": 1.631,
+     "maxDD": 1.709,
      "oosTrades": 16,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.015
+     "oosAvgR": 0.012
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_75",
+     "market": "Volatility 75",
+     "trades": 38,
+     "winRate": 0.763,
+     "avgR": 0.074,
+     "pf": 1.334,
+     "maxDD": 3.76,
+     "oosTrades": 14,
+     "oosWinRate": 0.714,
+     "oosAvgR": 0.002
+    },
+    {
+     "id": "supertrend",
+     "name": "Supertrend flip",
+     "family": "Technical indicator",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "JD50",
+     "market": "Jump 50",
+     "trades": 71,
+     "winRate": 0.761,
+     "avgR": 0.32,
+     "pf": 2.283,
+     "maxDD": 3.467,
+     "oosTrades": 19,
+     "oosWinRate": 0.789,
+     "oosAvgR": 0.404
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "BOOM500",
+     "market": "Boom 500",
+     "trades": 87,
+     "winRate": 0.759,
+     "avgR": 0.058,
+     "pf": 1.237,
+     "maxDD": 3.591,
+     "oosTrades": 25,
+     "oosWinRate": 0.8,
+     "oosAvgR": 0.102
     },
     {
      "id": "cp_head_shoulders",
@@ -1340,12 +2042,12 @@
      "market": "Volatility 50 (1s)",
      "trades": 37,
      "winRate": 0.757,
-     "avgR": 0.228,
-     "pf": 1.925,
-     "maxDD": 5.691,
+     "avgR": 0.225,
+     "pf": 1.909,
+     "maxDD": 5.733,
      "oosTrades": 15,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.167
+     "oosAvgR": 0.163
     },
     {
      "id": "cp_double",
@@ -1359,11 +2061,29 @@
      "trades": 37,
      "winRate": 0.757,
      "avgR": 0.184,
-     "pf": 1.757,
-     "maxDD": 3.55,
+     "pf": 1.754,
+     "maxDD": 3.556,
      "oosTrades": 11,
      "oosWinRate": 0.818,
-     "oosAvgR": 0.174
+     "oosAvgR": 0.173
+    },
+    {
+     "id": "pa_2b_reversal",
+     "name": "2B reversal",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ50V",
+     "market": "Volatility 50 (1s)",
+     "trades": 45,
+     "winRate": 0.756,
+     "avgR": 0.393,
+     "pf": 2.678,
+     "maxDD": 3.57,
+     "oosTrades": 17,
+     "oosWinRate": 0.824,
+     "oosAvgR": 0.495
     },
     {
      "id": "cp_double",
@@ -1376,12 +2096,12 @@
      "market": "Crash 500",
      "trades": 41,
      "winRate": 0.756,
-     "avgR": 0.116,
-     "pf": 1.467,
-     "maxDD": 3.457,
+     "avgR": 0.111,
+     "pf": 1.446,
+     "maxDD": 3.536,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.015
+     "oosAvgR": 0.01
     },
     {
      "id": "qe_fisher",
@@ -1394,12 +2114,48 @@
      "market": "Volatility 25 (1s)",
      "trades": 73,
      "winRate": 0.753,
-     "avgR": 0.142,
-     "pf": 1.533,
-     "maxDD": 4.558,
+     "avgR": 0.125,
+     "pf": 1.463,
+     "maxDD": 4.732,
      "oosTrades": 25,
      "oosWinRate": 0.84,
-     "oosAvgR": 0.31
+     "oosAvgR": 0.295
+    },
+    {
+     "id": "rsi-divergence",
+     "name": "RSI divergence",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_100",
+     "market": "Volatility 100",
+     "trades": 32,
+     "winRate": 0.75,
+     "avgR": 0.261,
+     "pf": 2.036,
+     "maxDD": 3.814,
+     "oosTrades": 8,
+     "oosWinRate": 1,
+     "oosAvgR": 0.873
+    },
+    {
+     "id": "qe_fisher",
+     "name": "QE · Fisher transform turn",
+     "family": "Quant edge",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ75V",
+     "market": "Volatility 75 (1s)",
+     "trades": 67,
+     "winRate": 0.746,
+     "avgR": 0.087,
+     "pf": 1.323,
+     "maxDD": 4.633,
+     "oosTrades": 29,
+     "oosWinRate": 0.793,
+     "oosAvgR": 0.047
     },
     {
      "id": "soc_amd_any_tf",
@@ -1412,30 +2168,138 @@
      "market": "Jump 100",
      "trades": 59,
      "winRate": 0.746,
-     "avgR": 0.21,
-     "pf": 1.824,
-     "maxDD": 2.89,
+     "avgR": 0.209,
+     "pf": 1.82,
+     "maxDD": 2.895,
      "oosTrades": 22,
      "oosWinRate": 0.727,
-     "oosAvgR": 0.141
+     "oosAvgR": 0.14
     },
     {
-     "id": "smc_premium_discount",
-     "name": "Premium / discount",
-     "family": "SMC / ICT",
-     "tf": "1h",
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "R_25",
-     "market": "Volatility 25",
-     "trades": 49,
-     "winRate": 0.735,
-     "avgR": 0.22,
-     "pf": 1.796,
-     "maxDD": 1.911,
-     "oosTrades": 16,
+     "symbol": "BOOM1000",
+     "market": "Boom 1000",
+     "trades": 88,
+     "winRate": 0.739,
+     "avgR": 0.044,
+     "pf": 1.172,
+     "maxDD": 8.662,
+     "oosTrades": 31,
+     "oosWinRate": 0.871,
+     "oosAvgR": 0.244
+    },
+    {
+     "id": "soc_amd_any_tf",
+     "name": "AMD on any timeframe",
+     "family": "Social media",
+     "tf": "15m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_50",
+     "market": "Volatility 50",
+     "trades": 69,
+     "winRate": 0.739,
+     "avgR": 0.147,
+     "pf": 1.545,
+     "maxDD": 3.059,
+     "oosTrades": 21,
+     "oosWinRate": 0.714,
+     "oosAvgR": 0.074
+    },
+    {
+     "id": "smc_bos_choch",
+     "name": "BOS / CHoCH",
+     "family": "SMC / ICT",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "BOOM500",
+     "market": "Boom 500",
+     "trades": 42,
+     "winRate": 0.738,
+     "avgR": 0.265,
+     "pf": 1.996,
+     "maxDD": 3.682,
+     "oosTrades": 12,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.228
+     "oosAvgR": 0.419
+    },
+    {
+     "id": "cp_double",
+     "name": "Double top / bottom",
+     "family": "Chart pattern",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ50V",
+     "market": "Volatility 50 (1s)",
+     "trades": 38,
+     "winRate": 0.737,
+     "avgR": 0.055,
+     "pf": 1.201,
+     "maxDD": 3.889,
+     "oosTrades": 15,
+     "oosWinRate": 0.733,
+     "oosAvgR": 0.08
+    },
+    {
+     "id": "cp_flag",
+     "name": "Flag / pennant",
+     "family": "Chart pattern",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "JD10",
+     "market": "Jump 10",
+     "trades": 34,
+     "winRate": 0.735,
+     "avgR": 0.249,
+     "pf": 1.899,
+     "maxDD": 6.139,
+     "oosTrades": 9,
+     "oosWinRate": 0.889,
+     "oosAvgR": 0.232
+    },
+    {
+     "id": "macd-divergence",
+     "name": "MACD divergence",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "stpRNG",
+     "market": "Step Index",
+     "trades": 30,
+     "winRate": 0.733,
+     "avgR": 0.229,
+     "pf": 1.788,
+     "maxDD": 4.168,
+     "oosTrades": 9,
+     "oosWinRate": 0.778,
+     "oosAvgR": 0.249
+    },
+    {
+     "id": "pa_inside_bar_breakout",
+     "name": "Inside-bar breakout",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_75",
+     "market": "Volatility 75",
+     "trades": 52,
+     "winRate": 0.731,
+     "avgR": 0.202,
+     "pf": 1.741,
+     "maxDD": 3.027,
+     "oosTrades": 16,
+     "oosWinRate": 0.688,
+     "oosAvgR": 0.32
     },
     {
      "id": "smc_premium_discount",
@@ -1448,12 +2312,12 @@
      "market": "Volatility 25 (1s)",
      "trades": 37,
      "winRate": 0.73,
-     "avgR": 0.201,
-     "pf": 1.706,
-     "maxDD": 2.923,
+     "avgR": 0.189,
+     "pf": 1.656,
+     "maxDD": 2.968,
      "oosTrades": 12,
      "oosWinRate": 0.833,
-     "oosAvgR": 0.491
+     "oosAvgR": 0.481
     },
     {
      "id": "soc_ict_2022",
@@ -1466,12 +2330,12 @@
      "market": "Volatility 50",
      "trades": 48,
      "winRate": 0.729,
-     "avgR": 0.275,
-     "pf": 2.003,
-     "maxDD": 4.373,
+     "avgR": 0.269,
+     "pf": 1.978,
+     "maxDD": 4.425,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.566
+     "oosAvgR": 0.551
     },
     {
      "id": "qe_orfail",
@@ -1484,30 +2348,48 @@
      "market": "Bull Market",
      "trades": 162,
      "winRate": 0.728,
-     "avgR": 0.07,
-     "pf": 1.253,
-     "maxDD": 4.575,
+     "avgR": 0.068,
+     "pf": 1.245,
+     "maxDD": 4.599,
      "oosTrades": 50,
      "oosWinRate": 0.72,
-     "oosAvgR": 0.033
+     "oosAvgR": 0.036
     },
     {
-     "id": "soc_amd_any_tf",
-     "name": "AMD on any timeframe",
-     "family": "Social media",
-     "tf": "15m",
+     "id": "pa_2b_reversal",
+     "name": "2B reversal",
+     "family": "Price action",
+     "tf": "1h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "R_50",
-     "market": "Volatility 50",
-     "trades": 69,
-     "winRate": 0.725,
-     "avgR": 0.148,
-     "pf": 1.549,
-     "maxDD": 3.017,
-     "oosTrades": 21,
-     "oosWinRate": 0.667,
-     "oosAvgR": 0.057
+     "symbol": "R_25",
+     "market": "Volatility 25",
+     "trades": 33,
+     "winRate": 0.727,
+     "avgR": 0.231,
+     "pf": 1.789,
+     "maxDD": 2.162,
+     "oosTrades": 10,
+     "oosWinRate": 0.7,
+     "oosAvgR": 0.214
+    },
+    {
+     "id": "qe_vwapz",
+     "name": "QE · VWAP z-score snap-back",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBEAR",
+     "market": "Bear Market",
+     "trades": 36,
+     "winRate": 0.722,
+     "avgR": 0.497,
+     "pf": 6.459,
+     "maxDD": 1.145,
+     "oosTrades": 10,
+     "oosWinRate": 0.7,
+     "oosAvgR": 0.242
     },
     {
      "id": "macd-divergence",
@@ -1520,30 +2402,12 @@
      "market": "Bull Market",
      "trades": 50,
      "winRate": 0.72,
-     "avgR": 0.31,
-     "pf": 2.101,
-     "maxDD": 3.019,
+     "avgR": 0.308,
+     "pf": 2.093,
+     "maxDD": 3.024,
      "oosTrades": 21,
      "oosWinRate": 0.762,
-     "oosAvgR": 0.409
-    },
-    {
-     "id": "qe_quantum",
-     "name": "QE · Quantum Confluence",
-     "family": "Quant edge",
-     "tf": "1h",
-     "scope": "market",
-     "venue": "deriv",
-     "symbol": "R_25",
-     "market": "Volatility 25",
-     "trades": 75,
-     "winRate": 0.72,
-     "avgR": 0.118,
-     "pf": 1.41,
-     "maxDD": 4.805,
-     "oosTrades": 22,
-     "oosWinRate": 0.727,
-     "oosAvgR": 0.102
+     "oosAvgR": 0.407
     },
     {
      "id": "cp_head_shoulders",
@@ -1556,12 +2420,30 @@
      "market": "Volatility 25 (1s)",
      "trades": 39,
      "winRate": 0.718,
-     "avgR": 0.155,
-     "pf": 1.51,
-     "maxDD": 5.852,
+     "avgR": 0.136,
+     "pf": 1.44,
+     "maxDD": 6.114,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.411
+     "oosAvgR": 0.392
+    },
+    {
+     "id": "cp_head_shoulders",
+     "name": "Head & shoulders / inverse",
+     "family": "Chart pattern",
+     "tf": "5m",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "JD100",
+     "market": "Jump 100",
+     "trades": 39,
+     "winRate": 0.718,
+     "avgR": 0.08,
+     "pf": 1.275,
+     "maxDD": 5.473,
+     "oosTrades": 13,
+     "oosWinRate": 0.692,
+     "oosAvgR": 0.06
     },
     {
      "id": "ema200-macd",
@@ -1574,12 +2456,48 @@
      "market": "Boom 500",
      "trades": 53,
      "winRate": 0.717,
-     "avgR": 0.231,
-     "pf": 1.773,
-     "maxDD": 3.466,
+     "avgR": 0.218,
+     "pf": 1.72,
+     "maxDD": 3.548,
      "oosTrades": 18,
      "oosWinRate": 0.667,
-     "oosAvgR": 0.244
+     "oosAvgR": 0.232
+    },
+    {
+     "id": "pa_trap",
+     "name": "Bull / bear trap",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "RDBEAR",
+     "market": "Bear Market",
+     "trades": 42,
+     "winRate": 0.714,
+     "avgR": 0.155,
+     "pf": 1.845,
+     "maxDD": 4.925,
+     "oosTrades": 16,
+     "oosWinRate": 0.75,
+     "oosAvgR": 0.321
+    },
+    {
+     "id": "smc_sweep_equal",
+     "name": "Liquidity sweep: equal highs/lows",
+     "family": "SMC / ICT",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "BOOM1000",
+     "market": "Boom 1000",
+     "trades": 35,
+     "winRate": 0.714,
+     "avgR": 0.107,
+     "pf": 1.351,
+     "maxDD": 5.524,
+     "oosTrades": 15,
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.428
     },
     {
      "id": "supertrend",
@@ -1592,30 +2510,48 @@
      "market": "Volatility 75 (1s)",
      "trades": 48,
      "winRate": 0.708,
-     "avgR": 0.277,
-     "pf": 1.937,
-     "maxDD": 3.034,
+     "avgR": 0.273,
+     "pf": 1.923,
+     "maxDD": 3.043,
      "oosTrades": 14,
      "oosWinRate": 0.714,
-     "oosAvgR": 0.171
+     "oosAvgR": 0.167
     },
     {
-     "id": "soc_amd_any_tf",
-     "name": "AMD on any timeframe",
-     "family": "Social media",
-     "tf": "15m",
+     "id": "pa_engulfing",
+     "name": "Engulfing",
+     "family": "Price action",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
-     "symbol": "RDBEAR",
-     "market": "Bear Market",
-     "trades": 68,
-     "winRate": 0.706,
-     "avgR": 0.049,
-     "pf": 1.15,
-     "maxDD": 4.71,
-     "oosTrades": 21,
-     "oosWinRate": 0.714,
-     "oosAvgR": 0.107
+     "symbol": "1HZ75V",
+     "market": "Volatility 75 (1s)",
+     "trades": 99,
+     "winRate": 0.707,
+     "avgR": 0.091,
+     "pf": 1.353,
+     "maxDD": 4.041,
+     "oosTrades": 29,
+     "oosWinRate": 0.793,
+     "oosAvgR": 0.068
+    },
+    {
+     "id": "vwap_reclaim",
+     "name": "VWAP reclaim / loss",
+     "family": "Supply & demand / volume",
+     "tf": "1h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_25",
+     "market": "Volatility 25",
+     "trades": 41,
+     "winRate": 0.707,
+     "avgR": 0.067,
+     "pf": 1.216,
+     "maxDD": 5.16,
+     "oosTrades": 14,
+     "oosWinRate": 0.786,
+     "oosAvgR": 0.146
     },
     {
      "id": "soc_unicorn",
@@ -1628,12 +2564,12 @@
      "market": "Bull Market",
      "trades": 34,
      "winRate": 0.706,
-     "avgR": 0.195,
-     "pf": 1.661,
-     "maxDD": 3.009,
+     "avgR": 0.194,
+     "pf": 1.657,
+     "maxDD": 3.012,
      "oosTrades": 10,
      "oosWinRate": 0.9,
-     "oosAvgR": 0.649
+     "oosAvgR": 0.648
     },
     {
      "id": "regime-flip",
@@ -1646,12 +2582,12 @@
      "market": "Boom 500",
      "trades": 44,
      "winRate": 0.705,
-     "avgR": 0.34,
-     "pf": 2.066,
-     "maxDD": 2.561,
+     "avgR": 0.328,
+     "pf": 2.009,
+     "maxDD": 2.785,
      "oosTrades": 10,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.726
+     "oosAvgR": 0.721
     },
     {
      "id": "pa_naked_hl",
@@ -1664,12 +2600,84 @@
      "market": "Volatility 50 (1s)",
      "trades": 105,
      "winRate": 0.705,
-     "avgR": 0.088,
-     "pf": 1.314,
-     "maxDD": 4.667,
+     "avgR": 0.085,
+     "pf": 1.303,
+     "maxDD": 4.717,
      "oosTrades": 32,
      "oosWinRate": 0.688,
-     "oosAvgR": 0.039
+     "oosAvgR": 0.035
+    },
+    {
+     "id": "chandelier-entry",
+     "name": "ATR trailing stop / Chandelier entries",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "JD100",
+     "market": "Jump 100",
+     "trades": 37,
+     "winRate": 0.703,
+     "avgR": 0.209,
+     "pf": 1.704,
+     "maxDD": 2.282,
+     "oosTrades": 8,
+     "oosWinRate": 1,
+     "oosAvgR": 0.659
+    },
+    {
+     "id": "keltner-breakout",
+     "name": "Keltner channel breakout",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "JD100",
+     "market": "Jump 100",
+     "trades": 40,
+     "winRate": 0.7,
+     "avgR": 0.308,
+     "pf": 2.024,
+     "maxDD": 4.36,
+     "oosTrades": 12,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.143
+    },
+    {
+     "id": "ema-ribbon",
+     "name": "Triple EMA ribbon (8/21/55)",
+     "family": "Technical indicator",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "1HZ50V",
+     "market": "Volatility 50 (1s)",
+     "trades": 30,
+     "winRate": 0.7,
+     "avgR": 0.151,
+     "pf": 1.499,
+     "maxDD": 5.447,
+     "oosTrades": 8,
+     "oosWinRate": 0.875,
+     "oosAvgR": 0.657
+    },
+    {
+     "id": "bull-market-support-band",
+     "name": "Bull Market Support Band (20 SMA + 21 EMA, weekly)",
+     "family": "Social media",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "R_75",
+     "market": "Volatility 75",
+     "trades": 30,
+     "winRate": 0.7,
+     "avgR": 0.092,
+     "pf": 1.302,
+     "maxDD": 4.655,
+     "oosTrades": 8,
+     "oosWinRate": 0.875,
+     "oosAvgR": 0.445
     }
    ]
   },
@@ -1683,18 +2691,33 @@
     },
     {
      "venue": "hyperliquid",
+     "symbol": "xyz:BRENTOIL",
+     "label": "Brent crude (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
      "symbol": "xyz:PALLADIUM",
      "label": "Palladium (Hyperliquid)"
     },
     {
-     "venue": "hyperliquid",
-     "symbol": "xyz:COPPER",
-     "label": "Copper (Hyperliquid)"
+     "venue": "deriv",
+     "symbol": "frxXPTUSD",
+     "label": "Platinum (Deriv)"
     },
     {
      "venue": "hyperliquid",
      "symbol": "xyz:NATGAS",
      "label": "Natural gas (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
+     "symbol": "xyz:SILVER",
+     "label": "Silver (Hyperliquid)"
+    },
+    {
+     "venue": "hyperliquid",
+     "symbol": "xyz:CL",
+     "label": "WTI crude (Hyperliquid)"
     },
     {
      "venue": "deriv",
@@ -1707,24 +2730,9 @@
      "label": "Platinum (Hyperliquid)"
     },
     {
-     "venue": "deriv",
-     "symbol": "frxXPTUSD",
-     "label": "Platinum (Deriv)"
-    },
-    {
      "venue": "hyperliquid",
-     "symbol": "xyz:SILVER",
-     "label": "Silver (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:BRENTOIL",
-     "label": "Brent crude (Hyperliquid)"
-    },
-    {
-     "venue": "hyperliquid",
-     "symbol": "xyz:CL",
-     "label": "WTI crude (Hyperliquid)"
+     "symbol": "xyz:COPPER",
+     "label": "Copper (Hyperliquid)"
     }
    ],
    "setups": [
@@ -1739,30 +2747,120 @@
      "market": "Platinum (Deriv)",
      "trades": 34,
      "winRate": 0.824,
-     "avgR": 0.186,
-     "pf": 2.007,
-     "maxDD": 1.7,
+     "avgR": 0.172,
+     "pf": 1.92,
+     "maxDD": 1.745,
      "oosTrades": 12,
      "oosWinRate": 0.917,
-     "oosAvgR": 0.172
+     "oosAvgR": 0.153
     },
     {
-     "id": "qe_quantum",
-     "name": "QE · Quantum Confluence",
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
      "family": "Quant edge",
-     "tf": "1h",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXPDUSD",
+     "market": "Palladium (Deriv)",
+     "trades": 68,
+     "winRate": 0.809,
+     "avgR": 0.043,
+     "pf": 1.24,
+     "maxDD": 4.264,
+     "oosTrades": 29,
+     "oosWinRate": 0.793,
+     "oosAvgR": 0.006
+    },
+    {
+     "id": "qe_3down",
+     "name": "QE · Three-bar exhaustion",
+     "family": "Quant edge",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
      "symbol": "frxXPTUSD",
      "market": "Platinum (Deriv)",
-     "trades": 63,
-     "winRate": 0.73,
-     "avgR": 0.123,
-     "pf": 1.448,
-     "maxDD": 2.875,
+     "trades": 49,
+     "winRate": 0.796,
+     "avgR": 0.045,
+     "pf": 1.218,
+     "maxDD": 3.476,
+     "oosTrades": 18,
+     "oosWinRate": 0.889,
+     "oosAvgR": 0.12
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXPTUSD",
+     "market": "Platinum (Deriv)",
+     "trades": 55,
+     "winRate": 0.782,
+     "avgR": 0.059,
+     "pf": 1.264,
+     "maxDD": 4.497,
      "oosTrades": 15,
-     "oosWinRate": 0.733,
-     "oosAvgR": 0.167
+     "oosWinRate": 0.867,
+     "oosAvgR": 0.178
+    },
+    {
+     "id": "qe_rsi2",
+     "name": "QE · RSI(2) trend pullback",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXAGUSD",
+     "market": "Silver (Deriv)",
+     "trades": 57,
+     "winRate": 0.754,
+     "avgR": 0.037,
+     "pf": 1.151,
+     "maxDD": 5.02,
+     "oosTrades": 19,
+     "oosWinRate": 0.789,
+     "oosAvgR": 0.074
+    },
+    {
+     "id": "qe_ibs",
+     "name": "QE · Internal bar strength",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXPTUSD",
+     "market": "Platinum (Deriv)",
+     "trades": 92,
+     "winRate": 0.739,
+     "avgR": 0.097,
+     "pf": 1.365,
+     "maxDD": 5.144,
+     "oosTrades": 28,
+     "oosWinRate": 0.679,
+     "oosAvgR": 0.029
+    },
+    {
+     "id": "qe_haturn",
+     "name": "QE · Heikin-Ashi trend resumption",
+     "family": "Quant edge",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXPDUSD",
+     "market": "Palladium (Deriv)",
+     "trades": 30,
+     "winRate": 0.733,
+     "avgR": 0.263,
+     "pf": 1.969,
+     "maxDD": 2.756,
+     "oosTrades": 11,
+     "oosWinRate": 0.727,
+     "oosAvgR": 0.27
     },
     {
      "id": "obv-divergence",
@@ -1775,30 +2873,84 @@
      "market": "Brent crude (Hyperliquid)",
      "trades": 44,
      "winRate": 0.727,
-     "avgR": 0.193,
-     "pf": 1.638,
-     "maxDD": 3.248,
+     "avgR": 0.152,
+     "pf": 1.486,
+     "maxDD": 3.455,
      "oosTrades": 12,
      "oosWinRate": 0.75,
-     "oosAvgR": 0.304
+     "oosAvgR": 0.257
     },
     {
-     "id": "qe_fisher",
-     "name": "QE · Fisher transform turn",
-     "family": "Quant edge",
-     "tf": "15m",
+     "id": "linreg-channel",
+     "name": "Linear regression channel pullback",
+     "family": "Technical indicator",
+     "tf": "4h",
      "scope": "market",
      "venue": "deriv",
      "symbol": "frxXPDUSD",
      "market": "Palladium (Deriv)",
-     "trades": 75,
-     "winRate": 0.72,
+     "trades": 32,
+     "winRate": 0.719,
+     "avgR": 0.177,
+     "pf": 1.612,
+     "maxDD": 5.189,
+     "oosTrades": 8,
+     "oosWinRate": 0.875,
+     "oosAvgR": 0.606
+    },
+    {
+     "id": "pa_naked_hl",
+     "name": "Naked HL / LH continuation",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "hyperliquid",
+     "symbol": "xyz:NATGAS",
+     "market": "Natural gas (Hyperliquid)",
+     "trades": 35,
+     "winRate": 0.714,
      "avgR": 0.069,
-     "pf": 1.219,
-     "maxDD": 4.266,
-     "oosTrades": 20,
-     "oosWinRate": 0.7,
-     "oosAvgR": 0.039
+     "pf": 1.253,
+     "maxDD": 1.815,
+     "oosTrades": 12,
+     "oosWinRate": 0.75,
+     "oosAvgR": 0.201
+    },
+    {
+     "id": "pa_doji",
+     "name": "Doji",
+     "family": "Price action",
+     "tf": "4h",
+     "scope": "market",
+     "venue": "hyperliquid",
+     "symbol": "xyz:PLATINUM",
+     "market": "Platinum (Hyperliquid)",
+     "trades": 38,
+     "winRate": 0.711,
+     "avgR": 0.061,
+     "pf": 1.255,
+     "maxDD": 4.214,
+     "oosTrades": 9,
+     "oosWinRate": 0.667,
+     "oosAvgR": 0.302
+    },
+    {
+     "id": "qe_quantum",
+     "name": "QE · Quantum Confluence",
+     "family": "Quant edge",
+     "tf": "1h",
+     "scope": "market",
+     "venue": "deriv",
+     "symbol": "frxXPTUSD",
+     "market": "Platinum (Deriv)",
+     "trades": 38,
+     "winRate": 0.711,
+     "avgR": 0.089,
+     "pf": 1.298,
+     "maxDD": 2.968,
+     "oosTrades": 11,
+     "oosWinRate": 0.727,
+     "oosAvgR": 0.152
     },
     {
      "id": "qe_quantum",
@@ -1811,12 +2963,12 @@
      "market": "Silver (Deriv)",
      "trades": 72,
      "winRate": 0.708,
-     "avgR": 0.114,
-     "pf": 1.383,
-     "maxDD": 4.135,
+     "avgR": 0.109,
+     "pf": 1.365,
+     "maxDD": 4.237,
      "oosTrades": 25,
      "oosWinRate": 0.8,
-     "oosAvgR": 0.273
+     "oosAvgR": 0.266
     }
    ]
   }
