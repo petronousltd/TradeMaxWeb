@@ -630,3 +630,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
     check, pip / tick / point value, margin / min / max caps; expectancy (EV, breakeven win rate, Kelly, chance of a
     50 % drawdown, expected losing streak, trades to the daily loss limit, compounding); warnings.
   - Levels drawn on the chart, copy the plan, place it as a PAPER bracket (never live).
+
+## v1.24.0 — ⚛ Quantum Flow (Indicators → Institutional ▾)
+
+- 13 tape-as-signal indicators (src/indicators/quantumFlow.ts, src/ui/quantumFlowMount.ts), computed from every print
+  (+1 / −1 taker bit, size, price, time), incl. back-filled history: Q-Expansion (self-learning big-move forecast),
+  Q-Prob direction (experimental), VPIN toxicity, Kyle λ impact, flow entropy (algo footprint), metaorder persistence
+  (split institutional orders), runs clustering, Benford anomaly (bots / wash), round-lot share, trade-burst clock,
+  flow efficiency / absorption, liquidity vacuum (book), flow → price mutual information. Drawn as heat lanes at the
+  top of the price pane, ⚡ big-move and ▲▼ direction markers, and a "⚛ Quantum Flow panel".
+- Evidence (scripts/quantumFlowEval.ts): 13.8 M real Binance taker orders (BTC / ETH / SOL, 5 days, 5m bars). Size of
+  the next move is strongly predictable — rank correlations VPIN pct −0.30, Kyle λ +0.21, round-lot share −0.21, burst
+  −0.18, Benford −0.14, efficiency +0.11; Q-Expansion 63.5 % of 2,134 out-of-sample calls vs 57.3 % for "big follows
+  big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
+  that market. Both models learn online per market and show their live hit rate.

@@ -52,6 +52,12 @@ try {
   const size = await win.$eval('.tc .card b', (b) => b.textContent);
   check(/lots/.test(size ?? '') && !/^0 /.test(size ?? ''), `calculator sizes a trade (${size})`);
 
+  // Quantum Flow: 13 toggles + panel in the Institutional group.
+  const qf = await win.$$eval('[data-qf]', (x) => x.length);
+  check(qf === 13, `Quantum Flow: ${qf} indicators in Institutional`);
+  await win.evaluate(() => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'quantum-flow' } })));
+  check(!!(await win.waitForSelector('.qf-win', { timeout: 5000 })), 'Quantum Flow panel opens');
+
   // Feed list: CCXT venues and Kraken FX present.
   const feeds = await win.$$eval('#feed option', (o) => o.map((x) => x.value));
   check(feeds.includes('cx-kraken') && feeds.filter((f) => f.startsWith('cx-')).length >= 19, `feed list has Kraken FX + ${feeds.filter((f) => f.startsWith('cx-')).length} CCXT venues`);
