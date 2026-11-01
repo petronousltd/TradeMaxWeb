@@ -12,11 +12,11 @@ function bar(start: number, delta: number) {
 }
 
 describe('plugin host', () => {
-  it('loads a JS plugin and collects its markers, lines and alerts', () => {
+  it('loads a JS plugin and collects its markers, lines and alerts', async () => {
     const host = new PluginHost();
     const alerts: PluginAlert[] = [];
     host.onAlert((a) => alerts.push(a));
-    host.load(
+    await host.load(
       `return {
         name: 'spike',
         onBar(bar) {
@@ -30,6 +30,7 @@ describe('plugin host', () => {
     );
     for (let i = 0; i < 10; i++) host.onBar(bar(i, 5));
     host.onBar(bar(10, 100));
+    await host.flush();
     expect(host.plugins[0].name).toBe('spike');
     expect(host.markers).toHaveLength(1);
     expect(host.markers[0]).toMatchObject({ ts: 10, label: 'spike' });
@@ -37,19 +38,21 @@ describe('plugin host', () => {
     expect(host.allLines()).toHaveLength(1);
   });
 
-  it('isolates and eventually disables a throwing plugin', () => {
+  it('isolates and eventually disables a throwing plugin', async () => {
     const host = new PluginHost(100, 3);
     const alerts: PluginAlert[] = [];
     host.onAlert((a) => alerts.push(a));
-    host.load(`return { name: 'bad', onBar() { throw new Error('boom'); } };`);
-    host.load(`let n = 0; return { name: 'good', onBar() { n++; api.state.n = n; } };`);
+    await host.load(`return { name: 'bad', onBar() { throw new Error('boom'); } };`);
+    await host.load(`let n = 0; return { name: 'good', onBar() { n++; api.state.n = n; } };`);
     for (let i = 0; i < 5; i++) host.onBar(bar(i, 1));
+    await host.flush();
     expect(host.plugins[0].disabled).toBe(true);
     expect(host.plugins[1].disabled).toBe(false);
+    expect(host.plugins[1].state.n).toBe(5);
     expect(alerts.some((a) => /disabled after 3 errors/.test(a.text))).toBe(true);
   });
 
-  it('reports syntax errors at load time', () => {
-    expect(() => new PluginHost().load('return {')).toThrow();
+  it('reports syntax errors at load time', async () => {
+    await expect(new PluginHost().load('return {')).rejects.toThrow();
   });
 });

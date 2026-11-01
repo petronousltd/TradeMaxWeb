@@ -1,6 +1,6 @@
 // Big Print Bars — TradeMax custom indicator (.js)
 // Upload: Indicators & Strategies → Indicators ▾ → My indicators → ⤒ Upload .js / .json
-// ⚠ Custom code runs with the app's privileges — only load code you trust (this file only does arithmetic).
+// Custom code runs in an isolated sandbox worker (no page, storage, network or desktop bridge); this file only does arithmetic.
 //
 // Custom indicators receive BARS (open, high, low, close, volume, delta per bar), not single trades. So this marks
 // "big print BARS": bars where an abnormal burst of volume traded, i.e. where large players most likely printed.

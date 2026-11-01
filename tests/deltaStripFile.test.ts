@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { compileCustom } from '../src/indicators/custom';
+import { compileCustom, SandboxedDef } from '../src/indicators/custom';
 import { deltaStats } from '../src/indicators/flowPack';
 
-it('delta_strip.js compiles and matches the built-in delta stats', () => {
+it('delta_strip.js compiles and matches the built-in delta stats', async () => {
   const src = readFileSync('docs/custom-indicators/delta_strip.js', 'utf8');
-  const r = compileCustom(src, 'js');
+  const r = await compileCustom(src, 'js');
   expect(r.errors ?? []).toEqual([]);
-  const def = r.def!;
+  expect(r.testError).toBeUndefined();
+  const def = r.def as SandboxedDef;
   let s = 3;
   const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
   const n = 400;
@@ -22,7 +23,7 @@ it('delta_strip.js compiles and matches the built-in delta stats', () => {
     p = c;
   }
   const inputs = Object.fromEntries(def.inputs.map((i) => [i.id, i.default]));
-  const out = def.compute(bars, inputs);
+  const out = await def.computeAsync(bars, inputs);
   const fb = bars.delta.map((d, i) => ({ delta: d, volume: bars.volume[i], maxDelta: d, minDelta: d } as never));
   const day = (t: number) => Math.floor(t / 86_400_000);
   const ref = deltaStats(fb, (i) => day(bars.time[i]) !== day(bars.time[i - 1]));
@@ -35,7 +36,8 @@ it('delta_strip.js compiles and matches the built-in delta stats', () => {
     if (mine) ex++;
   }
   inputs.scaleCvd = false;
-  const raw = def.compute(bars, inputs);
+  const raw = await def.computeAsync(bars, inputs);
   for (let i = 0; i < n; i++) expect(raw.cvd[i]).toBe(ref[i].sessionCvd);
   expect(ex).toBeGreaterThan(0);
+  r.dispose();
 });

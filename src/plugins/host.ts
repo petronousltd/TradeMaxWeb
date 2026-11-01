@@ -1,4 +1,6 @@
 import { BookSnapshot, FootprintBar, Trade } from '../core/types';
+import { SANDBOX_BUDGET, SandboxClient } from '../sandbox/client';
+import type { PluginEvent, PluginOp, PluginState } from '../sandbox/protocol';
 
 /**
  * Plugin API (Phase 6). Users write indicators/strategies in JavaScript (in-app) or Python (via the
@@ -15,7 +17,11 @@ import { BookSnapshot, FootprintBar, Trade } from '../core/types';
  *     },
  *   };
  *
- * Plugins run with the app's privileges — load only code you wrote or trust (same rule as ATAS/NinjaScript DLLs).
+ * JS plugins never run on the page: each one gets its own sandbox worker (src/sandbox/sandbox.worker.ts:
+ * no DOM, no preload bridge, no storage or network). Trades, closed bars and book snapshots are queued
+ * and sent in batches; the worker runs the hooks and returns the `api` calls (marker / line (alias
+ * drawLine) / clearLines / alert) plus a copy of `api.state`, which the host replays here. A batch that
+ * exceeds its time budget stops the worker and disables the plugin with that reason.
  */
 
 export interface MarkerOverlay {
@@ -45,18 +51,16 @@ export interface PluginApi {
   state: Record<string, number | string | boolean | undefined>;
 }
 
-export interface PluginHooks {
-  name?: string;
-  onTrade?(t: Trade): void;
-  onBar?(bar: FootprintBar): void;
-  onBook?(b: BookSnapshot): void;
-}
-
 export interface LoadedPlugin {
   name: string;
-  hooks: PluginHooks;
+  /** Which hooks the plugin defines. */
+  hooks: { onTrade: boolean; onBar: boolean; onBook: boolean };
   errors: number;
   disabled: boolean;
+  /** Copy of the plugin's `api.state` as of its last batch. */
+  state: PluginState;
+  /** Why the plugin was disabled. */
+  error?: string;
 }
 
 export interface PluginAlert {
@@ -65,24 +69,50 @@ export interface PluginAlert {
   level: 'info' | 'signal' | 'warn';
 }
 
-/** Runs plugins, isolates their errors, and collects overlays for the chart. */
+export interface PluginHostOptions {
+  /** Per-call time budgets, ms (load / one batch of hooks). */
+  budget?: { init: number; events: number };
+  /** Events are collected for this long before a batch is sent. */
+  flushMs?: number;
+  /** Oldest events are dropped beyond this many queued per plugin. */
+  maxQueue?: number;
+}
+
+interface Running {
+  p: LoadedPlugin;
+  client: SandboxClient;
+  queue: PluginEvent[];
+  inFlight?: Promise<void>;
+}
+
+/** Runs plugins in sandbox workers, isolates their errors, and collects overlays for the chart. */
 export class PluginHost {
   readonly plugins: LoadedPlugin[] = [];
   readonly markers: MarkerOverlay[] = [];
   readonly lines = new Map<string, LineOverlay[]>();
   private readonly alertCbs: Array<(a: PluginAlert) => void> = [];
+  private readonly running = new Map<LoadedPlugin, Running>();
+  private readonly budget: { init: number; events: number };
+  private readonly flushMs: number;
+  private readonly maxQueue: number;
+  private timer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly maxMarkers = 2000,
     /** A plugin that throws this many times is disabled. */
     private readonly maxErrors = 20,
-  ) {}
+    opts: PluginHostOptions = {},
+  ) {
+    this.budget = opts.budget ?? { init: SANDBOX_BUDGET.init, events: SANDBOX_BUDGET.events };
+    this.flushMs = opts.flushMs ?? 50;
+    this.maxQueue = opts.maxQueue ?? 20_000;
+  }
 
   onAlert(cb: (a: PluginAlert) => void): void {
     this.alertCbs.push(cb);
   }
 
-  /** Creates the API object bound to one source name (also used by the Python bridge). */
+  /** Creates the API object bound to one source name (used by the Python bridge, which runs out of process). */
   apiFor(source: string): PluginApi {
     return {
       marker: (ts, price, color = '#ffd54f', label) => this.addMarker({ kind: 'marker', ts, price, color, label, source }),
@@ -92,39 +122,64 @@ export class PluginHost {
         this.lines.set(source, l);
       },
       clearLines: () => this.lines.delete(source),
-      alert: (text, level = 'signal') => {
-        for (const cb of this.alertCbs) cb({ source, text, level });
-      },
+      alert: (text, level = 'signal') => this.emit({ source, text, level }),
       state: {},
     };
   }
 
-  /** Compiles plugin source (a function body returning hooks). Throws on syntax errors. */
-  load(source: string, fallbackName = 'plugin'): LoadedPlugin {
-    const api = this.apiFor(fallbackName);
-    const factory = new Function('api', `"use strict";\n${source}`) as (api: PluginApi) => PluginHooks | undefined;
-    const hooks = factory(api) ?? {};
-    const p: LoadedPlugin = { name: hooks.name ?? fallbackName, hooks, errors: 0, disabled: false };
+  /**
+   * Starts a sandbox worker for the plugin source (a function body returning hooks) and evaluates it there.
+   * Rejects on syntax / load errors and when loading exceeds its time budget.
+   */
+  async load(source: string, fallbackName = 'plugin'): Promise<LoadedPlugin> {
+    const client = new SandboxClient(fallbackName);
+    let init;
+    try {
+      init = await client.call('plugin.init', { source, name: fallbackName, maxErrors: this.maxErrors }, this.budget.init);
+    } catch (e) {
+      client.dispose();
+      throw e;
+    }
+    const p: LoadedPlugin = { name: init.name, hooks: init.hooks, errors: 0, disabled: false, state: init.state };
+    client.label = p.name;
+    const r: Running = { p, client, queue: [] };
+    client.onStopped((reason) => this.disable(r, reason));
     this.plugins.push(p);
+    this.running.set(p, r);
+    this.apply(p.name, init.ops);
     return p;
   }
 
   unload(name: string): void {
     const i = this.plugins.findIndex((p) => p.name === name);
-    if (i >= 0) this.plugins.splice(i, 1);
+    if (i >= 0) {
+      const [p] = this.plugins.splice(i, 1);
+      this.running.get(p)?.client.dispose();
+      this.running.delete(p);
+    }
     this.lines.delete(name);
   }
 
   onTrade(t: Trade): void {
-    for (const p of this.plugins) if (p.hooks.onTrade) this.safe(p, () => p.hooks.onTrade!(t));
+    this.enqueue('onTrade', { k: 'trade', v: t });
   }
 
   onBar(bar: FootprintBar): void {
-    for (const p of this.plugins) if (p.hooks.onBar) this.safe(p, () => p.hooks.onBar!(bar));
+    this.enqueue('onBar', { k: 'bar', v: bar });
   }
 
   onBook(b: BookSnapshot): void {
-    for (const p of this.plugins) if (p.hooks.onBook) this.safe(p, () => p.hooks.onBook!(b));
+    this.enqueue('onBook', { k: 'book', v: b });
+  }
+
+  /** Sends every queued event now and resolves when all plugins have processed them. */
+  async flush(): Promise<void> {
+    for (;;) {
+      this.send();
+      const busy = [...this.running.values()].map((r) => r.inFlight).filter(Boolean);
+      if (!busy.length) return;
+      await Promise.all(busy);
+    }
   }
 
   allLines(): LineOverlay[] {
@@ -136,15 +191,69 @@ export class PluginHost {
     if (this.markers.length > this.maxMarkers) this.markers.shift();
   }
 
-  private safe(p: LoadedPlugin, fn: () => void): void {
-    if (p.disabled) return;
-    try {
-      fn();
-    } catch (e) {
-      if (++p.errors >= this.maxErrors) {
-        p.disabled = true;
-        for (const cb of this.alertCbs) cb({ source: p.name, text: `disabled after ${p.errors} errors: ${String(e)}`, level: 'warn' });
-      }
+  private emit(a: PluginAlert): void {
+    for (const cb of this.alertCbs) cb(a);
+  }
+
+  private enqueue(hook: keyof LoadedPlugin['hooks'], ev: PluginEvent): void {
+    for (const r of this.running.values()) {
+      if (r.p.disabled || !r.p.hooks[hook]) continue;
+      const q = r.queue;
+      // Only the latest book matters: replace a book still waiting at the end of the queue.
+      if (ev.k === 'book' && q.length && q[q.length - 1].k === 'book') q[q.length - 1] = ev;
+      else q.push(ev);
+      if (q.length > this.maxQueue) q.splice(0, q.length - this.maxQueue);
+      this.schedule();
     }
+  }
+
+  private schedule(): void {
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      this.send();
+    }, this.flushMs);
+  }
+
+  /** Posts one batch to every idle plugin with queued events. */
+  private send(): void {
+    for (const r of this.running.values()) {
+      if (r.inFlight || r.p.disabled || !r.queue.length) continue;
+      const events = r.queue;
+      r.queue = [];
+      r.inFlight = r.client
+        .call('plugin.events', { events }, this.budget.events)
+        .then(
+          (res) => {
+            r.p.state = res.state;
+            r.p.errors = res.errors;
+            this.apply(r.p.name, res.ops);
+            if (res.errors >= this.maxErrors) this.disable(r, `disabled after ${res.errors} errors: ${res.lastError ?? ''}`);
+          },
+          () => undefined, // a stopped worker reports through onStopped
+        )
+        .finally(() => {
+          r.inFlight = undefined;
+          if (r.queue.length && !r.p.disabled) this.schedule();
+        });
+    }
+  }
+
+  private apply(source: string, ops: PluginOp[]): void {
+    const api = this.apiFor(source);
+    for (const op of Array.isArray(ops) ? ops : []) {
+      if (op?.k === 'marker') api.marker(Number(op.ts), Number(op.price), String(op.color), op.label === undefined ? undefined : String(op.label));
+      else if (op?.k === 'line') api.line(Number(op.price), String(op.color), op.label === undefined ? undefined : String(op.label));
+      else if (op?.k === 'clearLines') api.clearLines();
+      else if (op?.k === 'alert') api.alert(String(op.text), op.level === 'info' || op.level === 'warn' ? op.level : 'signal');
+    }
+  }
+
+  private disable(r: Running, reason: string): void {
+    if (r.p.disabled) return;
+    r.p.disabled = true;
+    r.p.error = reason;
+    r.queue = [];
+    r.client.dispose();
+    this.emit({ source: r.p.name, text: reason, level: 'warn' });
   }
 }

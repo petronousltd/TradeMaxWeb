@@ -38,11 +38,11 @@ describe('JSON indicator formulas (safe evaluator)', () => {
     expect(() => run('ta.__proto__()')).toThrow(/not a function/);
   });
 
-  it('compiles a JSON custom indicator end to end without new Function', () => {
+  it('compiles a JSON custom indicator end to end without new Function', async () => {
     const def = JSON.stringify({ id: 'rng', name: 'Range', inputs: [{ key: 'len', type: 'int', default: 2 }], outputs: [{ key: 'range', type: 'line', formula: 'ta.sub(high, low)' }] });
-    const r = compileCustom(def, 'json');
+    const r = await compileCustom(def, 'json');
     expect(r.errors).toEqual([]);
-    const bad = compileCustom(JSON.stringify({ id: 'x', name: 'X', outputs: [{ key: 'o', formula: 'fetch("https://evil")' }] }), 'json');
+    const bad = await compileCustom(JSON.stringify({ id: 'x', name: 'X', outputs: [{ key: 'o', formula: 'fetch("https://evil")' }] }), 'json');
     expect(bad.errors.join(' ')).toMatch(/does not parse/);
   });
 });

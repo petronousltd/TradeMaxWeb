@@ -4,6 +4,9 @@
  * signature (bars length + first bar time + last bar OHLCV/delta) or the instance inputs change.
  * Updates to the forming bar are throttled so a fast tape does not recompute every frame.
  * Every compute is isolated with try/catch; an instance is disabled after repeated errors.
+ * Custom .js indicators compute in sandbox workers: their compute() returns the last result and the
+ * registry reports when a new one arrives, which drops the cached entries and calls onRedraw listeners.
+ * A sandbox stopped for exceeding its time budget disables its instances at once.
  */
 import { CustomRegistry, MAX_CONSECUTIVE_ERRORS } from './custom';
 import { INDICATOR_MAP, IndicatorDef, Inputs, Ohlcv, sanitizeInputs, SeriesOut } from './library';
@@ -72,6 +75,9 @@ export class IndicatorManager {
   private cache = new Map<string, CacheEntry>();
   private errCount = new Map<string, number>();
   private listeners: Array<() => void> = [];
+  private redrawCbs: Array<() => void> = [];
+  /** Stored instances of custom indicators still compiling (saved by an older version), revived once ready. */
+  private deferred: Partial<IndicatorInstance>[] = [];
   private seq = 0;
 
   constructor(
@@ -79,7 +85,9 @@ export class IndicatorManager {
     private readonly now: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
   ) {
     this.custom = new CustomRegistry(storage);
+    this.custom.onResult((indicatorId) => this.asyncResult(indicatorId));
     this.load();
+    if (this.deferred.length) void this.custom.ready.then(() => this.reviveDeferred());
   }
 
   // ── Definitions ──────────────────────────────────────────────────────────
@@ -94,6 +102,36 @@ export class IndicatorManager {
   // ── Instances ────────────────────────────────────────────────────────────
   onChange(cb: () => void): void {
     this.listeners.push(cb);
+  }
+
+  /** A sandboxed (custom .js) result arrived: the chart should redraw (app.dirty = true). */
+  onRedraw(cb: () => void): void {
+    this.redrawCbs.push(cb);
+  }
+
+  /** Resolves when no custom indicator is compiling or computing (tests). */
+  idle(): Promise<void> {
+    return this.custom.idle();
+  }
+
+  private asyncResult(indicatorId: string): void {
+    for (const i of this.instances) if (i.indicatorId === indicatorId) this.cache.delete(i.id);
+    for (const cb of this.redrawCbs) cb();
+  }
+
+  private reviveDeferred(): void {
+    const list = this.deferred;
+    this.deferred = [];
+    let added = 0;
+    for (const x of list) {
+      if (this.instances.some((i) => i.id === x.id)) continue;
+      const inst = this.revive(x);
+      if (inst) {
+        this.instances.push(inst);
+        added++;
+      }
+    }
+    if (added) this.changed();
   }
 
   add(indicatorId: string, inputs?: Inputs): IndicatorInstance | undefined {
@@ -238,9 +276,10 @@ export class IndicatorManager {
       const n = (this.errCount.get(id) ?? 0) + 1;
       this.errCount.set(id, n);
       const msg = (e as Error)?.message ?? String(e);
-      if (n >= MAX_CONSECUTIVE_ERRORS) {
+      const fatal = (e as { fatal?: boolean })?.fatal === true;
+      if (n >= MAX_CONSECUTIVE_ERRORS || fatal) {
         inst.visible = false;
-        inst.error = `Disabled after ${n} errors: ${msg}`;
+        inst.error = fatal ? `Disabled: ${msg}` : `Disabled after ${n} errors: ${msg}`;
         this.changed();
       } else inst.error = msg;
       return c?.out;
@@ -273,6 +312,7 @@ export class IndicatorManager {
       for (const x of arr) {
         const inst = this.revive(x);
         if (inst) this.instances.push(inst);
+        else if (x && typeof x.indicatorId === 'string' && this.custom.get(x.indicatorId) && !this.custom.result(x.indicatorId)) this.deferred.push(x);
       }
     } catch {
       /* corrupt storage → start empty */

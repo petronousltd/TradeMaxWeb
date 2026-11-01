@@ -1,6 +1,6 @@
 // Wyckoff Range Trading — TradeMax custom indicator (.js)
 // Upload: Indicators & Strategies → Indicators ▾ → "Custom / Upload" (the indicator dialog's Upload button).
-// ⚠ Custom code runs with the app's privileges — only load code you trust (this file only does arithmetic).
+// Custom code runs in an isolated sandbox worker (no page, storage, network or desktop bridge); this file only does arithmetic.
 //
 // Richard D. Wyckoff's trading-range method (course published 1931):
 //   - Markets alternate between TRENDS and TRADING RANGES (accumulation / distribution). A range is where price

@@ -8,10 +8,10 @@
  */
 import { CATEGORIES, Category, IndicatorDef, Inputs } from '../indicators/library';
 import { IndicatorInstance, IndicatorManager, defaultStyle } from '../indicators/manager';
-import { compileCustom, CUSTOM_TEMPLATE, CustomKind, JSON_TEMPLATE, testCustom } from '../indicators/custom';
+import { compileCustom, CUSTOM_TEMPLATE, CustomKind, JSON_TEMPLATE } from '../indicators/custom';
 import { fmtVal } from './indicatorPanes';
 
-const SECURITY_NOTE = 'Custom indicators run with the app’s privileges (same page, same storage). Only load code you trust.';
+const SECURITY_NOTE = 'Custom .js indicators run in an isolated worker: no access to the page, storage, network, orders or the desktop bridge. A script that runs too long is stopped. Still, load only code you understand.';
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: Array<Node | string>): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -125,7 +125,7 @@ export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All
         const res = mgr.custom.result(src.id);
         const row = h('div', { class: 'indRow custom' });
         const name = h('span', { class: 'indName', text: src.name });
-        const tag = h('span', { class: 'indTag', text: res?.def ? res.def.placement : 'error' });
+        const tag = h('span', { class: 'indTag', text: res?.def ? res.def.placement : res ? 'error' : 'loading…' });
         const add = h('button', { class: 'indSmall', text: 'Add', title: 'Add to chart' });
         const edit = h('button', { class: 'indSmall', text: '✎', title: 'Edit code' });
         const exp = h('button', { class: 'indSmall', text: '⬇', title: 'Export' });
@@ -318,16 +318,20 @@ export function openCodeEditor(mgr: IndicatorManager, init: { source: string; ki
     msg.replaceChildren(...lines.map((l) => h('div', { text: l })));
   };
   const test = h('button', { text: 'Test' });
-  test.addEventListener('click', () => {
-    const r = compileCustom(ta.value, kind);
+  test.addEventListener('click', async () => {
+    test.disabled = true;
+    const r = await compileCustom(ta.value, kind);
+    r.dispose();
+    test.disabled = false;
     if (!r.def) return show(false, r.errors);
-    const err = testCustom(r.def);
-    if (err) return show(false, [`Test run failed: ${err}`]);
+    if (r.testError) return show(false, [`Test run failed: ${r.testError}`]);
     show(true, [`OK — "${r.def.name}" (${r.def.placement}), outputs: ${r.def.outputs.map((o) => o.id).join(', ')}. Test run on 300 synthetic bars passed.`]);
   });
   const save = h('button', { class: 'primary', text: 'Save' });
-  save.addEventListener('click', () => {
-    const r = mgr.custom.save(ta.value, kind, init.replaceId);
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    const r = await mgr.custom.save(ta.value, kind, init.replaceId);
+    save.disabled = false;
     if (!r.def) return show(false, r.errors);
     if (init.replaceId && init.replaceId !== r.def.id) mgr.removeIndicator(init.replaceId);
     mgr.invalidateIndicator(r.def.id);
@@ -355,7 +359,7 @@ export function uploadIndicatorFile(mgr: IndicatorManager, onDone?: () => void):
     const text = await file.text();
     const kind: CustomKind = /\.json$/i.test(file.name) || /^\s*\{/.test(text) ? 'json' : 'js';
     if (!confirm(`Load "${file.name}"?\n\n${SECURITY_NOTE}`)) return;
-    const r = mgr.custom.save(text, kind);
+    const r = await mgr.custom.save(text, kind);
     if (!r.def) {
       openCodeEditor(mgr, { source: text, kind });
       showErrors(`"${file.name}" is not a valid indicator`, r.errors);

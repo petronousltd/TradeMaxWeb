@@ -22,5 +22,6 @@ export default defineConfig({
   server: { port: 5173, proxy },
   preview: { proxy },
   // The end-to-end simulations take a few seconds each; under a full parallel run they need more than 5 s.
-  test: { testTimeout: 30_000 },
+  // Custom JS indicators / plugins run in the real sandbox worker, as a node worker thread (tests/setup/sandboxNode.ts).
+  test: { testTimeout: 30_000, setupFiles: ['tests/setup/sandboxNode.ts'] },
 });

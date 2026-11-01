@@ -33,6 +33,8 @@ export function mountIndicators(ctx: { app: OrderflowApp; chart: ChartView }): I
   const canvas = (document.querySelector('.cell.main canvas') ?? document.getElementById('chart')) as HTMLCanvasElement;
   const cell = (canvas.closest('.cell') ?? canvas.parentElement) as HTMLElement;
   const markDirty = () => (app.dirty = true);
+  // Custom .js indicators compute in sandbox workers; redraw when a result lands.
+  mgr.onRedraw(markDirty);
 
   let lastT: ChartTransform | undefined;
   let hover: number | undefined;
@@ -153,7 +155,7 @@ export function mountIndicators(ctx: { app: OrderflowApp; chart: ChartView }): I
     r1.className = 'rrow';
     r1.append(
       big('ƒx', 'Indicators', 'Indicators library (search, categories, favourites)', () => openIndicatorsDialog(mgr)),
-      big('⤒', 'Upload', 'Upload a custom indicator (.js / .json). Custom code runs with the app’s privileges — only load code you trust.', () => uploadIndicatorFile(mgr)),
+      big('⤒', 'Upload', 'Upload a custom indicator (.js / .json). Custom .js code runs in an isolated worker without access to the page, storage, network or orders.', () => uploadIndicatorFile(mgr)),
       big('{ }', 'My indicators', 'Create, edit, export or delete your custom indicators', () => openIndicatorsDialog(mgr, 'Custom')),
     );
     const cap1 = document.createElement('div');

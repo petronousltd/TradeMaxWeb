@@ -1,6 +1,6 @@
 // Delta Strip — TradeMax custom indicator (.js)
 // Upload: Indicators & Strategies → Indicators ▾ → My indicators → ⤒ Upload .js / .json
-// ⚠ Custom code runs with the app's privileges — only load code you trust (this file only does arithmetic).
+// Custom code runs in an isolated sandbox worker (no page, storage, network or desktop bridge); this file only does arithmetic.
 //
 // A portable version of the built-in Flow pack "Delta strip" (Indicators & Strategies → Order flow ▾ → Delta strip):
 //   • Delta histogram — each bar's delta (aggressive buy − sell volume): green above zero, red below.

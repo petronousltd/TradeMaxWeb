@@ -574,7 +574,7 @@ export class Panels {
       const f = (e.target as HTMLInputElement).files?.[0];
       if (!f) return;
       try {
-        this.app.plugins.load(await f.text(), f.name);
+        await this.app.plugins.load(await f.text(), f.name);
       } catch (err) {
         alert(`Plugin error: ${String(err)}`);
       }
@@ -592,7 +592,7 @@ export class Panels {
   private renderPlugins(): void {
     const ps = this.app.plugins.plugins;
     $('plugList').innerHTML = ps.length
-      ? ps.map((p) => `<div>${esc(p.name)} ${p.disabled ? '<span class="neg">(disabled)</span>' : ''} <button data-unload="${esc(p.name)}">✕</button></div>`).join('')
+      ? ps.map((p) => `<div>${esc(p.name)} ${p.disabled ? `<span class="neg" title="${esc(p.error ?? '')}">(disabled)</span>` : ''} <button data-unload="${esc(p.name)}">✕</button></div>`).join('')
       : '<div class="muted">No plugins loaded.</div>';
   }
 }

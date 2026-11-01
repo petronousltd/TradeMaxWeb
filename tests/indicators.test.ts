@@ -375,7 +375,7 @@ function memStorage(): Storage {
 }
 
 describe('custom indicators', () => {
-  it('validation reports clear errors', () => {
+  it('validation reports clear errors', async () => {
     expect(validateCustomDef(null).errors[0]).toMatch(/definition object/);
     const r = validateCustomDef({ id: '1bad', name: '', placement: 'side', outputs: [], compute: 3 });
     const all = r.errors.join('\n');
@@ -384,13 +384,15 @@ describe('custom indicators', () => {
     expect(all).toMatch(/placement:/);
     expect(all).toMatch(/outputs:/);
     expect(all).toMatch(/compute:/);
-    expect(compileCustom('return {', 'js').errors[0]).toMatch(/Script error/);
-    expect(compileCustom('{bad json', 'json').errors[0]).toMatch(/JSON parse error/);
+    expect((await compileCustom('return {', 'js')).errors[0]).toMatch(/Script error/);
+    expect((await compileCustom('{bad json', 'json')).errors[0]).toMatch(/JSON parse error/);
   });
 
-  it('template compiles; uploaded indicator computes correctly through the manager', () => {
+  it('template compiles; uploaded indicator computes correctly through the manager', async () => {
     const m = new IndicatorManager(memStorage(), () => 0);
-    const res = m.custom.save(CUSTOM_TEMPLATE, 'js');
+    let redraws = 0;
+    m.onRedraw(() => redraws++);
+    const res = await m.custom.save(CUSTOM_TEMPLATE, 'js');
     expect(res.errors).toEqual([]);
     const id = res.def!.id;
     expect(id).toBe('custom:ema_cross');
@@ -398,6 +400,10 @@ describe('custom indicators', () => {
     expect(inst.paneId).toBe(inst.id);
     const bars = Array.from({ length: 50 }, (_, i) => ({ start: i * 60_000, open: 100 + i, high: 101 + i, low: 99 + i, close: 100 + i + Math.sin(i), volume: 10, delta: 1 }));
     m.setBars(bars);
+    // Results are computed in the sandbox worker: NaN until the first one arrives, then a redraw request.
+    expect(m.result(inst.id)!.diff.every((x) => Number.isNaN(x))).toBe(true);
+    await m.idle();
+    expect(redraws).toBeGreaterThan(0);
     const out = m.result(inst.id)!;
     const close = bars.map((b) => b.close);
     const diff = ema(close, 3).map((x, i) => x - ema(close, 5)[i]);
@@ -406,34 +412,36 @@ describe('custom indicators', () => {
     // Persisted source survives a reload.
     const st = memStorage();
     const m1 = new IndicatorManager(st);
-    m1.custom.save(CUSTOM_TEMPLATE, 'js');
+    await m1.custom.save(CUSTOM_TEMPLATE, 'js');
     m1.add('custom:ema_cross');
     const m2 = new IndicatorManager(st);
     expect(m2.instances.length).toBe(1);
     expect(m2.defOf('custom:ema_cross')?.name).toBe('EMA Cross Histogram');
   });
 
-  it('JSON formula definitions work', () => {
+  it('JSON formula definitions work', async () => {
     const m = new IndicatorManager(memStorage());
-    const r = m.custom.save(JSON_TEMPLATE, 'json');
+    const r = await m.custom.save(JSON_TEMPLATE, 'json');
     expect(r.errors).toEqual([]);
     const inst = m.add('custom:hl_range', { len: 2 })!;
     m.setBars([0, 1, 2].map((i) => ({ start: i, open: 1, high: 2 + i, low: 1, close: 1 })));
     expect(m.result(inst.id)!.range[2]).toBeCloseTo((2 + 3) / 2);
   });
 
-  it('errors are isolated and the instance is disabled after repeated failures', () => {
+  it('errors are isolated and the instance is disabled after repeated failures', async () => {
     const m = new IndicatorManager(memStorage(), () => 0);
     m.liveThrottleMs = 0;
     const src = `return { id: 'boom', name: 'Boom', placement: 'pane', outputs: [{ key: 'x', type: 'line' }],
       compute(bars) { if (bars.length > 300) throw new Error('kaput'); return { x: bars.close.slice(0, bars.length) }; } };`;
-    expect(m.custom.save(src, 'js').errors).toEqual([]);
+    expect((await m.custom.save(src, 'js')).errors).toEqual([]);
     const bad = m.add('custom:boom')!;
     const good = m.add('rsi')!;
     const bars = Array.from({ length: 301 }, (_, i) => ({ start: i, open: 1, high: 2, low: 0.5, close: 1 + (i % 5), volume: 1 }));
     for (let k = 0; k < 3; k++) {
       bars[300] = { ...bars[300], close: 2 + k };
       m.setBars(bars.slice());
+      m.result(bad.id); // posts the bars to the sandbox
+      await m.idle();
       expect(m.result(bad.id)).toBeUndefined();
       expect(m.result(good.id)!.rsi.length).toBe(301);
     }
@@ -441,6 +449,6 @@ describe('custom indicators', () => {
     expect(m.get(bad.id)!.error).toMatch(/Disabled after 3 errors: kaput/);
     // Wrong output length is rejected by the wrapper.
     const short = `return { id: 'short', name: 'S', outputs: [{ key: 'x' }], compute(b) { return { x: [1, 2] }; } };`;
-    expect(m.custom.save(short, 'js').errors[0]).toMatch(/length 2; it must equal/);
+    expect((await m.custom.save(short, 'js')).errors[0]).toMatch(/length 2; it must equal/);
   });
 });
