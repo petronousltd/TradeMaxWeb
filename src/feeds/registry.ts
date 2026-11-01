@@ -17,6 +17,8 @@ import { AtasBridgeFeed } from './atasBridge';
 import { createAtasPresetFeed, isAtasPreset } from './atasPresets';
 import { createVendorFeed, isVendorKind, VENDOR_DEFAULT_SYMBOL, vendorRowSize } from './vendors';
 import { SpreadFeed } from './spread';
+import { createVenueFeed, isVenueKind, VENUE_DEFAULT_SYMBOL } from './venue';
+import { fxRowSize } from './venue/venueProfiles';
 import { cachedPrice, cachedSymbol, rowSizeForPrice } from './symbols';
 import { SyntheticFeed } from './synthetic';
 import { resolveTradingViewSymbol, TradingViewNoSourceFeed, TradingViewPresetFeed } from './tradingview';
@@ -49,6 +51,9 @@ export const DEFAULT_SYMBOL: Record<string, string> = {
   energy: 'xyz:CL',
   tradingview: 'NYMEX:CL1!',
   apex: 'NQ',
+  'fx-lmax': VENUE_DEFAULT_SYMBOL,
+  'fx-cboefx': VENUE_DEFAULT_SYMBOL,
+  'fx-multivenue': VENUE_DEFAULT_SYMBOL,
   ...Object.fromEntries(CCXT_VENUES.map((v) => [v.kind, v.symbol])),
 };
 
@@ -91,6 +96,8 @@ export function autoRowSize(kind: string, symbol: string): number {
   // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
   if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
+  // Institutional FX venues: 0.1 pip (third decimal for JPY pairs).
+  if (isVenueKind(kind)) return fxRowSize(symbol);
   // ATAS: the bridge hello's tick size wins; until then the CME tick table for a typed futures root.
   if (kind === 'atas' || isAtasPreset(kind)) return futuresTick(symbol) ?? 0.25;
   // Brokers & data vendors: the CME tick of the root inside the vendor symbol (the vendor's own tick wins in the hello).
@@ -132,6 +139,7 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
   // ATAS-routed presets (Rithmic, CQG… via ATAS) and the native broker / data-vendor connectors.
   if (isAtasPreset(kind)) return createAtasPresetFeed(kind, rawSymbol.trim() ? symbol : 'ATAS', row);
   if (isVendorKind(kind)) return createVendorFeed(kind, symbol, row);
+  if (isVenueKind(kind)) return createVenueFeed(kind, symbol, row);
   if (isCcxtKind(kind)) return new CcxtFeed(kind, symbol, row);
   switch (kind) {
     case 'binance':

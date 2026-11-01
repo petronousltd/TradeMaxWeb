@@ -645,6 +645,29 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.26.0 — Multi-venue institutional FX data model (LMAX, Cboe FX, EBS / Cboe history files)
+
+- Normalisation layer (src/feeds/venue/normalize.ts): every venue event keeps its venue id, venue timestamp, receive
+  timestamp and original message type; one book per venue (aggregated levels + order counts, or individual Level 3
+  entries); trades carry their side source (venue vs inferred from that venue's own book). Venue books are compared
+  side by side, never merged into a fake consolidated FX book.
+- FIX market-data engine (src/feeds/venue/fix.ts): FIX 4.2 / 4.4 codec and session (logon, heartbeats, test requests,
+  gap fill + snapshot re-request, logout). Socket and credentials stay in the main process (vendorNet.cjs, TLS or
+  plain TCP); username / password are filled only into the Logon 553 / 554 by electron/fixLogon.cjs.
+- LMAX (FIX 4.4 market data, user's LMAX login: demo host fix-marketdata.london-demo.lmax.com, TargetCompID LMXBDM /
+  LMXBLM, SecurityID + 22=8, full refreshes, ≤ 20 levels) and Cboe FX (FIX BookFeed 4.2: full depth with order counts,
+  ticker prints in New York trade-date time; undocumented bought / sold codes are learned against the venue's own book
+  before being trusted). Feed menu → "Institutional FX venues", Tools → Connections (host, port, TLS, CompIDs, login,
+  depth, LMAX pair → id list, Test = logon + logout only). "FX multi-venue" runs both for one pair.
+- Venue history files (Feed → "Venue history file"): Cboe DataShop FX ITCH order events (tks_, Level 3) and trades with
+  aggressor (trd_), CME DataMine EBS Level 2 (100 ms slices with quote counts, paid / given deals) and tick files, or any
+  CSV with named columns (LMAX history, other vendors), replayed with that venue's own book.
+- 🏦 FX venue liquidity window (Indicators → Institutional): each venue's best bid / ask, sizes, spread, depth ±5 pip,
+  order counts, which venue drives the DOM / heatmap, and the per-venue data badge (real vs inferred sides).
+- Not built: EBS and LSEG live feeds — CME's EBS WebSocket / MDP 3.0 SBE and LSEG's FX Matching SBE specs are not
+  public; their history files are supported instead.
+- Forex precision: the DOM and the chart price axis now show as many decimals as the instrument needs (were 2).
+
 ## v1.25.0 — Expansion filter, lead-lag, microprice, cascade risk, expansion stops; Secure DNS for CCXT
 
 - Candle expansion forecast (src/indicators/expansion.ts): 67.2 % right on 513,597 confident calls over every study

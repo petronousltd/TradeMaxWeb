@@ -89,6 +89,8 @@ export class DomView {
     const book = app.dom.book!;
     const bestBid = book.bids[0]?.[0];
     const bestAsk = book.asks[0]?.[0];
+    // Enough decimals for the row size (forex 0.00001 → 5), never fewer than the usual 2.
+    const dp = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid.rowSize) - 1e-9)));
 
     rows.forEach((r, i) => {
       const y = header + i * rowH;
@@ -116,7 +118,7 @@ export class DomView {
       }
       const isBest = r.price === bestBid || r.price === bestAsk;
       g.fillStyle = isBest ? '#ffd54f' : '#f1e6d6';
-      g.fillText(fmt(r.price), xs[2] + 4, mid);
+      g.fillText(dp > 2 ? r.price.toFixed(dp) : fmt(r.price), xs[2] + 4, mid);
       g.fillStyle = '#f1e6d6';
       if (r.recentSell) g.fillText(compact(r.recentSell), xs[0] + 4, mid);
       if (r.bidSize) g.fillText(compact(r.bidSize), xs[1] + 4, mid);

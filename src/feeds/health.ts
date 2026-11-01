@@ -2,6 +2,7 @@ import { Trade } from '../core/types';
 import { FeedStatus, MarketFeed } from './feed';
 import { ATAS_PRESETS, atasPresetSetup } from './atasPresets';
 import { VENDOR_KINDS } from './vendors';
+import { VENUE_PROFILES } from './venue/venueProfiles';
 
 /**
  * Feed health checks usable in the browser/Electron renderer and in Node (scripts/feedHealth.ts).
@@ -10,7 +11,7 @@ import { VENDOR_KINDS } from './vendors';
  * Nothing here works around a block — it only reports it.
  */
 
-export type FeedGroup = 'offline' | 'crypto' | 'energy' | 'composite' | 'deriv' | 'stocks' | 'local' | 'broker' | 'data-vendor';
+export type FeedGroup = 'offline' | 'crypto' | 'energy' | 'composite' | 'deriv' | 'stocks' | 'local' | 'broker' | 'data-vendor' | 'fx-venue';
 
 export interface FeedCatalogEntry {
   kind: string;
@@ -32,6 +33,16 @@ export interface FeedCatalogEntry {
 export const FEED_CATALOG: FeedCatalogEntry[] = [
   { kind: 'synthetic', label: 'Synthetic demo (offline)', group: 'offline', depth: true, notes: 'Simulated market with planted order-flow events; not real data.', hosts: [], checkable: true },
   { kind: 'csv', label: 'CSV replay (your data)', group: 'offline', depth: false, notes: 'Replays your own ts,price,size,side file.', hosts: [], checkable: false },
+  {
+    kind: 'venue-file',
+    label: 'Venue history file (your data)',
+    group: 'offline',
+    depth: true,
+    notes:
+      'Cboe DataShop FX ITCH (order-level book, tks_) and trades with aggressor side (trd_), CME DataMine EBS Level 2 (100 ms book slices + paid / given deals) and tick files, or any CSV with named columns (LMAX history, other vendors) — replayed with that venue’s own book.',
+    hosts: [],
+    checkable: false,
+  },
   { kind: 'binance', label: 'Binance USD-M futures', group: 'crypto', depth: true, notes: 'aggTrade (m = buyer maker) + local book from REST snapshot + diffs.', hosts: ['fstream.binance.com', 'fapi.binance.com'], checkable: true },
   { kind: 'bybit', label: 'Bybit linear', group: 'crypto', depth: true, notes: 'publicTrade (S = taker side) + orderbook.200.', hosts: ['stream.bybit.com'], checkable: true },
   { kind: 'okx', label: 'OKX perpetual', group: 'crypto', depth: true, notes: 'trades + books (400 lv); contracts × ctVal → coins.', hosts: ['ws.okx.com'], checkable: true },
@@ -103,6 +114,17 @@ export const FEED_CATALOG: FeedCatalogEntry[] = [
   ...ATAS_PRESETS.map((p): FeedCatalogEntry => ({ kind: p.kind, label: p.label, group: 'local', depth: true, notes: `ATAS bridge (127.0.0.1:8768) with the ${p.connection} connection in ATAS. ${atasPresetSetup(p)}`, hosts: [], checkable: false })),
   // Native broker / data-vendor connectors with the user's own account (Tools → Connections; desktop app).
   ...VENDOR_KINDS.map((v): FeedCatalogEntry => ({ kind: v.kind, label: v.label, group: v.group, depth: true, notes: v.notes, hosts: [], checkable: false })),
+  // Institutional FX venues over FIX (src/feeds/venue; Tools → Connections; desktop app).
+  ...VENUE_PROFILES.map((p): FeedCatalogEntry => ({ kind: p.kind, label: p.label, group: 'fx-venue', depth: true, notes: p.notes, hosts: [], checkable: false })),
+  {
+    kind: 'fx-multivenue',
+    label: 'FX multi-venue (LMAX + Cboe FX)',
+    group: 'fx-venue',
+    depth: true,
+    notes: 'Every configured FX venue for one pair: trades from all venues (each tagged with its venue and side source) feed the footprint; the DOM / heatmap show one venue’s own book at a time, and the venue-liquidity window compares the books side by side (never merged into one fake consolidated book).',
+    hosts: [],
+    checkable: false,
+  },
 ];
 
 export const catalogEntry = (kind: string) => FEED_CATALOG.find((e) => e.kind === kind);

@@ -18,6 +18,9 @@ import { cotMarkets, CotRow, GROUP_LABEL, parseCot, summarizeCot } from './posit
 import { CrowdSnapshot, fetchCrowd, toBinanceSymbol } from './positioning/crowd';
 import { MarketFeed } from './feeds/feed';
 import { parseTradesCsv, ReplayFeed } from './feeds/replay';
+import { createVenueFeed, isVenueKind } from './feeds/venue';
+import { parseVenueFile, VenueReplayFeed } from './feeds/venue/venueFile';
+import { fxRowSize } from './feeds/venue/venueProfiles';
 import { localTime } from './core/session';
 import { CreamerConfig, DEFAULT_CREAMER } from './strategy/creamer';
 import { DEFAULT_RISK, RiskConfig } from './strategy/risk';
@@ -75,6 +78,10 @@ const OTHER_DEFAULT_SYMBOL: Record<string, string> = {
   energy: DEFAULT_SYMBOL.energy,
   tradingview: DEFAULT_SYMBOL.tradingview,
   apex: DEFAULT_SYMBOL.apex,
+  // Institutional FX venues (LMAX / Cboe FX / both): a currency pair, or a venue instrument id.
+  'fx-lmax': DEFAULT_SYMBOL['fx-lmax'],
+  'fx-cboefx': DEFAULT_SYMBOL['fx-cboefx'],
+  'fx-multivenue': DEFAULT_SYMBOL['fx-multivenue'],
   // Forex pairs from a CCXT venue: forex session and sizing, no crypto positioning streams.
   ...Object.fromEntries(CCXT_VENUES.filter((v) => v.fx).map((v) => [v.kind, v.symbol])),
 };
@@ -131,6 +138,7 @@ $('domMode').addEventListener('click', () => {
   app.dirty = true;
 });
 let csvText: string | undefined;
+let csvName = '';
 
 /** Searchable, venue-populated symbol dropdown. Picking while a feed runs switches the chart at once. */
 const picker = new SymbolPicker($<HTMLInputElement>('symbol'), $<HTMLButtonElement>('symDrop'), $<HTMLDivElement>('symList'), () => {
@@ -149,7 +157,7 @@ function applyFeedPreset(kind: string): void {
   }
   $('symbolWrap').hidden = !picks;
   $('speedWrap').hidden = kind !== 'synthetic';
-  $('fileWrap').hidden = kind !== 'csv';
+  $('fileWrap').hidden = kind !== 'csv' && kind !== 'venue-file';
   const finnhubWrap = document.getElementById('finnhubKeyWrap');
   const alpacaWrap = document.getElementById('alpacaKeyWrap');
   if (finnhubWrap) finnhubWrap.hidden = kind !== 'finnhub';
@@ -215,6 +223,9 @@ function makeBridgeFeed(kind: string, h: BridgeHello | undefined, rawSymbol = ''
     // ATAS-routed presets (Rithmic / CQG … via ATAS) keep their label across hello restarts.
     const sel = $<HTMLSelectElement>('feed').value;
     feed = (atasPreset(sel) && createAtasPresetFeed(sel, h?.symbol ?? 'ATAS', row || 0.25)) || new AtasBridgeFeed(h?.symbol ?? 'ATAS', row || 0.25);
+  } else if (isVenueKind(kind)) {
+    // Institutional FX venue restarted by its hello: same instrument, the hello's row.
+    feed = createVenueFeed(kind, h?.symbol ?? (rawSymbol || val('symbol')), row || 0) ?? new AtasBridgeFeed('ATAS', 0.25);
   } else if (isVendorKind(kind)) {
     // Native vendor connector restarted by its hello (tick size differs from the auto row): same symbol, vendor tick.
     feed = createFeed(kind, h?.symbol ?? (rawSymbol || val('symbol')), { rowSize: row || undefined }) ?? new AtasBridgeFeed('ATAS', 0.25);
@@ -280,6 +291,32 @@ function makeFeedFor(kind: string, rawSymbol: string): MarketFeed | undefined {
         return undefined;
       }
     }
+    case 'venue-file': {
+      // Venue history files (Cboe DataShop ITCH / trades, CME DataMine EBS L2 / tick, LMAX or any CSV with named
+      // columns): normalised into per-venue events and replayed with that venue's own book.
+      if (!csvText) {
+        alert('Choose a venue history file first (Cboe DataShop tks_ / trd_, CME DataMine EBS, LMAX or any CSV with a header).');
+        return undefined;
+      }
+      try {
+        const r = parseVenueFile(csvText, 'file', '', { fileName: csvName });
+        const pair = r.instruments[0] ?? '';
+        const imp = r.instruments.length > 1 ? parseVenueFile(csvText, 'file', pair, { fileName: csvName }) : r;
+        if (!imp.events.length) {
+          alert(`No usable rows in ${csvName || 'the file'} (${imp.skipped} skipped). Check that it has a header row with time / price / size columns.`);
+          return undefined;
+        }
+        app.pushEvent({
+          ts: Date.now(),
+          level: 'info',
+          text: `Venue file: ${imp.preset} · ${imp.venue} · ${pair || 'one instrument'}${r.instruments.length > 1 ? ` (first of ${r.instruments.length}: ${r.instruments.join(', ')})` : ''} · ${Object.entries(imp.kinds).map(([k, n]) => `${n.toLocaleString()} ${k}`).join(' · ')}${imp.skipped ? ` · ${imp.skipped} rows skipped` : ''}`,
+        });
+        return new VenueReplayFeed(imp.events, pair || csvName || 'VENUE', num('row') || fxRowSize(pair), imp.venue, 60);
+      } catch (e) {
+        alert(String(e));
+        return undefined;
+      }
+    }
     default:
       // Every network venue, the composites and the synthetic demo come from the shared DOM-free registry
       // (also used by scripts/feedHealth.ts). Unknown kinds fall back to the synthetic demo.
@@ -317,6 +354,7 @@ $('pointValue').addEventListener('input', () => (pointValueAuto = false));
 $('file').addEventListener('change', async (e) => {
   const f = (e.target as HTMLInputElement).files?.[0];
   csvText = f ? await f.text() : undefined;
+  csvName = f?.name ?? '';
 });
 function startFeed(feed: MarketFeed): void {
   $('log').innerHTML = '';
@@ -793,6 +831,8 @@ mountQuantumFlow({ app, chart });
 // Indicators → Institutional ▾ → ⚛ Cross-exchange lead-lag window.
 import { mountLeadLag } from './ui/leadLagMount';
 mountLeadLag({ app });
+import { mountFxVenues } from './ui/fxVenuesMount';
+mountFxVenues({ app });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

@@ -451,10 +451,13 @@ export function priceScale(o: PriceScaleOptions): PriceScale {
   const fromY = (y: number) => fi(o.invert ? s0 + (y - o.top) / k : s0 + (o.bottom - y) / k);
   const display = (p: number) => (o.mode === 'percent' ? (p / base - 1) * 100 : o.mode === 'indexed' ? (100 * p) / base : p);
   const fromDisplay = (v: number) => (o.mode === 'percent' ? base * (1 + v / 100) : o.mode === 'indexed' ? (base * v) / 100 : v);
+  // Enough decimals for the axis step (forex 1.0850–1.0870 → 4–5 decimals); 2 for anything coarser.
+  const step = niceNumber(Math.abs(display(o.pMax) - display(o.pMin)) / 8);
+  const dp = o.mode === 'percent' || !(step > 0) ? 2 : Math.min(8, Math.max(2, Math.ceil(-Math.log10(step) - 1e-9)));
   const label = (p: number) => {
     const v = display(p);
     if (o.mode === 'percent') return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
-    return v.toFixed(2);
+    return v.toFixed(dp);
   };
   const ticks = (target = 8) => {
     const out: number[] = [];

@@ -20,6 +20,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { connectWebSocket } = require('./wsClient.cjs');
 const { fillRithmicLogin } = require('./rithmicLogin.cjs');
+const tls = require('node:tls');
+const { fillFixLogon } = require('./fixLogon.cjs');
 
 const DX_PRESETS = ['dxfeed', 'dxfeed:dfprime', 'dxfeed:dprimevu', 'dxfeed:ttp'];
 
@@ -64,6 +66,16 @@ const SCHEMA = {
     secrets: ['user', 'password'],
   },
 };
+/**
+ * Institutional FX venues over FIX market-data sessions (src/feeds/venue: LMAX FIX 4.4, Cboe FX BookFeed FIX 4.2).
+ * Host / port / CompIDs come from the venue's onboarding (they differ per client and per environment), so there are
+ * no hard-coded production hosts. EBS and LSEG publish no public live-feed spec; their history files are imported
+ * instead (src/feeds/venue/venueFile.ts).
+ * TLS on by default; plain TCP only for a cross-connect / VPN host the user enters or loopback (local simulator).
+ */
+const FIX_VENUES = ['lmax', 'cboefx'];
+for (const k of FIX_VENUES)
+  SCHEMA[k] = { fields: { host: '', port: 443, tls: true, senderCompId: '', targetCompId: '', senderSubId: '', targetSubId: '', heartBtInt: 30, depth: 10, instruments: '' }, secrets: ['username', 'password'] };
 for (const k of DX_PRESETS) SCHEMA[k] = { fields: { endpoint: k === 'dxfeed' ? 'wss://demo.dxfeed.com/dxlink-ws' : '', orderSource: '' }, secrets: ['token'] };
 for (const [id, m] of Object.entries(BROKERS)) SCHEMA[id] = { fields: { ...m.schema.fields }, secrets: [...m.schema.secrets] };
 
@@ -86,7 +98,21 @@ function validField(vendor, name, v) {
   }
   switch (name) {
     case 'host':
+      if (v === '' && FIX_VENUES.includes(vendor)) return true;
       return typeof v === 'string' && /^[A-Za-z0-9.\-:]{1,253}$/.test(v);
+    case 'tls':
+      return typeof v === 'boolean';
+    case 'senderCompId':
+    case 'targetCompId':
+    case 'senderSubId':
+    case 'targetSubId':
+      return typeof v === 'string' && /^[A-Za-z0-9_.\-]{0,64}$/.test(v);
+    case 'instruments':
+      return typeof v === 'string' && /^[A-Za-z0-9/=,;. _-]{0,4000}$/.test(v);
+    case 'heartBtInt':
+      return Number.isInteger(v) && v >= 5 && v <= 120;
+    case 'depth':
+      return Number.isInteger(v) && v >= 0 && v <= 100;
     case 'port':
     case 'l1Port':
     case 'l2Port':
@@ -135,6 +161,8 @@ const TRUSTED_HOSTS = {
   rithmic: /(^|\.)rithmic\.com$/i,
   exante: /(^|\.)exante\.eu$/i,
   dxfeed: /(^|\.)dxfeed\.com$/i,
+  lmax: /(^|\.)lmax\.com$/i,
+  cboefx: /(^|\.)cboe\.com$/i,
 };
 function trustedEndpoint(vendor, url) {
   let host;
@@ -152,6 +180,7 @@ function validSecret(vendor, name, v) {
   if (typeof v !== 'string' || v.length === 0 || v.length > 4096) return false;
   if (/[\r\n\0]/.test(v)) return false;
   if (vendor === 'iqfeed' && /,/.test(v)) return false; // IQFeed fields are comma-separated
+  if (FIX_VENUES.includes(vendor) && (/[\u0000-\u001f\u007f]/.test(v) || /[^ -ÿ]/.test(v))) return false; // FIX: no SOH / control chars, latin-1
   if (vendor === 'exante' && name === 'appId' && v.includes(':')) return false; // Basic auth user part
   return true;
 }
@@ -232,10 +261,11 @@ function createVendorNet(opts) {
     // Moving a secret-bearing endpoint to a host outside the vendor's own domains wipes the stored secrets (unless new
     // ones come in this same save): a page that rewrites the endpoint can never make the main process send the
     // user's existing password / token to another server.
-    for (const k of ['gateway', 'endpoint', 'baseUrl']) {
+    for (const k of ['gateway', 'endpoint', 'baseUrl', 'host']) {
       if (!(k in patch) || !(k in sc.fields)) continue;
+      if (k === 'host' && !FIX_VENUES.includes(vendor)) continue;
       const next = String(patch[k] ?? '').trim();
-      if (next === String(fields[k] ?? sc.fields[k] ?? '') || !next || trustedEndpoint(vendor, next)) continue;
+      if (next === String(fields[k] ?? sc.fields[k] ?? '') || !next || trustedEndpoint(vendor, k === 'host' ? `tls://${next}` : next)) continue;
       const brings = sc.secrets.some((s) => typeof patch[s] === 'string' && patch[s] !== '');
       if (!brings) for (const s of sc.secrets) delete secrets[s];
     }
@@ -285,6 +315,42 @@ function createVendorNet(opts) {
       c.closed = true;
       conns.delete(id);
       state(id, 'error', `${e && e.code ? e.code : 'socket error'} ${host}:${port}`);
+    });
+    sock.on('close', () => {
+      if (c.closed) return;
+      c.closed = true;
+      conns.delete(id);
+      state(id, 'closed');
+    });
+    return { ok: true };
+  }
+
+  /** FIX session socket: TLS (default) or plain TCP; text in / out as latin-1. */
+  function openFix(id, vendor) {
+    const f = entry(vendor).fields;
+    if (!f.host) return { ok: false, error: 'no host configured (Tools → Connections)' };
+    if (!portOk(f.port)) return { ok: false, error: 'invalid port' };
+    if (!f.senderCompId || !f.targetCompId) return { ok: false, error: 'SenderCompID / TargetCompID not set (Tools → Connections)' };
+    const sock = f.tls ? tls.connect({ host: f.host, port: f.port, servername: /^[\d.]+$|:/.test(f.host) ? undefined : f.host }) : net.connect({ host: f.host, port: f.port });
+    sock.setNoDelay(true);
+    sock.setEncoding('latin1');
+    const c = { vendor, kind: 'fix', sock, closed: false };
+    conns.set(id, c);
+    let opened = false;
+    sock.setTimeout(15000, () => {
+      if (!opened) sock.destroy(new Error('connect timeout'));
+    });
+    sock.on(f.tls ? 'secureConnect' : 'connect', () => {
+      opened = true;
+      sock.setTimeout(0);
+      state(id, 'open');
+    });
+    sock.on('data', (d) => data(id, d));
+    sock.on('error', (e) => {
+      if (c.closed) return;
+      c.closed = true;
+      conns.delete(id);
+      state(id, 'error', `${e && e.code ? e.code : 'socket error'} ${f.host}:${f.port}`);
     });
     sock.on('close', () => {
       if (c.closed) return;
@@ -459,6 +525,7 @@ function createVendorNet(opts) {
       if (DX_PRESETS.includes(vendor) && channel === 'ws') return openWs(id, vendor);
       if (vendor === 'rithmic' && (channel === 'ws' || channel === 'hist')) return openWs(id, vendor);
       if (vendor === 'exante' && channel === 'stream') return openExanteStream(id, String((o && o.path) || ''));
+      if (FIX_VENUES.includes(vendor) && channel === 'fix') return openFix(id, vendor);
       if (BROKERS[vendor] && BROKERS[vendor].ws) return openBrokerWs(id, vendor, channel);
     } catch (e) {
       conns.delete(id);
@@ -488,6 +555,13 @@ function createVendorNet(opts) {
       else return false;
       return true;
     }
+    if (c.kind === 'fix') {
+      // Text FIX only; the stored username / password go into the Logon (35=A) 553 / 554 and nowhere else.
+      const out = fillFixLogon(typeof d === 'string' ? d : undefined, { username: secret(c.vendor, 'username'), password: secret(c.vendor, 'password') });
+      if (out === undefined) return false;
+      c.sock.write(out, 'latin1');
+      return true;
+    }
     if (c.kind === 'ws' && c.vendor === 'rithmic') {
       // Binary protobuf only; the stored user / password go into RequestLogin (template 10) and nowhere else.
       if (!d || typeof d !== 'object' || typeof d.length !== 'number' || d.length > 1_000_000) return false;
@@ -508,7 +582,7 @@ function createVendorNet(opts) {
     c.closed = true;
     conns.delete(id);
     try {
-      if (c.kind === 'tcp') c.sock.destroy();
+      if (c.kind === 'tcp' || c.kind === 'fix') c.sock.destroy();
       else if (c.kind === 'ws') c.ws.close();
       else if (c.kind === 'http' && c.req) c.req.destroy();
     } catch {}
@@ -544,4 +618,4 @@ function createVendorNet(opts) {
   return { view, save, open, write, close, closeAll, request, brokerRequest, connectionCount: () => conns.size };
 }
 
-module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS };
+module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES };

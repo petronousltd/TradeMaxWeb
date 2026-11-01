@@ -9,6 +9,8 @@ import { RITHMIC_SETUP, RITHMIC_SYSTEMS, RITHMIC_TEST_GATEWAY } from '../feeds/v
 import { BROKER_KINDS } from '../exec/brokers';
 import { desktopBrokerTransport } from '../exec/brokers/attach';
 import type { BrokerKind } from '../exec/brokers/types';
+import { VENUE_PROFILES } from '../feeds/venue/venueProfiles';
+import { testFixVenue } from '../feeds/venue/fixVenueFeed';
 
 /**
  * Tools → Connections: settings for the native broker / data-vendor connectors (Interactive Brokers, IQFeed,
@@ -25,7 +27,7 @@ interface FieldDef {
   name: string;
   label: string;
   secret?: boolean;
-  type?: 'number' | 'text';
+  type?: 'number' | 'text' | 'checkbox';
   hint?: string;
 }
 
@@ -63,6 +65,22 @@ const FIELDS: Record<string, FieldDef[]> = {
     { name: 'orderSource', label: 'Order book source', hint: 'optional dxFeed Order source for depth (e.g. GLBX); empty = top of book from Quote' },
   ],
 };
+
+/** FIX market-data session of an institutional FX venue (LMAX, Cboe FX). */
+const FIX_FIELDS: FieldDef[] = [
+  { name: 'host', label: 'Host', hint: 'market-data host / IP from the venue (LMAX demo: fix-marketdata.london-demo.lmax.com)' },
+  { name: 'port', label: 'Port', type: 'number', hint: 'LMAX: 443 · Cboe FX: the BookFeed port Cboe issued' },
+  { name: 'tls', label: 'TLS', type: 'checkbox', hint: 'on for internet hosts (LMAX requires it); off only on a cross-connect / VPN' },
+  { name: 'senderCompId', label: 'SenderCompID', hint: 'LMAX: your username · Cboe FX: DATA_FIX_<company id>' },
+  { name: 'targetCompId', label: 'TargetCompID', hint: 'LMAX: LMXBDM demo / LMXBLM live · Cboe FX: from Cboe (e.g. HSFX-FIX-BRIDGE)' },
+  { name: 'username', label: 'Username', secret: true, hint: 'sent only inside the FIX Logon (553), filled in by the desktop app' },
+  { name: 'password', label: 'Password', secret: true, hint: 'sent only inside the FIX Logon (554)' },
+  { name: 'depth', label: 'Book depth', type: 'number', hint: 'levels per side (LMAX ≤ 20, per your data tier; Cboe FX 0 = full depth)' },
+  { name: 'instruments', label: 'Instrument ids', hint: 'LMAX only: your pair → LMAX id list, e.g. EUR/USD=4001, GBP/USD=4002 (from your LMAX platform). Lets you type EUR/USD.' },
+  { name: 'heartBtInt', label: 'Heartbeat (s)', type: 'number' },
+  { name: 'senderSubId', label: 'SenderSubID', hint: 'only if the venue asks for it' },
+  { name: 'targetSubId', label: 'TargetSubID', hint: 'only if the venue asks for it' },
+];
 
 const SETUP: Record<string, string> = { rithmic: RITHMIC_SETUP, ib: IB_SETUP, iqfeed: IQFEED_SETUP, exante: EXANTE_SETUP, dxfeed: DXFEED_SETUP };
 
@@ -104,20 +122,46 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
   let cfg: Cfg = {};
   const boxes: Array<() => void> = [];
 
+  interface StdConn {
+    /** Stored connection id (vendorNet.cjs). */
+    cfgKey: string;
+    /** Feed kinds this box configures (space-separated). */
+    feeds: string;
+    label: string;
+    defs: FieldDef[];
+    setup: string;
+    test: (c: Record<string, string | number | boolean | undefined>) => Promise<string>;
+  }
+  const conns: StdConn[] = [];
   for (const v of VENDOR_KINDS) {
     if (v.vendor === 'rithmic') {
       rithmicBox(v);
       continue;
     }
     const schemaKey = v.vendor === 'dxfeed' ? 'dxfeed' : v.vendor;
-    const defs = FIELDS[schemaKey];
+    conns.push({
+      cfgKey: v.kind,
+      feeds: v.kind,
+      label: v.label,
+      defs: FIELDS[schemaKey],
+      setup: SETUP[schemaKey] ?? '',
+      test: (c) =>
+        v.vendor === 'ib' ? testIb(transport, Number(c.clientId) || 0) : v.vendor === 'iqfeed' ? testIqFeed(transport) : v.vendor === 'exante' ? testExante(transport) : testDxFeed(transport, v.kind, !!c.hasToken),
+    });
+  }
+  // Institutional FX venues (FIX): one stored session per venue, used by its own feed and by the multi-venue feed.
+  for (const p of VENUE_PROFILES)
+    conns.push({ cfgKey: p.vendor, feeds: `${p.kind} fx-multivenue`, label: p.label, defs: FIX_FIELDS, setup: p.setup, test: () => testFixVenue(transport, p) });
+
+  for (const v of conns) {
+    const defs = v.defs;
     // data-feeds: the Home → Connections window opens this box as the credentials mini screen of these feeds.
-    const box = el('details', { class: 'vendorConn', 'data-feeds': v.kind });
+    const box = el('details', { class: 'vendorConn', 'data-feeds': v.feeds });
     const out = el('div', { class: 'muted', style: 'font-size:12px' });
     const inputs = new Map<string, HTMLInputElement>();
     const grid = el('div', { style: 'display:grid;grid-template-columns:max-content 1fr;gap:4px 8px;align-items:center;margin:6px 0' });
     for (const d of defs) {
-      const inp = el('input', { type: d.secret ? 'password' : d.type === 'number' ? 'number' : 'text', autocomplete: 'off', spellcheck: 'false', style: 'min-width:220px' });
+      const inp = el('input', { type: d.secret ? 'password' : d.type ?? 'text', autocomplete: 'off', spellcheck: 'false', style: d.type === 'checkbox' ? 'justify-self:start' : 'min-width:220px' });
       if (d.hint) inp.title = d.hint;
       inputs.set(d.name, inp);
       grid.append(el('label', { text: d.label }), inp);
@@ -125,17 +169,18 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
     const save = el('button', { text: 'Save' });
     const test = el('button', { text: 'Test' });
     const clear = el('button', { text: 'Forget secrets' });
-    box.append(el('summary', { text: v.label }), el('div', { class: 'muted', style: 'font-size:12px', text: SETUP[schemaKey] ?? '' }), grid, el('div', { class: 'btnrow' }, save, test, clear), out);
+    box.append(el('summary', { text: v.label }), el('div', { class: 'muted', style: 'font-size:12px', text: v.setup }), grid, el('div', { class: 'btnrow' }, save, test, clear), out);
     root.append(box);
 
     const render = () => {
-      const c = cfg[v.kind] ?? {};
+      const c = cfg[v.cfgKey] ?? {};
       for (const d of defs) {
         const inp = inputs.get(d.name)!;
         if (d.secret) {
           inp.value = '';
           inp.placeholder = c[hasKey(d.name)] ? 'saved (type to replace)' : 'not set';
-        } else if (document.activeElement !== inp) inp.value = String(c[d.name] ?? '');
+        } else if (d.type === 'checkbox') inp.checked = c[d.name] === true;
+        else if (document.activeElement !== inp) inp.value = String(c[d.name] ?? '');
       }
     };
     boxes.push(render);
@@ -146,9 +191,9 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
         const val = inputs.get(d.name)!.value.trim();
         if (d.secret) {
           if (val) patch[d.name] = val;
-        } else patch[d.name] = d.type === 'number' ? Number(val) : val;
+        } else patch[d.name] = d.type === 'checkbox' ? inputs.get(d.name)!.checked : d.type === 'number' ? Number(val) : val;
       }
-      const r = await api.saveConfig(v.kind, patch);
+      const r = await api.saveConfig(v.cfgKey, patch);
       for (const d of defs) if (d.secret) inputs.get(d.name)!.value = '';
       if (r.ok && r.config) cfg = r.config as Cfg;
       out.textContent = r.ok ? `Saved on this PC${(cfg as { _secretsEncrypted?: unknown })._secretsEncrypted === false ? ' (OS encryption unavailable: secrets are only obfuscated in the settings file)' : ''}.` : `Not saved: ${r.error ?? 'error'}`;
@@ -158,21 +203,14 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
       const patch: Record<string, unknown> = {};
       for (const d of defs) if (d.secret) patch[d.name] = null;
       if (!Object.keys(patch).length) return void (out.textContent = 'No secrets for this connection.');
-      const r = await api.saveConfig(v.kind, patch);
+      const r = await api.saveConfig(v.cfgKey, patch);
       if (r.ok && r.config) cfg = r.config as Cfg;
       out.textContent = r.ok ? 'Secrets removed from this PC.' : `Error: ${r.error ?? ''}`;
       boxes.forEach((f) => f());
     });
     test.addEventListener('click', async () => {
       out.textContent = 'Testing…';
-      const c = cfg[v.kind] ?? {};
-      let res: string;
-      if (v.vendor === 'rithmic') res = await testRithmic(transport);
-      else if (v.vendor === 'ib') res = await testIb(transport, Number(c.clientId) || 0);
-      else if (v.vendor === 'iqfeed') res = await testIqFeed(transport);
-      else if (v.vendor === 'exante') res = await testExante(transport);
-      else res = await testDxFeed(transport, v.kind, !!c.hasToken);
-      out.textContent = res;
+      out.textContent = await v.test(cfg[v.cfgKey] ?? {});
     });
   }
 

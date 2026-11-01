@@ -16,7 +16,7 @@ import { quoteRule, TickRule } from '../sideRules';
  * (app.ts wireBridge → finishBackfill) handles vendor history exactly like the NT8 / ATAS bridges.
  */
 
-export type VendorChannel = 'api' | 'l1' | 'l2' | 'hist' | 'admin' | 'ws' | 'stream';
+export type VendorChannel = 'api' | 'l1' | 'l2' | 'hist' | 'admin' | 'ws' | 'stream' | 'fix';
 
 export interface VendorConnHandlers {
   onData(d: Uint8Array | string): void;
