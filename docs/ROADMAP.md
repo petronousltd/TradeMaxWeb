@@ -644,3 +644,24 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   −0.18, Benford −0.14, efficiency +0.11; Q-Expansion 63.5 % of 2,134 out-of-sample calls vs 57.3 % for "big follows
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
+
+## v1.25.0 — Expansion filter, lead-lag, microprice, cascade risk, expansion stops; Secure DNS for CCXT
+
+- Candle expansion forecast (src/indicators/expansion.ts): 67.2 % right on 513,597 confident calls over every study
+  market (stocks 71.3, gold 71.0, commodities 69.8, forex 68.6, indices 67.4, crypto 63.7 %; naive "big follows big"
+  55–61 %) and a coin flip on Deriv synthetics (49.8 % — correct for a random generator).
+- Expansion filter (scripts/expansionStudy.ts): every strategy family averaged 0.1–0.4 R better per trade before a forecast
+  big bar. 97 setups that pass the 70 % rule only before big (⚡) or quiet (🌙) bars — beating their ungated version,
+  holding on the newest 30 %, outside synthetics — join the category menus; the engine lets each fire only in its
+  state. Optional Setup Monitor setting "Expansion filter (skip before quiet bars)".
+- Cross-exchange lead-lag (Institutional ▾ → ⚛ Cross-exchange lead-lag; scripts/leadLagStudy.ts): Binance vs Bybit BTC
+  archives — near-simultaneous (r 0.56 at 0 ms, slight Binance lead); when Binance moved ≥ 5 bp in 1 s and Bybit had
+  not, Bybit followed 84 % of the time (≈ 4.3 bp, < a taker round trip); not the other way. Live meter over Binance,
+  Bybit, OKX, Coinbase, Hyperliquid with catch-up alerts.
+- Book pressure / microprice (Quantum Flow lane + panel; scripts/microRecord.mjs + microStudy.mjs): 20 min of Binance BTC
+  book + trades — a strongly lopsided book called the next 1 / 5 / 10 s mid move right 93 / 88 / 86 % (IC 0.27–0.31) but
+  only 0.4–0.8 bp: entry timing, not a trade.
+- Liquidation-cascade risk lane (risk gauge, not validated: cascades are too rare in the sample).
+- Trade calculator: next-bar expansion forecast + "Expansion stop" (1.5× the forecast move, ≥ 1× ATR).
+- CCXT DNS: when the system DNS fails, names resolve through Chromium (DNS-over-HTTPS with Tools → Network → Secure DNS);
+  errors explain how to turn it on. Quantum Flow panel shows collection progress and the candle forecast at once.

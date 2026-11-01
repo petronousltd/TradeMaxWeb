@@ -48,7 +48,7 @@ const LANES: Lane[] = [
   { key: 'burst', label: 'Trade-burst clock', short: 'BURST', kind: 'pct', title: 'Busiest second vs the bar average: sweeps and algo bursts.', value: (b) => b.burst },
   { key: 'eff', label: 'Flow efficiency / absorption', short: 'EFF', kind: 'signed', scale: 2, title: 'Price move per unit of order-flow imbalance. Red = strong flow that did NOT move price (absorbed).', value: (_b, d) => d?.efficiency ?? NaN },
   { key: 'vacuum', label: 'Liquidity vacuum (book)', short: 'VAC', kind: 'signed', scale: 0.5, title: 'Near-side depth vs its own average: green = asks thinned (room up), red = bids thinned (room down). Needs order-book data.', value: (b) => b.vacuum },
-  { key: 'book', label: 'Book pressure (microprice)', short: 'BOOK', kind: 'signed', scale: 0.5, title: 'Average top-5 order-book imbalance during the bar (green = more bid size). The panel shows the live microprice. Needs order-book data.', value: (b) => b.bookImb },
+  { key: 'book', label: 'Book pressure (microprice)', short: 'BOOK', kind: 'signed', scale: 0.5, title: 'Average top-5 order-book imbalance during the bar (green = more bid size); the panel shows the live microprice. On a 20-minute Binance BTC recording a strongly lopsided book called the next 1 s / 5 s / 10 s mid move right 93 / 88 / 86 % of the time — but only 0.4–0.8 bp: for timing entries and limit orders, not a trade on its own. Needs order-book data.', value: (b) => b.bookImb },
   { key: 'cascade', label: 'Liquidation-cascade risk', short: 'CASC', kind: 'prob', title: 'Risk gauge (not a tested predictor): forced liquidations in the bar (Binance + Bybit + OKX) × thin liquidity (Kyle λ) × a drained book side. Cascades happen when all three line up.', value: (b) => cascadeBy.get(b.start) ?? NaN },
   { key: 'mi', label: 'Flow → price information', short: 'INFO', kind: 'signed', scale: 0.03, title: 'Mutual information between flow and the next return (bits): green = flow continues, red = flow reverses.', value: (_b, d) => (d ? d.mi * d.miSign : NaN) },
 ];
@@ -337,7 +337,7 @@ ${row('Trade burst', f(b.burst), 'busiest second vs average')}
 ${row('Flow efficiency', f(d?.efficiency ?? NaN), '≤ 0 with strong flow = absorption')}
 ${row('Liquidity vacuum', f(b.vacuum), '+ asks thinned · − bids thinned (needs a book)')}
 ${row('Microprice (live)', Number.isFinite(press.micro) ? `${press.micro.toPrecision(8)} · ${press.offset >= 0 ? '+' : ''}${f(press.offset)}` : '—', 'mid nudged toward the thinner side · offset in half-spreads (+ = up-tick pressure)')}
-${row('Book imbalance top-1 / top-5', Number.isFinite(press.imb1) ? `${f(press.imb1)} / ${f(press.imb5)}` : '—', '+ = more bid size (needs order-book data)')}
+${row('Book imbalance top-1 / top-5', Number.isFinite(press.imb1) ? `${f(press.imb1)} / ${f(press.imb5)}` : '—', '+ = more bid size · strongly lopsided books called the next 1–10 s right 86–93 % (≈ 0.4–0.8 bp: timing, not a trade)')}
 ${row('Liquidation-cascade risk', pct(cascadeBy.get(b.start) ?? NaN), `${(app.liquidations ?? []).length ? 'liquidations × thin liquidity × drained book (risk gauge)' : 'needs the liquidation streams (crypto feeds)'}`)}
 ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (continuation)' : d.miSign < 0 ? ' (reversal)' : ''}` : '—', 'is flow predictive right now')}
 </table>
