@@ -19,6 +19,9 @@ import type { ExpBar } from '../indicators/expansion';
 import { baselineProbability, bookPools, drawProbability, DrawModel, LiquidityEngine, liquidationClusters, Pool } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
+import { AWAY_BARS, Behaviour, latestExpansion, measureBehaviour, NextAction, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
+import { analyzeTf, resampleBars } from '../indicators/mtf';
+import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ChartView } from './chart';
 
 const STORAGE_KEY = 'trademax.liquidityMap.v1';
@@ -45,6 +48,52 @@ interface ClassRecord {
 const STUDY = study as unknown as { classes: Record<string, ClassRecord>; horizon: number };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** This market's behaviour as two small SVG charts: observed vs chance bars, and "back where it came from" over time. */
+function behaviourCharts(b: Behaviour): string {
+  const rows: Array<[string, VsChance]> = [
+    ['Nearer pool first', b.toward],
+    ['Sweep → same side next', b.sweep],
+    ['Break → same side next', b.break],
+  ];
+  const W = 340;
+  const X0 = 178;
+  const x = (v: number) => X0 + (v / 100) * (W - X0 - 6);
+  const bars = rows
+    .map(([label, v], i) => {
+      const r = rate(v);
+      const y = 8 + i * 30;
+      const vd = verdict(v);
+      const tag = vd === 'continues' ? 'above chance' : vd === 'reverses' ? 'below chance' : vd === 'chance' ? '≈ chance' : 'too few';
+      const col = vd === 'continues' ? '#26a69a' : vd === 'reverses' ? '#ef5350' : '#90a4ae';
+      if (!Number.isFinite(r.obs)) return `<text x="0" y="${y + 12}" fill="#9e9e9e" font-size="11">${label}: no cases yet</text>`;
+      return `<text x="0" y="${y + 9}" fill="#cfd8dc" font-size="10.5">${label}</text>
+<text x="0" y="${y + 21}" fill="${col}" font-size="10">${(r.obs * 100).toFixed(0)}% vs ${(r.chance * 100).toFixed(0)}% · n ${v.n} · ${tag}</text>
+<rect x="${X0}" y="${y + 2}" width="${x(r.obs * 100) - X0}" height="9" fill="${col}" rx="2"/>
+<rect x="${X0}" y="${y + 13}" width="${x(r.chance * 100) - X0}" height="5" fill="#607d8b" rx="1"/>`;
+    })
+    .join('');
+  const pts = (a: { away: number[]; awayN: number[] }) =>
+    AWAY_BARS.map((_, k) => (a.awayN[k] ? (a.away[k] / a.awayN[k]) * 100 : NaN))
+      .map((v, k) => (Number.isFinite(v) ? `${30 + k * 95},${8 + (70 - Math.max(30, Math.min(70, v))) * 2.2}` : ''))
+      .filter(Boolean)
+      .join(' ');
+  const y50 = 8 + 20 * 2.2;
+  return `<svg viewBox="0 0 ${W} 98" width="100%" style="max-width:${W}px;display:block;margin:2px 0 6px" role="img" aria-label="This market's rates vs chance">
+${bars}
+<text x="${X0}" y="96" fill="#78909c" font-size="9">bar = this market · thin = chance</text>
+</svg>
+<svg viewBox="0 0 340 110" width="100%" style="max-width:340px;display:block;margin:0 0 4px" role="img" aria-label="Share back on the side it came from after 5 to 50 bars">
+<line x1="25" x2="320" y1="${y50}" y2="${y50}" stroke="#78909c" stroke-dasharray="4 3"/>
+<text x="322" y="${y50 + 3}" fill="#78909c" font-size="9">50%</text>
+<polyline points="${pts(b.sweep)}" fill="none" stroke="#ffb74d" stroke-width="2"/>
+<polyline points="${pts(b.break)}" fill="none" stroke="#4dd0e1" stroke-width="2" stroke-dasharray="2 3"/>
+${AWAY_BARS.map((h, k) => `<text x="${30 + k * 95}" y="106" fill="#90a4ae" font-size="9" text-anchor="middle">${h} bars</text>`).join('')}
+<text x="25" y="8" fill="#ffb74d" font-size="9.5">after sweeps (${b.sweep.n})</text><text x="140" y="8" fill="#4dd0e1" font-size="9.5">after breaks (${b.break.n})</text>
+</svg>
+<p class="mu" style="margin-top:0">Lines: share back on the side it came from (moved away from the taken level), 30–70 % scale. A rate is called above / below chance only with ≥ 30 cases and ≥ 2 standard errors.</p>`;
+}
+
 const KIND: Record<Pool['kind'], string> = { swing: 'swing', equal: 'EQ', pdh: 'PDH', pdl: 'PDL', pwh: 'PWH', pwl: 'PWL' };
 
 export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
@@ -91,6 +140,56 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
     if (!f) return undefined;
     const c = cls();
     return { f, p: drawProbability(f, c?.rec.model), base: baselineProbability(f), cls: c };
+  };
+
+  // ── This market's own behaviour (up to ~3000 candles of the chart's market + timeframe) ──
+  let beh: { key: string; b: Behaviour; source: string; htf: number; at: number } | undefined;
+  let behBusy = false;
+  const behKey = () => `${app.feed?.feedKind}|${app.feed?.symbol}|${app.cfg.timeframeMs}`;
+  async function loadBehaviour(): Promise<void> {
+    const feed = app.feed;
+    const key = behKey();
+    // Re-measured every 10 minutes so new candles count.
+    if (!feed || !app.grid || behBusy || (beh?.key === key && Date.now() - beh.at < 600_000)) return;
+    behBusy = true;
+    try {
+      let bars: ExpBar[] = [];
+      let source = 'chart candles';
+      if (hasHistory(feed)) {
+        try {
+          bars = (await fetchHistoryBars(feed, app.cfg.timeframeMs, app.grid, 3000)).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
+          source = 'venue history';
+        } catch {
+          bars = [];
+        }
+      }
+      if (bars.length < engine.bars.length) {
+        bars = engine.bars.slice();
+        source = 'chart candles';
+      }
+      const now = Date.now();
+      bars = bars.filter((b) => b.t + app.cfg.timeframeMs <= now);
+      if (behKey() !== key) return;
+      await new Promise((r) => setTimeout(r, 0));
+      const b = measureBehaviour(bars);
+      const h = analyzeTf('HTF', resampleBars(bars, app.cfg.timeframeMs * 12).slice(-200));
+      beh = { key, b, source, htf: h ? (h.trend === 'up' ? 1 : h.trend === 'down' ? -1 : 0) : 0, at: Date.now() };
+      render();
+    } finally {
+      behBusy = false;
+    }
+  }
+  let actionCache: { sig: string; a: NextAction } | undefined;
+  const nextAction = (): NextAction | undefined => {
+    const price = app.lastTrade?.price ?? engine.bars[engine.bars.length - 1]?.c;
+    if (price === undefined || !(engine.atr > 0)) return undefined;
+    const sig2 = `${sig}|${beh?.key}|${Math.round(price / (engine.atr * 0.05))}`;
+    if (actionCache?.sig === sig2) return actionCache.a;
+    const d = nextDraw();
+    const dp = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid.rowSize) - 1e-9)));
+    const a = suggestNextAction({ engine, price, behaviour: beh?.key === behKey() ? beh.b : undefined, pUp: d?.p, features: d?.f, pBig: latestExpansion(engine.bars), htf: beh?.htf, fmt: (p) => p.toFixed(dp) });
+    actionCache = { sig: sig2, a };
+    return a;
   };
 
   const prev = chart.overlay;
@@ -169,6 +268,26 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
           g.fill();
         }
       }
+      // Next-action plan levels (only when the market's own history supports a trade idea).
+      const act = bodies.size ? nextAction() : undefined;
+      if (act?.kind === 'plan')
+        for (const [p, label, col] of [
+          [act.entry, 'Plan entry', '#b0bec5'],
+          [act.stop, 'Plan stop', '#ef5350'],
+          [act.target, 'Plan target', '#26a69a'],
+        ] as const) {
+          if (p === undefined || !inView(p)) continue;
+          const y = Math.round(tr.pToY(p)) + 0.5;
+          g.strokeStyle = col;
+          g.lineWidth = 1.5;
+          g.setLineDash([2, 3]);
+          g.beginPath();
+          g.moveTo(right * 0.6, y);
+          g.lineTo(right, y);
+          g.stroke();
+          g.setLineDash([]);
+          if (tr.labels) tr.labels.price({ price: p, text: label, color: col, priority: 95 });
+        }
       const d = s.draw ? nextDraw() : undefined;
       if (d && price !== undefined) {
         const up = d.p >= 0.5;
@@ -223,7 +342,26 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
     const below = engine.pools.filter((p) => p.side === 'sell' && p.price < price).sort((a, b) => b.price - a.price).slice(0, 5);
     const rec = c?.rec;
     const lbl: Record<string, string> = { pools: 'Pools', sweeps: 'Sweeps', book: 'Book walls', liq: 'Liquidations', draw: 'Next draw' };
+    void loadBehaviour();
+    const act = nextAction();
+    const B = beh?.key === behKey() ? beh : undefined;
+    const tfLabel = (() => {
+      const m = app.cfg.timeframeMs / 60_000;
+      return m >= 1440 ? `${m / 1440}D` : m >= 60 ? `${m / 60}h` : `${m}m`;
+    })();
+    const actColor = act?.kind === 'plan' ? '#26a69a' : act?.kind === 'watch' ? '#ffb74d' : '#90a4ae';
     return `<div class="llw">
+${
+  act
+    ? `<div style="border:1px solid ${actColor};border-radius:6px;padding:6px 8px;margin:4px 0 8px">
+<div style="font-weight:600;color:${actColor}">${act.kind === 'plan' ? 'PLAN' : act.kind === 'watch' ? 'WATCH' : 'WAIT'} · ${esc(act.headline)}</div>
+<ul style="margin:4px 0 0 16px;padding:0">${act.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+${act.kind === 'plan' ? `<div class="mu" style="margin-top:4px">Entry ${act.entry !== undefined ? act.entry.toFixed(dp) : '—'} · stop ${act.stop !== undefined ? act.stop.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
+</div>`
+    : ''
+}
+<h4>This market · ${esc(app.feed?.symbol ?? '')} ${tfLabel}${B ? ` · ${B.b.bars.toLocaleString()} candles (${esc(B.source)})` : ''}</h4>
+${B ? behaviourCharts(B.b) : `<p class="mu">${behBusy ? 'Measuring this market’s history…' : 'Loading history…'}</p>`}
 <h4>Next draw on liquidity</h4>
 ${
   d

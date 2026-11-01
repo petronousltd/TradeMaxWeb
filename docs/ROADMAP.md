@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.28.0 — Liquidity behaviour per asset + next action
+
+- Liquidity Map panel now measures the chart's own market and timeframe (up to ~3000 candles of venue history, else
+  the chart's candles; src/indicators/liquidityBehaviour.ts): nearer pool reached first, continuation to the next
+  same-side pool after sweeps and after breaks — each vs the distance-only chance with a z-score (called above /
+  below chance only with ≥ 30 cases and ≥ 2 standard errors; |z| < 3 flagged as possibly luck) — and the share back
+  on the side price came from 5 / 10 / 20 / 50 bars after a pool is taken. Two small charts per market.
+- Next action card (WAIT / WATCH / PLAN): between pools → likely draw, target use, where not to put stops; at a pool
+  → what this market did after sweeps vs breaks, decide on the close; right after a sweep / break → a PLAN with
+  entry, stop and target (drawn on the chart) only when this market's own history departs from chance, otherwise
+  "no proven follow-through"; adds the higher-timeframe trend (12× the chart timeframe) and the candle expansion
+  forecast. Paper first.
+
 ## v1.27.0 — Liquidity Map, Top-down MTF, Reversal Entry + Exit (5m); Reversal Confirm re-tested
 
 - 💧 Liquidity Map (Indicators → Institutional; src/indicators/liquidityMap.ts): untaken buy-side / sell-side pools
