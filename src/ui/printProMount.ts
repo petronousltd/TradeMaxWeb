@@ -6,15 +6,23 @@
  *  - Row tooltip (80 ms, anchored to the row): price, Δ, Bid, Ask in $ and units.
  *  - Loupe: click a bar → inspector panel re-aggregated at about range / 16 rows; ← → step bars, + − change the row
  *    size, Esc closes.
- *  - Settings card (bottom-left, collapsible) and legend line "Print Pro 200 1.00 Ticks [opacity] 1 ⚙ ×".
- * While on, Print Pro owns the bar area (the chart's own candles / footprint yield). Data: src/indicators/printPro.ts.
+ *  - Settings card (bottom-left, collapsible): [Loupe] Follow|Fixed · Big prints $ · Classic/Delta/Volume (hover = help)
+ *    · Hover · Δ hist; legend line "Print Pro 200 1.00 Ticks [opacity] 1 ⚙ ×".
+ *  - Zoomed in (bars ≥ 34 px) Print Pro owns the bar area (the chart's own candles / footprint yield). Zoomed out it is
+ *    the candle view: the chart's candles with markers (yellow POC square, lavender largest big print, sign-coloured
+ *    other big prints), the cyan Loupe Frame (drag to move, corner / wheel to resize, [ ] zoom, Esc off; Follow tracks
+ *    the live bar, Fixed stays) magnified in a docked panel (one footprint column per bar in the frame), and a mini
+ *    footprint screen for the candle under the cursor (Hover).
+ *  - Delta histogram sub-pane (chart.lowerPane): totalDelta$ per candle, shared x-axis and crosshair.
+ * Data: src/indicators/printPro.ts, frame maths src/indicators/loupeFrame.ts.
  *
  * Usage (main.ts): mountPrintPro({ app, chart });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { autoLoupeTicks, barClock, bigValue, buildPrintBar, diagonalImbalance, fmtCompact, parseThreshold, PrintBar, PrintMode, PrintRow } from '../indicators/printPro';
-import type { ChartView } from './chart';
+import { frameForZoom, frameFromRect, frameRange, followFrame, LoupeFrame, stepZoom, zoomFactor } from '../indicators/loupeFrame';
+import type { ChartTransform, ChartView } from './chart';
 
 const KEY = 'trademax.printPro.v1';
 const RED = '#ff5c6c';
@@ -23,6 +31,14 @@ const POC = '#f5c542';
 const LAV = '#c9b8ff';
 const CYAN = '#35b6f0';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const MARK_LAV = '#b9a6ff';
+/** Bar width (px) from which the number columns are drawn; narrower → candle view. */
+const COL_MIN_W = 34;
+const MODE_HELP: Record<PrintMode, string> = {
+  classic: 'Classic — bid × ask per price row',
+  delta: 'Delta — one bar per row: ask minus bid, green when buyers led',
+  volume: 'Volume — total traded per price row',
+};
 
 interface SymbolSettings {
   mode: PrintMode;
@@ -34,8 +50,14 @@ interface SymbolSettings {
   opacity: number;
   units: string;
   collapsed: boolean;
+  /** Loupe Frame: true = Follow (tracks the live bar), false = Fixed. */
+  follow: boolean;
+  /** Mini footprint screen for the candle under the cursor (candle view). */
+  hover: boolean;
+  /** Delta histogram pane. */
+  hist: boolean;
 }
-const DEFAULTS: SymbolSettings = { mode: 'delta', big: true, threshold: '1M', loupe: true, rowTicks: 1, lookback: 200, opacity: 1, units: '', collapsed: false };
+const DEFAULTS: SymbolSettings = { mode: 'delta', big: true, threshold: '1M', loupe: true, rowTicks: 1, lookback: 200, opacity: 1, units: '', collapsed: false, follow: false, hover: true, hist: true };
 
 const CSS = `
 .pp-card{position:absolute;left:8px;bottom:34px;z-index:6;width:236px;background:rgba(17,19,26,.96);border:1px solid #2a2e3a;border-radius:8px;padding:6px;font:12px system-ui,sans-serif;color:#e6e9ef;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
@@ -54,6 +76,14 @@ const CSS = `
 .pp-leg input[type=range]{width:64px;vertical-align:middle;accent-color:#5b7cfa}
 .pp-leg b{color:#e6e9ef;font-weight:600}
 .pp-leg .pp-x{cursor:pointer;opacity:.7}
+.pp-seg2{display:flex;border:1px solid #2a2e3a;border-radius:6px;overflow:hidden}
+.pp-seg2 button{background:#1b1f2a;border:0;color:#cfd5e1;padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
+.pp-seg2 button.on{background:${CYAN};color:#fff}
+.pp-mtip{position:fixed;z-index:61;pointer-events:none;background:#11131a;border:1px solid #2a2e3a;border-radius:6px;padding:5px 8px;font:12px system-ui,sans-serif;color:#cfd5e1;max-width:280px}
+.pp-dock{position:fixed;z-index:5;background:#0f1118;border:1px solid #262a36;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45);overflow:hidden}
+.pp-dock canvas{display:block}
+.pp-hov{position:fixed;z-index:56;pointer-events:none;background:#0f1118;border:1px solid #262a36;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
+.pp-hov canvas{display:block;border-radius:8px}
 `;
 
 export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
@@ -105,7 +135,33 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     if (!p) cache.set(b.start, (p = buildPrintBar(b, app.grid!, k)));
     return p;
   };
+  /** Print bars at a given row size (markers, histogram totals, docked panel); closed bars cached by start + size. */
+  let tickFp: unknown;
+  const tickCache = new Map<string, PrintBar>();
+  const printAt = (b: FootprintBar, k: number, live: boolean): PrintBar => {
+    if (tickFp !== app.fp) {
+      tickCache.clear();
+      tickFp = app.fp;
+    }
+    if (live) return buildPrintBar(b, app.grid!, k);
+    const key = `${b.start}|${k}`;
+    let p = tickCache.get(key);
+    if (!p) {
+      if (tickCache.size > 4000) tickCache.clear();
+      tickCache.set(key, (p = buildPrintBar(b, app.grid!, k)));
+    }
+    return p;
+  };
   const fpBars = (): FootprintBar[] => (app.fp?.bars ?? []) as FootprintBar[];
+  let startsCache: { n: number; first: number; last: number; starts: number[] } | undefined;
+  const startsOf = (): number[] => {
+    const bs = fpBars();
+    const c = startsCache;
+    if (c && c.n === bs.length && c.first === bs[0]?.start && c.last === bs[bs.length - 1]?.start) return c.starts;
+    const starts = bs.map((b) => b.start);
+    startsCache = { n: bs.length, first: bs[0]?.start, last: bs[bs.length - 1]?.start, starts };
+    return starts;
+  };
   const fpIndexByStart = (t: number): number => {
     const bs = fpBars();
     let lo = 0;
@@ -123,7 +179,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   type Hit = { fpIndex: number; x0: number; x1: number; rows: Array<{ r: PrintRow; y0: number; y1: number }>; approx: boolean };
   let hits: Hit[] = [];
   let dead = false;
-  chart.claim('footprint', 'printPro', () => enabled && !dead && !!app.fp && !!app.grid);
+  // Columns own the bar area only when zoomed in enough for numbers (last frame's bar width).
+  let viewCols = true;
+  chart.claim('footprint', 'printPro', () => enabled && !dead && !!app.fp && !!app.grid && (chart.transform?.barW ?? COL_MIN_W) >= COL_MIN_W);
   const prev = chart.overlay;
   chart.overlay = (g, t) => {
     prev?.(g, t);
@@ -135,6 +193,14 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     if (!series.length || !bs.length) return;
     const thr = parseThreshold(s.threshold) ?? 1e6;
     const bw = t.barW ?? Math.max(1, t.barIndexToX(t.first + 1) - t.barIndexToX(t.first));
+    viewCols = bw >= COL_MIN_W;
+    if (!viewCols) {
+      drawCandleView(g, t, s, thr);
+      syncDock(t);
+      return;
+    }
+    frameRect = undefined;
+    syncDock(t);
     // Readable rows like the reference: merge tick rows until a label row is at least 11 px tall.
     const ref = (series[Math.min(series.length - 1, t.last)] as { close?: number }).close ?? 0;
     const tickPx = Math.abs(t.pToY(ref) - t.pToY(ref + app.grid.rowSize));
@@ -241,6 +307,421 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     g.restore();
   };
 
+  // ── Candle view: markers + Loupe Frame ──
+  const drawCandleView = (g: CanvasRenderingContext2D, t: ChartTransform, s: SymbolSettings, thr: number) => {
+    const series = t.series ?? [];
+    const bs = fpBars();
+    const top = t.priceTop ?? 0;
+    g.save();
+    g.beginPath();
+    g.rect(0, top, t.plotRight, t.priceBottom - top);
+    g.clip();
+    const bw = t.barW ?? 6;
+    const sz = Math.max(2, Math.min(4, Math.floor(bw * 0.6)));
+    const sq = (x: number, y: number, size: number, color: string) => {
+      g.fillStyle = color;
+      g.fillRect(Math.round(x - size / 2), Math.round(y - size / 2), size, size);
+    };
+    const mode: PrintMode = s.mode === 'volume' ? 'volume' : 'delta';
+    const minIdx = Math.max(t.first, series.length - Math.max(1, s.lookback));
+    for (let i = minIdx; i <= t.last; i++) {
+      const fi = fpIndexByStart((series[i] as { start: number }).start);
+      if (fi < 0 || bs[fi].approx) continue; // candle-history bars have no real prints
+      const pb = printAt(bs[fi], 1, fi === bs.length - 1);
+      if (pb.poc < 0) continue;
+      const cx = t.barIndexToX(i);
+      let bigMax = -1;
+      const bigs: number[] = [];
+      if (s.big)
+        pb.rows.forEach((r, k) => {
+          const v = bigValue(r, mode);
+          if (v < thr) return;
+          bigs.push(k);
+          if (bigMax < 0 || v > bigValue(pb.rows[bigMax], mode)) bigMax = k;
+        });
+      for (const k of bigs) if (k !== bigMax) sq(cx, t.pToY(pb.rows[k].price), Math.max(2, sz - 1), pb.rows[k].delta$ < 0 ? RED : GREEN);
+      sq(cx, t.pToY(pb.rows[pb.poc].price), sz, POC);
+      if (bigMax >= 0) sq(cx, t.pToY(pb.rows[bigMax].price), sz, MARK_LAV);
+    }
+    if (s.loupe) drawFrame(g, t);
+    else frameRect = undefined;
+    g.restore();
+  };
+
+  let frame: LoupeFrame | undefined;
+  let frameBars = 6;
+  /** Set once the user drags / resizes / zooms the frame; until then it sits on the live bar (history may still load). */
+  let framePlaced = false;
+  let frameRect: { x0: number; y0: number; x1: number; y1: number } | undefined;
+  let lastT: ChartTransform | undefined;
+  type FDrag = { mode: 'move' | 'tl' | 'tr' | 'bl' | 'br'; sx: number; sy: number; f0: LoupeFrame; r0: { x0: number; y0: number; x1: number; y1: number } };
+  let fdrag: FDrag | undefined;
+  const drawFrame = (g: CanvasRenderingContext2D, t: ChartTransform) => {
+    const bs = fpBars();
+    if (!bs.length || !app.grid) return void (frameRect = undefined);
+    lastT = t;
+    const starts = startsOf();
+    const live = bs.length - 1;
+    if (!frame) {
+      const px = bs[live].close;
+      const half = 30 * t.pricePerPx;
+      frame = followFrame({ t0: starts[Math.max(0, live - frameBars + 1)], bars: frameBars, hi: px + half, lo: px - half }, starts, live, px);
+    } else if ((S().follow || !framePlaced) && !fdrag) frame = followFrame({ ...frame, bars: frameBars }, starts, live, bs[live].close);
+    const rg = frameRange(frame, starts);
+    if (!rg) return void (frameRect = undefined);
+    const tf = app.cfg.timeframeMs;
+    const xa = t.tsToX(bs[rg[0]].start);
+    const xb = t.tsToX(bs[rg[1]].start + tf);
+    const ya = t.pToY(frame.hi);
+    const yb = t.pToY(frame.lo);
+    frameRect = { x0: xa, y0: Math.min(ya, yb), x1: xb, y1: Math.max(ya, yb) };
+    const { x0: a, y0: b, x1: c, y1: d } = frameRect;
+    g.fillStyle = 'rgba(53,182,240,0.12)';
+    g.fillRect(a, b, c - a, d - b);
+    g.strokeStyle = CYAN;
+    g.lineWidth = 3;
+    g.lineCap = 'square';
+    const arm = Math.max(3, Math.min(10, (c - a) / 2, (d - b) / 2));
+    g.beginPath();
+    g.moveTo(a, b + arm);
+    g.lineTo(a, b);
+    g.lineTo(a + arm, b);
+    g.moveTo(c - arm, b);
+    g.lineTo(c, b);
+    g.lineTo(c, b + arm);
+    g.moveTo(c, d - arm);
+    g.lineTo(c, d);
+    g.lineTo(c - arm, d);
+    g.moveTo(a + arm, d);
+    g.lineTo(a, d);
+    g.lineTo(a, d - arm);
+    g.stroke();
+  };
+  const framePart = (x: number, y: number): FDrag['mode'] | undefined => {
+    const r = frameRect;
+    if (!r || viewCols || !enabled || !S().loupe) return undefined;
+    const near = (a: number, b: number) => Math.abs(a - b) <= 7;
+    if (near(x, r.x0) && near(y, r.y0)) return 'tl';
+    if (near(x, r.x1) && near(y, r.y0)) return 'tr';
+    if (near(x, r.x0) && near(y, r.y1)) return 'bl';
+    if (near(x, r.x1) && near(y, r.y1)) return 'br';
+    return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1 ? 'move' : undefined;
+  };
+  /** Keeps a frame at least 1 bar × 2 ticks. */
+  const sane = (f: LoupeFrame): LoupeFrame => {
+    const minSpan = 2 * (app.grid?.rowSize ?? 0.01);
+    if (f.hi - f.lo >= minSpan) return f;
+    const mid = (f.hi + f.lo) / 2;
+    return { ...f, hi: mid + minSpan / 2, lo: mid - minSpan / 2 };
+  };
+
+  // ── Docked loupe panel ──
+  const dock = document.createElement('div');
+  dock.className = 'pp-dock';
+  dock.hidden = true;
+  const dc = document.createElement('canvas');
+  dock.append(dc);
+  document.body.append(dock);
+  /** Heights reserved under the price pane (chart.lowerPane): Δ histogram, then the dock. */
+  let histH = 0;
+  let dockH = 0;
+  let dockRegion: { top: number; bottom: number } | undefined;
+  const D_HEAD = 26;
+  const D_FOOT = 20;
+  const D_GUT = 62;
+  let dockSig = '';
+  let dockHover: { x: number; y: number } | undefined;
+  let dockRows: Array<{ r: PrintRow; fi: number; x0: number; x1: number; y0: number; y1: number }> = [];
+  let dockZoom = 1;
+  let dockBodyH = 180;
+  const syncDock = (t: ChartTransform) => {
+    const c = canvas();
+    const show = enabled && !dead && S().loupe && !viewCols && !!frameRect && !!frame && !!c && !!app.grid && !!dockRegion;
+    if (!show) {
+      if (!dock.hidden) (dock.hidden = true), hideTip();
+      return;
+    }
+    // Docked in the strip reserved under the chart; starts right of the settings card when they would overlap.
+    const cr = c!.getBoundingClientRect();
+    const topPx = Math.round(cr.top + dockRegion!.top);
+    let left = cr.left + 4;
+    const kr = card.hidden ? undefined : card.getBoundingClientRect();
+    if (kr && kr.top < topPx + dockH && kr.bottom > topPx) left = Math.max(left, kr.right + 8);
+    const w = Math.max(240, Math.round(cr.left + t.plotRight - 4 - left));
+    dock.style.left = `${Math.round(left)}px`;
+    dock.style.top = `${topPx}px`;
+    dock.style.width = `${w}px`;
+    dock.style.height = `${dockH}px`;
+    dock.hidden = false;
+    const bs = fpBars();
+    const lb = bs[bs.length - 1];
+    const sig = [w, dockH, JSON.stringify(frame), frameRect!.y1 - frameRect!.y0, lb?.start, lb?.close, lb?.levels.size, (lb as { volume?: number } | undefined)?.volume, dockHover?.x, dockHover?.y, S().mode, S().threshold, S().big].join('|');
+    if (sig === dockSig) return;
+    dockSig = sig;
+    requestAnimationFrame(() => drawDock(w));
+  };
+  const drawDock = (w: number) => {
+    if (dock.hidden || !frame || !frameRect || !app.grid) return;
+    const grid = app.grid;
+    const s = S();
+    const bs = fpBars();
+    const rg = frameRange(frame, startsOf());
+    if (!rg) return;
+    const [i0, i1] = rg;
+    const d = window.devicePixelRatio || 1;
+    const W = w - 2;
+    const H = dockH - 2;
+    dc.width = Math.round(W * d);
+    dc.height = Math.round(H * d);
+    dc.style.width = `${W}px`;
+    dc.style.height = `${H}px`;
+    const g = dc.getContext('2d')!;
+    g.setTransform(d, 0, 0, d, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const bodyTop = D_HEAD;
+    const bodyBot = H - D_FOOT;
+    const BH = bodyBot - bodyTop;
+    // Rows: the frame's tick rows, merged (NICE steps) until a panel row is at least 13 px.
+    const rHi = grid.row(frame.hi);
+    const rLo = grid.row(frame.lo);
+    const n = Math.max(1, rHi - rLo + 1);
+    const k = NICE.find((q) => BH / Math.ceil(n / q) >= 13) ?? NICE[NICE.length - 1];
+    const mHi = Math.floor(rHi / k);
+    const mLo = Math.floor(rLo / k);
+    const m = mHi - mLo + 1;
+    const rh = BH / m;
+    const framePx = Math.max(1, frameRect.y1 - frameRect.y0);
+    dockZoom = zoomFactor(rh, framePx / m);
+    dockBodyH = BH;
+    const pTop = grid.price(mHi * k + k - 1) + grid.rowSize / 2;
+    const pBot = grid.price(mLo * k) - grid.rowSize / 2;
+    const yOf = (p: number) => bodyTop + ((pTop - p) / Math.max(1e-12, pTop - pBot)) * BH;
+    const nb = i1 - i0 + 1;
+    const colW = Math.min(150, (W - D_GUT - 6) / nb);
+    const thr = parseThreshold(s.threshold) ?? 1e6;
+    dockRows = [];
+    let hovRow: PrintRow | undefined;
+    let hovFi = i1;
+    const fs = Math.max(9, Math.min(12, Math.floor(rh * 0.62)));
+    g.textBaseline = 'middle';
+    g.save();
+    g.beginPath();
+    g.rect(D_GUT - 2, bodyTop, W - D_GUT + 2, BH);
+    g.clip();
+    for (let j = 0; j < nb; j++) {
+      const fi = i0 + j;
+      const b = bs[fi];
+      const pb = printAt(b, k, fi === bs.length - 1);
+      const x0 = D_GUT + j * colW;
+      const x1 = x0 + colW - 4;
+      if (dockHover && dockHover.x >= x0 && dockHover.x < x0 + colW) hovFi = fi;
+      g.globalAlpha = pb.approx ? 0.45 : 1;
+      g.fillStyle = 'rgba(20,24,36,0.8)';
+      g.fillRect(x0, bodyTop, colW - 4, BH);
+      // Candle line on the column's left edge.
+      g.fillStyle = b.close >= b.open ? GREEN : RED;
+      g.fillRect(Math.round(x0 + 3), Math.min(yOf(b.high), yOf(b.low)), 1, Math.max(1, Math.abs(yOf(b.low) - yOf(b.high))));
+      g.fillRect(Math.round(x0 + 2), Math.min(yOf(b.open), yOf(b.close)), 3, Math.max(1, Math.abs(yOf(b.close) - yOf(b.open))));
+      g.font = `${fs}px ${MONO}`;
+      g.textAlign = 'left';
+      const xt = x0 + 10;
+      pb.rows.forEach((r, ri) => {
+        if (r.row > mHi || r.row < mLo) return;
+        const yt = bodyTop + (mHi - r.row) * rh;
+        const ym = yt + rh / 2;
+        dockRows.push({ r, fi, x0, x1, y0: yt, y1: yt + rh });
+        const hot = !!dockHover && dockHover.x >= x0 && dockHover.x < x0 + colW && dockHover.y >= yt && dockHover.y < yt + rh;
+        if (hot) hovRow = r;
+        const neg = s.mode !== 'volume' && r.delta$ < 0;
+        const text = s.mode === 'volume' ? fmtCompact(r.vol$, false) : s.mode === 'classic' ? `${fmtCompact(r.bid$, false)}×${fmtCompact(r.ask$, false)}` : fmtCompact(r.delta$);
+        const isMax = ri === pb.maxAbs && !pb.approx;
+        const big = !pb.approx && s.big && s.mode !== 'classic' && bigValue(r, s.mode) >= thr;
+        if (ri === pb.poc) {
+          g.fillStyle = POC;
+          g.fillRect(x0 + 6, ym - 1.5, 3, 3);
+        }
+        if (isMax || big) {
+          const tw = g.measureText(text).width + 10;
+          const ph = Math.min(rh - 2, fs + 5);
+          g.fillStyle = isMax ? LAV : neg ? 'rgba(255,92,108,0.85)' : 'rgba(46,230,160,0.85)';
+          g.beginPath();
+          g.roundRect(xt - 5, ym - ph / 2, Math.min(tw, x1 - xt + 5), ph, 3);
+          g.fill();
+          g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0b0e14';
+        } else g.fillStyle = s.mode === 'volume' ? '#cfd5e1' : neg ? RED : GREEN;
+        g.fillText(text, xt, ym + 0.5);
+        if (hot) {
+          g.strokeStyle = CYAN;
+          g.lineWidth = 1.5;
+          g.strokeRect(x0 + 1, yt + 1, colW - 6, rh - 2);
+        }
+      });
+      g.globalAlpha = 1;
+    }
+    if (!dockRows.length) {
+      g.fillStyle = '#8a90a0';
+      g.font = '12px system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.fillText('No prints inside the frame — drag it onto the candles (or switch to Follow)', (D_GUT + W) / 2, bodyTop + BH / 2);
+    }
+    g.restore();
+    // Header: bar clock + price under the cursor · zoom.
+    const hb = bs[hovFi];
+    const isLive = hovFi === bs.length - 1;
+    const elapsed = isLive ? Math.min(Date.now(), hb.start + app.cfg.timeframeMs) - hb.start : app.cfg.timeframeMs;
+    const dec = decimals();
+    const curP = dockHover && dockHover.y >= bodyTop && dockHover.y <= bodyBot ? pTop - ((dockHover.y - bodyTop) / BH) * (pTop - pBot) : (frame.hi + frame.lo) / 2;
+    g.font = `600 12px ${MONO}`;
+    g.textAlign = 'left';
+    g.fillStyle = '#e6e9ef';
+    g.fillText(barClock(elapsed), 10, D_HEAD / 2 + 1);
+    g.fillStyle = '#cfd5e1';
+    g.fillText(curP.toFixed(dec), 68, D_HEAD / 2 + 1);
+    g.textAlign = 'right';
+    g.fillStyle = CYAN;
+    g.fillText(`${dockZoom.toFixed(1)}x`, W - 10, D_HEAD / 2 + 1);
+    // Left gutter: the hovered row's Δ in $ and units.
+    g.textAlign = 'left';
+    g.font = `11px ${MONO}`;
+    const hr = hovRow as PrintRow | undefined;
+    if (hr) {
+      g.fillStyle = hr.delta$ >= 0 ? GREEN : RED;
+      g.fillText(fmtCompact(hr.delta$), 8, bodyTop + 10);
+      g.fillText(fmtCompact(hr.deltaU), 8, bodyTop + 26);
+      g.fillStyle = '#8a90a0';
+      g.fillText(hr.price.toFixed(dec), 8, bodyTop + 42);
+    } else {
+      g.fillStyle = '#5d6475';
+      g.fillText(`${+(k * grid.rowSize).toFixed(dec)}/row`, 8, bodyTop + 10);
+    }
+    g.fillStyle = '#8a90a0';
+    g.font = '11px system-ui, sans-serif';
+    g.fillText('drag frame · corner / wheel resize · [ ] zoom · Esc off', 10, H - D_FOOT / 2);
+  };
+  dc.addEventListener('mousemove', (ev) => {
+    const rc = dc.getBoundingClientRect();
+    const hp = { x: ev.clientX - rc.left, y: ev.clientY - rc.top };
+    dockHover = hp;
+    chartHot = true;
+    const row = dockRows.find((q) => hp.x >= q.x0 && hp.x < q.x1 + 4 && hp.y >= q.y0 && hp.y < q.y1);
+    if (lastT) syncDock(lastT);
+    if (!row) return hideTip();
+    showTip(row.r, rc.left + row.x1 + 4, rc.top + (row.y0 + row.y1) / 2, `D${row.fi}:${row.r.row}`, !!fpBars()[row.fi]?.approx);
+  });
+  dc.addEventListener('mouseleave', () => {
+    dockHover = undefined;
+    hideTip();
+    if (lastT) syncDock(lastT);
+  });
+
+  // ── Hover mini screen (candle view): the footprint of the candle under the cursor ──
+  const hov = document.createElement('div');
+  hov.className = 'pp-hov';
+  hov.hidden = true;
+  const hc = document.createElement('canvas');
+  hov.append(hc);
+  document.body.append(hov);
+  const HV_W = 210;
+  const HV_H = 290;
+  let hovKey = '';
+  const hideHover = () => {
+    hovKey = '';
+    hov.hidden = true;
+  };
+  const showHover = (fi: number, price: number, cx: number, cy: number) => {
+    const bs = fpBars();
+    const b = bs[fi];
+    if (!b || !app.grid) return hideHover();
+    const k = autoLoupeTicks(b, app.grid, 18);
+    const key = `${fi}|${Math.floor(app.grid.row(price) / k)}|${b.close}|${b.levels.size}`;
+    if (key !== hovKey) {
+      hovKey = key;
+      paintInspector(hc, HV_W, HV_H, b, k, fi === bs.length - 1, { highlight: price, footer: `${new Date(b.start).toISOString().slice(11, 16)} UTC · ${+(k * app.grid.rowSize).toFixed(decimals())}/row` });
+    }
+    hov.hidden = false;
+    const left = cx + 18 + HV_W > window.innerWidth ? cx - HV_W - 18 : cx + 18;
+    hov.style.left = `${Math.max(4, left)}px`;
+    hov.style.top = `${Math.max(4, Math.min(window.innerHeight - HV_H - 4, cy - HV_H / 2))}px`;
+  };
+
+  // ── Delta histogram pane ──
+  chart.lowerPane = {
+    height: (H) => {
+      const on = enabled && !dead && !!app.fp && !!app.grid;
+      const s = S();
+      histH = on && s.hist ? Math.round(Math.min(96, Math.max(50, H * 0.11))) : 0;
+      dockH = on && s.loupe && !viewCols ? Math.round(Math.min(210, Math.max(140, H * 0.24))) : 0;
+      return histH + dockH + (histH && dockH ? 6 : 0);
+    },
+    draw: (g, pane) => {
+      dockRegion = dockH ? { top: pane.bottom - dockH, bottom: pane.bottom } : undefined;
+      if (lastT) syncDock(lastT);
+      const bs = fpBars();
+      if (!histH || !app.grid || !bs.length) return;
+      const p = { ...pane, bottom: pane.top + histH };
+      g.fillStyle = '#0d0f15';
+      g.fillRect(0, p.top, p.plotR, p.bottom - p.top);
+      const vals: Array<{ i: number; d: number; v: number; approx: boolean }> = [];
+      let maxAbs = 0;
+      for (let i = p.first; i <= p.last; i++) {
+        const fi = fpIndexByStart(p.bars[i].start);
+        if (fi < 0) continue;
+        const pb = printAt(bs[fi], 1, fi === bs.length - 1);
+        vals.push({ i, d: pb.totalDelta$, v: pb.totalVol$, approx: pb.approx });
+        maxAbs = Math.max(maxAbs, Math.abs(pb.totalDelta$));
+      }
+      const mid = Math.round((p.top + p.bottom) / 2) + 0.5;
+      const half = (p.bottom - p.top) / 2 - 4;
+      g.strokeStyle = '#262a36';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(0, mid);
+      g.lineTo(p.plotR, mid);
+      g.stroke();
+      const bw = Math.max(1, p.barW * 0.7);
+      for (const q of vals) {
+        const h = maxAbs > 0 ? (Math.abs(q.d) / maxAbs) * half : 0;
+        g.globalAlpha = q.approx ? 0.45 : 1;
+        g.fillStyle = q.d >= 0 ? '#2ee6a0' : '#ff4d79';
+        const x = p.xLeft(q.i) + (p.barW - bw) / 2;
+        g.fillRect(x, q.d >= 0 ? mid - h : mid, bw, Math.max(q.d === 0 ? 0 : 1, h));
+      }
+      g.globalAlpha = 1;
+      g.font = '10px system-ui, sans-serif';
+      g.textBaseline = 'top';
+      g.fillStyle = '#8a90a0';
+      g.textAlign = 'left';
+      const hv = p.hover !== undefined ? vals.find((q) => q.i === p.hover) : undefined;
+      if (p.hover !== undefined) {
+        const x = Math.round(p.xLeft(p.hover) + p.barW / 2) + 0.5;
+        g.strokeStyle = 'rgba(200,210,230,0.55)';
+        g.setLineDash([4, 4]);
+        g.beginPath();
+        g.moveTo(x, p.top);
+        g.lineTo(x, p.bottom);
+        g.stroke();
+        g.setLineDash([]);
+      }
+      if (hv) {
+        const pct = hv.v > 0 ? (hv.d / hv.v) * 100 : 0;
+        const parts: Array<[string, string]> = [
+          ['Δ ', '#8a90a0'],
+          [`${hv.d >= 0 ? '+' : '-'}$${fmtCompact(Math.abs(hv.d), false)}`, hv.d >= 0 ? '#2ee6a0' : '#ff4d79'],
+          ['   Vol ', '#8a90a0'],
+          [`$${fmtCompact(hv.v, false)}`, '#cfd5e1'],
+          ['   Δ/Vol ', '#8a90a0'],
+          [`${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`, pct >= 0 ? '#2ee6a0' : '#ff4d79'],
+        ];
+        let x = 6;
+        for (const [txt, col] of parts) {
+          g.fillStyle = col;
+          g.fillText(txt, x, p.top + 3);
+          x += g.measureText(txt).width;
+        }
+      } else g.fillText('Δ$ per bar', 6, p.top + 3);
+    },
+  };
+
   // ── Row tooltip ──
   const style = document.createElement('style');
   style.textContent = CSS;
@@ -297,13 +778,64 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const row = h.rows.find((q) => y >= Math.min(q.y0, q.y1) && y <= Math.max(q.y0, q.y1));
     return { h, row, rc };
   };
+  let cursorSet = false;
+  /** Frame cursor, from a window bubble listener: runs after the canvas handlers (drawing tools reset the cursor). */
+  const onCursor = (ev: MouseEvent) => {
+    const c = canvas();
+    if (!c) return;
+    let cur = '';
+    if (fdrag) cur = fdrag.mode === 'move' ? 'move' : fdrag.mode === 'tl' || fdrag.mode === 'br' ? 'nwse-resize' : 'nesw-resize';
+    else if (ev.target === c) {
+      const rc = c.getBoundingClientRect();
+      const part = framePart(ev.clientX - rc.left, ev.clientY - rc.top);
+      cur = part === 'move' ? 'move' : part === 'tl' || part === 'br' ? 'nwse-resize' : part ? 'nesw-resize' : '';
+    }
+    if (cur || cursorSet) {
+      c.style.cursor = cur;
+      cursorSet = !!cur;
+    }
+  };
+  window.addEventListener('mousemove', onCursor);
+  let chartHot = false;
   const onMove = (ev: MouseEvent) => {
     if (!enabled) return;
+    chartHot = true;
+    const c = canvas()!;
+    const rc = c.getBoundingClientRect();
+    const lx = ev.clientX - rc.left;
+    const ly = ev.clientY - rc.top;
+    // Candle view: the Loupe Frame wins (move / resize cursor), then an XRay line, then the hover mini screen.
+    const part = viewCols || fdrag ? undefined : framePart(lx, ly);
+    if (part || fdrag || document.body.dataset.xrHover === '1') {
+      document.body.dataset.ppHover = part || fdrag ? '1' : '';
+      hideHover();
+      return hideTip();
+    }
+    if (!viewCols) {
+      const t = chart.transform;
+      const series = t?.series ?? [];
+      let shown = false;
+      if (t && S().hover && !part && !fdrag && lx < t.plotRight && ly >= (t.priceTop ?? 0) && ly <= t.priceBottom && t.xToIndex) {
+        const i = t.xToIndex(lx);
+        const sb = series[i] as { start: number; high: number; low: number } | undefined;
+        if (sb && ly >= t.pToY(sb.high) - 6 && ly <= t.pToY(sb.low) + 6) {
+          const fi = fpIndexByStart(sb.start);
+          if (fi >= 0) {
+            showHover(fi, t.yToP(ly), ev.clientX, ev.clientY);
+            shown = true;
+          }
+        }
+      }
+      if (!shown) hideHover();
+      document.body.dataset.ppHover = shown ? '1' : '';
+      return hideTip();
+    }
+    hideHover();
     const hit = hitAt(ev);
     // Tells Pulse V2 to keep its block tooltip away while the pointer is on a Print Pro column.
     document.body.dataset.ppHover = hit ? '1' : '';
     if (!hit?.row) return hideTip();
-    const { h, row, rc } = hit;
+    const { h, row } = hit;
     showTip(row.r, rc.left + h.x1, rc.top + (row.y0 + row.y1) / 2, `${h.fpIndex}:${row.r.row}`, h.approx);
   };
   let downAt: { x: number; y: number } | undefined;
@@ -316,15 +848,97 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   const attach = () => {
     const c = canvas();
     if (!c) return void setTimeout(attach, 500);
-    c.addEventListener('mousemove', onMove);
+    // Capture phase: runs before Pulse V2's handler so it sees this event's ppHover.
+    c.addEventListener('mousemove', onMove, true);
     c.addEventListener('mouseleave', () => {
       document.body.dataset.ppHover = '';
+      chartHot = false;
       hideTip();
+      hideHover();
     });
+    // Loupe Frame: drag / resize / wheel. Capture phase on the window so the chart's own pan / zoom never sees them.
+    window.addEventListener('mousedown', onFrameDown, true);
+    window.addEventListener('mousemove', onFrameMove, true);
+    window.addEventListener('mouseup', onFrameUp, true);
+    window.addEventListener('wheel', onFrameWheel, { capture: true, passive: false });
     // Capture phase on the window: the chart's own drag handling consumes the canvas's mouse events.
     window.addEventListener('pointerdown', (ev) => ev.target === c && onDown(ev), true);
     window.addEventListener('pointerup', (ev) => ev.target === c && onUp(ev), true);
   };
+  const localXY = (ev: MouseEvent) => {
+    const rc = canvas()!.getBoundingClientRect();
+    return { x: ev.clientX - rc.left, y: ev.clientY - rc.top };
+  };
+  const onFrameDown = (ev: MouseEvent) => {
+    const c = canvas();
+    if (!c || ev.target !== c || ev.button !== 0 || !frame || !frameRect) return;
+    const { x, y } = localXY(ev);
+    const part = framePart(x, y);
+    if (!part) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    if (S().follow) set({ follow: false }); // a placed frame stays put
+    fdrag = { mode: part, sx: x, sy: y, f0: { ...frame }, r0: { ...frameRect } };
+    framePlaced = true;
+    hideHover();
+  };
+  const onFrameMove = (ev: MouseEvent) => {
+    if (!fdrag || !lastT) return;
+    const t = lastT;
+    const { x, y } = localXY(ev);
+    const starts = startsOf();
+    if (fdrag.mode === 'move') {
+      const dBars = Math.round((x - fdrag.sx) / (t.barW ?? 6));
+      const i0 = frameRange(fdrag.f0, starts)?.[0] ?? 0;
+      const ni = Math.min(starts.length - 1, Math.max(0, i0 + dBars));
+      const dp = (y - fdrag.sy) * t.pricePerPx;
+      frame = { ...fdrag.f0, t0: starts[ni], hi: fdrag.f0.hi - dp, lo: fdrag.f0.lo - dp };
+    } else {
+      const r = { ...fdrag.r0 };
+      if (fdrag.mode.includes('l')) r.x0 = x;
+      else r.x1 = x;
+      if (fdrag.mode.includes('t')) r.y0 = y;
+      else r.y1 = y;
+      frame = sane(frameFromRect(r.x0, r.y0, r.x1, r.y1, t, starts, app.cfg.timeframeMs));
+      frameBars = frame.bars;
+    }
+    ev.stopImmediatePropagation();
+    app.dirty = true;
+  };
+  const onFrameUp = () => {
+    if (!fdrag) return;
+    fdrag = undefined;
+    app.dirty = true;
+  };
+  const zoomFrame = (dir: 1 | -1) => {
+    if (!frame || !lastT || !frameRect) return;
+    frame = sane(frameForZoom(frame, stepZoom(dockZoom, dir), dockBodyH, lastT.pricePerPx));
+    framePlaced = true;
+    app.dirty = true;
+  };
+  const onFrameWheel = (ev: WheelEvent) => {
+    const c = canvas();
+    if (!c || ev.target !== c || !frameRect) return;
+    const { x, y } = localXY(ev);
+    if (!framePart(x, y)) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    zoomFrame((ev.deltaY || ev.deltaX) < 0 ? 1 : -1);
+  };
+  const onFrameKey = (ev: KeyboardEvent) => {
+    if (!enabled || viewCols || !S().loupe || !frameRect || !chartHot || !loupe.hidden) return;
+    const el = ev.target as HTMLElement | null;
+    const tag = el?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+    if (ev.key === '[') zoomFrame(-1);
+    else if (ev.key === ']') zoomFrame(1);
+    else if (ev.key === 'Escape') set({ loupe: false });
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  window.addEventListener('keydown', onFrameKey, true);
+  dock.addEventListener('mouseenter', () => (chartHot = true));
   attach();
 
   // ── Loupe ──
@@ -354,22 +968,19 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     loupeIdx = -1;
     hideTip();
   };
-  const drawLoupe = () => {
-    if (loupe.hidden || !app.grid) return;
-    const bs = fpBars();
-    const b = bs[loupeIdx];
-    if (!b) return closeLoupe();
-    const k = loupeTicks || autoLoupeTicks(b, app.grid);
-    const pb = buildPrintBar(b, app.grid, k);
+  /** Paints one bar's footprint (header time · Δ · Vol, rows with Δ bars, lavender max, POC, right gutter) into `cv`;
+   *  `highlight` outlines the row holding that price in cyan. Returns the row geometry for hover. */
+  const paintInspector = (cv: HTMLCanvasElement, W: number, H: number, b: FootprintBar, k: number, isLive: boolean, opts: { highlight?: number; footer: string }) => {
+    const grid = app.grid!;
+    const pb = buildPrintBar(b, grid, k);
     const d = window.devicePixelRatio || 1;
-    lc.width = W * d;
-    lc.height = H * d;
-    lc.style.width = `${W}px`;
-    lc.style.height = `${H}px`;
-    const g = lc.getContext('2d')!;
+    cv.width = W * d;
+    cv.height = H * d;
+    cv.style.width = `${W}px`;
+    cv.style.height = `${H}px`;
+    const g = cv.getContext('2d')!;
     g.setTransform(d, 0, 0, d, 0, 0);
     g.clearRect(0, 0, W, H);
-    const isLive = loupeIdx === bs.length - 1;
     const elapsed = isLive ? Math.min(Date.now(), b.start + app.cfg.timeframeMs) - b.start : app.cfg.timeframeMs;
     // Header: time · Δ · Vol.
     g.textBaseline = 'middle';
@@ -396,16 +1007,19 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     g.fillRect(9, Math.min(py(pb.high), py(pb.low)), 1, Math.abs(py(pb.low) - py(pb.high)));
     g.fillRect(7, Math.min(py(pb.open), py(pb.close)), 5, Math.max(2, Math.abs(py(pb.close) - py(pb.open))));
     const maxAbs = Math.max(...pb.rows.map((r) => Math.abs(r.delta$)), 1);
-    loupeRows = [];
+    const rows: Array<{ r: PrintRow; y0: number; y1: number }> = [];
+    const hiRow = opts.highlight !== undefined ? Math.floor(grid.row(opts.highlight) / k) : undefined;
+    const base = pb.approx ? 0.55 : 1;
     g.font = `${Math.max(9, Math.min(12, Math.floor(rh * 0.6)))}px ${MONO}`;
+    g.globalAlpha = base;
     pb.rows.forEach((r, i) => {
       const yt = y0 + i * rh;
-      loupeRows.push({ r, y0: yt, y1: yt + rh });
+      rows.push({ r, y0: yt, y1: yt + rh });
       if (i === pb.maxAbs) {
         g.fillStyle = LAV;
-        g.globalAlpha = 0.9;
+        g.globalAlpha = 0.9 * base;
         g.fillRect(left - 4, yt + 1, right - left + 4, rh - 2);
-        g.globalAlpha = 1;
+        g.globalAlpha = base;
       }
       g.fillStyle = r.delta$ >= 0 ? 'rgba(46,230,160,0.55)' : 'rgba(255,92,108,0.55)';
       g.beginPath();
@@ -418,7 +1032,15 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       g.textAlign = 'center';
       g.fillStyle = i === pb.maxAbs ? (r.delta$ >= 0 ? '#05603f' : '#9b1023') : r.delta$ >= 0 ? GREEN : RED;
       g.fillText(fmtCompact(r.delta$), (left + right) / 2, yt + rh / 2 + 0.5);
+      if (r.row === hiRow) {
+        g.globalAlpha = 1;
+        g.strokeStyle = CYAN;
+        g.lineWidth = 1.5;
+        g.strokeRect(left - 5, yt + 1, right - left + 6, rh - 2);
+        g.globalAlpha = base;
+      }
     });
+    g.globalAlpha = 1;
     // Right gutter: high, row size, the max-|Δ| row's price (yellow), low.
     const dec = decimals();
     g.textAlign = 'right';
@@ -426,7 +1048,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     g.fillStyle = '#cfd5e1';
     g.fillText(pb.high.toFixed(dec), W - 8, y0 + 6);
     g.fillStyle = '#8a90a0';
-    g.fillText(`${+(k * app.grid.rowSize).toFixed(dec)}/row`, W - 8, y0 + 20);
+    g.fillText(`${+(k * grid.rowSize).toFixed(dec)}/row`, W - 8, y0 + 20);
     g.fillStyle = '#cfd5e1';
     g.fillText(pb.low.toFixed(dec), W - 8, y0 + rh * n - 6);
     if (pb.maxAbs >= 0) {
@@ -434,9 +1056,18 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       g.fillText(pb.rows[pb.maxAbs].price.toFixed(dec), W - 8, y0 + pb.maxAbs * rh + rh / 2);
     }
     g.textAlign = 'left';
-    g.fillStyle = '#8a90a0';
+    g.fillStyle = pb.approx ? '#f5c542' : '#8a90a0';
     g.font = '11px system-ui, sans-serif';
-    g.fillText(`← → bar · + − rows${loupeTicks ? '' : ' (auto)'} · Esc closes`, 12, H - 14);
+    g.fillText(pb.approx ? '≈ estimated from candle history' : opts.footer, 12, H - 14);
+    return rows;
+  };
+  const drawLoupe = () => {
+    if (loupe.hidden || !app.grid) return;
+    const bs = fpBars();
+    const b = bs[loupeIdx];
+    if (!b) return closeLoupe();
+    const k = loupeTicks || autoLoupeTicks(b, app.grid);
+    loupeRows = paintInspector(lc, W, H, b, k, loupeIdx === bs.length - 1, { footer: `← → bar · + − rows${loupeTicks ? '' : ' (auto)'} · Esc closes` });
   };
   lc.addEventListener('mousemove', (ev) => {
     const rc = lc.getBoundingClientRect();
@@ -484,10 +1115,11 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     card.classList.toggle('collapsed', s.collapsed);
     card.innerHTML = `
       <div class="pp-head" data-pp="collapse"><span>☰</span>Print Pro<span class="pp-caret">${s.collapsed ? '▸' : '▾'}</span></div>
-      <div class="pp-row"><button class="pp-btn${s.loupe ? ' on' : ''}" data-pp="loupe" title="Click a bar to open the loupe">Loupe</button></div>
+      <div class="pp-row"><button class="pp-btn${s.loupe ? ' on' : ''}" data-pp="loupe" title="Loupe: the frame + docked panel when zoomed out, click a column when zoomed in">Loupe</button><div class="pp-seg2"><button class="${s.follow ? 'on' : ''}" data-pp="follow" title="The frame tracks the live bar">Follow</button><button class="${s.follow ? '' : 'on'}" data-pp="fixed" title="The frame stays where you put it">Fixed</button></div></div>
       <div class="pp-row"><button class="pp-btn${s.big ? ' on' : ''}" data-pp="big">Big prints</button><span>$</span><input data-pp="thr" value="${s.threshold}" title="500k, 1M, 2.5M …"></div>
-      <div class="pp-row"><div class="pp-seg">${(['classic', 'delta', 'volume'] as const).map((m) => `<button class="pp-btn${s.mode === m ? ' on' : ''}" data-pp="mode" data-m="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div><button class="pp-btn" data-pp="help">?</button></div>
-      ${help ? `<div class="pp-help"><b>Print Pro</b> — dollar delta per price row (buy − sell aggressor $).<br>Delta: net Δ$ · Volume: traded $ · Classic: bid × ask $, diagonal imbalances tinted.<br>Big prints: rows at or above the $ threshold get a pill; the bar's largest |Δ$| row is lavender.<br>Hover a row for Bid / Ask / Δ in $ and ${unitsLabel()}. Loupe: click a bar · ← → bar · + − rows · Esc closes.<br>Needs real trades with sides (crypto, Kraken FX, futures); candle-history bars show the candle line only.</div>` : ''}`;
+      <div class="pp-row"><div class="pp-seg">${(['classic', 'delta', 'volume'] as const).map((m) => `<button class="pp-btn${s.mode === m ? ' on' : ''}" data-pp="mode" data-m="${m}" data-help="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div><button class="pp-btn" data-pp="help">?</button></div>
+      <div class="pp-row"><button class="pp-btn${s.hover ? ' on' : ''}" data-pp="hover" title="Hover a candle for its footprint in a mini screen (zoomed out)">Hover</button><button class="pp-btn${s.hist ? ' on' : ''}" data-pp="hist" title="Delta histogram pane under the chart">Δ hist</button></div>
+      ${help ? `<div class="pp-help"><b>Print Pro</b> — dollar delta per price row (buy − sell aggressor $).<br>Delta: net Δ$ · Volume: traded $ · Classic: bid × ask $, diagonal imbalances tinted.<br>Big prints: rows at or above the $ threshold get a pill; the bar's largest |Δ$| row is lavender.<br>Hover a row for Bid / Ask / Δ in $ and ${unitsLabel()}. Zoomed in: click a column for the loupe (← → bar · + − rows · Esc).<br>Zoomed out: candle markers (yellow POC, lavender largest print), the cyan Loupe Frame (drag · corner / wheel resize · [ ] zoom · Esc off; Follow = live bar) and a mini footprint when you hover a candle.<br>Needs real trades with sides (crypto, Kraken FX, futures); candle-history bars are estimates.</div>` : ''}`;
     renderLegend();
   };
   card.addEventListener('click', (ev) => {
@@ -499,13 +1131,34 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     else if (k === 'loupe') {
       if (s.loupe) closeLoupe();
       set({ loupe: !s.loupe });
-    } else if (k === 'big') set({ big: !s.big });
+    } else if (k === 'follow') set({ follow: true });
+    else if (k === 'fixed') set({ follow: false });
+    else if (k === 'hover') {
+      if (s.hover) hideHover();
+      set({ hover: !s.hover });
+    } else if (k === 'hist') set({ hist: !s.hist });
+    else if (k === 'big') set({ big: !s.big });
     else if (k === 'mode') set({ mode: el.dataset.m as PrintMode });
     else if (k === 'help') {
       help = !help;
       render();
     }
   });
+  // Mode help tooltips.
+  const mtip = document.createElement('div');
+  mtip.className = 'pp-mtip';
+  mtip.hidden = true;
+  document.body.append(mtip);
+  card.addEventListener('mouseover', (ev) => {
+    const el = (ev.target as HTMLElement).closest<HTMLElement>('[data-help]');
+    if (!el) return void (mtip.hidden = true);
+    mtip.textContent = MODE_HELP[el.dataset.help as PrintMode];
+    mtip.hidden = false;
+    const r = el.getBoundingClientRect();
+    mtip.style.left = `${Math.max(4, Math.min(window.innerWidth - mtip.offsetWidth - 4, r.left))}px`;
+    mtip.style.top = `${r.top - mtip.offsetHeight - 6}px`;
+  });
+  card.addEventListener('mouseleave', () => (mtip.hidden = true));
   card.addEventListener('change', (ev) => {
     const el = ev.target as HTMLInputElement;
     if (el.dataset.pp !== 'thr') return;
@@ -555,6 +1208,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     if (sym() !== lastSym) {
       lastSym = sym();
       closeLoupe();
+      frame = undefined;
+      framePlaced = false;
+      hideHover();
       render();
     }
   }, 1000);
@@ -575,7 +1231,12 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   const setEnabled = (on: boolean) => {
     enabled = on;
     item.classList.toggle('on', on);
-    if (!on) closeLoupe();
+    if (!on) {
+      closeLoupe();
+      hideHover();
+      dock.hidden = true;
+      document.body.dataset.ppHover = '';
+    }
     save();
     render();
     placeLegend();
@@ -600,8 +1261,15 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       clearInterval(liveTimer);
       clearInterval(symTimer);
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keydown', onFrameKey, true);
+      window.removeEventListener('mousedown', onFrameDown, true);
+      window.removeEventListener('mousemove', onFrameMove, true);
+      window.removeEventListener('mouseup', onFrameUp, true);
+      window.removeEventListener('wheel', onFrameWheel, true);
+      window.removeEventListener('mousemove', onCursor);
+      chart.lowerPane = undefined;
       mo.disconnect();
-      for (const el of [card, leg, tip, loupe, item, style]) el.remove();
+      for (const el of [card, leg, tip, loupe, dock, hov, mtip, item, style]) el.remove();
       app.dirty = true;
     },
   };

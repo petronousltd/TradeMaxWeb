@@ -859,6 +859,8 @@ import { mountHvnProfile } from './ui/hvnProfileMount';
 mountHvnProfile({ app, chart });
 import { mountPulseV2 } from './ui/pulseV2Mount';
 mountPulseV2({ app, chart });
+import { mountXRay } from './ui/xrayMount';
+mountXRay({ app, chart });
 import { mountPrintPro } from './ui/printProMount';
 mountPrintPro({ app, chart });
 

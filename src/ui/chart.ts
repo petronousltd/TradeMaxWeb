@@ -174,6 +174,14 @@ export class ChartView {
   /** Background layer drawn above the grid / heatmap and under the bars (one owner; chain like `overlay`). */
   underlay?: (g: CanvasRenderingContext2D, t: ChartTransform) => void;
   private underlayErr?: unknown;
+  /** Optional sub-pane between the price pane and the CVD pane, sharing the x-axis (one owner, e.g. Print Pro's
+   *  delta histogram). `height(H)` returns its height in px (0 = hidden); `draw` gets the visible range, the bar
+   *  under the mouse anywhere over the plot, and the mouse when it is inside the pane. */
+  lowerPane?: {
+    height(H: number): number;
+    draw(g: CanvasRenderingContext2D, p: { bars: readonly SeriesBar[]; first: number; last: number; xLeft(i: number): number; barW: number; plotR: number; top: number; bottom: number; hover?: number; mouse?: { x: number; y: number } }): void;
+  };
+  private lowerErr?: unknown;
   /** Mapping of the last render, for mouse tools. */
   transform?: ChartTransform;
   /** A drawing tool owns the mouse (disables drag-to-pan). */
@@ -487,7 +495,13 @@ export class ChartView {
     const cvdH = this.opts.cvd && !priceBased ? Math.round(H * 0.2) : 0;
     const plotR = W - AXIS_W - profileW;
     const priceTop = 6;
-    const priceBottom = H - TIME_H - cvdH - (cvdH ? 6 : 0);
+    let lowerH = 0;
+    try {
+      lowerH = this.lowerPane && !priceBased ? Math.max(0, Math.round(this.lowerPane.height(H))) : 0;
+    } catch {
+      lowerH = 0;
+    }
+    const priceBottom = H - TIME_H - cvdH - (cvdH ? 6 : 0) - lowerH - (lowerH ? 6 : 0);
     const paneH = priceBottom - priceTop;
 
     // Visible bars.
@@ -1073,6 +1087,30 @@ export class ChartView {
     if (profileW > 0) this.drawProfile(g, app, plotR, profileW, priceTop, priceBottom, y, rowH);
     this.drawPriceAxis(g, W, scale, ticks, priceBottom, bars[bars.length - 1].close);
     if (cvdH) this.drawCvd(g, app, first, last, xLeft, plotR, H - TIME_H - cvdH, H - TIME_H);
+    if (lowerH && this.lowerPane) {
+      const lt = priceBottom + 6;
+      const lm = this.mouse;
+      const overPlot = !!lm && lm.x >= 0 && lm.x < plotR && lm.y >= priceTop && lm.y <= lt + lowerH;
+      g.save();
+      try {
+        this.lowerPane.draw(g, {
+          bars,
+          first,
+          last,
+          xLeft,
+          barW: this.barW,
+          plotR,
+          top: lt,
+          bottom: lt + lowerH,
+          hover: overPlot ? clamp(xToIndex(lm!.x), first, last) : undefined,
+          mouse: overPlot && lm!.y >= lt ? lm : undefined,
+        });
+      } catch (e) {
+        if (!this.lowerErr) console.error('chart lower pane failed', (this.lowerErr = e));
+      } finally {
+        g.restore();
+      }
+    }
 
     // Time axis (dates once the view spans more than a day or the bars are daily).
     const tz = app.cfg.strategy.tz;

@@ -3,8 +3,9 @@
  *
  * Every `step` bars a new segment starts. A segment's blocks come from the last `lookback` bars up to the segment's
  * last bar: their high–low range is split into `bands` tick-snapped price bands; per band vol$ = Σ volume × price and
- * delta$ = Σ (ask − bid) × price (the same rows as Print Pro). Intensity = the band's vol$ percentile rank in the
- * window; bands under `minPct` stay quiet navy. Colour: delta ratio (−1…+1) → red · orange · yellow · yellow-green ·
+ * delta$ = Σ (ask − bid) × price (the same rows as Print Pro). Intensity = vol$ ÷ the window's max (or its percentile
+ * rank); bands under `minPct` stay quiet navy. The POC (max-vol$ bin) feeds an EMA glide line; the top `hvnPct` % bins
+ * merge into HVN clusters. Colour: delta ratio (−1…+1) → red · orange · yellow · yellow-green ·
  * green, interpolated in OKLCH and mixed with the dark base by intensity — or, in 'volume' mode, one heat ramp by
  * intensity only.
  */
@@ -15,13 +16,36 @@ export interface PulseParams {
   bands: number;
   step: number;
   opacity: number;
-  /** Volume percentile (0–100) below which a band is drawn as quiet navy. */
+  /** Volume percentile (0–100) below which a band is drawn as quiet navy (0 = off: the ramp's navy end does it). */
   minPct: number;
   colorMode: 'delta' | 'volume';
+  /** Intensity: vol$ ÷ the window's max ('max', default) or the vol$ percentile rank ('pct'). */
+  intensity: 'max' | 'pct';
   extendLast: boolean;
+  /** EMA alpha of the POC glide line per bar (lower = smoother curve). */
+  pocSmooth: number;
+  /** Top X % of bins by vol$ that count as high-volume nodes (clusters). */
+  hvnPct: number;
+  texture: boolean;
+  pocLine: boolean;
+  clusters: boolean;
 }
 
-export const DEFAULT_PULSE: PulseParams = { lookback: 120, bands: 40, step: 8, opacity: 0.3, minPct: 20, colorMode: 'delta', extendLast: false };
+export const DEFAULT_PULSE: PulseParams = {
+  lookback: 120,
+  bands: 40,
+  step: 8,
+  opacity: 0.35,
+  minPct: 0,
+  colorMode: 'volume',
+  intensity: 'max',
+  extendLast: false,
+  pocSmooth: 0.3,
+  hvnPct: 20,
+  texture: true,
+  pocLine: true,
+  clusters: true,
+};
 
 export interface PulseBlock {
   lo: number;
@@ -30,11 +54,25 @@ export interface PulseBlock {
   delta$: number;
   /** delta$ / vol$, −1…+1 (0 without volume). */
   ratio: number;
-  /** vol$ percentile rank in the window, 0…1. */
+  /** vol$ ÷ window max (or percentile rank), 0…1. */
   intensity: number;
   quiet: boolean;
   /** CSS rgb() colour (alpha applied by the renderer). */
   color: string;
+}
+
+/** Adjacent high-volume bins merged into one node. */
+export interface PulseCluster {
+  lo: number;
+  hi: number;
+  vol$: number;
+  bins: number;
+  /** vol$ ÷ the window's total vol$. */
+  share: number;
+  /** Holds the window's POC. */
+  poc: boolean;
+  /** Time the node first appeared (carried over while consecutive segments keep an overlapping node). */
+  firstSeen: number;
 }
 
 export interface PulseSegment {
@@ -42,6 +80,10 @@ export interface PulseSegment {
   from: number;
   to: number;
   blocks: PulseBlock[];
+  /** Point of control (mid-price of the max-vol$ bin) and its vol$. */
+  poc?: number;
+  pocVol$?: number;
+  clusters?: PulseCluster[];
 }
 
 export const QUIET = '#0d1530';
@@ -55,10 +97,11 @@ const DELTA_STOPS: Array<[number, string]> = [
 ];
 const VOLUME_STOPS: Array<[number, string]> = [
   [0, '#0d1530'],
-  [0.2, '#0f766e'],
-  [0.4, '#22c55e'],
-  [0.6, '#e8e337'],
-  [0.8, '#ff8a00'],
+  [0.17, '#0f5f6e'],
+  [0.34, '#4caf50'],
+  [0.5, '#9be33b'],
+  [0.66, '#e8e337'],
+  [0.83, '#ff8a00'],
   [1, '#ff3b30'],
 ];
 
@@ -122,8 +165,8 @@ export function blockColor(ratio: number, intensity: number, quiet: boolean, mod
   return mixOklch(BASE, rgbToHex(deltaHue(ratio)), Math.max(0, Math.min(1, intensity)));
 }
 
-/** Blocks for the window of `lookback` bars ending at bar `end`. */
-export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end: number, p: PulseParams): PulseBlock[] {
+/** Blocks (plus POC and HVN clusters) for the window of `lookback` bars ending at bar `end`. */
+export function pulseWindow(bars: readonly FootprintBar[], grid: PriceGrid, end: number, p: PulseParams): Omit<PulseSegment, 'from' | 'to'> {
   const from = Math.max(0, end - p.lookback + 1);
   let hiRow = -Infinity;
   let loRow = Infinity;
@@ -133,7 +176,7 @@ export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end:
     hiRow = Math.max(hiRow, grid.row(b.high));
     loRow = Math.min(loRow, grid.row(b.low));
   }
-  if (!Number.isFinite(hiRow) || !Number.isFinite(loRow)) return [];
+  if (!Number.isFinite(hiRow) || !Number.isFinite(loRow)) return { blocks: [] };
   const nRows = hiRow - loRow + 1;
   const nb = Math.max(1, Math.min(Math.round(p.bands), nRows));
   const vol = new Array<number>(nb).fill(0);
@@ -163,14 +206,19 @@ export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end:
     while (upper < sorted.length && sorted[upper] === v) upper++;
     return nb > 1 ? (lo + upper - 1) / 2 / (nb - 1) : 1;
   };
-  const out: PulseBlock[] = [];
+  const maxVol = sorted[sorted.length - 1] ?? 0;
+  const total = vol.reduce((a, v) => a + v, 0);
+  const blocks: PulseBlock[] = [];
+  let pocK = -1;
   for (let k = 0; k < nb; k++) {
     const r0 = loRow + Math.ceil((k * nRows) / nb);
     const r1 = loRow + Math.ceil(((k + 1) * nRows) / nb) - 1;
-    const intensity = vol[k] > 0 ? rankOf(vol[k]) : 0;
-    const quiet = vol[k] <= 0 || intensity * 100 < p.minPct;
+    const rank = vol[k] > 0 ? rankOf(vol[k]) : 0;
+    const intensity = vol[k] <= 0 ? 0 : p.intensity === 'pct' ? rank : maxVol > 0 ? vol[k] / maxVol : 0;
+    const quiet = vol[k] <= 0 || rank * 100 < p.minPct;
     const ratio = vol[k] > 0 ? del[k] / vol[k] : 0;
-    out.push({
+    if (vol[k] > 0 && (pocK < 0 || vol[k] > vol[pocK])) pocK = k;
+    blocks.push({
       lo: grid.price(r0) - grid.rowSize / 2,
       hi: grid.price(r1) + grid.rowSize / 2,
       vol$: vol[k],
@@ -181,16 +229,84 @@ export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end:
       color: blockColor(ratio, intensity, quiet, p.colorMode),
     });
   }
-  return out;
+  if (pocK < 0) return { blocks };
+  // HVN: bins whose vol$ is in the top hvnPct % (by count, at least one); adjacent ones merge.
+  const nHvn = Math.max(1, Math.round((nb * Math.max(0, Math.min(100, p.hvnPct))) / 100));
+  const cut = sorted[Math.max(0, sorted.length - nHvn)];
+  const clusters: PulseCluster[] = [];
+  let cur: PulseCluster | null = null;
+  for (let k = 0; k < nb; k++) {
+    const on = vol[k] > 0 && vol[k] >= cut;
+    if (!on) {
+      cur = null;
+      continue;
+    }
+    if (!cur) {
+      cur = { lo: blocks[k].lo, hi: blocks[k].hi, vol$: 0, bins: 0, share: 0, poc: false, firstSeen: bars[end]?.start ?? 0 };
+      clusters.push(cur);
+    }
+    cur.hi = blocks[k].hi;
+    cur.vol$ += vol[k];
+    cur.bins++;
+    if (k === pocK) cur.poc = true;
+  }
+  for (const c of clusters) c.share = total > 0 ? c.vol$ / total : 0;
+  const pb = blocks[pocK];
+  return { blocks, poc: (pb.lo + pb.hi) / 2, pocVol$: vol[pocK], clusters };
+}
+
+/** Blocks for the window of `lookback` bars ending at bar `end`. */
+export const pulseBlocks = (bars: readonly FootprintBar[], grid: PriceGrid, end: number, p: PulseParams): PulseBlock[] => pulseWindow(bars, grid, end, p).blocks;
+
+/** Carries `firstSeen` over from the previous segment's clusters that overlap in price (a node that persists). */
+export function linkClusters(prev: readonly PulseCluster[] | undefined, next: PulseCluster[]): void {
+  if (!prev) return;
+  for (const c of next) {
+    for (const q of prev) if (q.lo < c.hi && c.lo < q.hi) c.firstSeen = Math.min(c.firstSeen, q.firstSeen);
+  }
 }
 
 /** Segments covering bars [from, n − 1], `step` bars each, aligned to bar index 0. */
-export function pulseSegments(bars: readonly FootprintBar[], grid: PriceGrid, p: PulseParams, fromBar = 0): PulseSegment[] {
+export function pulseSegments(bars: readonly FootprintBar[], grid: PriceGrid, p: PulseParams, fromBar = 0, prev?: PulseSegment): PulseSegment[] {
   const step = Math.max(1, Math.round(p.step));
   const out: PulseSegment[] = [];
+  let last = prev;
   for (let s = Math.floor(fromBar / step) * step; s < bars.length; s += step) {
     const to = Math.min(bars.length - 1, s + step - 1);
-    out.push({ from: s, to, blocks: pulseBlocks(bars, grid, to, p) });
+    const seg: PulseSegment = { from: s, to, ...pulseWindow(bars, grid, to, p) };
+    if (seg.clusters) linkClusters(last?.clusters, seg.clusters);
+    out.push(seg);
+    last = seg;
   }
   return out;
+}
+
+/** POC glide line: per bar, line += alpha × (POC − line), the POC being the one of the segment holding that bar. */
+export function pocGlide(segments: readonly PulseSegment[], alpha: number): Array<{ bar: number; price: number; intensity: number }> {
+  const a = Math.max(0.01, Math.min(1, alpha));
+  const out: Array<{ bar: number; price: number; intensity: number }> = [];
+  let line: number | null = null;
+  let maxPocVol = 0;
+  for (const s of segments) maxPocVol = Math.max(maxPocVol, s.pocVol$ ?? 0);
+  for (const s of segments) {
+    if (s.poc == null) continue;
+    for (let i = s.from; i <= s.to; i++) {
+      line = line == null ? s.poc : line + a * (s.poc - line);
+      out.push({ bar: i, price: line, intensity: maxPocVol > 0 ? (s.pocVol$ ?? 0) / maxPocVol : 0 });
+    }
+  }
+  return out;
+}
+
+/** Glide line colour by POC intensity: yellow → orange → red. */
+export const pocColor = (intensity: number): string => ramp([[0, '#ffd84a'], [0.6, '#ff8a00'], [1, '#ff3b30']], Math.max(0, Math.min(1, intensity)));
+
+/** Duration as `1h 15m`, `45m`, `2d 3h`. */
+export function fmtDuration(ms: number): string {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
 }

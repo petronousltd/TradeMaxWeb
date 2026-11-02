@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { FootprintBar, PriceGrid } from '../src/core/types';
+import { followFrame, frameForZoom, frameFromRect, frameRange, stepZoom, zoomFactor } from '../src/indicators/loupeFrame';
 import { autoLoupeTicks, barClock, bigValue, buildPrintBar, diagonalImbalance, fmtCompact, parseThreshold } from '../src/indicators/printPro';
-import { DEFAULT_PULSE, deltaHue, mixOklch, pulseBlocks, pulseSegments } from '../src/indicators/pulseV2';
+import { blockColor, DEFAULT_PULSE, deltaHue, fmtDuration, linkClusters, mixOklch, pocGlide, pulseBlocks, pulseSegments, pulseWindow } from '../src/indicators/pulseV2';
 
 const grid = new PriceGrid(0.05);
 /** Footprint bar from {price: [bidUnits, askUnits]}. */
@@ -120,5 +121,107 @@ describe('Pulse V2 heat zones', () => {
     expect(segs[0].blocks[0].ratio).toBeLessThan(0);
     expect(segs[2].blocks[0].ratio).toBeGreaterThan(0);
     expect(pulseSegments(bars, grid, { ...DEFAULT_PULSE, step: 8 }, 10).map((s) => s.from)).toEqual([8, 16]);
+  });
+
+  it('volume mode: intensity = vol$ / max, ramp navy → … → red', () => {
+    const w = pulseWindow(bars, grid, 9, { ...DEFAULT_PULSE, lookback: 10 });
+    // vol units per bar: 100.00 → 11, 100.05 → 10, 100.10 → 0.2
+    expect(w.blocks[0].intensity).toBe(1);
+    expect(w.blocks[1].intensity).toBeCloseTo((10 * 100.05) / (11 * 100), 3);
+    expect(w.blocks[0].color).toBe('rgb(255,59,48)');
+    expect(blockColor(0, 0, false, 'volume')).toBe('rgb(13,21,48)');
+    expect(blockColor(0, 0.34, false, 'volume')).toBe('rgb(76,175,80)');
+    expect(blockColor(0, 0.66, false, 'volume')).toBe('rgb(232,227,55)');
+    expect(blockColor(0, 0.83, false, 'volume')).toBe('rgb(255,138,0)');
+    const pct = pulseWindow(bars, grid, 9, { ...DEFAULT_PULSE, lookback: 10, intensity: 'pct' });
+    expect(pct.blocks.map((b) => b.intensity)).toEqual([1, 0.5, 0]);
+  });
+
+  it('POC = mid of the max-vol$ bin; HVN = top hvnPct % bins merged, with share of profile', () => {
+    // 10 bins over 100.00–100.45; heavy at 100.15, 100.20 (adjacent) and 100.40.
+    const lv: Record<string, [number, number]> = {};
+    for (let k = 0; k < 10; k++) lv[(100 + k * 0.05).toFixed(2)] = [1, 1];
+    lv['100.15'] = [20, 20];
+    lv['100.20'] = [30, 30];
+    lv['100.40'] = [15, 15];
+    const b = [bar(0, lv)];
+    const w = pulseWindow(b, grid, 0, { ...DEFAULT_PULSE, bands: 10, hvnPct: 30 });
+    expect(w.poc).toBeCloseTo(100.2);
+    expect(w.clusters).toHaveLength(2);
+    const [c1, c2] = w.clusters!;
+    expect(c1.bins).toBe(2);
+    expect(c1.lo).toBeCloseTo(100.125);
+    expect(c1.hi).toBeCloseTo(100.225);
+    expect(c1.poc).toBe(true);
+    expect(c2.poc).toBe(false);
+    const total = w.blocks.reduce((a, x) => a + x.vol$, 0);
+    expect(c1.share).toBeCloseTo((40 * 100.15 + 60 * 100.2) / total, 6);
+    expect(c1.vol$ + c2.vol$).toBeCloseTo(total * (c1.share + c2.share), 6);
+  });
+
+  it('POC glide is an EMA per bar toward each segment POC', () => {
+    const segs = [
+      { from: 0, to: 1, blocks: [], poc: 100, pocVol$: 1 },
+      { from: 2, to: 4, blocks: [], poc: 110, pocVol$: 2 },
+    ];
+    const g = pocGlide(segs, 0.3);
+    expect(g.map((x) => x.bar)).toEqual([0, 1, 2, 3, 4]);
+    expect(g[0].price).toBe(100);
+    expect(g[1].price).toBe(100);
+    expect(g[2].price).toBeCloseTo(103);
+    expect(g[3].price).toBeCloseTo(103 + 0.3 * 7);
+    expect(g[4].price).toBeCloseTo(105.1 + 0.3 * 4.9);
+    expect(g[4].intensity).toBe(1);
+    expect(g[0].intensity).toBe(0.5);
+  });
+
+  it('links overlapping clusters across segments for their age, and formats durations', () => {
+    const prev = [{ lo: 10, hi: 11, vol$: 1, bins: 1, share: 0.1, poc: false, firstSeen: 1_000 }];
+    const next = [
+      { lo: 10.5, hi: 12, vol$: 1, bins: 2, share: 0.1, poc: false, firstSeen: 9_000 },
+      { lo: 20, hi: 21, vol$: 1, bins: 1, share: 0.1, poc: false, firstSeen: 9_000 },
+    ];
+    linkClusters(prev, next);
+    expect(next.map((c) => c.firstSeen)).toEqual([1_000, 9_000]);
+    expect(fmtDuration(75 * 60_000)).toBe('1h 15m');
+    expect(fmtDuration(45 * 60_000)).toBe('45m');
+    expect(fmtDuration(120 * 60_000)).toBe('2h');
+    expect(fmtDuration(27 * 3_600_000)).toBe('1d 3h');
+  });
+});
+
+describe('Print Pro Loupe Frame', () => {
+  const starts = Array.from({ length: 10 }, (_, i) => 1_000 + i * 300);
+
+  it('maps a frame to its bar range and a pixel rect to a frame', () => {
+    expect(frameRange({ t0: 1_600, bars: 3, hi: 2, lo: 1 }, starts)).toEqual([2, 4]);
+    expect(frameRange({ t0: 1_700, bars: 3, hi: 2, lo: 1 }, starts)).toEqual([2, 4]); // inside bar 2
+    expect(frameRange({ t0: 3_400, bars: 5, hi: 2, lo: 1 }, starts)).toEqual([8, 9]); // clamped at the live bar
+    // x: 1 px = 10 ms from ts 1000; y: price = 100 − y / 10.
+    const map = { xToTs: (x: number) => 1_000 + x * 10, yToP: (y: number) => 100 - y / 10 };
+    const f = frameFromRect(95, 50, 31, 10, map, starts, 300);
+    expect(f).toEqual({ t0: 1_300, bars: 3, hi: 99, lo: 95 }); // x 31 → ts 1310 (bar 1), x 95 → 1950 (bar 3)
+  });
+
+  it('zoom = panel row ÷ chart row; [ ] step ×1.25 and resize the price span about the centre', () => {
+    expect(zoomFactor(22.2, 3)).toBeCloseTo(7.4);
+    expect(stepZoom(4, 1)).toBe(5);
+    expect(stepZoom(5, -1)).toBe(4);
+    expect(stepZoom(1, -1)).toBe(1);
+    expect(stepZoom(39, 1)).toBe(40);
+    const f = frameForZoom({ t0: 0, bars: 4, hi: 110, lo: 100 }, 5, 200, 0.05);
+    // body 200 px at 5× → 40 chart px → 2.0 price, centred on 105.
+    expect(f.hi).toBeCloseTo(106);
+    expect(f.lo).toBeCloseTo(104);
+  });
+
+  it('Follow tracks the target bar and recentres price when it leaves the middle half', () => {
+    const f = { t0: starts[2], bars: 4, hi: 110, lo: 100 };
+    const a = followFrame(f, starts, 9, 104);
+    expect(frameRange(a, starts)).toEqual([6, 9]);
+    expect([a.hi, a.lo]).toEqual([110, 100]); // 104 inside 102.5–107.5 → no recentre
+    const b = followFrame(f, starts, 9, 109);
+    expect([b.hi, b.lo]).toEqual([114, 104]);
+    expect(frameRange(followFrame(f, starts, 1, 105), starts)).toEqual([0, 1]); // near the start: fewer bars
   });
 });

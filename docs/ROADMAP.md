@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.35.0 — XRay, Pulse V2 POC glide + clusters, Print Pro loupe frame and hover footprint
+
+- Pulse V2 (revised): rolling-profile heat bands coloured by volume intensity (navy → teal → green → yellow → orange
+  → red, vol ÷ max or percentile rank) with a scan-line texture; a glowing POC glide line (EMA `pocSmooth` per bar,
+  yellow → red by POC volume); HVN clusters (top `hvnPct` % bins merged) outlined on hover with a card
+  `$… · N bins · % of profile · lo – hi · age`, click pins it. Legend `120 40 8 0.30 20`; ⚙ has every setting.
+- XRay (Order-flow suite): pressure zones — bins at or above the Filter percentile (legend slider, default 0.80)
+  merged at their VWAP, sell / buy / balanced by delta ratio ±0.1, anchored at the bar where the zone's volume peaked,
+  drawn as glowing streaks under the bars until a close goes through them (then dimmed or hidden). Price-axis pills,
+  dashed guides, hover / click callout (price · volume · side), optional alert when price touches a zone.
+- Print Pro: card `[Loupe] Follow [Fixed]` and mode help tooltips. Zoomed out it switches to candle view: POC /
+  big-print markers on the candles, a cyan Loupe Frame (drag, corner / wheel resize, [ ] zoom, Esc off; Follow tracks
+  the live bar) magnified in a docked panel under the chart (one footprint column per bar, zoom factor, hovered-row
+  values), and a mini footprint screen for the candle under the cursor. New Δ histogram pane (total Δ$ per candle,
+  shared x-axis and crosshair, Δ / Vol / Δ÷Vol on hover).
+- Chart: optional lower sub-pane hook (`chart.lowerPane`) between the price pane and the CVD pane.
+
 ## v1.34.1 — Print Pro / Pulse V2 across the whole chart
 
 - Print Pro columns follow the reference layout: values left-aligned right after the candle line on a narrow strip.
