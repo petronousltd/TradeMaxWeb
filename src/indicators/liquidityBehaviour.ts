@@ -8,10 +8,13 @@
  * Every comparison carries a z-score against chance (sum of the per-case chance variances), so a market is only called
  * different from chance when the sample supports it.
  *
- * suggestNextAction() turns the current pools, the latest sweep / break and this behaviour into a plain plan.
+ * suggestNextAction() turns the current pools, the latest sweep / break and this behaviour into a plain plan; the
+ * trade itself follows the rule in liquidityPlan.ts chosen by scripts/liquidityPlanStudy.ts (sweep-confirmed entry).
  */
 import { candleExpansion, ExpBar } from './expansion';
 import { DrawFeatures, DrawModel, drawProbability, firstTouch, LiquidityEngine, Pool, Sweep } from './liquidityMap';
+import { DEFAULT_PLAN_OPTS, PlanRule, PlanTrade, simulatePlans, Verdict } from './liquidityPlan';
+import planStudy from './liquidityPlanStudy.json';
 import { analyzeTf, resampleBars } from './mtf';
 
 export const AWAY_BARS = [5, 10, 20, 50];
@@ -116,6 +119,41 @@ export interface NextAction {
   entry?: number;
   stop?: number;
   target?: number;
+  /** 'armed' = waiting for the opposing sweep (watch); 'open' = entered on that sweep (plan). */
+  stage?: 'armed' | 'open';
+  /** The opposing pool whose sweep triggers the entry (armed) / was swept (open). */
+  opp?: number;
+  /** Reward : risk of an open plan. */
+  rr?: number;
+}
+
+/** Rule the PLAN uses (scripts/liquidityPlanStudy.ts: best out-of-sample result after costs of the three tested). */
+export const PLAN_RULE: PlanRule = (planStudy as { rule: PlanRule }).rule;
+
+type StudySlice = { trades: number; win: number; meanR: number; t: number; markets: number };
+/** Plain sentence with the rule's tested result for this asset class (or overall). */
+export function planTestedNote(cat?: string): string {
+  const s = planStudy as unknown as { slices: Record<string, StudySlice> };
+  const x = (cat && s.slices[cat]) || s.slices.all;
+  if (!x) return '';
+  const label = cat && s.slices[cat] ? `${cat} markets` : 'all study markets';
+  const edge = x.t >= 2 ? 'positive beyond chance on this sample' : x.t <= -2 ? 'losing on this sample — skip it here' : 'not distinguishable from zero';
+  return `Tested out of sample on ${label}: ${x.trades} trades, ${(x.win * 100).toFixed(0)} % winners, ${x.meanR >= 0 ? '+' : ''}${x.meanR.toFixed(2)} R per trade after costs (t ${x.t.toFixed(1)}) — ${edge}.`;
+}
+
+/**
+ * The plan the shipped rule has running now on these closed candles (armed or open), from this market's verdicts.
+ * Only events in the last few hundred candles count; one plan at a time.
+ */
+export function livePlan(bars: readonly ExpBar[], behaviour: Behaviour, rule: PlanRule = PLAN_RULE): PlanTrade | undefined {
+  if (bars.length < 150) return undefined;
+  const v = { sweep: verdict(behaviour.sweep), break: verdict(behaviour.break) } as Record<'sweep' | 'break', Verdict>;
+  if (![v.sweep, v.break].some((x) => x === 'continues' || x === 'reverses')) return undefined;
+  const w = bars.slice(-1500);
+  const from = Math.max(DEFAULT_PLAN_OPTS.warmup, w.length - (DEFAULT_PLAN_OPTS.armBars + DEFAULT_PLAN_OPTS.maxHold + 5));
+  const last = simulatePlans(w, (how) => v[how], rule, {}, from).pop();
+  if (!last || (last.state !== 'armed' && last.state !== 'open' && last.state !== 'pending')) return undefined;
+  return { ...last, ageBars: w.length - 1 - last.eventIdx };
 }
 
 export interface ActionContext {
@@ -130,6 +168,10 @@ export interface ActionContext {
   /** Higher-timeframe trend: +1 up, −1 down, 0 range / unknown. */
   htf?: number;
   fmt: (p: number) => string;
+  /** The live plan from livePlan() (armed / open), when this market has a verdict. */
+  plan?: PlanTrade;
+  /** Asset class (for the tested-result note). */
+  cat?: string;
 }
 
 const name = (p: Pool) => `${p.side === 'buy' ? 'BSL' : 'SSL'}${p.kind === 'swing' ? '' : ` ${p.kind.toUpperCase()}`}${p.touches > 1 ? ` ×${p.touches}` : ''}`;
@@ -157,6 +199,36 @@ export function suggestNextAction(c: ActionContext): NextAction {
   const stopNote = (p?: Pool) =>
     p ? `Keep stops away from ${name(p)} ${c.fmt(p.price)}: that is where stop runs happen — put them beyond it by ≥ 0.3 ATR (${c.fmt(p.side === 'buy' ? p.price + 0.3 * atr : p.price - 0.3 * atr)}).` : undefined;
 
+  // 0. A plan from this market's verdict is running: armed (waiting for the opposing sweep) or open (entered on it).
+  const pl = c.plan;
+  if (pl && pl.opp && (pl.state === 'armed' || pl.state === 'open')) {
+    const side = pl.dir > 0 ? 'LONG' : 'SHORT';
+    const opp = pl.opp;
+    const oppTxt = `${name(opp)} ${c.fmt(opp.price)}`;
+    const st = c.behaviour ? rate(c.behaviour[pl.how]) : undefined;
+    const why = `${pl.how === 'sweep' ? 'Sweep' : 'Break'} of ${name(pl.pool)} ${c.fmt(pl.pool.price)}${pl.ageBars !== undefined ? ` ${pl.ageBars} candle${pl.ageBars === 1 ? '' : 's'} ago` : ''}: this market then ${pl.dir === (pl.pool.side === 'buy' ? 1 : -1) ? 'continued' : 'reversed'} more often than chance${st && Number.isFinite(st.z) ? ` (z ${st.z.toFixed(1)})` : ''}.`;
+    const tested = planTestedNote(c.cat);
+    if (pl.state === 'armed') {
+      const left = DEFAULT_PLAN_OPTS.armBars - (pl.ageBars ?? 0);
+      steps.push(why);
+      steps.push(
+        `Armed ${side}: don't enter yet. Wait for a sweep of ${oppTxt} — a candle that wicks ${pl.dir < 0 ? 'above' : 'below'} it and closes back ${pl.dir < 0 ? 'below' : 'above'}. Enter on that close, stop just beyond the sweep wick, target ${c.fmt(pl.target)}.`,
+      );
+      steps.push(`Cancel if a candle closes ${pl.dir < 0 ? 'above' : 'below'} ${c.fmt(opp.price)} (the pool breaks), if price reaches ${c.fmt(pl.target)} first, or after ${Math.max(0, left)} more candles.`);
+      if (tested) steps.push(tested);
+      if (c.htf && c.htf !== pl.dir) steps.push('Against the higher-timeframe trend — size down or skip.');
+      steps.push('Paper trade it first; past behaviour can change.');
+      return { kind: 'watch', stage: 'armed', headline: `Armed ${side} — ${pl.dir < 0 ? 'sell' : 'buy'} after a sweep of ${oppTxt}`, steps, dir: pl.dir, target: pl.target, opp: opp.price };
+    }
+    const rr = Math.abs(pl.target - pl.entry!) / Math.abs(pl.entry! - pl.stop!);
+    steps.push(why);
+    steps.push(`${side} entered on the sweep of ${oppTxt}: entry ${c.fmt(pl.entry!)}, stop ${c.fmt(pl.stop!)} (beyond the sweep wick), target ${c.fmt(pl.target)} — reward : risk ${rr.toFixed(1)}.`);
+    if (tested) steps.push(tested);
+    if (expNote) steps.push(expNote);
+    steps.push('Paper trade it first; past behaviour can change.');
+    return { kind: 'plan', stage: 'open', headline: `${side} on the sweep of ${oppTxt}`, steps, dir: pl.dir, entry: pl.entry, stop: pl.stop, target: pl.target, opp: opp.price, rr };
+  }
+
   // 1. Liquidity was just taken: what did THIS market do next, historically?
   if (fresh && c.behaviour) {
     const dirThrough = fresh.pool.side === 'buy' ? 1 : -1;
@@ -168,17 +240,14 @@ export function suggestNextAction(c: ActionContext): NextAction {
       ? `on this market it went on to the next ${fresh.pool.side === 'buy' ? 'higher' : 'lower'} pool ${(r.obs * 100).toFixed(0)} % of the time vs ${(r.chance * 100).toFixed(0)} % by distance alone (${stats.n} cases)`
       : 'no history yet on this market';
     if (v === 'continues' || v === 'reverses') {
+      // A tendency but no live plan (no opposing pool to wait for, or the plan was cancelled): no clean entry. The old
+      // pullback entry with a 0.5-ATR stop lost −0.93 R per trade after costs out of sample (liquidityPlanStudy).
       const dir = (v === 'continues' ? dirThrough : -dirThrough) as 1 | -1;
-      const tgt = dir > 0 ? above : below;
-      const stop = dir > 0 ? Math.min(fresh.pool.price, c.price) - 0.5 * atr : Math.max(fresh.pool.price, c.price) + 0.5 * atr;
-      steps.push(
-        `${what}: ${record} — ${Math.abs(r.z) >= 3 ? `a strong tendency here (z ${r.z.toFixed(1)})` : `a moderate tendency (z ${r.z.toFixed(1)}): with several checks per market, one this size can still be luck`}.`,
-      );
-      steps.push(`Idea: ${dir > 0 ? 'long' : 'short'} on a pullback toward ${c.fmt(fresh.pool.price)} with order-flow confirmation (absorption / delta flip), stop ${c.fmt(stop)}, target ${tgt ? `${name(tgt)} ${c.fmt(tgt.price)}` : 'the next pool'}.`);
-      if (c.htf && c.htf !== dir) steps.push('Against the higher-timeframe trend — size down or skip.');
-      if (expNote) steps.push(expNote);
-      steps.push('Paper trade it first; past behaviour can change.');
-      return { kind: 'plan', headline: `${v === 'continues' ? 'Continuation' : 'Reversal'} tendency after this ${fresh.how}`, steps, dir, entry: fresh.pool.price, stop, target: tgt?.price };
+      steps.push(`${what}: ${record} (z ${r.z.toFixed(1)}).`);
+      steps.push(`No clean ${dir > 0 ? 'long' : 'short'} entry now: the plan waits for a sweep of the nearest ${dir > 0 ? 'sell-side pool below' : 'buy-side pool above'} and there is none to wait for (or it was cancelled). Don't chase.`);
+      const sn = stopNote(dir > 0 ? below : above);
+      if (sn) steps.push(sn);
+      return { kind: 'wait', headline: `${v === 'continues' ? 'Continuation' : 'Reversal'} tendency, no clean entry`, steps, dir };
     }
     steps.push(`${what}: ${record}${v === 'too few' ? ' — too few cases to judge.' : ' — no different from chance, so the event alone is not a reason to trade.'}`);
     steps.push(`Wait for your own setup; the next pools are ${above ? `${name(above)} ${c.fmt(above.price)}` : '—'} above and ${below ? `${name(below)} ${c.fmt(below.price)}` : '—'} below.`);
@@ -236,7 +305,7 @@ export interface MarketAnalysis {
  * Everything the Liquidity Map panel shows for one market, from its closed candles: current pools, this market's
  * behaviour, and the next action (used by the panel and by the all-assets scanner, so both say the same thing).
  */
-export function analyzeMarket(bars: readonly ExpBar[], tfMs: number, model?: DrawModel, fmt: (p: number) => string = (p) => String(p)): MarketAnalysis | undefined {
+export function analyzeMarket(bars: readonly ExpBar[], tfMs: number, model?: DrawModel, fmt: (p: number) => string = (p) => String(p), cat?: string): MarketAnalysis | undefined {
   if (bars.length < 150) return undefined;
   const engine = new LiquidityEngine();
   for (const b of bars.slice(-3000)) engine.push(b);
@@ -247,7 +316,8 @@ export function analyzeMarket(bars: readonly ExpBar[], tfMs: number, model?: Dra
   const price = bars[bars.length - 1].c;
   const f = engine.drawFeatures();
   const pUp = f ? drawProbability(f, model) : undefined;
-  const action = suggestNextAction({ engine, price, behaviour, pUp, features: f, pBig: latestExpansion(bars), htf, fmt });
+  const plan = livePlan(bars, behaviour);
+  const action = suggestNextAction({ engine, price, behaviour, pUp, features: f, pBig: latestExpansion(bars), htf, fmt, plan, cat });
   return { engine, behaviour, action, price, pUp, htf };
 }
 

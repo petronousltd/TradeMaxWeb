@@ -19,7 +19,7 @@ import type { ExpBar } from '../indicators/expansion';
 import { baselineProbability, bookPools, drawProbability, DrawModel, LiquidityEngine, liquidationClusters, Pool } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
-import { AWAY_BARS, Behaviour, latestExpansion, measureBehaviour, NextAction, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
+import { AWAY_BARS, Behaviour, latestExpansion, livePlan, measureBehaviour, NextAction, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
 import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ChartView } from './chart';
@@ -187,7 +187,20 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
     if (actionCache?.sig === sig2) return actionCache.a;
     const d = nextDraw();
     const dp = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid.rowSize) - 1e-9)));
-    const a = suggestNextAction({ engine, price, behaviour: beh?.key === behKey() ? beh.b : undefined, pUp: d?.p, features: d?.f, pBig: latestExpansion(engine.bars), htf: beh?.htf, fmt: (p) => p.toFixed(dp) });
+    const b = beh?.key === behKey() ? beh.b : undefined;
+    const f = app.feed;
+    const a = suggestNextAction({
+      engine,
+      price,
+      behaviour: b,
+      pUp: d?.p,
+      features: d?.f,
+      pBig: latestExpansion(engine.bars),
+      htf: beh?.htf,
+      fmt: (p) => p.toFixed(dp),
+      plan: b ? livePlan(engine.bars, b) : undefined,
+      cat: f ? categoryOf(f.feedKind ?? '', f.symbol) : undefined,
+    });
     actionCache = { sig: sig2, a };
     return a;
   };
@@ -268,14 +281,25 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
           g.fill();
         }
       }
-      // Next-action plan levels (only when the market's own history supports a trade idea).
+      // Next-action plan levels (only when the market's own history supports a trade idea): an armed plan shows the
+      // opposing pool whose sweep triggers the entry and the target; an open plan shows entry / stop / target.
       const act = bodies.size ? nextAction() : undefined;
-      if (act?.kind === 'plan')
-        for (const [p, label, col] of [
-          [act.entry, 'Plan entry', '#b0bec5'],
-          [act.stop, 'Plan stop', '#ef5350'],
-          [act.target, 'Plan target', '#26a69a'],
-        ] as const) {
+      const side = act?.dir === 1 ? 'long' : 'short';
+      const levels: ReadonlyArray<readonly [number | undefined, string, string]> =
+        act?.stage === 'armed'
+          ? [
+              [act.opp, `Armed ${side}: wait for a sweep here`, '#ffb74d'],
+              [act.target, 'Plan target', '#26a69a'],
+            ]
+          : act?.kind === 'plan'
+            ? [
+                [act.entry, `Plan entry${act.rr ? ` · R:R ${act.rr.toFixed(1)}` : ''}`, '#b0bec5'],
+                [act.stop, 'Plan stop', '#ef5350'],
+                [act.target, 'Plan target', '#26a69a'],
+              ]
+            : [];
+      if (levels.length)
+        for (const [p, label, col] of levels) {
           if (p === undefined || !inView(p)) continue;
           const y = Math.round(tr.pToY(p)) + 0.5;
           g.strokeStyle = col;
@@ -354,9 +378,10 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
 ${
   act
     ? `<div style="border:1px solid ${actColor};border-radius:6px;padding:6px 8px;margin:4px 0 8px">
-<div style="font-weight:600;color:${actColor}">${act.kind === 'plan' ? 'PLAN' : act.kind === 'watch' ? 'WATCH' : 'WAIT'} · ${esc(act.headline)}</div>
+<div style="font-weight:600;color:${actColor}">${act.kind === 'plan' ? 'PLAN' : act.stage === 'armed' ? 'ARMED' : act.kind === 'watch' ? 'WATCH' : 'WAIT'} · ${esc(act.headline)}</div>
 <ul style="margin:4px 0 0 16px;padding:0">${act.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
-${act.kind === 'plan' ? `<div class="mu" style="margin-top:4px">Entry ${act.entry !== undefined ? act.entry.toFixed(dp) : '—'} · stop ${act.stop !== undefined ? act.stop.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
+${act.kind === 'plan' ? `<div class="mu" style="margin-top:4px">Entry ${act.entry !== undefined ? act.entry.toFixed(dp) : '—'} · stop ${act.stop !== undefined ? act.stop.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'}${act.rr ? ` · R:R ${act.rr.toFixed(1)}` : ''} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
+${act.stage === 'armed' ? `<div class="mu" style="margin-top:4px">Waiting for a sweep of ${act.opp !== undefined ? act.opp.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
 </div>`
     : ''
 }

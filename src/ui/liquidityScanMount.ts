@@ -14,7 +14,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { ExpBar } from '../indicators/expansion';
-import { analyzeMarket, MarketAnalysis, rate } from '../indicators/liquidityBehaviour';
+import { analyzeMarket, MarketAnalysis, planTestedNote, rate } from '../indicators/liquidityBehaviour';
 import type { DrawModel } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
@@ -33,6 +33,8 @@ const RANK = { plan: 0, watch: 1, wait: 2 } as const;
 interface Row {
   info: SymbolInfo;
   a?: MarketAnalysis;
+  /** Asset class (for the plan rule's tested result). */
+  cat?: string;
   err?: string;
 }
 
@@ -80,27 +82,35 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     const a = r.a?.action;
     if (!a) return '<span class="rs-muted">…</span>';
     const col = a.kind === 'plan' ? '#26a69a' : a.kind === 'watch' ? '#ffb74d' : '#90a4ae';
-    const side = a.kind === 'plan' ? (a.dir === 1 ? ' LONG' : ' SHORT') : '';
-    return `<b style="color:${col}">${a.kind.toUpperCase()}${side}</b>`;
+    const side = a.kind === 'plan' || a.stage === 'armed' ? (a.dir === 1 ? ' LONG' : ' SHORT') : '';
+    return `<b style="color:${col}">${a.stage === 'armed' ? 'ARMED' : a.kind.toUpperCase()}${side}</b>`;
   };
   const detailCell = (r: Row): string => {
     const a = r.a;
     if (!a) return '';
     const act = a.action;
-    const levels = act.kind === 'plan' ? `<div class="rs-muted">entry ${fmtP(act.entry)} · stop ${fmtP(act.stop)} · target ${fmtP(act.target)} · |z| ${planZ(a).toFixed(1)}</div>` : '';
-    return `${esc(act.headline)}${levels}<div class="rs-muted">${a.behaviour.bars.toLocaleString()} candles · sweeps ${a.behaviour.sweep.n} · breaks ${a.behaviour.break.n}${a.htf ? ` · HTF ${a.htf > 0 ? 'up' : 'down'}` : ''}</div>`;
+    const tested = act.kind === 'plan' || act.stage === 'armed' ? `<div class="rs-muted">${esc(planTestedNote(r.cat))}</div>` : '';
+    const levels =
+      act.kind === 'plan'
+        ? `<div class="rs-muted">entry ${fmtP(act.entry)} · stop ${fmtP(act.stop)} · target ${fmtP(act.target)}${act.rr ? ` · R:R ${act.rr.toFixed(1)}` : ''} · |z| ${planZ(a).toFixed(1)}</div>`
+        : act.stage === 'armed'
+          ? `<div class="rs-muted">wait for a sweep of ${fmtP(act.opp)} · then target ${fmtP(act.target)} · cancel on a close beyond ${fmtP(act.opp)}</div>`
+          : '';
+    return `${esc(act.headline)}${levels}${tested}<div class="rs-muted">${a.behaviour.bars.toLocaleString()} candles · sweeps ${a.behaviour.sweep.n} · breaks ${a.behaviour.break.n}${a.htf ? ` · HTF ${a.htf > 0 ? 'up' : 'down'}` : ''}</div>`;
   };
+  /** PLAN first, then ARMED, then WATCH, then WAIT. */
+  const rankOf = (a?: MarketAnalysis) => (a ? (a.action.stage === 'armed' ? 0.5 : RANK[a.action.kind]) : 3);
 
   const render = () => {
     const sorted = [...rows].sort((x, y) => {
-      const kx = x.a ? RANK[x.a.action.kind] : 3;
-      const ky = y.a ? RANK[y.a.action.kind] : 3;
+      const kx = rankOf(x.a);
+      const ky = rankOf(y.a);
       if (kx !== ky) return kx - ky;
       return x.a && y.a && kx === 0 ? planZ(y.a) - planZ(x.a) : 0;
     });
     const shown = showAll ? sorted : sorted.filter((r) => r.a && r.a.action.kind !== 'wait');
-    const counts = { plan: 0, watch: 0, wait: 0 };
-    for (const r of rows) if (r.a) counts[r.a.action.kind]++;
+    const counts = { plan: 0, armed: 0, watch: 0, wait: 0 };
+    for (const r of rows) if (r.a) counts[r.a.action.stage === 'armed' ? 'armed' : r.a.action.kind]++;
     for (const body of bodies) {
       body.innerHTML = `<div class="rs-win">
         <div class="rs-bar">
@@ -111,7 +121,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
           ${running ? '<button data-ls="stop">■ Stop</button>' : '<button data-ls="scan" class="rs-go">Scan</button>'}
           <label class="rs-chk"><input type="checkbox" data-ls="all"${showAll ? ' checked' : ''}> Show WAIT too</label>
         </div>
-        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.watch} WATCH · ${counts.wait} WAIT` : ''}</div>
+        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.armed} ARMED · ${counts.watch} WATCH · ${counts.wait} WAIT` : ''}</div>
         <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Why</th><th></th></tr></thead><tbody>
         ${
           shown.length
@@ -124,7 +134,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
             : `<tr><td colspan="5" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No PLAN or WATCH right now — tick “Show WAIT too” to see every asset.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
-        <p class="rs-muted rs-note">Same analysis as the Liquidity Map panel, on each asset's own history. PLAN appears only when that asset's past behaviour after the sweep / break that just happened differs from chance (≥ 30 cases, ≥ 2 standard errors) — confirm with order flow and paper trade first; not financial advice.</p>
+        <p class="rs-muted rs-note">Same analysis as the Liquidity Map panel, on each asset's own history. A trade idea appears only when that asset's past behaviour after the sweep / break that just happened differs from chance (≥ 30 cases, ≥ 2 standard errors). It is first ARMED: the entry waits for the nearest pool on the stop side to be swept (wick through, close back), so the stop sits beyond liquidity that was already taken; it becomes a PLAN on that sweep and is cancelled if that pool breaks. Each row shows how this rule did out of sample after costs — confirm with order flow and paper trade first; not financial advice.</p>
       </div>`;
     }
   };
@@ -155,7 +165,8 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
               .filter((b) => b.t + tfMs <= now);
             if (bars.length < 150) throw new Error('not enough history');
             const cat = categoryOf(kind, r.info.symbol);
-            r.a = analyzeMarket(bars, tfMs, cat ? MODELS[cat]?.model : undefined, fmtP);
+            r.cat = cat;
+            r.a = analyzeMarket(bars, tfMs, cat ? MODELS[cat]?.model : undefined, fmtP, cat);
             if (!r.a) throw new Error('no liquidity picture yet');
           } catch (e) {
             if (ac.signal.aborted) return;

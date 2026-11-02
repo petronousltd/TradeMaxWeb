@@ -1,0 +1,65 @@
+{
+ "generated": "2026-11-02T07:35:51.986Z",
+ "rule": "sweepConfirm",
+ "marketsUsed": 286,
+ "withVerdict": 53,
+ "oldTightMeanR": -0.927,
+ "slices": {
+  "all": {
+   "trades": 575,
+   "win": 0.228,
+   "meanR": -0.133,
+   "t": -1,
+   "markets": 53
+  },
+  "commodities": {
+   "trades": 158,
+   "win": 0.31,
+   "meanR": -0.234,
+   "t": -1.1,
+   "markets": 13
+  },
+  "crypto": {
+   "trades": 42,
+   "win": 0.119,
+   "meanR": -0.615,
+   "t": -2.2,
+   "markets": 4
+  },
+  "forex": {
+   "trades": 38,
+   "win": 0.237,
+   "meanR": -0.089,
+   "t": -0.2,
+   "markets": 4
+  },
+  "gold": {
+   "trades": 26,
+   "win": 0.038,
+   "meanR": -1.115,
+   "t": -2.6,
+   "markets": 3
+  },
+  "indices": {
+   "trades": 129,
+   "win": 0.155,
+   "meanR": -0.786,
+   "t": -3.2,
+   "markets": 9
+  },
+  "stocks": {
+   "trades": 27,
+   "win": 0.296,
+   "meanR": -0.062,
+   "t": -0.1,
+   "markets": 5
+  },
+  "synthetic": {
+   "trades": 155,
+   "win": 0.252,
+   "meanR": 0.786,
+   "t": 2.4,
+   "markets": 15
+  }
+ }
+}

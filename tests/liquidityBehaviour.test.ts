@@ -71,11 +71,26 @@ describe('next action', () => {
     const noEdge = suggestNextAction({ engine: e, price: 100.5, behaviour: beh(56), pUp: 0.5, fmt });
     expect(noEdge.kind).toBe('wait');
     expect(noEdge.headline).toMatch(/no proven follow-through/);
+    // A tendency alone no longer gives a pullback entry with a tight stop: without a live plan it says "no clean entry".
     const reverses = suggestNextAction({ engine: e, price: 100.5, behaviour: beh(35), pUp: 0.5, fmt });
-    expect(reverses.kind).toBe('plan');
+    expect(reverses.kind).toBe('wait');
     expect(reverses.dir).toBe(-1);
-    expect(reverses.stop!).toBeGreaterThan(above.price);
-    expect(reverses.target!).toBeLessThan(100.5);
+    expect(reverses.headline).toMatch(/no clean entry/);
+  });
+
+  it('a live plan shows as ARMED (watch, waiting for the opposing sweep) and then as an open PLAN with reward:risk', () => {
+    const e = base();
+    const pool = { id: 1, side: 'sell' as const, price: 100, kind: 'swing' as const, strength: 1, touches: 1, born: 0 };
+    const opp = { id: 2, side: 'buy' as const, price: 110, kind: 'equal' as const, strength: 2, touches: 2, born: 0 };
+    const armed = { rule: 'sweepConfirm' as const, how: 'break' as const, dir: -1 as const, eventIdx: 5, eventT: 0, pool, opp, target: 95, atr: 2, state: 'armed' as const, ageBars: 3 };
+    const w = suggestNextAction({ engine: e, price: 101, behaviour: beh(65), fmt, plan: armed, cat: 'synthetic' });
+    expect(w).toMatchObject({ kind: 'watch', stage: 'armed', dir: -1, opp: 110, target: 95 });
+    expect(w.headline).toMatch(/Armed SHORT — sell after a sweep of BSL EQUAL ×2 110/);
+    expect(w.steps.join(' ')).toMatch(/Cancel if a candle closes above 110/);
+    expect(w.steps.join(' ')).toMatch(/Tested out of sample on synthetic markets/);
+    const open = suggestNextAction({ engine: e, price: 107, behaviour: beh(65), fmt, plan: { ...armed, state: 'open', entry: 107, stop: 111 } });
+    expect(open).toMatchObject({ kind: 'plan', stage: 'open', entry: 107, stop: 111, target: 95 });
+    expect(open.rr).toBeCloseTo(3);
   });
 });
 
