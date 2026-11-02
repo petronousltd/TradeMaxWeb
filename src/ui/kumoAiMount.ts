@@ -12,6 +12,7 @@
  */
 import type { OrderflowApp } from '../app';
 import { atrOf, baselineChance, buildKumoPrompt, KUMO_SYSTEM, KumoForecast, KumoRecord, kumoStats, parseKumo, scoreKumo } from '../ai/kumo';
+import { buildKumoRelational, KUMO_HORIZON, kumoRelationalForecast, parseKumoRelational } from '../ai/kumoRelational';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
@@ -29,6 +30,7 @@ interface AiApi {
   setKey(key: string): Promise<AiStatus>;
   setModel(id: string): Promise<AiStatus>;
   models(): Promise<{ models?: string[]; error?: string }>;
+  kumo(payload: Record<string, unknown>): Promise<{ result?: unknown; error?: string }>;
   forecast(req: { system: string; user: string }): Promise<{ text?: string; model?: string; error?: string; switched?: { from: string; to: string } }>;
 }
 
@@ -90,6 +92,14 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
   let notice = '';
   let last: { rec: KumoRecord; f: KumoForecast } | undefined;
   let showOnChart = true;
+  /** 'kumo' = NVIDIA kumo-relational (structured-data predictions); 'chat' = an NVIDIA chat model reading the analysis. */
+  let engine: 'kumo' | 'chat' = (() => {
+    try {
+      return localStorage.getItem(`${KEY}.engine`) === 'chat' ? 'chat' : 'kumo';
+    } catch {
+      return 'kumo';
+    }
+  })();
   const bodies = new Set<HTMLElement>();
 
   const refreshStatus = async () => {
@@ -168,8 +178,15 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
       const opts = [...new Set([status?.model ?? '', ...models].filter(Boolean))];
       body.innerHTML = `<div class="kai">
         ${keyRow}
-        <div class="kai-row">Model <select data-kai="model">${opts.map((m) => `<option${m === status?.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
-          <button data-kai="models" ${status?.hasKey ? '' : 'disabled'}>Load models</button></div>
+        <div class="kai-row">Engine <select data-kai="engine">
+          <option value="kumo"${engine === 'kumo' ? ' selected' : ''}>Kumo relational (NVIDIA) — learns this market's history</option>
+          <option value="chat"${engine === 'chat' ? ' selected' : ''}>Chat model — reads the analysis in words</option></select></div>
+        ${
+          engine === 'chat'
+            ? `<div class="kai-row">Model <select data-kai="model">${opts.map((m) => `<option${m === status?.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          <button data-kai="models" ${status?.hasKey ? '' : 'disabled'}>Load models</button></div>`
+            : `<div class="kai-muted">Sends ~200 past candles of this market (features + whether price reached ±1/2/3 ATR within ${KUMO_HORIZON} candles) and asks the same for now.</div>`
+        }
         <div class="kai-row"><button class="kai-go" data-kai="go" ${status?.hasKey && !busy && app.feed ? '' : 'disabled'}>🔮 Forecast ${esc(app.feed?.symbol ?? '')} ${tfLabel(app.cfg.timeframeMs)}</button>
           <label><input type="checkbox" data-kai="show"${showOnChart ? ' checked' : ''}> Draw on chart</label>
           ${busy ? `<span class="kai-muted">${esc(busy)}</span>` : ''}</div>
@@ -178,7 +195,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
         ${error ? `<div class="kai-err">${esc(error)}</div>` : ''}
         ${forecastHtml()}
         ${statsHtml()}
-        <p class="kai-muted">A language model's reading of the measured analysis — not a proven predictor and not financial advice. Kumo never places orders; check its track record before acting on it.</p>
+        <p class="kai-muted">${engine === 'kumo' ? "Kumo's probabilities come from this market's own recent history; each is shown next to its base rate" : "A language model's reading of the measured analysis"} — not a proven predictor and not financial advice. Kumo never places orders; check its track record before acting on it.</p>
       </div>`;
     }
   };
@@ -215,43 +232,58 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
       const bars = await closedBars(ac.signal);
       if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
       if (bars.length < 150) throw new Error(`Need at least 150 closed candles (have ${bars.length}).`);
-      const cat = categoryOf(feed.feedKind ?? '', feed.symbol);
-      const analysis = analyzeMarket(bars, tf, cat ? MODELS[cat]?.model : undefined, fmtP);
-      const reads: TfRead[] = [];
-      if (hasHistory(feed)) {
-        for (const h of HTF) {
-          if (h.ms <= tf) continue;
-          try {
-            const hb = (await fetchHistoryBars(feed, h.ms, new PriceGrid(1), h.bars, ac.signal)).map(toExp).filter((b) => b.t + h.ms <= Date.now());
-            const r = analyzeTf(h.tf, hb);
-            if (r) reads.push(r);
-          } catch {
-            /* that timeframe is unavailable on this venue */
-          }
-          if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
-        }
-      }
-      const own = analyzeTf(tfLabel(tf), bars.slice(-300));
-      if (own) reads.push(own);
-      // Real aggressor delta only (history-built candles carry estimates).
-      const delta = (app.fp?.bars ?? [])
-        .filter((b) => !b.approx && b.start + tf <= Date.now())
-        .slice(-20)
-        .map((b) => b.delta);
-      const user = buildKumoPrompt({ symbol: feed.symbol, tfLabel: tfLabel(tf), tfMs: tf, bars, analysis, reads, top: reads.length ? topDown(reads) : undefined, delta: delta.length >= 5 ? delta : undefined, fmt: fmtP });
-      busy = `Asking ${status?.model ?? 'the model'}…`;
-      render();
-      const res = await a.forecast({ system: KUMO_SYSTEM, user });
-      if (res.switched) {
-        notice = `NVIDIA retired ${res.switched.from}; switched to ${res.switched.to} (change it under Model).`;
-        status = await a.status();
-      }
-      if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
-      if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
       const lastBar = bars[bars.length - 1];
-      const parsed = parseKumo(res.text, lastBar.c, atrOf(bars));
-      if (!parsed.ok) throw new Error(`Forecast not usable: ${parsed.error}`);
-      const f = parsed.forecast;
+      let f: KumoForecast;
+      let modelName: string;
+      if (engine === 'kumo') {
+        const req = buildKumoRelational(bars);
+        if (!req) throw new Error(`Kumo needs at least 300 closed candles (have ${bars.length}).`);
+        busy = `Asking NVIDIA kumo-relational (${req.anchors} past candles as context)…`;
+        render();
+        const res = await a.kumo(req.payload);
+        if (res.error || res.result === undefined) throw new Error(res.error ?? 'No answer.');
+        if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
+        f = kumoRelationalForecast(parseKumoRelational(res.result, req), req, fmtP);
+        modelName = 'nvidia/kumo-relational';
+      } else {
+        const cat = categoryOf(feed.feedKind ?? '', feed.symbol);
+        const analysis = analyzeMarket(bars, tf, cat ? MODELS[cat]?.model : undefined, fmtP);
+        const reads: TfRead[] = [];
+        if (hasHistory(feed)) {
+          for (const h of HTF) {
+            if (h.ms <= tf) continue;
+            try {
+              const hb = (await fetchHistoryBars(feed, h.ms, new PriceGrid(1), h.bars, ac.signal)).map(toExp).filter((b) => b.t + h.ms <= Date.now());
+              const r = analyzeTf(h.tf, hb);
+              if (r) reads.push(r);
+            } catch {
+              /* that timeframe is unavailable on this venue */
+            }
+            if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
+          }
+        }
+        const own = analyzeTf(tfLabel(tf), bars.slice(-300));
+        if (own) reads.push(own);
+        // Real aggressor delta only (history-built candles carry estimates).
+        const delta = (app.fp?.bars ?? [])
+          .filter((b) => !b.approx && b.start + tf <= Date.now())
+          .slice(-20)
+          .map((b) => b.delta);
+        const user = buildKumoPrompt({ symbol: feed.symbol, tfLabel: tfLabel(tf), tfMs: tf, bars, analysis, reads, top: reads.length ? topDown(reads) : undefined, delta: delta.length >= 5 ? delta : undefined, fmt: fmtP });
+        busy = `Asking ${status?.model ?? 'the model'}…`;
+        render();
+        const res = await a.forecast({ system: KUMO_SYSTEM, user });
+        if (res.switched) {
+          notice = `NVIDIA retired ${res.switched.from}; switched to ${res.switched.to} (change it under Model).`;
+          status = await a.status();
+        }
+        if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
+        if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
+        const parsed = parseKumo(res.text, lastBar.c, atrOf(bars));
+        if (!parsed.ok) throw new Error(`Forecast not usable: ${parsed.error}`);
+        f = parsed.forecast;
+        modelName = res.model ?? status?.model ?? '';
+      }
       const rec: KumoRecord = {
         id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
         symbol: feed.symbol,
@@ -264,7 +296,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
         invalidation: f.invalidation,
         horizonBars: f.horizonBars,
         confidence: f.confidence,
-        model: res.model ?? status?.model ?? '',
+        model: modelName,
       };
       records.push(rec);
       records = records.slice(-MAX_RECORDS);
@@ -347,6 +379,14 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView }): { ope
         const r = await a.setModel((t as HTMLSelectElement).value);
         error = r.error ?? '';
         status = r;
+        render();
+      } else if (act === 'engine') {
+        engine = (t as HTMLSelectElement).value === 'chat' ? 'chat' : 'kumo';
+        try {
+          localStorage.setItem(`${KEY}.engine`, engine);
+        } catch {
+          /* storage unavailable */
+        }
         render();
       } else if (act === 'show') {
         showOnChart = (t as HTMLInputElement).checked;

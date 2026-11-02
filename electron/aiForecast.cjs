@@ -8,6 +8,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const HOST = 'https://integrate.api.nvidia.com';
+// NVIDIA kumo-relational (KumoRFM): in-context predictions on structured data.
+const KUMO_HOST = 'https://ai.api.nvidia.com';
+const KUMO_PATH = '/v1/structured-data/nvidia/kumo-relational/predictions';
+const MAX_KUMO_BYTES = 3_000_000;
 const DEFAULT_MODEL = 'meta/llama-3.3-70b-instruct';
 const KEY_RE = /^nvapi-[A-Za-z0-9_-]{20,200}$/;
 const MODEL_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
@@ -81,13 +85,13 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
   /** Error text from NVIDIA without anything that could echo the key. */
   const clean = (s) => String(s ?? '').replace(/nvapi-[A-Za-z0-9_-]+/g, 'nvapi-…').slice(0, 300);
 
-  const call = async (pathname, init) => {
+  const call = async (pathname, init, host = HOST) => {
     const k = key();
     if (!k) throw new Error('Add your NVIDIA API key first.');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
-      const r = await net.fetch(HOST + pathname, {
+      const r = await net.fetch(host + pathname, {
         ...init,
         signal: ctl.signal,
         credentials: 'omit',
@@ -120,6 +124,26 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
   };
 
   ipcMain.handle('ai-status', () => status());
+
+  // Kumo relational: the renderer builds the request from market data only; the host and path are fixed here.
+  ipcMain.handle('ai-kumo', async (_e, payload) => {
+    if (!payload || typeof payload !== 'object' || payload.model !== 'kumo-relational') return { error: 'Not a kumo-relational request.' };
+    const body = JSON.stringify(payload);
+    if (body.length > MAX_KUMO_BYTES) return { error: 'Kumo request too large.' };
+    if (!key()) return { error: 'Add your NVIDIA API key first.' };
+    if (busy) return { error: 'A forecast is already running.' };
+    const wait = lastCall + MIN_GAP_MS - Date.now();
+    if (wait > 0) return { error: `Please wait ${Math.ceil(wait / 1000)} s between forecasts.` };
+    busy = true;
+    lastCall = Date.now();
+    try {
+      return { result: await call(KUMO_PATH, { method: 'POST', body }, KUMO_HOST) };
+    } catch (e) {
+      return { error: String(e.message || e) };
+    } finally {
+      busy = false;
+    }
+  });
 
   ipcMain.handle('ai-set-key', (_e, k) => {
     const v = typeof k === 'string' ? k.trim() : '';
@@ -163,6 +187,7 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
     const system = String((req && req.system) ?? '');
     const user = String((req && req.user) ?? '');
     if (!user || system.length + user.length > MAX_PROMPT) return { error: 'Prompt missing or too large.' };
+    if (!key()) return { error: 'Add your NVIDIA API key first.' };
     if (busy) return { error: 'A forecast is already running.' };
     const wait = lastCall + MIN_GAP_MS - Date.now();
     if (wait > 0) return { error: `Please wait ${Math.ceil(wait / 1000)} s between forecasts.` };

@@ -158,6 +158,8 @@ contextBridge.exposeInMainWorld('trademaxAi', {
   setModel: (id) => ipcRenderer.invoke('ai-set-model', String(id ?? '')),
   models: () => ipcRenderer.invoke('ai-models'),
   forecast: (req) => ipcRenderer.invoke('ai-forecast', { system: String(req?.system ?? ''), user: String(req?.user ?? '') }),
+  /** NVIDIA kumo-relational prediction (request built from market data; returns { result } or { error }). */
+  kumo: (payload) => ipcRenderer.invoke('ai-kumo', JSON.parse(JSON.stringify(payload ?? {}))),
 });
 
 /** Tools → Network: Secure DNS setting and the exchange reachability / region check. */
