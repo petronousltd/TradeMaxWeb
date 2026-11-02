@@ -171,6 +171,9 @@ export class ChartView {
     this.overlayFn = safe;
   }
   private overlayFn?: (g: CanvasRenderingContext2D, t: ChartTransform) => void;
+  /** Background layer drawn above the grid / heatmap and under the bars (one owner; chain like `overlay`). */
+  underlay?: (g: CanvasRenderingContext2D, t: ChartTransform) => void;
+  private underlayErr?: unknown;
   /** Mapping of the last render, for mouse tools. */
   transform?: ChartTransform;
   /** A drawing tool owns the mouse (disables drag-to-pan). */
@@ -348,12 +351,12 @@ export class ChartView {
   }
 
   /** Registers a predicate that, while true, makes the chart's own drawing of `concept` yield. */
-  claim(concept: 'vwap' | 'nodes', owner: string, active: () => boolean): void {
+  claim(concept: 'vwap' | 'nodes' | 'footprint', owner: string, active: () => boolean): void {
     this.claims.set(`${concept}:${owner}`, active);
   }
 
   /** True when another layer currently draws `concept`. */
-  claimed(concept: 'vwap' | 'nodes'): boolean {
+  claimed(concept: 'vwap' | 'nodes' | 'footprint'): boolean {
     for (const [k, f] of this.claims)
       if (k.startsWith(concept + ':')) {
         try {
@@ -661,6 +664,57 @@ export class ChartView {
       );
     } else if (this.opts.heatmap && app.heatmap.columns.length) this.drawHeatmap(g, app, first, last, xLeft, plotR, y, scale.fromY);
 
+    // Transform for mouse tools, the underlay and the custom overlay layer (built before the bars so the underlay
+    // can draw behind them).
+    const xToIndex = (x: number) => clamp(Math.floor(first + (x - xLeft(first)) / this.barW), 0, bars.length - 1);
+    this.transform = {
+      plotRight: plotR,
+      priceBottom,
+      tsToX: (ts) => {
+        const i = barIndexAt(bars, ts, 0, bars.length - 1);
+        if (i === undefined) return xLeft(0) - ((bars[0].start - ts) / tf) * this.barW;
+        const f = (ts - bars[i].start) / dur(i);
+        return xLeft(i) + (priceBased && i < bars.length - 1 ? Math.min(1, f) : f) * this.barW;
+      },
+      xToTs: (x) => {
+        const fi = first + (x - xLeft(first)) / this.barW;
+        const i = Math.max(0, Math.min(bars.length - 1, Math.floor(fi)));
+        return bars[i].start + (fi - i) * dur(i);
+      },
+      pToY: y,
+      yToP: scale.fromY,
+      barIndexToX: (i) => xLeft(i) + this.barW / 2,
+      first,
+      last,
+      msPerPx: tf / this.barW,
+      pricePerPx: (pMax - pMin) / paneH,
+      priceTop,
+      barW: this.barW,
+      series: bars,
+      chartType: type,
+      priceBased,
+      scaleMode: scale.mode,
+      invertScale: this.invertScale,
+      displayPrice: scale.display,
+      xToIndex,
+      labels: board,
+      density,
+      tick: this.tick,
+      fmtPrice: fp,
+      lastPrice: liveBar.close,
+    };
+    // Background layers (e.g. Pulse V2 heat zones): above the grid / heatmap, under everything else.
+    if (!this.hideOverlays && this.underlay) {
+      g.save();
+      try {
+        this.underlay(g, this.transform);
+      } catch (e) {
+        if (!this.underlayErr) console.error('chart underlay failed', (this.underlayErr = e));
+      } finally {
+        g.restore();
+      }
+    }
+
     // Session value area + HVN/LVN bands.
     if (d.va) {
       g.fillStyle = C.va;
@@ -700,7 +754,10 @@ export class ChartView {
     const footprint = footprintMode && this.barW >= 46 && rowH * kFp >= 9 && kFp <= 1000;
     const kCl = footprint ? kFp : mergeFor(3);
     const cluster = footprintMode && !footprint && this.barW >= 5;
-    if (footprint || cluster) {
+    // A footprint indicator (Print Pro) that draws its own columns and candle lines owns the bar area.
+    if (!priceBased && this.claimed('footprint')) {
+      // nothing: the claiming layer draws the bars
+    } else if (footprint || cluster) {
       const k = footprint ? kFp : kCl;
       const rs = grid.rowSize * k;
       // Merged row m covers rows m·k … m·k + k − 1; its centre price keeps the cell edges on the tick grid.
@@ -946,45 +1003,7 @@ export class ChartView {
       g.lineWidth = 1;
     });
 
-    // Transform for mouse tools + custom overlay layer.
-    const xToIndex = (x: number) => clamp(Math.floor(first + (x - xLeft(first)) / this.barW), 0, bars.length - 1);
-    this.transform = {
-      plotRight: plotR,
-      priceBottom,
-      tsToX: (ts) => {
-        const i = barIndexAt(bars, ts, 0, bars.length - 1);
-        if (i === undefined) return xLeft(0) - ((bars[0].start - ts) / tf) * this.barW;
-        const f = (ts - bars[i].start) / dur(i);
-        return xLeft(i) + (priceBased && i < bars.length - 1 ? Math.min(1, f) : f) * this.barW;
-      },
-      xToTs: (x) => {
-        const fi = first + (x - xLeft(first)) / this.barW;
-        const i = Math.max(0, Math.min(bars.length - 1, Math.floor(fi)));
-        return bars[i].start + (fi - i) * dur(i);
-      },
-      pToY: y,
-      yToP: scale.fromY,
-      barIndexToX: (i) => xLeft(i) + this.barW / 2,
-      first,
-      last,
-      msPerPx: tf / this.barW,
-      pricePerPx: (pMax - pMin) / paneH,
-      priceTop,
-      barW: this.barW,
-      series: bars,
-      chartType: type,
-      priceBased,
-      scaleMode: scale.mode,
-      invertScale: this.invertScale,
-      displayPrice: scale.display,
-      xToIndex,
-      labels: board,
-      density,
-      tick: this.tick,
-      fmtPrice: fp,
-      lastPrice: liveBar.close,
-    };
-    if (!this.hideOverlays) this.overlay?.(g, this.transform);
+    if (!this.hideOverlays) this.overlay?.(g, this.transform!);
     // Every queued label (chart + overlays) is laid out and painted once, on top.
     board.flush(g);
     // Next frame reserves a gutter for the label column (hysteresis so bars don't jitter).

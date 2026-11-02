@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.34.0 — Print Pro footprint + Pulse V2 heat zones
+
+- Print Pro (Order-flow suite): dollar-delta footprint column per candle — compact Δ$ / vol$ / bid × ask labels per
+  price row (red / green, dark strip), thin candle line, yellow POC tick; tick rows merge automatically so labels stay
+  readable when zoomed out. Big prints: rows at or above a $ threshold (default 1M) get a pill, the bar's largest
+  |Δ$| row a lavender pill. Row tooltip (Δ / Bid / Ask in $ and units), loupe bar inspector (click a bar; ← → bars,
+  + − rows, Esc), collapsible settings card (Loupe · Big prints $ · Classic / Delta / Volume · ?), legend line with
+  opacity slider; settings per symbol. While on it owns the bar area (the chart's own candles / footprint yield).
+- Pulse V2 (Beta) (Order-flow suite): background heat zones under the bars — every 8 bars a new column of 40 price
+  bands from the last 120 bars, coloured by dollar-delta ratio (red → orange → yellow → green, OKLCH) and dimmed by
+  volume percentile (quiet bands navy); colour-by-volume option; block tooltip; settings for every parameter.
+- Chart: new underlay layer (under the bars) and a 'footprint' claim for indicators that draw their own bars.
+
 ## v1.33.0 — Kumo relational + sweep-confirmed Liquidity PLAN
 
 - Kumo AI now uses NVIDIA's **kumo-relational** model (KumoRFM structured-data predictions) by default: the request

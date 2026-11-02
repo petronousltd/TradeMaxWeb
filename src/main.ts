@@ -857,6 +857,10 @@ if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app,
 
 import { mountHvnProfile } from './ui/hvnProfileMount';
 mountHvnProfile({ app, chart });
+import { mountPulseV2 } from './ui/pulseV2Mount';
+mountPulseV2({ app, chart });
+import { mountPrintPro } from './ui/printProMount';
+mountPrintPro({ app, chart });
 
 // Indicators → Reversal engines → Pressure flip (Candle Pressure Flip engine on the chart).
 import { mountPressureFlip } from './ui/pressureFlipMount';
