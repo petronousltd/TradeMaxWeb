@@ -651,6 +651,8 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   Shift+drag any time; the docked panel shows the highlighted area. The drawn frame is Fixed; Esc cancels Draw.
 - Pulse V2: highlight any area — ✎ in the legend or Ctrl+drag — for an outlined box and the cluster-style card
   (`$vol · bins · % of profile · lo – hi · time span · Δ`); × or Esc closes it.
+- XRay: the zone price pills are drawn on the price axis itself (a new chart axis layer, after the axis labels);
+  before, the volume-profile strip and the axis covered them.
 
 ## v1.35.0 — XRay, Pulse V2 POC glide + clusters, Print Pro loupe frame and hover footprint
 

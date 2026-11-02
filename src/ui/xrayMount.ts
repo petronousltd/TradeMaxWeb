@@ -188,39 +188,44 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     g.restore();
   };
 
-  // ── Overlay: dashed guide + price-axis pills ──
+  // ── Overlay: dashed guide to the axis; axis layer: the price pills (drawn after the axis labels) ──
+  const byPillOrder = () => [...drawn].sort((a, b) => Number(isSel(a.z)) - Number(isSel(b.z))); // selected wins overlaps
   const prevO = chart.overlay;
   chart.overlay = (g, t) => {
     prevO?.(g, t);
     if (dead || !enabled || t.priceBased || !drawn.length) return;
-    const W = g.canvas.width / (window.devicePixelRatio || 1);
     g.save();
-    g.font = '600 11px ui-monospace, Menlo, Consolas, monospace';
-    g.textBaseline = 'middle';
-    // Selected last so its pill wins an overlap.
-    for (const d of [...drawn].sort((a, b) => Number(isSel(a.z)) - Number(isSel(b.z)))) {
-      const sel = isSel(d.z);
-      const side = SIDE[d.z.side];
+    g.setLineDash([3, 3]);
+    g.lineWidth = 1;
+    for (const d of byPillOrder()) {
       g.globalAlpha = d.z.brokenAt !== undefined ? 0.35 : 1;
-      g.setLineDash([3, 3]);
-      g.lineWidth = 1;
-      g.strokeStyle = rgba(sel ? SEL : d.color, 0.6);
+      g.strokeStyle = rgba(isSel(d.z) ? SEL : d.color, 0.6);
       g.beginPath();
       g.moveTo(d.xR, d.y);
       g.lineTo(t.plotRight, d.y);
       g.stroke();
-      g.setLineDash([]);
+    }
+    g.restore();
+  };
+  const prevA = chart.axisLayer;
+  chart.axisLayer = (g, t, axisX, axisW) => {
+    prevA?.(g, t, axisX, axisW);
+    if (dead || !enabled || t.priceBased || !drawn.length) return;
+    g.font = '600 11px ui-monospace, Menlo, Consolas, monospace';
+    g.textBaseline = 'middle';
+    for (const d of byPillOrder()) {
+      const sel = isSel(d.z);
+      const side = SIDE[d.z.side];
+      g.globalAlpha = d.z.brokenAt !== undefined ? 0.35 : 1;
       const label = `${sel ? '' : side.mark}${fmtPrice(d.z.price, tick())}`;
-      const w = g.measureText(label).width + 10;
-      const x = t.plotRight + 1;
+      const x = axisX + 1;
       g.fillStyle = sel ? SEL : p.colorBySide ? side.pill : d.color;
       g.beginPath();
-      g.roundRect(x, d.y - 8, Math.min(w, W - x - 1), 16, 3);
+      g.roundRect(x, d.y - 8, Math.min(g.measureText(label).width + 10, axisW - 2), 16, 3);
       g.fill();
       g.fillStyle = sel || !p.colorBySide ? '#1a1203' : side.ink;
       g.fillText(label, x + 5, d.y + 0.5);
     }
-    g.restore();
   };
 
   // ── Hover / click callout ──

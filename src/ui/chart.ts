@@ -182,6 +182,10 @@ export class ChartView {
     draw(g: CanvasRenderingContext2D, p: { bars: readonly SeriesBar[]; first: number; last: number; xLeft(i: number): number; barW: number; plotR: number; top: number; bottom: number; hover?: number; mouse?: { x: number; y: number } }): void;
   };
   private lowerErr?: unknown;
+  /** Layer drawn on top of the price axis (after its labels), e.g. per-level axis pills. Chain like `underlay`
+   *  (`const prev = chart.axisLayer; chart.axisLayer = (g, t, x, w) => { prev?.(g, t, x, w); … }`). */
+  axisLayer?: (g: CanvasRenderingContext2D, t: ChartTransform, axisX: number, axisW: number) => void;
+  private axisErr?: unknown;
   /** Mapping of the last render, for mouse tools. */
   transform?: ChartTransform;
   /** A drawing tool owns the mouse (disables drag-to-pan). */
@@ -1086,6 +1090,19 @@ export class ChartView {
 
     if (profileW > 0) this.drawProfile(g, app, plotR, profileW, priceTop, priceBottom, y, rowH);
     this.drawPriceAxis(g, W, scale, ticks, priceBottom, bars[bars.length - 1].close);
+    if (this.axisLayer && this.transform && !this.hideOverlays) {
+      g.save();
+      try {
+        g.beginPath();
+        g.rect(W - AXIS_W, priceTop, AXIS_W, priceBottom - priceTop);
+        g.clip();
+        this.axisLayer(g, this.transform, W - AXIS_W, AXIS_W);
+      } catch (e) {
+        if (!this.axisErr) console.error('chart axis layer failed', (this.axisErr = e));
+      } finally {
+        g.restore();
+      }
+    }
     if (cvdH) this.drawCvd(g, app, first, last, xLeft, plotR, H - TIME_H - cvdH, H - TIME_H);
     if (lowerH && this.lowerPane) {
       const lt = priceBottom + 6;
