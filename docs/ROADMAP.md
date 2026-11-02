@@ -645,6 +645,24 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.33.0 — Kumo relational + sweep-confirmed Liquidity PLAN
+
+- Kumo AI now uses NVIDIA's **kumo-relational** model (KumoRFM structured-data predictions) by default: the request
+  carries ~200 past candles of the chart's market as labelled examples (causal features: trend, range position, RSI,
+  distance / strength of the nearest liquidity pools, last sweep, higher-timeframe trend; label = did price reach
+  ±1 / ±2 / ±3 ATR within 24 candles) and asks the same six questions for the latest candle. Direction = the side with
+  the higher +1 ATR probability, how far = the furthest level still above 50 %; every probability is shown next to its
+  base rate. The chat-model engine stays selectable. Requests go only to ai.api.nvidia.com with the encrypted key; an
+  unexpected response shape is reported by structure only.
+- Liquidity PLAN: after a sweep / break with a proven tendency the card is **Armed** (WATCH) and waits for the nearest
+  opposing pool to be swept; it becomes a PLAN on that close with the stop beyond the sweep wick, and cancels on a
+  break of that pool, if the target comes first, or after 30 candles. Card, chart and scanner show R:R and the tested
+  result. Out of sample on 286 markets (costs +25 %): old rule −0.93 R per trade, new
+  −0.13 R (t -1.0) — safer, still no overall edge; synthetics
+  +0.79 R (t 2.4).
+- Master guide 1.33: Kumo AI (chapter 14), security / safety / custom-code sandbox (15), planning with sweeps and
+  breaks and the PLAN study (11.7), where microprice / book pressure live (7.4), the Q-EXP warm-up strip, MSI installer.
+
 ## v1.32.0 — Custom indicators and plugins run sandboxed
 
 - Uploaded JavaScript no longer runs inside the app page: every custom .js indicator and every plugin runs in its own
