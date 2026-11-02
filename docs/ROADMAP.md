@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.34.1 — Print Pro / Pulse V2 across the whole chart
+
+- Print Pro columns follow the reference layout: values left-aligned right after the candle line on a narrow strip.
+- Candle-history bars (before the feed connected: volume spread over the range, buy / sell estimated) are drawn
+  dimmed, never get big-print pills, and their tooltip says "estimated from candle history"; live bars stay exact.
+- Pulse V2 uses those bars too, so the heat zones cover the whole chart instead of only the bars since connecting.
+
 ## v1.34.0 — Print Pro footprint + Pulse V2 heat zones
 
 - Print Pro (Order-flow suite): dollar-delta footprint column per candle — compact Δ$ / vol$ / bid × ask labels per

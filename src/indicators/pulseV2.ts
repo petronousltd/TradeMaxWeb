@@ -129,7 +129,7 @@ export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end:
   let loRow = Infinity;
   for (let i = from; i <= end; i++) {
     const b = bars[i];
-    if (!b || b.approx) continue;
+    if (!b) continue;
     hiRow = Math.max(hiRow, grid.row(b.high));
     loRow = Math.min(loRow, grid.row(b.low));
   }
@@ -141,7 +141,7 @@ export function pulseBlocks(bars: readonly FootprintBar[], grid: PriceGrid, end:
   const bandOf = (r: number) => Math.min(nb - 1, Math.max(0, Math.floor(((r - loRow) * nb) / nRows)));
   for (let i = from; i <= end; i++) {
     const b = bars[i];
-    if (!b || b.approx) continue;
+    if (!b) continue;
     for (const [r, lv] of b.levels) {
       const k = bandOf(r);
       const px = grid.price(r);

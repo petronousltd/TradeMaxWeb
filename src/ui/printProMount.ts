@@ -120,7 +120,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   };
 
   // ── Overlay: the columns ──
-  type Hit = { fpIndex: number; x0: number; x1: number; rows: Array<{ r: PrintRow; y0: number; y1: number }> };
+  type Hit = { fpIndex: number; x0: number; x1: number; rows: Array<{ r: PrintRow; y0: number; y1: number }>; approx: boolean };
   let hits: Hit[] = [];
   let dead = false;
   chart.claim('footprint', 'printPro', () => enabled && !dead && !!app.fp && !!app.grid);
@@ -165,22 +165,28 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       const yO = t.pToY(pb.open);
       const yC = t.pToY(pb.close);
       g.fillRect(Math.round(x0) - 0.5, Math.min(yO, yC), 2, Math.max(1, Math.abs(yC - yO)));
-      if (pb.approx || !pb.rows.length) continue;
+      if (!pb.rows.length) continue;
       const half = app.grid.rowSize / 2;
       const rowsGeo = pb.rows.map((r) => ({ r, y0: t.pToY(r.hi + half), y1: t.pToY(r.lo - half) }));
-      hits.push({ fpIndex: fi, x0, x1, rows: rowsGeo });
+      hits.push({ fpIndex: fi, x0, x1, rows: rowsGeo, approx: pb.approx });
       const rowH = Math.abs(rowsGeo[0].y1 - rowsGeo[0].y0);
-      g.globalAlpha = s.opacity;
-      // Dark strip behind the numbers.
-      g.fillStyle = 'rgba(20,24,36,0.75)';
-      g.fillRect(x0 + 3, Math.min(yH, yL) - 1, w - 3, Math.abs(yL - yH) + 2);
+      // Candle-history bars (no trades: volume spread over the range, buy / sell estimated) are drawn dimmed.
+      g.globalAlpha = s.opacity * (pb.approx ? 0.45 : 1);
       const maxVol = Math.max(...pb.rows.map((r) => r.vol$), 1);
       const imb = s.mode === 'classic' ? diagonalImbalance(pb.rows) : [];
       const small = rowH < 9 || w < 26;
       const fs = Math.max(7, Math.min(11, Math.floor(rowH * 0.8)));
       g.font = `${fs}px ${MONO}`;
       g.textBaseline = 'middle';
-      g.textAlign = 'center';
+      g.textAlign = 'left';
+      // Reference layout: numbers left-aligned just right of the candle line, on a narrow strip that hugs them.
+      const label = (r: PrintRow) =>
+        s.mode === 'volume' ? fmtCompact(r.vol$, false) : s.mode === 'classic' ? `${fmtCompact(r.bid$, false)}×${fmtCompact(r.ask$, false)}` : fmtCompact(r.delta$);
+      const textW = small ? 6 : Math.max(...pb.rows.map((r) => g.measureText(label(r)).width));
+      const colW = Math.min(w - 3, textW + 16);
+      const xt = x0 + 9;
+      g.fillStyle = 'rgba(20,24,36,0.75)';
+      g.fillRect(x0 + 3, Math.min(yH, yL) - 1, colW, Math.abs(yL - yH) + 2);
       rowsGeo.forEach(({ r, y0, y1 }, k) => {
         const yt = Math.min(y0, y1);
         const h = Math.max(1, Math.abs(y1 - y0));
@@ -198,41 +204,37 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
         }
         if (s.mode === 'classic' && imb[k]) {
           g.fillStyle = imb[k] === 'buy' ? 'rgba(46,230,160,0.18)' : 'rgba(255,92,108,0.18)';
-          g.fillRect(x0 + 6, yt + 0.5, w - 7, h - 1);
+          g.fillRect(x0 + 6, yt + 0.5, colW - 3, h - 1);
         }
-        const big = s.big && s.mode !== 'classic' && bigValue(r, s.mode) >= thr;
+        const big = !pb.approx && s.big && s.mode !== 'classic' && bigValue(r, s.mode) >= thr;
         const isMax = k === pb.maxAbs;
-        const cxText = x0 + 3 + (w - 3) / 2;
         if (s.mode === 'classic') {
           const b = fmtCompact(r.bid$, false);
           const a = fmtCompact(r.ask$, false);
           const tb = g.measureText(b).width;
           const tx = g.measureText('×').width;
-          const left = cxText - (tb + tx + g.measureText(a).width) / 2;
-          g.textAlign = 'left';
           g.fillStyle = RED;
-          g.fillText(b, left, ym + 0.5);
+          g.fillText(b, xt, ym + 0.5);
           g.fillStyle = '#6b7385';
-          g.fillText('×', left + tb, ym + 0.5);
+          g.fillText('×', xt + tb, ym + 0.5);
           g.fillStyle = GREEN;
-          g.fillText(a, left + tb + tx, ym + 0.5);
-          g.textAlign = 'center';
+          g.fillText(a, xt + tb + tx, ym + 0.5);
           return;
         }
-        const text = s.mode === 'volume' ? fmtCompact(r.vol$, false) : fmtCompact(r.delta$);
+        const text = label(r);
         if (big) {
           const tw = g.measureText(text).width + 8;
           const ph = Math.min(h - 1, fs + 4);
           g.fillStyle = isMax ? LAV : neg ? 'rgba(255,92,108,0.85)' : 'rgba(46,230,160,0.85)';
           g.beginPath();
-          g.roundRect(cxText - tw / 2, ym - ph / 2, tw, ph, 3);
+          g.roundRect(xt - 4, ym - ph / 2, tw, ph, 3);
           g.fill();
           g.strokeStyle = isMax ? '#e5dcff' : neg ? RED : GREEN;
           g.lineWidth = 1;
           g.stroke();
           g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0b0e14';
         } else g.fillStyle = s.mode === 'volume' ? `rgba(220,226,236,${0.35 + 0.65 * (r.vol$ / maxVol)})` : signCol;
-        g.fillText(text, cxText, ym + 0.5);
+        g.fillText(text, xt, ym + 0.5);
       });
       g.globalAlpha = 1;
     }
@@ -248,7 +250,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   tip.hidden = true;
   document.body.append(tip);
   const money = (x: number, signed = false) => `${signed ? (x >= 0 ? '+' : '-') : ''}$${fmtCompact(Math.abs(x), false)}`;
-  const tipHtml = (r: PrintRow) => {
+  const tipHtml = (r: PrintRow, approx = false) => {
     const u = unitsLabel();
     const col = r.delta$ >= 0 ? GREEN : RED;
     const d = decimals();
@@ -259,17 +261,18 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       `${lab('Δ  ')}  <span style="color:${col}">${money(r.delta$, true).padEnd(8)} (${r.deltaU >= 0 ? '+' : ''}${r.deltaU.toFixed(2)} ${u})</span>`,
       `${lab('Bid')}  <span style="color:${RED}">${money(r.bid$).padEnd(8)} (${r.bidU.toFixed(2)} ${u})</span>`,
       `${lab('Ask')}  <span style="color:${GREEN}">${money(r.ask$).padEnd(8)} (${r.askU.toFixed(2)} ${u})</span>`,
+      ...(approx ? [`<span style="color:#f5c542">≈ estimated from candle history (no trades)</span>`] : []),
     ].join('\n');
   };
   let tipTimer: ReturnType<typeof setTimeout> | undefined;
   let tipKey = '';
-  const showTip = (r: PrintRow, anchorX: number, anchorY: number, key: string) => {
+  const showTip = (r: PrintRow, anchorX: number, anchorY: number, key: string, approx = false) => {
     if (key === tipKey) return;
     tipKey = key;
     clearTimeout(tipTimer);
     tip.hidden = true;
     tipTimer = setTimeout(() => {
-      tip.innerHTML = tipHtml(r);
+      tip.innerHTML = tipHtml(r, approx);
       tip.hidden = false;
       const w = tip.offsetWidth;
       const h = tip.offsetHeight;
@@ -301,7 +304,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     document.body.dataset.ppHover = hit ? '1' : '';
     if (!hit?.row) return hideTip();
     const { h, row, rc } = hit;
-    showTip(row.r, rc.left + h.x1, rc.top + (row.y0 + row.y1) / 2, `${h.fpIndex}:${row.r.row}`);
+    showTip(row.r, rc.left + h.x1, rc.top + (row.y0 + row.y1) / 2, `${h.fpIndex}:${row.r.row}`, h.approx);
   };
   let downAt: { x: number; y: number } | undefined;
   const onDown = (ev: MouseEvent) => (downAt = { x: ev.clientX, y: ev.clientY });
@@ -440,7 +443,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const y = ev.clientY - rc.top;
     const row = loupeRows.find((q) => y >= q.y0 && y < q.y1);
     if (!row) return hideTip();
-    showTip(row.r, rc.right, rc.top + (row.y0 + row.y1) / 2, `L${loupeIdx}:${row.r.row}`);
+    showTip(row.r, rc.right, rc.top + (row.y0 + row.y1) / 2, `L${loupeIdx}:${row.r.row}`, !!fpBars()[loupeIdx]?.approx);
   });
   lc.addEventListener('mouseleave', hideTip);
   const onKey = (ev: KeyboardEvent) => {
