@@ -3,6 +3,7 @@
  * (chart.underlay, with a scan-line texture) and a glowing POC glide line ABOVE them (chart.overlay). Closed segments
  * are computed once and cached; only the live segment recomputes (≤ 4 Hz). Hover an HVN cluster for its outline and
  * card (`$68.67M / 3 bins · 6.2% of profile · lo – hi · 1h 15m`, click pins it); elsewhere a band shows its vol$ / Δ.
+ * Highlight any area with the pointer (legend ✎, or Ctrl+drag any time): the dragged box gets the same card.
  * Data: src/indicators/pulseV2.ts.
  *
  * Usage (main.ts): mountPulseV2({ app, chart });
@@ -10,7 +11,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { fmtCompact } from '../indicators/printPro';
-import { DEFAULT_PULSE, fmtDuration, linkClusters, pocColor, pocGlide, PulseCluster, PulseParams, PulseSegment, pulseWindow } from '../indicators/pulseV2';
+import { areaStats, DEFAULT_PULSE, fmtDuration, linkClusters, pocColor, pocGlide, PulseCluster, PulseParams, PulseSegment, pulseWindow } from '../indicators/pulseV2';
 import type { ChartView } from './chart';
 
 const KEY = 'trademax.pulseV2.v1';
@@ -238,8 +239,139 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
       g.strokeStyle = h.c.poc ? '#ff6a3d' : '#f5b342';
       g.strokeRect(h.x0 + 0.5, Math.min(y0, y1), h.x1 - h.x0 - 1, Math.abs(y1 - y0));
     }
+    const ab = areaBox(t);
+    if (ab) {
+      g.fillStyle = 'rgba(245,179,66,0.08)';
+      g.fillRect(ab.x0, ab.y0, ab.x1 - ab.x0, ab.y1 - ab.y0);
+      g.lineWidth = 2;
+      g.strokeStyle = '#f5b342';
+      g.strokeRect(Math.round(ab.x0) + 0.5, Math.round(ab.y0) + 0.5, Math.round(ab.x1 - ab.x0) - 1, Math.round(ab.y1 - ab.y0));
+    }
     g.restore();
   };
+
+  // ── Pointer-highlighted area (✎ in the legend, or Ctrl+drag) ──
+  type Area = { i0: number; i1: number; hi: number; lo: number };
+  let area: Area | undefined;
+  let selArmed = false;
+  let sel: { sx: number; sy: number; moved: boolean } | undefined;
+  let swallowClick = false;
+  /** fp index of the last bar starting at or before ts. */
+  const barAt = (ts: number) => {
+    const bs = bars();
+    let lo = 0;
+    let hi = bs.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (bs[m].start <= ts) lo = m;
+      else hi = m - 1;
+    }
+    return lo;
+  };
+  const areaBox = (t: NonNullable<ChartView['transform']>) => {
+    const bs = bars();
+    if (!area || !bs[area.i0] || !bs[area.i1]) return undefined;
+    const ya = t.pToY(area.hi);
+    const yb = t.pToY(area.lo);
+    return { x0: t.tsToX(bs[area.i0].start), x1: t.tsToX(bs[area.i1].start + app.cfg.timeframeMs), y0: Math.min(ya, yb), y1: Math.max(ya, yb) };
+  };
+  const areaFrom = (x0: number, y0: number, x1: number, y1: number): Area | undefined => {
+    const t = chart.transform;
+    if (!t || !bars().length) return undefined;
+    const a = barAt(t.xToTs(Math.min(x0, x1)));
+    const b = barAt(t.xToTs(Math.max(x0, x1)));
+    const pa = t.yToP(y0);
+    const pb = t.yToP(y1);
+    return { i0: Math.min(a, b), i1: Math.max(a, b), hi: Math.max(pa, pb), lo: Math.min(pa, pb) };
+  };
+  const inPlot = (x: number, y: number) => {
+    const t = chart.transform;
+    return !!t && !t.priceBased && x >= 0 && x < t.plotRight && y >= (t.priceTop ?? 0) && y <= t.priceBottom;
+  };
+  const showArea = () => {
+    const t = chart.transform;
+    const c = canvas();
+    if (!area || !t || !c || !app.grid) return void (acard.hidden = true);
+    const bs = bars();
+    const st = areaStats(bs, app.grid, area.i0, area.i1, area.lo, area.hi);
+    const dec = Math.max(0, -Math.floor(Math.log10(app.grid.rowSize) + 1e-9));
+    // Bins as Pulse counts them: the band height of the segment under the area's middle bar.
+    const mid = drawn.find((q) => q.seg.from <= (area!.i0 + area!.i1) >> 1 && q.seg.to >= (area!.i0 + area!.i1) >> 1);
+    const band = mid?.seg.blocks[0] ? mid.seg.blocks[0].hi - mid.seg.blocks[0].lo : app.grid.rowSize;
+    const nb = Math.max(1, Math.round((area.hi - area.lo) / band));
+    const dur = fmtDuration((area.i1 - area.i0 + 1) * app.cfg.timeframeMs);
+    const dc = st.delta$ >= 0 ? '#2ee6a0' : '#ff5c6c';
+    acard.innerHTML = `<b>${money2(st.vol$)}</b>${nb} bin${nb === 1 ? '' : 's'} · ${(st.share * 100).toFixed(1)}% of profile · ${area.lo.toFixed(dec)} – ${area.hi.toFixed(dec)} · ${dur} · Δ <span style="color:${dc}">${st.delta$ >= 0 ? '+' : '-'}${money2(st.delta$)}</span><span class="pv-x" data-pv="unarea" title="Close">×</span>`;
+    acard.hidden = false;
+    const ab = areaBox(t)!;
+    const rc = c.getBoundingClientRect();
+    acard.style.left = `${Math.max(4, Math.min(window.innerWidth - acard.offsetWidth - 4, rc.left + ab.x0))}px`;
+    acard.style.top = `${Math.max(4, rc.top + ab.y0 - acard.offsetHeight - 8)}px`;
+  };
+  const clearArea = () => {
+    area = undefined;
+    acard.hidden = true;
+    app.dirty = true;
+  };
+  const localXY = (ev: MouseEvent) => {
+    const rc = canvas()!.getBoundingClientRect();
+    return { x: ev.clientX - rc.left, y: ev.clientY - rc.top };
+  };
+  const onSelDown = (ev: MouseEvent) => {
+    const c = canvas();
+    if (!enabled || dead || !c || ev.target !== c || ev.button !== 0 || !(selArmed || ev.ctrlKey)) return;
+    const { x, y } = localXY(ev);
+    if (!inPlot(x, y)) return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    sel = { sx: x, sy: y, moved: false };
+  };
+  const onSelMove = (ev: MouseEvent) => {
+    if (!sel) return;
+    const { x, y } = localXY(ev);
+    if (!sel.moved && Math.hypot(x - sel.sx, y - sel.sy) < 4) return;
+    sel.moved = true;
+    area = areaFrom(sel.sx, sel.sy, x, y);
+    acard.hidden = true;
+    ev.stopImmediatePropagation();
+    app.dirty = true;
+  };
+  const onSelUp = (ev: MouseEvent) => {
+    if (!sel) return;
+    const moved = sel.moved;
+    sel = undefined;
+    swallowClick = true;
+    setTimeout(() => (swallowClick = false), 0);
+    ev.stopImmediatePropagation();
+    if (!moved) return;
+    if (selArmed) {
+      selArmed = false;
+      renderLegend();
+    }
+    // Card once the outline is on screen (the box geometry comes from the next frame's transform).
+    requestAnimationFrame(showArea);
+  };
+  const onSelCursor = (ev: MouseEvent) => {
+    const c = canvas();
+    if (!c || ev.target !== c || !enabled) return;
+    const { x, y } = localXY(ev);
+    if (sel || ((selArmed || ev.ctrlKey) && inPlot(x, y))) c.style.cursor = 'crosshair';
+    else if (c.style.cursor === 'crosshair' && !ev.shiftKey) c.style.cursor = '';
+  };
+  window.addEventListener('mousedown', onSelDown, true);
+  window.addEventListener('mousemove', onSelMove, true);
+  window.addEventListener('mouseup', onSelUp, true);
+  window.addEventListener('mousemove', onSelCursor);
+  const onSelKey = (ev: KeyboardEvent) => {
+    if (ev.key !== 'Escape' || (!selArmed && !area)) return;
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (selArmed) {
+      selArmed = false;
+      renderLegend();
+    } else clearArea();
+  };
+  window.addEventListener('keydown', onSelKey);
 
   // ── Tooltip + cluster card ──
   const style = document.createElement('style');
@@ -253,6 +385,13 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   card.className = 'pv-card';
   card.hidden = true;
   document.body.append(card);
+  const acard = document.createElement('div');
+  acard.className = 'pv-card pinned';
+  acard.hidden = true;
+  document.body.append(acard);
+  acard.addEventListener('click', (ev) => {
+    if ((ev.target as HTMLElement).dataset.pv === 'unarea') clearArea();
+  });
   const canvas = () => document.getElementById('chart') as HTMLCanvasElement | null;
   const showCard = (h: Hit, cx: number, cy: number, pin: boolean) => {
     const bs = bars();
@@ -315,6 +454,7 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
     tip.style.top = `${Math.min(window.innerHeight - tip.offsetHeight - 4, ev.clientY + 14)}px`;
   };
   const onClick = (ev: MouseEvent) => {
+    if (swallowClick) return;
     if (!enabled || document.body.dataset.ppHover === '1' || document.body.dataset.xrHover === '1') return;
     const h = hitAt(ev);
     if (h) {
@@ -348,7 +488,7 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   pop.hidden = true;
   const renderLegend = () => {
     leg.hidden = !enabled;
-    leg.innerHTML = `<b>Pulse V2 (Beta)</b><span>${p.lookback}</span><span>${p.bands}</span><span>${p.step}</span><span>${p.pocSmooth.toFixed(2)}</span><span>${p.hvnPct}</span><span data-pv="gear" title="Settings" style="cursor:pointer">⚙</span><span data-pv="off" title="Remove Pulse V2" style="cursor:pointer;opacity:.7">×</span>`;
+    leg.innerHTML = `<b>Pulse V2 (Beta)</b><span>${p.lookback}</span><span>${p.bands}</span><span>${p.step}</span><span>${p.pocSmooth.toFixed(2)}</span><span>${p.hvnPct}</span><span data-pv="sel" title="Highlight an area with the pointer (or Ctrl+drag any time)" style="cursor:pointer;${selArmed ? 'color:#f5b342' : ''}">✎</span><span data-pv="gear" title="Settings" style="cursor:pointer">⚙</span><span data-pv="off" title="Remove Pulse V2" style="cursor:pointer;opacity:.7">×</span>`;
   };
   const renderPop = () => {
     pop.innerHTML = `<h4>Pulse V2 (Beta)</h4>
@@ -399,7 +539,10 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   leg.addEventListener('click', (ev) => {
     const k = (ev.target as HTMLElement).dataset.pv;
     if (k === 'off') setEnabled(false);
-    else if (k === 'gear') {
+    else if (k === 'sel') {
+      selArmed = !selArmed;
+      renderLegend();
+    } else if (k === 'gear') {
       renderPop();
       pop.hidden = !pop.hidden;
     }
@@ -447,6 +590,9 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
       tip.hidden = true;
       card.hidden = true;
       hover = pinned = undefined;
+      selArmed = false;
+      area = undefined;
+      acard.hidden = true;
     }
     save();
     renderLegend();
@@ -471,7 +617,12 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
     destroy() {
       dead = true;
       mo.disconnect();
-      for (const el of [leg, pop, tip, card, item, style]) el.remove();
+      window.removeEventListener('mousedown', onSelDown, true);
+      window.removeEventListener('mousemove', onSelMove, true);
+      window.removeEventListener('mouseup', onSelUp, true);
+      window.removeEventListener('mousemove', onSelCursor);
+      window.removeEventListener('keydown', onSelKey);
+      for (const el of [leg, pop, tip, card, acard, item, style]) el.remove();
       app.dirty = true;
     },
   };

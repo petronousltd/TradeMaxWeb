@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.35.1 — Highlight areas with the pointer
+
+- Print Pro: draw the Loupe Frame with the mouse — ✎ Draw on the card (next drag on the candles draws it) or
+  Shift+drag any time; the docked panel shows the highlighted area. The drawn frame is Fixed; Esc cancels Draw.
+- Pulse V2: highlight any area — ✎ in the legend or Ctrl+drag — for an outlined box and the cluster-style card
+  (`$vol · bins · % of profile · lo – hi · time span · Δ`); × or Esc closes it.
+
 ## v1.35.0 — XRay, Pulse V2 POC glide + clusters, Print Pro loupe frame and hover footprint
 
 - Pulse V2 (revised): rolling-profile heat bands coloured by volume intensity (navy → teal → green → yellow → orange

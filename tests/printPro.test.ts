@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FootprintBar, PriceGrid } from '../src/core/types';
 import { followFrame, frameForZoom, frameFromRect, frameRange, stepZoom, zoomFactor } from '../src/indicators/loupeFrame';
 import { autoLoupeTicks, barClock, bigValue, buildPrintBar, diagonalImbalance, fmtCompact, parseThreshold } from '../src/indicators/printPro';
-import { blockColor, DEFAULT_PULSE, deltaHue, fmtDuration, linkClusters, mixOklch, pocGlide, pulseBlocks, pulseSegments, pulseWindow } from '../src/indicators/pulseV2';
+import { areaStats, blockColor, DEFAULT_PULSE, deltaHue, fmtDuration, linkClusters, mixOklch, pocGlide, pulseBlocks, pulseSegments, pulseWindow } from '../src/indicators/pulseV2';
 
 const grid = new PriceGrid(0.05);
 /** Footprint bar from {price: [bidUnits, askUnits]}. */
@@ -223,5 +223,17 @@ describe('Print Pro Loupe Frame', () => {
     const b = followFrame(f, starts, 9, 109);
     expect([b.hi, b.lo]).toEqual([114, 104]);
     expect(frameRange(followFrame(f, starts, 1, 105), starts)).toEqual([0, 1]); // near the start: fewer bars
+  });
+});
+
+describe('Pulse V2 highlighted area', () => {
+  it('sums vol$ / delta$ inside the box and its share of the same bars', () => {
+    const bs = [bar(0, { 100: [1, 3], 100.05: [2, 2], 100.5: [5, 5] }), bar(1, { 100: [4, 0] }), bar(2, { 100: [9, 9] })];
+    const a = areaStats(bs, grid, 0, 1, 99.99, 100.06);
+    expect(a.vol$).toBeCloseTo(4 * 100 + 4 * 100.05 + 4 * 100, 6);
+    expect(a.delta$).toBeCloseTo(2 * 100 - 4 * 100, 6);
+    expect(a.share).toBeCloseTo(a.vol$ / (a.vol$ + 10 * 100.5), 6);
+    expect(a.rows).toBe(2);
+    expect(areaStats(bs, grid, 1, 0, 100.06, 99.99)).toEqual(a); // corner order does not matter
   });
 });

@@ -7,7 +7,8 @@
  *  - Loupe: click a bar → inspector panel re-aggregated at about range / 16 rows; ← → step bars, + − change the row
  *    size, Esc closes.
  *  - Settings card (bottom-left, collapsible): [Loupe] Follow|Fixed · Big prints $ · Classic/Delta/Volume (hover = help)
- *    · Hover · Δ hist; legend line "Print Pro 200 1.00 Ticks [opacity] 1 ⚙ ×".
+ *    · ✎ Draw (drag on the candles — or Shift+drag any time — to highlight an area as the frame) · Hover · Δ hist;
+ *    legend line "Print Pro 200 1.00 Ticks [opacity] 1 ⚙ ×".
  *  - Zoomed in (bars ≥ 34 px) Print Pro owns the bar area (the chart's own candles / footprint yield). Zoomed out it is
  *    the candle view: the chart's candles with markers (yellow POC square, lavender largest big print, sign-coloured
  *    other big prints), the cyan Loupe Frame (drag to move, corner / wheel to resize, [ ] zoom, Esc off; Follow tracks
@@ -60,7 +61,7 @@ interface SymbolSettings {
 const DEFAULTS: SymbolSettings = { mode: 'delta', big: true, threshold: '1M', loupe: true, rowTicks: 1, lookback: 200, opacity: 1, units: '', collapsed: false, follow: false, hover: true, hist: true };
 
 const CSS = `
-.pp-card{position:absolute;left:8px;bottom:34px;z-index:6;width:236px;background:rgba(17,19,26,.96);border:1px solid #2a2e3a;border-radius:8px;padding:6px;font:12px system-ui,sans-serif;color:#e6e9ef;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+.pp-card{position:absolute;left:8px;bottom:34px;z-index:6;width:272px;background:rgba(17,19,26,.96);border:1px solid #2a2e3a;border-radius:8px;padding:6px;font:12px system-ui,sans-serif;color:#e6e9ef;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 .pp-card.collapsed>:not(.pp-head){display:none}
 .pp-head{display:flex;align-items:center;gap:6px;font-weight:600;padding:2px 4px;cursor:pointer}
 .pp-head .pp-caret{margin-left:auto;opacity:.7}
@@ -354,7 +355,14 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   let framePlaced = false;
   let frameRect: { x0: number; y0: number; x1: number; y1: number } | undefined;
   let lastT: ChartTransform | undefined;
-  type FDrag = { mode: 'move' | 'tl' | 'tr' | 'bl' | 'br'; sx: number; sy: number; f0: LoupeFrame; r0: { x0: number; y0: number; x1: number; y1: number } };
+  type FDrag = { mode: 'move' | 'tl' | 'tr' | 'bl' | 'br' | 'draw'; sx: number; sy: number; f0?: LoupeFrame; r0: { x0: number; y0: number; x1: number; y1: number } };
+  /** Draw armed (card ✎ Draw): the next left-drag on the candles draws a new frame. Shift+drag draws any time. */
+  let drawArmed = false;
+  /** Pointer inside the price pane of the candle view (where a frame can be drawn). */
+  const inPricePlot = (x: number, y: number) => {
+    const t = chart.transform;
+    return !!t && !viewCols && x >= 0 && x < t.plotRight && y >= (t.priceTop ?? 0) && y <= t.priceBottom;
+  };
   let fdrag: FDrag | undefined;
   const drawFrame = (g: CanvasRenderingContext2D, t: ChartTransform) => {
     const bs = fpBars();
@@ -784,11 +792,14 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const c = canvas();
     if (!c) return;
     let cur = '';
-    if (fdrag) cur = fdrag.mode === 'move' ? 'move' : fdrag.mode === 'tl' || fdrag.mode === 'br' ? 'nwse-resize' : 'nesw-resize';
+    if (fdrag) cur = fdrag.mode === 'draw' ? 'crosshair' : fdrag.mode === 'move' ? 'move' : fdrag.mode === 'tl' || fdrag.mode === 'br' ? 'nwse-resize' : 'nesw-resize';
     else if (ev.target === c) {
       const rc = c.getBoundingClientRect();
-      const part = framePart(ev.clientX - rc.left, ev.clientY - rc.top);
+      const x = ev.clientX - rc.left;
+      const y = ev.clientY - rc.top;
+      const part = framePart(x, y);
       cur = part === 'move' ? 'move' : part === 'tl' || part === 'br' ? 'nwse-resize' : part ? 'nesw-resize' : '';
+      if (!cur && enabled && (drawArmed || ev.shiftKey) && inPricePlot(x, y)) cur = 'crosshair';
     }
     if (cur || cursorSet) {
       c.style.cursor = cur;
@@ -871,23 +882,38 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   };
   const onFrameDown = (ev: MouseEvent) => {
     const c = canvas();
-    if (!c || ev.target !== c || ev.button !== 0 || !frame || !frameRect) return;
+    if (!enabled || !c || ev.target !== c || ev.button !== 0) return;
     const { x, y } = localXY(ev);
-    const part = framePart(x, y);
-    if (!part) return;
-    ev.stopImmediatePropagation();
-    ev.preventDefault();
-    if (S().follow) set({ follow: false }); // a placed frame stays put
-    fdrag = { mode: part, sx: x, sy: y, f0: { ...frame }, r0: { ...frameRect } };
-    framePlaced = true;
-    hideHover();
+    const part = frame && frameRect ? framePart(x, y) : undefined;
+    if (part) {
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      if (S().follow) set({ follow: false }); // a placed frame stays put
+      fdrag = { mode: part, sx: x, sy: y, f0: { ...frame! }, r0: { ...frameRect! } };
+      framePlaced = true;
+      hideHover();
+      return;
+    }
+    // Highlight an area with the pointer: drag a new frame (Draw armed, or Shift held).
+    if ((drawArmed || ev.shiftKey) && inPricePlot(x, y)) {
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      fdrag = { mode: 'draw', sx: x, sy: y, f0: frame ? { ...frame } : undefined, r0: { x0: x, y0: y, x1: x, y1: y } };
+      hideHover();
+    }
   };
   const onFrameMove = (ev: MouseEvent) => {
-    if (!fdrag || !lastT) return;
-    const t = lastT;
+    const t = fdrag?.mode === 'draw' ? chart.transform ?? lastT : lastT;
+    if (!fdrag || !t) return;
     const { x, y } = localXY(ev);
     const starts = startsOf();
-    if (fdrag.mode === 'move') {
+    if (fdrag.mode === 'draw') {
+      if (Math.hypot(x - fdrag.sx, y - fdrag.sy) < 4) return void ev.stopImmediatePropagation();
+      frame = sane(frameFromRect(fdrag.sx, fdrag.sy, x, y, t, starts, app.cfg.timeframeMs));
+      frameBars = frame.bars;
+      framePlaced = true;
+      if (!S().loupe || S().follow) set({ loupe: true, follow: false });
+    } else if (fdrag.mode === 'move' && fdrag.f0) {
       const dBars = Math.round((x - fdrag.sx) / (t.barW ?? 6));
       const i0 = frameRange(fdrag.f0, starts)?.[0] ?? 0;
       const ni = Math.min(starts.length - 1, Math.max(0, i0 + dBars));
@@ -905,8 +931,18 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     ev.stopImmediatePropagation();
     app.dirty = true;
   };
-  const onFrameUp = () => {
+  const onFrameUp = (ev: MouseEvent) => {
     if (!fdrag) return;
+    if (fdrag.mode === 'draw') {
+      const { x, y } = localXY(ev);
+      // A click without a drag draws nothing: keep the previous frame.
+      if (Math.hypot(x - fdrag.sx, y - fdrag.sy) < 4) frame = fdrag.f0 ?? frame;
+      else if (drawArmed) {
+        drawArmed = false;
+        render();
+      }
+      ev.stopImmediatePropagation();
+    }
     fdrag = undefined;
     app.dirty = true;
   };
@@ -926,6 +962,11 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     zoomFrame((ev.deltaY || ev.deltaX) < 0 ? 1 : -1);
   };
   const onFrameKey = (ev: KeyboardEvent) => {
+    if (drawArmed && ev.key === 'Escape') {
+      drawArmed = false;
+      render();
+      return void ev.stopPropagation();
+    }
     if (!enabled || viewCols || !S().loupe || !frameRect || !chartHot || !loupe.hidden) return;
     const el = ev.target as HTMLElement | null;
     const tag = el?.tagName;
@@ -1115,7 +1156,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     card.classList.toggle('collapsed', s.collapsed);
     card.innerHTML = `
       <div class="pp-head" data-pp="collapse"><span>☰</span>Print Pro<span class="pp-caret">${s.collapsed ? '▸' : '▾'}</span></div>
-      <div class="pp-row"><button class="pp-btn${s.loupe ? ' on' : ''}" data-pp="loupe" title="Loupe: the frame + docked panel when zoomed out, click a column when zoomed in">Loupe</button><div class="pp-seg2"><button class="${s.follow ? 'on' : ''}" data-pp="follow" title="The frame tracks the live bar">Follow</button><button class="${s.follow ? '' : 'on'}" data-pp="fixed" title="The frame stays where you put it">Fixed</button></div></div>
+      <div class="pp-row"><button class="pp-btn${s.loupe ? ' on' : ''}" data-pp="loupe" title="Loupe: the frame + docked panel when zoomed out, click a column when zoomed in">Loupe</button><div class="pp-seg2"><button class="${s.follow ? 'on' : ''}" data-pp="follow" title="The frame tracks the live bar">Follow</button><button class="${s.follow ? '' : 'on'}" data-pp="fixed" title="The frame stays where you put it">Fixed</button></div><button class="pp-btn${drawArmed ? ' on' : ''}" data-pp="draw" title="Drag on the candles to highlight an area with the pointer (Shift+drag works any time)">✎ Draw</button></div>
       <div class="pp-row"><button class="pp-btn${s.big ? ' on' : ''}" data-pp="big">Big prints</button><span>$</span><input data-pp="thr" value="${s.threshold}" title="500k, 1M, 2.5M …"></div>
       <div class="pp-row"><div class="pp-seg">${(['classic', 'delta', 'volume'] as const).map((m) => `<button class="pp-btn${s.mode === m ? ' on' : ''}" data-pp="mode" data-m="${m}" data-help="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div><button class="pp-btn" data-pp="help">?</button></div>
       <div class="pp-row"><button class="pp-btn${s.hover ? ' on' : ''}" data-pp="hover" title="Hover a candle for its footprint in a mini screen (zoomed out)">Hover</button><button class="pp-btn${s.hist ? ' on' : ''}" data-pp="hist" title="Delta histogram pane under the chart">Δ hist</button></div>
@@ -1133,6 +1174,10 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       set({ loupe: !s.loupe });
     } else if (k === 'follow') set({ follow: true });
     else if (k === 'fixed') set({ follow: false });
+    else if (k === 'draw') {
+      drawArmed = !drawArmed;
+      render();
+    }
     else if (k === 'hover') {
       if (s.hover) hideHover();
       set({ hover: !s.hover });

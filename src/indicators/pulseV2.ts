@@ -310,3 +310,28 @@ export function fmtDuration(ms: number): string {
   const d = Math.floor(h / 24);
   return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
 }
+
+/** Stats of a pointer-highlighted area: bars [i0, i1] × prices [lo, hi]. `share` = the area's vol$ ÷ the vol$ of the
+ *  same bars over all prices (its % of the profile); `rows` = tick rows inside with volume. */
+export function areaStats(bars: readonly FootprintBar[], grid: PriceGrid, i0: number, i1: number, lo: number, hi: number): { vol$: number; delta$: number; share: number; rows: number } {
+  const rLo = grid.row(Math.min(lo, hi));
+  const rHi = grid.row(Math.max(lo, hi));
+  let vol$ = 0;
+  let delta$ = 0;
+  let total = 0;
+  const rows = new Set<number>();
+  for (let i = Math.max(0, Math.min(i0, i1)); i <= Math.min(bars.length - 1, Math.max(i0, i1)); i++) {
+    const b = bars[i];
+    if (!b) continue;
+    for (const [r, lv] of b.levels) {
+      const px = grid.price(r);
+      const v = (lv.ask + lv.bid) * px;
+      total += v;
+      if (r < rLo || r > rHi || v <= 0) continue;
+      vol$ += v;
+      delta$ += (lv.ask - lv.bid) * px;
+      rows.add(r);
+    }
+  }
+  return { vol$, delta$, share: total > 0 ? vol$ / total : 0, rows: rows.size };
+}
