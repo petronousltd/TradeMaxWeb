@@ -91,6 +91,17 @@ export class OrderSizes {
   }
 }
 
+/** Feeds whose prints are price ticks (size 1, side guessed): no order sizes to read. */
+export const TICKS_ONLY_FEEDS = new Set(['deriv', 'oanda']);
+
+/**
+ * Do the order sizes carry information? On tick-volume data every order is 1 tick, so the 99th percentile equals the
+ * median and "big" orders do not exist. Unknown (true) until 500 orders.
+ */
+export function sizesInformative(s: OrderSizes): boolean {
+  return s.count < 500 || s.threshold(0.99) > s.threshold(0.5);
+}
+
 /** Bubble radius: 4 px + 30 px × √(size / largest), clamped to 4–34 px. */
 export function bubbleRadius(size: number, largest: number, min = 4, max = 34): number {
   if (!(size > 0) || !(largest > 0)) return min;

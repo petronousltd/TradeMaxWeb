@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FootprintBar } from '../src/core/types';
-import { bubbleRadius, deltaBucket, DevPoc, fmtK, OrderAggregator, OrderSizes, profileOf, sessionKey, sessionVps, valueArea } from '../src/indicators/vpSuite';
+import { bubbleRadius, deltaBucket, DevPoc, fmtK, OrderAggregator, OrderSizes, profileOf, sessionKey, sessionVps, sizesInformative, TICKS_ONLY_FEEDS, valueArea } from '../src/indicators/vpSuite';
 import { CBar, CBubble, CLevels, computeLevels, DEFAULT_CALLOUTS, detectCallouts, simulateEntry } from '../src/indicators/vpCallouts';
 
 const fp = (start: number, rows: Array<[number, number, number]>, o = 100, c = 100): FootprintBar => {
@@ -36,6 +36,19 @@ describe('Orderflow VP Suite — data', () => {
     expect(bubbleRadius(25, 100)).toBe(19);
     expect(bubbleRadius(0, 100)).toBe(4);
     expect(bubbleRadius(1e9, 100)).toBe(34);
+  });
+
+  it('tick-volume data (every order size 1) has no big orders', () => {
+    const ticks = new OrderSizes();
+    for (let i = 0; i < 1000; i++) ticks.push(1);
+    expect(sizesInformative(ticks)).toBe(false);
+    const real = new OrderSizes();
+    for (let i = 0; i < 1000; i++) real.push(i % 50 === 0 ? 40 : 0.01 * (1 + (i % 7)));
+    expect(sizesInformative(real)).toBe(true);
+    const few = new OrderSizes();
+    few.push(1);
+    expect(sizesInformative(few)).toBe(true); // undecided before 500 orders
+    expect(TICKS_ONLY_FEEDS.has('deriv')).toBe(true);
   });
 
   it('delta / volume colour buckets', () => {

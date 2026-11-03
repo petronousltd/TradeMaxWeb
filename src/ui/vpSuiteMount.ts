@@ -47,7 +47,7 @@ import {
   TEMPLATES,
   volClusters,
 } from '../indicators/deepPrint';
-import { AggOrder, DELTA_COLORS, deltaBucket, fmtK, OrderAggregator, OrderSizes, profileOf, rowOf, sessionKey, valueArea, ValueArea, VpProfile } from '../indicators/vpSuite';
+import { AggOrder, DELTA_COLORS, deltaBucket, fmtK, OrderAggregator, OrderSizes, profileOf, rowOf, sessionKey, sizesInformative, TICKS_ONLY_FEEDS, valueArea, ValueArea, VpProfile } from '../indicators/vpSuite';
 import { fmtPrice, sendWebhook } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
 
@@ -278,6 +278,8 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   let thrBar = NaN;
   let thrDet = Infinity;
   let thrAuto = Infinity;
+  /** Order sizes carry no information (tick-volume data): checked when each bar opens. */
+  let flatSizes = false;
   let calloutsKey = '';
   /** Volume traded after the bar's high / low so far (Deep Print PULLBACK), from the live prints. */
   let pull = new Map<number, { hi: number; lo: number; afterHi: number; afterLo: number }>();
@@ -289,8 +291,11 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     thrBar = NaN;
     thrDet = Infinity;
     thrAuto = Infinity;
+    flatSizes = false;
     calloutsKey = '';
   };
+  /** Ticks-only feed (or sizes without information): no big orders to show, nothing for the callouts to stand on. */
+  const ticksOnly = () => TICKS_ONLY_FEEDS.has(app.feed?.feedKind ?? '') || flatSizes;
   const sync = () => {
     const now = app.fp ? app.tradeFp : undefined;
     if (now === fp) return;
@@ -303,15 +308,19 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     // percentile and the Big Trades automatic intensity. Manual Big Trades ranges are applied when drawing.
     if (o.bar !== thrBar) {
       thrBar = o.bar;
-      const ok = sizes.count >= 500;
-      thrDet = ok ? sizes.threshold(S.detectPct) : Infinity;
-      thrAuto = ok ? sizes.threshold(INTENSITY_PCT[S.deep.bigTrades.intensity]) : Infinity;
+      flatSizes = !sizesInformative(sizes);
+      const ok = sizes.count >= 500 && !flatSizes;
+      // A "big" order must also be above the typical one (on uniform sizes the percentile equals the median).
+      const med = ok ? sizes.threshold(0.5) : Infinity;
+      const above = (x: number) => (x > med ? x : Infinity);
+      thrDet = ok ? above(sizes.threshold(S.detectPct)) : Infinity;
+      thrAuto = ok ? above(sizes.threshold(INTENSITY_PCT[S.deep.bigTrades.intensity])) : Infinity;
     }
     sizes.push(o.size);
     const bt = S.deep.bigTrades;
     const det = o.size >= thrDet;
     const auto = o.size >= thrAuto;
-    const manual = bt.filterMode === 'manual' && o.size >= bt.manualMin && (bt.manualMax <= 0 || o.size <= bt.manualMax);
+    const manual = !ticksOnly() && bt.filterMode === 'manual' && o.size >= bt.manualMin && (bt.manualMax <= 0 || o.size <= bt.manualMax);
     if (det || auto || manual) {
       const list = bubbles.get(o.bar) ?? [];
       list.push({ ...o, det, auto });
@@ -360,6 +369,10 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   };
   const refreshCallouts = () => {
     if (!S.enabled || !S.callouts || !app.grid) return;
+    if (ticksOnly()) {
+      callouts = [];
+      return;
+    }
     const bs = closedBars();
     const key = `${bs.length}|${bs[bs.length - 1]?.start}|${bubbles.size}|${S.detectPct}|${S.levelTicks}|${S.confirmBars}|${S.followBars}|${S.deltaFadeBars}`;
     if (key === calloutsKey || bs.length < 30) return;
@@ -530,7 +543,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const drawBubbles = (g: CanvasRenderingContext2D, t: ChartTransform, bs: readonly FootprintBar[]) => {
     hoverBubbles.length = 0;
     const bt = S.deep.bigTrades;
-    if (!bt.on) return;
+    if (!bt.on || ticksOnly()) return;
     const keep = (o: Big) => (bt.filterMode === 'manual' ? o.size >= bt.manualMin && (bt.manualMax <= 0 || o.size <= bt.manualMax) : o.auto);
     const barW = t.barW ?? 9;
     // Zoomed out, bars are narrow: each bar's largest orders only.
@@ -1301,7 +1314,11 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       net = o ? `${(((bs[bs.length - 1].close - o) / o) * 100).toFixed(2)}%` : '—';
     }
     const g = entryGrade(entStat('full|all'));
-    leg.innerHTML = `<b>VP Suite</b><span class="vps-stat" style="color:${net.startsWith('-') ? C.negDelta : C.up}">%V: ${net}</span><span class="vps-stat">ΣV: ${fmtK(vol)}</span><span class="vps-stat" style="color:${del >= 0 ? C.up : C.negDelta}">ΔV: ${fmtK(del)}</span><span class="vps-stat" title="Entry track record on real trades (⚙ for details)" style="color:${g.grade === 'A+' ? C.up : g.grade === 'B' ? '#ffe600' : '#8a91a3'}">Entry: ${g.grade}</span> <span data-vps="gear" title="Settings and tested record" style="cursor:pointer">⚙</span> <span data-vps="off" title="Remove" style="cursor:pointer;opacity:.7">×</span>`;
+    leg.innerHTML = `<b>VP Suite</b><span class="vps-stat" style="color:${net.startsWith('-') ? C.negDelta : C.up}">%V: ${net}</span><span class="vps-stat">ΣV: ${fmtK(vol)}</span><span class="vps-stat" style="color:${del >= 0 ? C.up : C.negDelta}">ΔV: ${fmtK(del)}</span>${
+      ticksOnly()
+        ? '<span class="vps-stat" style="color:#ffa31a" title="This feed sends price ticks (size 1, side guessed), not real trades: bars and profiles count ticks, and there are no big orders for Big Trades or the pattern callouts to read. Use a feed with real trades (crypto exchanges, futures bridges, Kraken FX …).">ticks only — Big Trades and callouts off</span>'
+        : `<span class="vps-stat" title="Entry track record on real trades (⚙ for details)" style="color:${g.grade === 'A+' ? C.up : g.grade === 'B' ? '#ffe600' : '#8a91a3'}">Entry: ${g.grade}</span>`
+    } <span data-vps="gear" title="Settings and tested record" style="cursor:pointer">⚙</span> <span data-vps="off" title="Remove" style="cursor:pointer;opacity:.7">×</span>`;
   };
   leg.addEventListener('click', (ev) => {
     const k = (ev.target as HTMLElement).dataset.vps;
