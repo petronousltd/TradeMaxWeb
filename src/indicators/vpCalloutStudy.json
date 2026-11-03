@@ -1,0 +1,459 @@
+{
+ "generated": "2026-11-03",
+ "tfMinutes": 15,
+ "days": 30,
+ "bubblePct": 0.999,
+ "cost": 0.0008,
+ "symbols": [
+  "BTCUSDT",
+  "ETHUSDT",
+  "SOLUSDT"
+ ],
+ "patterns": {
+  "trapped|bear": {
+   "n": 1830,
+   "decided": 1830,
+   "rate": 0.5224,
+   "z": 1.21,
+   "h1": 0.5293,
+   "h2": 0.5156
+  },
+  "control|bear": {
+   "n": 966,
+   "decided": 966,
+   "rate": 0.501,
+   "z": -0.45,
+   "h1": 0.4908,
+   "h2": 0.5115
+  },
+  "trapped|bull": {
+   "n": 1897,
+   "decided": 1882,
+   "rate": 0.4798,
+   "z": -2.47,
+   "h1": 0.4909,
+   "h2": 0.4687
+  },
+  "control|bull": {
+   "n": 898,
+   "decided": 892,
+   "rate": 0.4843,
+   "z": -1.43,
+   "h1": 0.4989,
+   "h2": 0.4698
+  },
+  "exhaustion|bull": {
+   "n": 104,
+   "decided": 104,
+   "rate": 0.3942,
+   "z": -2.33,
+   "h1": 0.3774,
+   "h2": 0.4118
+  },
+  "absorption|bear": {
+   "n": 299,
+   "decided": 299,
+   "rate": 0.5284,
+   "z": 0.7,
+   "h1": 0.4552,
+   "h2": 0.5879
+  },
+  "exhaustion|bear": {
+   "n": 124,
+   "decided": 123,
+   "rate": 0.561,
+   "z": 1.17,
+   "h1": 0.6377,
+   "h2": 0.463
+  },
+  "absorption|bull": {
+   "n": 290,
+   "decided": 288,
+   "rate": 0.4757,
+   "z": -1.11,
+   "h1": 0.4658,
+   "h2": 0.4859
+  }
+ },
+ "entries": {
+  "full|short": {
+   "n": 180,
+   "avgR": 0.072,
+   "totalR": 12.9,
+   "win": 0.444,
+   "t": 0.64,
+   "h1": {
+    "n": 85,
+    "avgR": -0.01,
+    "totalR": -0.8,
+    "win": 0.412,
+    "t": -0.06
+   },
+   "h2": {
+    "n": 95,
+    "avgR": 0.144,
+    "totalR": 13.7,
+    "win": 0.474,
+    "t": 0.94
+   },
+   "exits": {
+    "stop": 93,
+    "target": 68,
+    "time": 19
+   },
+   "medianRR": 2
+  },
+  "full|all": {
+   "n": 299,
+   "avgR": -0.045,
+   "totalR": -13.6,
+   "win": 0.398,
+   "t": -0.53,
+   "h1": {
+    "n": 141,
+    "avgR": -0.019,
+    "totalR": -2.7,
+    "win": 0.39,
+    "t": -0.14
+   },
+   "h2": {
+    "n": 158,
+    "avgR": -0.069,
+    "totalR": -10.9,
+    "win": 0.405,
+    "t": -0.62
+   },
+   "exits": {
+    "stop": 165,
+    "target": 90,
+    "time": 44
+   },
+   "medianRR": 2
+  },
+  "full|level POC": {
+   "n": 286,
+   "avgR": -0.024,
+   "totalR": -6.8,
+   "win": 0.406,
+   "t": -0.27,
+   "h1": {
+    "n": 136,
+    "avgR": -0.014,
+    "totalR": -1.9,
+    "win": 0.39,
+    "t": -0.11
+   },
+   "h2": {
+    "n": 150,
+    "avgR": -0.032,
+    "totalR": -4.8,
+    "win": 0.42,
+    "t": -0.28
+   },
+   "exits": {
+    "stop": 156,
+    "target": 87,
+    "time": 43
+   },
+   "medianRR": 2
+  },
+  "full|long": {
+   "n": 119,
+   "avgR": -0.222,
+   "totalR": -26.4,
+   "win": 0.328,
+   "t": -1.71,
+   "h1": {
+    "n": 56,
+    "avgR": -0.033,
+    "totalR": -1.8,
+    "win": 0.357,
+    "t": -0.15
+   },
+   "h2": {
+    "n": 63,
+    "avgR": -0.39,
+    "totalR": -24.6,
+    "win": 0.302,
+    "t": -2.56
+   },
+   "exits": {
+    "stop": 72,
+    "target": 22,
+    "time": 25
+   },
+   "medianRR": 2.01
+  },
+  "full|level VAL": {
+   "n": 6,
+   "avgR": -0.776,
+   "totalR": -4.7,
+   "win": 0.167,
+   "t": -1.99,
+   "h1": {
+    "n": 2,
+    "avgR": -0.083,
+    "totalR": -0.2,
+    "win": 0.5,
+    "t": -0.07
+   },
+   "h2": {
+    "n": 4,
+    "avgR": -1.123,
+    "totalR": -4.5,
+    "win": 0,
+    "t": -9.53
+   },
+   "exits": {
+    "target": 1,
+    "stop": 4,
+    "time": 1
+   },
+   "medianRR": 1.91
+  },
+  "full|level VAH": {
+   "n": 6,
+   "avgR": -0.653,
+   "totalR": -3.9,
+   "win": 0.167,
+   "t": -1.28,
+   "h1": {
+    "n": 2,
+    "avgR": -1.182,
+    "totalR": -2.4,
+    "win": 0,
+    "t": -46.06
+   },
+   "h2": {
+    "n": 4,
+    "avgR": -0.388,
+    "totalR": -1.6,
+    "win": 0.25,
+    "t": -0.51
+   },
+   "exits": {
+    "stop": 5,
+    "target": 1
+   },
+   "medianRR": 1.66
+  },
+  "full|level pPOC": {
+   "n": 1,
+   "avgR": 1.799,
+   "totalR": 1.8,
+   "win": 1,
+   "t": null,
+   "h1": {
+    "n": 1,
+    "avgR": 1.799,
+    "totalR": 1.8,
+    "win": 1,
+    "t": null
+   },
+   "h2": {
+    "n": 0,
+    "avgR": null,
+    "totalR": 0,
+    "win": null,
+    "t": null
+   },
+   "exits": {
+    "target": 1
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|short": {
+   "n": 884,
+   "avgR": -0.23,
+   "totalR": -203.2,
+   "win": 0.344,
+   "t": -4.81,
+   "h1": {
+    "n": 445,
+    "avgR": -0.346,
+    "totalR": -154.1,
+    "win": 0.306,
+    "t": -5.29
+   },
+   "h2": {
+    "n": 439,
+    "avgR": -0.112,
+    "totalR": -49.1,
+    "win": 0.383,
+    "t": -1.62
+   },
+   "exits": {
+    "stop": 553,
+    "target": 261,
+    "time": 70
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|all": {
+   "n": 1724,
+   "avgR": -0.298,
+   "totalR": -513.4,
+   "win": 0.324,
+   "t": -8.98,
+   "h1": {
+    "n": 864,
+    "avgR": -0.363,
+    "totalR": -313.3,
+    "win": 0.309,
+    "t": -7.97
+   },
+   "h2": {
+    "n": 860,
+    "avgR": -0.233,
+    "totalR": -200.1,
+    "win": 0.34,
+    "t": -4.83
+   },
+   "exits": {
+    "stop": 1114,
+    "target": 440,
+    "time": 170
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|level POC": {
+   "n": 1607,
+   "avgR": -0.299,
+   "totalR": -480,
+   "win": 0.325,
+   "t": -8.68,
+   "h1": {
+    "n": 815,
+    "avgR": -0.356,
+    "totalR": -290.5,
+    "win": 0.313,
+    "t": -7.59
+   },
+   "h2": {
+    "n": 792,
+    "avgR": -0.239,
+    "totalR": -189.5,
+    "win": 0.337,
+    "t": -4.76
+   },
+   "exits": {
+    "stop": 1039,
+    "target": 404,
+    "time": 164
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|long": {
+   "n": 840,
+   "avgR": -0.369,
+   "totalR": -310.1,
+   "win": 0.304,
+   "t": -8.07,
+   "h1": {
+    "n": 419,
+    "avgR": -0.38,
+    "totalR": -159.1,
+    "win": 0.313,
+    "t": -6.03
+   },
+   "h2": {
+    "n": 421,
+    "avgR": -0.359,
+    "totalR": -151,
+    "win": 0.295,
+    "t": -5.4
+   },
+   "exits": {
+    "target": 179,
+    "stop": 561,
+    "time": 100
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|level VAH": {
+   "n": 34,
+   "avgR": 0.021,
+   "totalR": 0.7,
+   "win": 0.441,
+   "t": 0.09,
+   "h1": {
+    "n": 11,
+    "avgR": -0.37,
+    "totalR": -4.1,
+    "win": 0.273,
+    "t": -0.88
+   },
+   "h2": {
+    "n": 23,
+    "avgR": 0.208,
+    "totalR": 4.8,
+    "win": 0.522,
+    "t": 0.72
+   },
+   "exits": {
+    "target": 14,
+    "stop": 17,
+    "time": 3
+   },
+   "medianRR": 1.82
+  },
+  "noExhaustion|level pPOC": {
+   "n": 46,
+   "avgR": -0.299,
+   "totalR": -13.7,
+   "win": 0.304,
+   "t": -1.48,
+   "h1": {
+    "n": 21,
+    "avgR": -0.151,
+    "totalR": -3.2,
+    "win": 0.333,
+    "t": -0.47
+   },
+   "h2": {
+    "n": 25,
+    "avgR": -0.423,
+    "totalR": -10.6,
+    "win": 0.28,
+    "t": -1.64
+   },
+   "exits": {
+    "stop": 30,
+    "target": 14,
+    "time": 2
+   },
+   "medianRR": 2
+  },
+  "noExhaustion|level VAL": {
+   "n": 37,
+   "avgR": -0.551,
+   "totalR": -20.4,
+   "win": 0.216,
+   "t": -2.63,
+   "h1": {
+    "n": 17,
+    "avgR": -0.914,
+    "totalR": -15.5,
+    "win": 0.118,
+    "t": -4.64
+   },
+   "h2": {
+    "n": 20,
+    "avgR": -0.242,
+    "totalR": -4.8,
+    "win": 0.3,
+    "t": -0.71
+   },
+   "exits": {
+    "target": 8,
+    "stop": 28,
+    "time": 1
+   },
+   "medianRR": 2
+  }
+ },
+ "baseline": {
+  "rate": 0.5083,
+  "decided": 2833
+ }
+}

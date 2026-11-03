@@ -645,6 +645,24 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.37.0 — Orderflow VP Suite + Pattern Callouts + Best Orderflow settings
+
+- VP Suite (Indicators → Order-flow suite): Deep ×2 bar view (delta profile + bid × ask boxes, per-bar POC / value
+  area / single prints / ratio / volume clusters / pullback / stats), OF-VP neon per-bar profiles, OF-B/A boxes; Big
+  Trades bubbles (aggressive orders = same-side prints ≤ 50 ms apart; manual or automatic filter; z-score size and
+  opacity; hover tooltip); D-VP / D-DP / D-VL / W-VP / W-DP / composite profiles (two-row 70 % value area, POC / VAH /
+  VAL lines and axis pills); Deep Stats table (V / ΔV / Δ%) or delta-coloured volume bars; `%V ΣV ΔV` header.
+- Pattern callouts on closed bars only (no repainting), with evidence on hover, drag / dismiss and alerts (sound,
+  desktop, webhook JSON): prior-day VAH / VAL / POC, Absorption, Trapped buyers / sellers, Exhaustion (deltas boxed),
+  Buyers / Sellers take control, Entry with stop / target / R:R.
+- Tested on 30 days of real Binance taker trades (BTC / ETH / SOL, 0.08 % round-trip costs, scripts/vpCalloutStudy.ts
+  and vpCalloutVariants.ts): as specified (5m) the Entry lost −0.33 R a trade; the best of 16 fixed variants chosen on
+  the first half (15m, orders ≥ 99.9th pct, full confluence) made −0.07 R on the untouched second half (positive before
+  costs). Detection defaults to that variant; the Entry is graded "unproven — paper trade only" and every callout
+  shows its pattern's measured hit rate.
+- Settings dialog from one typed schema (sanitised): left nav, Indicator Template ("Best Orderflow" as read off the
+  reference dialogs + "any market"; save your own), Protected, Apply / Save; kept per symbol and timeframe.
+
 ## v1.36.2 — Kumo AI on NVIDIA kumo-relational, four panels only
 
 - Kumo AI asks NVIDIA's kumo-relational model (structured-data predictions) instead of a chat model. The request holds

@@ -863,6 +863,8 @@ import { mountXRay } from './ui/xrayMount';
 mountXRay({ app, chart });
 import { mountPrintPro } from './ui/printProMount';
 mountPrintPro({ app, chart });
+import { mountVpSuite } from './ui/vpSuiteMount';
+mountVpSuite({ app, chart });
 
 // Indicators → Reversal engines → Pressure flip (Candle Pressure Flip engine on the chart).
 import { mountPressureFlip } from './ui/pressureFlipMount';
