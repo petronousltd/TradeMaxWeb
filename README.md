@@ -2,6 +2,8 @@
 
 Order-flow and volume-analysis platform, built from custom code and open-source tooling only.
 
+![TradeMax: live BTC chart with volume profile, VWAP, cumulative delta and the DOM](docs/images/tradeMax-chart.png)
+
 * **Footprint charts:** bid × ask per row, POC, 400% diagonal imbalances, stacked imbalances, and delta/volume per bar.
 * **Volume profile:** POC, 70% value area, **HVN/LVN** detection as support/resistance zones.
 * **Market profile (TPO):** letters per 30 min, initial balance, single prints.
@@ -25,6 +27,28 @@ Order-flow and volume-analysis platform, built from custom code and open-source 
   * Free live crypto: Binance, Bybit, OKX, Bitget, Coinbase, Kraken Futures, Deribit, Hyperliquid. The aggressor side was verified per venue.
   * NinjaTrader 8 bridge for your licensed futures data (`bridges/ninjatrader/TradeMaxBridge.cs`).
   * Synthetic (offline, deterministic) and CSV replay.
+
+* **Footprint on your candles:** Print Pro (dollar delta per price row, big prints, a Loupe Frame with a floating footprint panel), Pulse V2 (volume heat zones, POC glide line, HVN clusters) and XRay (pressure zones with price-axis pills and touch alerts).
+
+## Screenshots
+
+**Print Pro:** point at the cyan Loupe Frame and a floating panel shows the footprint of the candles inside it.
+
+![Print Pro: Loupe Frame with its floating footprint panel and the settings card](docs/images/print-pro-loupe.png)
+
+**Pulse V2:** rolling volume-profile heat bands, a gliding POC line and a pinned HVN cluster card.
+
+![Pulse V2 heat zones, POC glide line and a cluster card](docs/images/pulse-v2-clusters.png)
+
+**XRay:** pressure zones where unusually large volume traded, with price pills on the axis and a pinned callout.
+
+![XRay pressure zones with price-axis pills and a selected zone](docs/images/xray-zones.png)
+
+**Quantum Flow (⚛):** VPIN, Kyle λ, microprice and the other institutional tape-reading lanes.
+
+![Quantum Flow panel and lanes](docs/images/quantum-flow.png)
+
+Full user guide with every tool explained: **[docs/TradeMax_Master_User_Guide.docx](docs/TradeMax_Master_User_Guide.docx)**.
 
 Roadmap to ATAS parity and beyond: **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 

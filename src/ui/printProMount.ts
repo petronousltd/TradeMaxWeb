@@ -31,6 +31,8 @@ const GREEN = '#2ee6a0';
 const POC = '#f5c542';
 const LAV = '#c9b8ff';
 const CYAN = '#35b6f0';
+/** The app accent (styles.css --accent), for canvas text that matches the card. */
+const ACCENT = '#f2b705';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const MARK_LAV = '#b9a6ff';
 /** Bar width (px) from which the number columns are drawn; narrower → candle view. */
@@ -61,27 +63,28 @@ interface SymbolSettings {
 const DEFAULTS: SymbolSettings = { mode: 'delta', big: true, threshold: '1M', loupe: true, rowTicks: 1, lookback: 200, opacity: 1, units: '', collapsed: false, follow: false, hover: true, hist: true };
 
 const CSS = `
-.pp-card{position:absolute;left:8px;bottom:34px;z-index:6;width:272px;background:rgba(17,19,26,.96);border:1px solid #2a2e3a;border-radius:8px;padding:6px;font:12px system-ui,sans-serif;color:#e6e9ef;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+.pp-card{position:absolute;left:8px;bottom:34px;z-index:6;width:272px;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:6px;font:12px system-ui,sans-serif;color:var(--text);display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
 .pp-card.collapsed>:not(.pp-head){display:none}
-.pp-head{display:flex;align-items:center;gap:6px;font-weight:600;padding:2px 4px;cursor:pointer}
+.pp-head{display:flex;align-items:center;gap:6px;font-weight:600;padding:2px 4px;cursor:grab;user-select:none}
+.pp-card.dragging .pp-head{cursor:grabbing}
 .pp-head .pp-caret{margin-left:auto;opacity:.7}
-.pp-btn{background:#1b1f2a;border:1px solid #2a2e3a;color:#cfd5e1;border-radius:6px;padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
-.pp-btn.on{background:${CYAN};border-color:${CYAN};color:#fff}
+.pp-btn{background:#110c0a;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
+.pp-btn.on{background:var(--accent);border-color:var(--accent);color:#1a1000}
 .pp-row{display:flex;align-items:center;gap:6px}
-.pp-row input{width:70px;background:#0e1016;border:1px solid #2a2e3a;color:#e6e9ef;border-radius:6px;padding:4px 6px;font:12px ${MONO};text-align:right}
+.pp-row input{width:70px;background:#110c0a;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 6px;font:12px ${MONO};text-align:right}
 .pp-seg{display:flex;gap:4px}
-.pp-help{width:100%;background:#0e1016;border:1px solid #2a2e3a;border-radius:6px;padding:8px 10px;font:12px system-ui,sans-serif;color:#cfd5e1;line-height:1.45}
+.pp-help{width:100%;background:#110c0a;border:1px solid var(--border);border-radius:6px;padding:8px 10px;font:12px system-ui,sans-serif;color:var(--text);line-height:1.45}
 .pp-tip{position:fixed;z-index:60;pointer-events:none;background:#11131a;border:1px solid #2a2e3a;border-radius:6px;padding:6px 9px;font:12px ${MONO};color:#cfd5e1;white-space:pre;box-shadow:0 6px 18px rgba(0,0,0,.5)}
 .pp-loupe{position:fixed;z-index:55;width:260px;height:420px;background:#11131a;border:1px solid #2a2e3a;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
 .pp-loupe canvas{display:block;border-radius:8px}
-.pp-leg input[type=range]{width:64px;vertical-align:middle;accent-color:#5b7cfa}
-.pp-leg b{color:#e6e9ef;font-weight:600}
+.pp-leg input[type=range]{width:64px;vertical-align:middle;accent-color:var(--accent)}
+.pp-leg b{color:var(--text);font-weight:600}
 .pp-leg .pp-x{cursor:pointer;opacity:.7}
-.pp-seg2{display:flex;border:1px solid #2a2e3a;border-radius:6px;overflow:hidden}
-.pp-seg2 button{background:#1b1f2a;border:0;color:#cfd5e1;padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
-.pp-seg2 button.on{background:${CYAN};color:#fff}
-.pp-mtip{position:fixed;z-index:61;pointer-events:none;background:#11131a;border:1px solid #2a2e3a;border-radius:6px;padding:5px 8px;font:12px system-ui,sans-serif;color:#cfd5e1;max-width:280px}
-.pp-dock{position:fixed;z-index:5;background:#0f1118;border:1px solid #262a36;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45);overflow:hidden}
+.pp-seg2{display:flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.pp-seg2 button{background:#110c0a;border:0;color:var(--text);padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
+.pp-seg2 button.on{background:var(--accent);color:#1a1000}
+.pp-mtip{position:fixed;z-index:61;pointer-events:none;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font:12px system-ui,sans-serif;color:var(--text);max-width:280px}
+.pp-dock{position:fixed;z-index:7;background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55);overflow:hidden}
 .pp-dock canvas{display:block}
 .pp-hov{position:fixed;z-index:56;pointer-events:none;background:#0f1118;border:1px solid #262a36;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
 .pp-hov canvas{display:block;border-radius:8px}
@@ -92,18 +95,20 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   // ── Settings (per symbol) ──
   const store = (() => {
     try {
-      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { enabled?: boolean; bySymbol?: Record<string, Partial<SymbolSettings>> };
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { enabled?: boolean; bySymbol?: Record<string, Partial<SymbolSettings>>; cardPos?: { x: number; y: number } };
     } catch {
       return {};
     }
   })();
   let enabled = !!store.enabled;
   const bySymbol = store.bySymbol ?? {};
+  /** Where the settings card was dragged to (px from its host's top-left); unset = docked bottom-left. */
+  let cardPos = store.cardPos && Number.isFinite(store.cardPos.x) && Number.isFinite(store.cardPos.y) ? store.cardPos : undefined;
   const sym = () => app.feed?.symbol ?? '_';
   const S = (): SymbolSettings => ({ ...DEFAULTS, ...(bySymbol[sym()] ?? {}) });
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ enabled, bySymbol }));
+      localStorage.setItem(KEY, JSON.stringify({ enabled, bySymbol, cardPos }));
     } catch {
       /* storage unavailable */
     }
@@ -430,10 +435,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   const dc = document.createElement('canvas');
   dock.append(dc);
   document.body.append(dock);
-  /** Heights reserved under the price pane (chart.lowerPane): Δ histogram, then the dock. */
+  /** Height reserved under the price pane (chart.lowerPane) for the Δ histogram; height of the floating dock. */
   let histH = 0;
   let dockH = 0;
-  let dockRegion: { top: number; bottom: number } | undefined;
   const D_HEAD = 26;
   const D_FOOT = 20;
   const D_GUT = 62;
@@ -442,20 +446,35 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   let dockRows: Array<{ r: PrintRow; fi: number; x0: number; x1: number; y0: number; y1: number }> = [];
   let dockZoom = 1;
   let dockBodyH = 180;
+  /** The panel floats next to the frame and shows only while the frame is in use: pointer on the frame or the panel,
+   *  a drag / resize / draw, or a short linger after (so you can move onto it). */
+  let frameHot = false;
+  let dockUntil = 0;
+  let lingerT: ReturnType<typeof setTimeout> | undefined;
+  const dockWanted = () => !!fdrag || !!dockHover || frameHot || Date.now() < dockUntil;
+  const linger = (ms = 1500) => {
+    dockUntil = Date.now() + ms;
+    clearTimeout(lingerT);
+    lingerT = setTimeout(() => lastT && syncDock(lastT), ms + 30);
+    if (lastT) syncDock(lastT);
+  };
   const syncDock = (t: ChartTransform) => {
     const c = canvas();
-    const show = enabled && !dead && S().loupe && !viewCols && !!frameRect && !!frame && !!c && !!app.grid && !!dockRegion;
+    const show = enabled && !dead && S().loupe && !viewCols && !!frameRect && !!frame && !!c && !!app.grid && dockH > 0 && dockWanted();
     if (!show) {
       if (!dock.hidden) (dock.hidden = true), hideTip();
       return;
     }
-    // Docked in the strip reserved under the chart; starts right of the settings card when they would overlap.
+    // Floats beside the frame: under it when there is room in the price pane, else above it, else at the pane's foot.
     const cr = c!.getBoundingClientRect();
-    const topPx = Math.round(cr.top + dockRegion!.top);
-    let left = cr.left + 4;
-    const kr = card.hidden ? undefined : card.getBoundingClientRect();
-    if (kr && kr.top < topPx + dockH && kr.bottom > topPx) left = Math.max(left, kr.right + 8);
-    const w = Math.max(240, Math.round(cr.left + t.plotRight - 4 - left));
+    const fr = frameRect!;
+    const w = Math.max(240, Math.min(760, Math.round(t.plotRight - 8)));
+    const left = cr.left + Math.max(4, Math.min(Math.min(fr.x0, fr.x1), t.plotRight - 4 - w));
+    const paneTop = cr.top + (t.priceTop ?? 0);
+    const paneBot = cr.top + t.priceBottom;
+    const below = cr.top + Math.max(fr.y0, fr.y1) + 10;
+    const above = cr.top + Math.min(fr.y0, fr.y1) - 10 - dockH;
+    const topPx = Math.round(below + dockH <= paneBot ? below : above >= paneTop ? above : Math.max(paneTop, paneBot - dockH - 4));
     dock.style.left = `${Math.round(left)}px`;
     dock.style.top = `${topPx}px`;
     dock.style.width = `${w}px`;
@@ -586,7 +605,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     g.fillStyle = '#cfd5e1';
     g.fillText(curP.toFixed(dec), 68, D_HEAD / 2 + 1);
     g.textAlign = 'right';
-    g.fillStyle = CYAN;
+    g.fillStyle = ACCENT;
     g.fillText(`${dockZoom.toFixed(1)}x`, W - 10, D_HEAD / 2 + 1);
     // Left gutter: the hovered row's Δ in $ and units.
     g.textAlign = 'left';
@@ -619,7 +638,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   dc.addEventListener('mouseleave', () => {
     dockHover = undefined;
     hideTip();
-    if (lastT) syncDock(lastT);
+    linger();
   });
 
   // ── Hover mini screen (candle view): the footprint of the candle under the cursor ──
@@ -659,10 +678,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       const s = S();
       histH = on && s.hist ? Math.round(Math.min(96, Math.max(50, H * 0.11))) : 0;
       dockH = on && s.loupe && !viewCols ? Math.round(Math.min(210, Math.max(140, H * 0.24))) : 0;
-      return histH + dockH + (histH && dockH ? 6 : 0);
+      return histH; // the loupe panel floats over the chart: no space reserved for it
     },
     draw: (g, pane) => {
-      dockRegion = dockH ? { top: pane.bottom - dockH, bottom: pane.bottom } : undefined;
       if (lastT) syncDock(lastT);
       const bs = fpBars();
       if (!histH || !app.grid || !bs.length) return;
@@ -817,6 +835,11 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const ly = ev.clientY - rc.top;
     // Candle view: the Loupe Frame wins (move / resize cursor), then an XRay line, then the hover mini screen.
     const part = viewCols || fdrag ? undefined : framePart(lx, ly);
+    if (!fdrag && !!part !== frameHot) {
+      frameHot = !!part;
+      if (frameHot && lastT) syncDock(lastT);
+      else linger();
+    }
     if (part || fdrag || document.body.dataset.xrHover === '1') {
       document.body.dataset.ppHover = part || fdrag ? '1' : '';
       hideHover();
@@ -864,6 +887,10 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     c.addEventListener('mouseleave', () => {
       document.body.dataset.ppHover = '';
       chartHot = false;
+      if (frameHot) {
+        frameHot = false;
+        linger();
+      }
       hideTip();
       hideHover();
     });
@@ -892,6 +919,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       fdrag = { mode: part, sx: x, sy: y, f0: { ...frame! }, r0: { ...frameRect! } };
       framePlaced = true;
       hideHover();
+      if (lastT) syncDock(lastT);
       return;
     }
     // Highlight an area with the pointer: drag a new frame (Draw armed, or Shift held).
@@ -944,12 +972,14 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       ev.stopImmediatePropagation();
     }
     fdrag = undefined;
+    linger(2500);
     app.dirty = true;
   };
   const zoomFrame = (dir: 1 | -1) => {
     if (!frame || !lastT || !frameRect) return;
     frame = sane(frameForZoom(frame, stepZoom(dockZoom, dir), dockBodyH, lastT.pricePerPx));
     framePlaced = true;
+    linger(2000);
     app.dirty = true;
   };
   const onFrameWheel = (ev: WheelEvent) => {
@@ -1170,7 +1200,10 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     if (!el) return;
     const s = S();
     const k = el.dataset.pp;
-    if (k === 'collapse') set({ collapsed: !s.collapsed });
+    if (k === 'collapse') {
+      if (swallowCardClick) return void (swallowCardClick = false);
+      set({ collapsed: !s.collapsed });
+    }
     else if (k === 'loupe') {
       if (s.loupe) closeLoupe();
       set({ loupe: !s.loupe });
@@ -1224,12 +1257,62 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     if (k === 'off') setEnabled(false);
     else if (k === 'gear') openGear();
   });
+  // ── Floating card: drag it by its header anywhere on the chart (double-click the header to dock it back) ──
+  const placeCard = () => {
+    const host = card.parentElement;
+    if (!cardPos || !host) {
+      card.style.left = card.style.top = card.style.bottom = '';
+      return;
+    }
+    const x = Math.max(0, Math.min(cardPos.x, host.clientWidth - card.offsetWidth));
+    const y = Math.max(0, Math.min(cardPos.y, host.clientHeight - card.offsetHeight));
+    card.style.left = `${x}px`;
+    card.style.top = `${y}px`;
+    card.style.bottom = 'auto';
+  };
+  let cardDrag: { sx: number; sy: number; x0: number; y0: number; moved: boolean } | undefined;
+  let swallowCardClick = false;
+  card.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0 || !(ev.target as HTMLElement).closest('.pp-head')) return;
+    cardDrag = { sx: ev.clientX, sy: ev.clientY, x0: card.offsetLeft, y0: card.offsetTop, moved: false };
+    ev.preventDefault();
+  });
+  const onCardMove = (ev: MouseEvent) => {
+    if (!cardDrag) return;
+    const dx = ev.clientX - cardDrag.sx;
+    const dy = ev.clientY - cardDrag.sy;
+    if (!cardDrag.moved && Math.hypot(dx, dy) < 4) return;
+    cardDrag.moved = true;
+    card.classList.add('dragging');
+    cardPos = { x: cardDrag.x0 + dx, y: cardDrag.y0 + dy };
+    placeCard();
+  };
+  const onCardUp = () => {
+    if (!cardDrag) return;
+    if (cardDrag.moved) {
+      swallowCardClick = true; // the click that ends a drag must not collapse the card
+      cardPos = { x: card.offsetLeft, y: card.offsetTop };
+      save();
+    }
+    card.classList.remove('dragging');
+    cardDrag = undefined;
+  };
+  window.addEventListener('mousemove', onCardMove);
+  window.addEventListener('mouseup', onCardUp);
+  window.addEventListener('resize', placeCard);
+  card.addEventListener('dblclick', (ev) => {
+    if (!(ev.target as HTMLElement).closest('.pp-head')) return;
+    cardPos = undefined;
+    save();
+    placeCard();
+  });
   // The main legend rebuilds its rows: keep this line first in it.
   const placeLegend = () => {
     const ml = document.querySelector<HTMLElement>('.indMainLegend');
     if (ml && ml.firstChild !== leg) ml.prepend(leg);
     const host = ml?.parentElement;
     if (host && card.parentElement !== host) host.append(card);
+    placeCard();
   };
   const mo = new MutationObserver(placeLegend);
   const watch = () => {

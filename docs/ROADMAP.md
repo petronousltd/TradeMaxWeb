@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.35.3 — Print Pro floats, in the app colours
+
+- Print Pro card in the app colours (amber accent, warm panels); drag it by its header anywhere on the chart (position
+  kept; click collapses, double-click docks it back bottom-left).
+- The loupe panel floats beside the Loupe Frame (below, or above when there is no room) instead of a strip reserved
+  under the chart, and shows only while it is in use: pointer on the frame or the panel, a drag / resize / draw / zoom,
+  then hides ~1.5 s later.
+- README screenshots (docs/images); Master User Guide 1.35.3 (section 14.2).
+
 ## v1.35.2 — Full audit: order safety, desktop process, feeds, maths, UI
 
 - LIVE order safety: a closing exit clears the open P&L (the daily-loss limit no longer counts a closed trade twice);
