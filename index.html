@@ -165,7 +165,7 @@
         </label>
         <label>Row <input id="row" type="number" step="any" min="0" value="0" title="Price per footprint row (0 = auto)" style="width:64px" /></label>
         <label>Layout
-          <select id="layout"><option value="1">1 chart</option><option value="2h">2 side by side</option><option value="2v">2 stacked</option><option value="3">3 (1+2)</option><option value="4">4 grid</option></select>
+          <select id="layout"><option value="1">1 chart</option><option value="2h">2 side by side</option><option value="2v">2 stacked</option><option value="3">3 (1+2)</option><option value="4">4 grid</option><option value="6">6 grid (3×2)</option><option value="8">8 grid (4×2)</option><option value="9">9 grid (3×3)</option></select>
         </label>
         </div><div class="rcap">Chart setup</div></div>
         <div class="rgroup"><div class="rrow">
@@ -265,6 +265,9 @@
           <button class="rbig" data-layout="2h"><span>◫</span>2</button>
           <button class="rbig" data-layout="3"><span>⊞</span>3</button>
           <button class="rbig" data-layout="4"><span>⊞</span>4</button>
+          <button class="rbig" data-layout="6" title="6 charts (3×2)"><span>⊞</span>6</button>
+          <button class="rbig" data-layout="9" title="9 charts (3×3)"><span>⊞</span>9</button>
+          <button class="rbig" id="newChartWindow" title="Open another full chart window — its own feed, indicators, scanners and strategies. Drag it to any monitor; it reopens where you left it."><span>⧉</span>New window</button>
         </div><div class="rcap">Layout (Ctrl+1…4)</div></div>
       </section>
 

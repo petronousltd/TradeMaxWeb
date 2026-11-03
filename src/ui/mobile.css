@@ -95,6 +95,8 @@
   .chartWrap[data-layout='2h'], .chartWrap[data-layout='4'], .chartWrap[data-layout='3'] { grid-template: repeat(2, 1fr) / 1fr; }
   .chartWrap[data-layout='3'] .cell.main { grid-row: auto; }
   .chartWrap[data-layout='4'] .cell:nth-child(n + 3) { display: none; }
+  .chartWrap[data-layout='6'], .chartWrap[data-layout='8'], .chartWrap[data-layout='9'] { grid-template: repeat(2, 1fr) / 1fr; }
+  .chartWrap[data-layout='6'] .cell:nth-child(n + 3), .chartWrap[data-layout='8'] .cell:nth-child(n + 3), .chartWrap[data-layout='9'] .cell:nth-child(n + 3) { display: none; }
   .layout.noside .chartWrap { bottom: 0; }
   .cell canvas { touch-action: none; }
 

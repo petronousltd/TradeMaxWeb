@@ -69,6 +69,12 @@ const MT5_PORT = (!app.isPackaged && Number(process.env.TRADEMAX_MT5_PORT)) || 8
 // DTC market-data server (JSON encoding) so Sierra Chart and other DTC clients can consume TradeMax data.
 const dtc = createDtcServer({ port: 11099 });
 let win;
+/** Extra chart windows (Layout → New window / a pane's ⧉): id → window. Each is a full TradeMax page with its own
+ *  feed, indicators, scanners and strategies, on any monitor; positions are remembered and restored with the app. */
+const chartWins = new Map();
+const MAX_CHART_WINDOWS = 16;
+/** Vendor connection id → the page that opened it (its data goes only there). */
+const vendorOwner = new Map();
 /** Petronous SSO (created when the app is ready). The trading UI only loads for a verified, authorised user. */
 let sso;
 let ssoTimer;
@@ -83,6 +89,7 @@ if (!app.isPackaged && process.env.TRADEMAX_USER_DATA) app.setPath('userData', p
 function showLogin() {
   clearInterval(ssoTimer);
   ssoTimer = undefined;
+  closeChartWindows(true); // signed out: no trading pages anywhere (they come back with the next sign-in)
   if (win && !win.isDestroyed()) win.loadFile(LOGIN_PAGE);
 }
 
@@ -90,6 +97,7 @@ function showLogin() {
 function showApp() {
   if (!SSO_OFF && !(sso && sso.currentUser())) return false;
   if (win && !win.isDestroyed()) win.loadFile(APP_PAGE);
+  restoreChartWindows();
   clearInterval(ssoTimer);
   if (!SSO_OFF)
     ssoTimer = setInterval(async () => {
@@ -119,27 +127,20 @@ function registerSso() {
   });
 }
 
-function createWindow() {
-  win = new BrowserWindow({
-    width: 1600,
-    height: 950,
-    minWidth: 900,
-    minHeight: 600,
-    title: 'TradeMax',
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
-    backgroundColor: '#0b1018',
-    webPreferences: {
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      // Keep feed watchdogs, timers and alert handling running while the window is minimized/hidden.
-      backgroundThrottling: false,
-      preload: path.join(__dirname, 'preload.cjs'),
-    },
-  });
+const APP_WEB_PREFS = () => ({
+  contextIsolation: true,
+  sandbox: true,
+  nodeIntegration: false,
+  // Keep feed watchdogs, timers and alert handling running while the window is minimized/hidden.
+  backgroundThrottling: false,
+  preload: path.join(__dirname, 'preload.cjs'),
+});
+
+/** The same guards on every TradeMax page window (main and chart windows). */
+function secureAppWindow(w) {
   // External links open in the user's browser, never inside the app. The only in-app windows allowed are
   // TradeMax's own pop-out panels: a blank same-origin window named "tm-pop-…" that the page fills itself.
-  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+  w.webContents.setWindowOpenHandler(({ url, frameName }) => {
     if (url === 'about:blank' && /^tm-pop-[\w:-]{1,80}$/.test(frameName)) {
       return {
         action: 'allow',
@@ -159,7 +160,7 @@ function createWindow() {
     if (externalAllowed(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('did-create-window', (child) => {
+  w.webContents.on('did-create-window', (child) => {
     child.setMenu(null);
     child.webContents.setWindowOpenHandler(({ url }) => {
       if (externalAllowed(url)) shell.openExternal(url);
@@ -167,20 +168,134 @@ function createWindow() {
     });
     child.webContents.on('will-navigate', (e) => e.preventDefault());
   });
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
-  // A reloaded renderer forgets its vendor connections: close them here too.
-  win.webContents.on('did-start-loading', () => vendorNet && vendorNet.closeAll());
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  // A reloaded page forgets its vendor connections: close the ones it opened (other windows keep theirs).
+  const wc = w.webContents;
+  const closeOwn = () => {
+    for (const [id, owner] of vendorOwner)
+      if (owner === wc) {
+        vendorOwner.delete(id);
+        if (vendorNet) vendorNet.close(id);
+      }
+  };
+  wc.on('did-start-loading', closeOwn);
+  wc.on('destroyed', closeOwn);
   // localStorage is written to disk lazily: flush it when the window closes so the last changes (templates, layouts,
   // settings) are never lost on exit.
-  win.on('close', () => {
+  w.on('close', () => {
     try {
-      win.webContents.session.flushStorageData();
+      w.webContents.session.flushStorageData();
     } catch {
       /* already gone */
     }
   });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1600,
+    height: 950,
+    minWidth: 900,
+    minHeight: 600,
+    title: 'TradeMax',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    backgroundColor: '#0b1018',
+    webPreferences: APP_WEB_PREFS(),
+  });
+  secureAppWindow(win);
+  // Closing the main window closes the chart windows too (they reopen where they were on the next start).
+  win.on('close', () => closeChartWindows(true));
   if (SSO_OFF) showApp();
   else win.loadFile(LOGIN_PAGE);
+}
+
+// ── Chart windows ──
+const CHART_WINS_FILE = () => path.join(app.getPath('userData'), 'chart-windows.json');
+let restoring = false;
+function saveChartWindows() {
+  if (restoring) return;
+  const list = [...chartWins.entries()]
+    .filter(([, w]) => !w.isDestroyed())
+    .map(([id, w]) => ({ id, bounds: w.getNormalBounds(), maximized: w.isMaximized() }));
+  try {
+    fs.writeFileSync(CHART_WINS_FILE(), JSON.stringify(list));
+  } catch {
+    /* read-only profile */
+  }
+}
+/** Bounds that are on a connected display (a monitor that was unplugged must not leave a window off-screen). */
+function onScreen(b) {
+  const { screen } = require('electron');
+  if (!b || ![b.x, b.y, b.width, b.height].every(Number.isFinite)) return undefined;
+  const d = screen.getDisplayMatching(b);
+  const a = d && d.workArea;
+  if (!a) return undefined;
+  const visible = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 80 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 60;
+  return visible ? { x: b.x, y: b.y, width: Math.max(600, b.width), height: Math.max(400, b.height) } : undefined;
+}
+/** Opens chart window `id` (a new one when omitted). `query` = feed kind / symbol / timeframe to start with. */
+function openChartWindow(query = {}, id, bounds, maximized) {
+  if (!SSO_OFF && !(sso && sso.currentUser())) return { error: 'Sign in first.' };
+  if (chartWins.size >= MAX_CHART_WINDOWS) return { error: `At most ${MAX_CHART_WINDOWS} chart windows.` };
+  if (id === undefined) {
+    id = 2;
+    while (chartWins.has(id)) id++;
+  }
+  const b = onScreen(bounds);
+  const w = new BrowserWindow({
+    ...(b ?? { width: 1280, height: 800 }),
+    minWidth: 700,
+    minHeight: 450,
+    title: `TradeMax — Chart ${id}`,
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    backgroundColor: '#0b1018',
+    autoHideMenuBar: true,
+    webPreferences: APP_WEB_PREFS(),
+  });
+  w.setMenu(null);
+  secureAppWindow(w);
+  if (maximized) w.maximize();
+  chartWins.set(id, w);
+  const q = { win: String(id) };
+  for (const k of ['kind', 'symbol', 'tf']) if (typeof query[k] === 'string' && query[k]) q[k] = query[k];
+  w.loadFile(APP_PAGE, { query: q });
+  w.on('moved', saveChartWindows);
+  w.on('resized', saveChartWindows);
+  w.on('maximize', saveChartWindows);
+  w.on('unmaximize', saveChartWindows);
+  w.on('closed', () => {
+    chartWins.delete(id);
+    saveChartWindows();
+  });
+  saveChartWindows();
+  return { ok: true, id };
+}
+/** `keepList`: remember them for the next start (closing the app / signing out), not a user closing them. */
+function closeChartWindows(keepList) {
+  if (keepList) {
+    saveChartWindows();
+    restoring = true; // the 'closed' handlers below must not empty the saved list
+  }
+  for (const w of [...chartWins.values()]) if (!w.isDestroyed()) w.destroy();
+  chartWins.clear();
+  restoring = false;
+}
+function restoreChartWindows() {
+  if (chartWins.size) return;
+  let list = [];
+  try {
+    list = JSON.parse(fs.readFileSync(CHART_WINS_FILE(), 'utf8'));
+  } catch {
+    return;
+  }
+  if (!Array.isArray(list)) return;
+  restoring = true;
+  for (const e of list.slice(0, MAX_CHART_WINDOWS)) if (e && Number.isInteger(e.id) && e.id >= 2 && e.id < 100) openChartWindow({}, e.id, e.bounds, !!e.maximized);
+  restoring = false;
+  saveChartWindows();
+}
+function allAppWindows() {
+  return [win, ...chartWins.values()].filter((w) => w && !w.isDestroyed());
 }
 
 /**
@@ -220,8 +335,9 @@ function helloToken(line) {
     return '';
   }
 }
+/** Events without an owner (MT5 bridge, TradingView alerts, archive progress) go to every TradeMax window. */
 function sendToWin(channel, payload) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  for (const w of allAppWindows()) w.webContents.send(channel, payload);
 }
 /** Pairing-token check: same 48-hex format as mt5Token(), byte lengths compared before timingSafeEqual. */
 function mt5TokenOk(tok) {
@@ -426,17 +542,28 @@ function registerVendorNet() {
   vendorNet = createVendorNet({
     file: path.join(app.getPath('userData'), 'vendor-connections.json'),
     safeStorage,
-    send: (ch, payload) => sendToWin(ch, payload),
+    // A connection's data goes only to the page that opened it.
+    send: (ch, payload) => {
+      const owner = payload && vendorOwner.get(String(payload.id));
+      if (owner && !owner.isDestroyed()) owner.send(ch, payload);
+      else if (!owner) sendToWin(ch, payload);
+    },
     // TradeMax's own listeners: MT5 bridge, DTC server, both TradingView webhooks, the SSO callback.
     reservedPorts: () => [MT5_PORT, 11099, 53682, tvHook.status().port, tvSig ? tvSig.config().port : 8790].filter((p) => Number.isInteger(p)),
   });
   ipcMain.handle('vendor-config-get', () => vendorNet.view());
   ipcMain.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
-  ipcMain.handle('vendor-open', (_e, id, vendor, channel, opts) => vendorNet.open(String(id), String(vendor), String(channel), opts && typeof opts === 'object' ? { path: String(opts.path || '') } : {}));
+  ipcMain.handle('vendor-open', (_e, id, vendor, channel, opts) => {
+    vendorOwner.set(String(id), _e.sender);
+    return vendorNet.open(String(id), String(vendor), String(channel), opts && typeof opts === 'object' ? { path: String(opts.path || '') } : {});
+  });
   ipcMain.on('vendor-write', (_e, id, data) => {
     vendorNet.write(String(id), typeof data === 'string' ? data : data instanceof Uint8Array ? data : undefined);
   });
-  ipcMain.on('vendor-close', (_e, id) => vendorNet.close(String(id)));
+  ipcMain.on('vendor-close', (_e, id) => {
+    vendorOwner.delete(String(id));
+    vendorNet.close(String(id));
+  });
   ipcMain.handle('vendor-request', (_e, vendor, p) => vendorNet.request(String(vendor), String(p)));
   ipcMain.handle('vendor-broker-request', (_e, broker, req) => vendorNet.brokerRequest(String(broker), req && typeof req === 'object' ? req : {}));
   app.on('before-quit', () => vendorNet.closeAll());
@@ -471,6 +598,7 @@ app.whenReady().then(() => {
   registerPublicRest(ipcMain);
   registerUserStore(ipcMain, app.getPath('userData'));
   registerSso();
+  ipcMain.handle('chart-window-open', (_e, q) => openChartWindow(q && typeof q === 'object' ? q : {}));
   // Backtests: free Binance Data Vision / Bybit trade archives → exact footprint bars (cached in userData/archives).
   registerTradeArchive(ipcMain, { cacheDir: path.join(app.getPath('userData'), 'archives'), send: (ch, p) => sendToWin(ch, p) });
   registerCcxt(ipcMain, { send: (ch, p) => sendToWin(ch, p), fxArchiveDir: path.join(app.getPath('userData'), 'fx-archive'), resolveHost: (h) => require('electron').net.resolveHost(h) });

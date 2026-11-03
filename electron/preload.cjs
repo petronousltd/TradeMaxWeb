@@ -2,6 +2,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('trademaxDesktop', {
+  /** Opens another full TradeMax chart window (its own feed, indicators, scanners and strategies; any monitor). */
+  openChartWindow: (opts) =>
+    ipcRenderer.invoke('chart-window-open', {
+      kind: String(opts?.kind ?? '').slice(0, 40),
+      symbol: String(opts?.symbol ?? '').slice(0, 64),
+      tf: String(opts?.tf ?? '').slice(0, 40),
+    }),
   /** Subscribe to MT5 bridge lines (JSON strings). Returns an unsubscribe function. */
   onMt5(cb) {
     const listener = (_e, line) => cb(String(line));

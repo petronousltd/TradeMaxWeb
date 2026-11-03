@@ -1,3 +1,5 @@
+// First: a chart window (index.html?win=N) keeps its own settings — before any module reads one.
+import './ui/winScope';
 import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
@@ -438,8 +440,17 @@ mountLegendPicker({ app, chart });
 if (dtc.available) setInterval(() => void dtc.clients().then((n) => ($('dtcClients').textContent = String(n))), 2000);
 else $('dtcClients').textContent = 'desktop app only';
 
+/** Desktop app: opens a full TradeMax chart window (its own feed, indicators, scanners, strategies; any monitor). */
+const desktopWin = (window as unknown as { trademaxDesktop?: { openChartWindow?(o: { kind: string; symbol: string; tf: string }): Promise<{ ok?: boolean; error?: string }> } }).trademaxDesktop;
+const openChartWindow = desktopWin?.openChartWindow
+  ? async (o: { kind: string; symbol: string; tf: string }) => {
+      const r = await desktopWin.openChartWindow!(o);
+      if (r?.error) alert(r.error);
+    }
+  : undefined;
 const multi = new MultiChart($('charts'), {
   makeFeed: makeFeedFor,
+  popOut: openChartWindow ? (c) => void openChartWindow({ kind: c.kind, symbol: c.symbol, tf: String(c.tf) }) : undefined,
   config: makeConfig,
   primary: () => ({ kind: $<HTMLSelectElement>('feed').value, symbol: val('symbol') }),
   viewOpts: readViewOpts,
@@ -466,6 +477,11 @@ const multi = new MultiChart($('charts'), {
 $<HTMLSelectElement>('layout').value = multi.layout;
 // Multi-chart crosshair sync: hovering one chart marks the same time on the others.
 multi.syncCrosshair(chart);
+// Layout → New window: another full chart window, starting from this chart's feed (or empty when none runs).
+[$('newChartWindow')].forEach((b) => {
+  if (!openChartWindow) b.hidden = true;
+  b.addEventListener('click', () => void openChartWindow?.(app.feed ? { kind: $<HTMLSelectElement>('feed').value, symbol: val('symbol'), tf: $<HTMLSelectElement>('tf').value } : { kind: '', symbol: '', tf: '' }));
+});
 $('layout').addEventListener('change', (e) => {
   multi.setLayout((e.target as HTMLSelectElement).value as Layout);
   if (app.feed) multi.onPrimaryStart();
@@ -921,3 +937,27 @@ mountCommandPalette({ app, indicators: indicatorsHandle.manager });
 // Data-quality badges on the indicator menus (real / estimated / not meaningful for the current feed).
 import { mountDataQuality } from './ui/dataQuality';
 mountDataQuality({ app });
+
+// A chart window opened from a pane (⧉) or with this chart's feed: start that feed (before auto-connect, which only
+// runs while no feed is set).
+{
+  const q = new URLSearchParams(location.search);
+  const kind = q.get('kind') ?? '';
+  const feedSel = $<HTMLSelectElement>('feed');
+  if (kind && [...feedSel.options].some((o) => o.value === kind)) {
+    feedSel.value = kind;
+    feedSel.dispatchEvent(new Event('change', { bubbles: true }));
+    const sym = q.get('symbol') ?? '';
+    if (sym) {
+      $<HTMLInputElement>('symbol').value = sym;
+      $('symbol').dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const tfSel = $<HTMLSelectElement>('tf');
+    const tf = q.get('tf') ?? '';
+    if (tf && [...tfSel.options].some((o) => o.value === tf)) {
+      tfSel.value = tf;
+      tfSel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    setTimeout(() => !app.feed && $('start').click(), 200);
+  }
+}

@@ -376,17 +376,39 @@ function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
   if (resolveHost) chromeResolve = resolveHost;
   if (fxArchiveDir) startFxArchive(fxArchiveDir);
   const ok = (id) => Object.prototype.hasOwnProperty.call(VENUES, id);
+  /** Page → the feed ids it started. */
+  const owned = new WeakMap();
   ipcMain.handle('ccxt-start', (_e, req) => {
     const id = String(req && req.exchange);
     const sid = String(req && req.sid);
     if (!ok(id) || !sid || sid.length > 64) return { error: 'Unknown CCXT exchange.' };
     // Each subscription is a live exchange connection: bound them so a runaway renderer cannot open hundreds.
     if (!subs.has(sid) && subs.size >= 32) return { error: 'Too many CCXT feeds open — close some first.' };
-    start(sid, id, String(req.symbol ?? '').slice(0, 64), (p) => send('ccxt-data', p));
+    // Data goes back to the window that started the feed (several chart windows may run CCXT feeds at once).
+    const wc = _e && _e.sender;
+    const to = wc && typeof wc.send === 'function' ? (p) => !wc.isDestroyed() && wc.send('ccxt-data', p) : (p) => send('ccxt-data', p);
+    start(sid, id, String(req.symbol ?? '').slice(0, 64), to);
+    if (wc && typeof wc.on === 'function') {
+      let set = owned.get(wc);
+      if (!set) {
+        // Once per page: when it reloads (it forgets its feeds) or closes, its feeds stop.
+        const own = new Set();
+        set = own;
+        owned.set(wc, own);
+        const end = () => {
+          for (const s of own) stop(s);
+          own.clear();
+        };
+        wc.on('destroyed', end);
+        wc.on('did-start-loading', end);
+      }
+      set.add(sid);
+    }
     return { ok: true };
   });
   ipcMain.handle('ccxt-stop', (_e, req) => {
     stop(String(req && req.sid));
+    if (_e && _e.sender) owned.get(_e.sender)?.delete(String(req && req.sid));
     return { ok: true };
   });
   ipcMain.handle('ccxt-symbols', async (_e, req) => {
