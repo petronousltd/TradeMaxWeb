@@ -878,7 +878,7 @@ import { mountTradeCalc } from './ui/tradeCalcMount';
 mountTradeCalc({ app, chart });
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
-mountQuantumFlow({ app, chart });
+const quantumFlow = mountQuantumFlow({ app, chart });
 // Indicators → Institutional ▾ → ⚛ Cross-exchange lead-lag window.
 import { mountLeadLag } from './ui/leadLagMount';
 mountLeadLag({ app });
@@ -891,7 +891,7 @@ mountLiquidityScan({ app });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
-mountKumoAi({ app, chart });
+mountKumoAi({ app, chart, flow: () => quantumFlow.snapshot() });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.36.1 — Kumo AI reads only four panels
+
+- Kumo AI's forecast and reasons come only from 💧 Liquidity Map, 🔎 Liquidity scan (WAIT / WATCH / PLAN),
+  ⚛ Quantum Flow and Top-down MTF; raw candles and delta are no longer sent (price and ATR only size the levels).
+- Quantum Flow is new to Kumo: both next-bar models with their live hit rates, VPIN, Kyle λ, book and flow readings.
+  Direction from Q-Prob only when its live hit rate is ≥ 55 % (Quantum Flow measures move size, not direction).
+- The model must name the panel behind each reason; a panel without data is reported as "not available".
+- Forecast card shows "Read from:" with the panels that had data. The Kumo relational engine option is removed.
+
 ## v1.36.0 — XRay for every asset: precise, distinct pressure levels
 
 - Bins and break distance scale with the market (default auto: ATR(14) / 8 bins, break = one bin) instead of a fixed

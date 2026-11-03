@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { atrOf, baselineChance, buildKumoPrompt, KumoRecord, kumoStats, parseKumo, scoreKumo } from '../src/ai/kumo';
+import { atrOf, baselineChance, buildKumoPrompt, KUMO_SYSTEM, KumoFlow, KumoRecord, kumoSources, kumoStats, parseKumo, scoreKumo } from '../src/ai/kumo';
 import type { ExpBar } from '../src/indicators/expansion';
 import { analyzeMarket } from '../src/indicators/liquidityBehaviour';
 import { analyzeTf, topDown } from '../src/indicators/mtf';
@@ -66,20 +66,46 @@ describe('Kumo AI scoring', () => {
 });
 
 describe('Kumo AI prompt', () => {
-  it('carries the measured analysis (pools, behaviour vs chance, MTF, delta, candles) and nothing else', () => {
+  it('carries only the four panels (Top-down MTF, Liquidity Map, Liquidity scan, Quantum Flow) — no raw candles', () => {
     const bars = series(600);
     const a = analyzeMarket(bars, 60_000)!;
     expect(a).toBeDefined();
     const reads = [analyzeTf('1h', bars.filter((_, i) => i % 60 === 0)), analyzeTf('1m', bars)].filter((r): r is NonNullable<typeof r> => !!r);
-    const p = buildKumoPrompt({ symbol: 'BTCUSDT', tfLabel: '1m', tfMs: 60_000, bars, analysis: a, reads, top: topDown(reads), delta: [1, -2, 3] });
+    const flow: KumoFlow = {
+      bars: 180, trades: 2400, pBig: 0.71, bigHits: 70, bigCalls: 110, pUp: 0.52, hits: 55, calls: 110, candlePBig: 0.6, candleHits: 300, candleCalls: 450,
+      vpinPct: 0.9, lambdaBp: 0.12, entropy: 0.8, persistence: 0.1, delta: -35, runsZ: -2.1, benford: 0.05, roundShare: 0.3, burst: 4,
+      efficiency: -0.2, vacuum: NaN, microOffset: 0.4, imb1: 0.3, imb5: 0.1, cascade: NaN, mi: 0.004, miSign: -1,
+    };
+    const p = buildKumoPrompt({ symbol: 'BTCUSDT', tfLabel: '1m', tfMs: 60_000, bars, analysis: a, flow, reads, top: topDown(reads) });
     expect(p).toContain('Market: BTCUSDT · chart timeframe 1m');
-    expect(p).toContain('Liquidity pools');
-    expect(p).toMatch(/nearer pool reached first: (\d+ % of \d+ cases \(distance alone predicts \d+ %\)|no cases)/);
+    expect(p).toContain('1. Top-down MTF');
+    expect(p).toContain('Top-down bias');
+    expect(p).toContain('2. Liquidity Map');
+    expect(p).toMatch(/nearer pool reached first (\d+ % of \d+ cases \(distance alone predicts \d+ %\)|no cases)/);
     expect(p).toContain('after a sweep');
-    expect(p).toContain('Order-flow delta');
-    expect(p).toContain('Last 30 closed candles');
+    expect(p).toMatch(/3\. Liquidity scan verdict: (WAIT|WATCH|PLAN) — /);
+    expect(p).toContain('4. Quantum Flow');
+    expect(p).toContain('Q-Expansion: 71 % chance the next bar moves more than usual (live 64 % right of 110 calls)');
+    expect(p).toContain('flow selling');
+    expect(p).toContain('(reversal)');
+    expect(p).toContain('liquidity vacuum n/a');
+    // Nothing outside the four panels.
+    expect(p).not.toMatch(/closed candles \(open high low close/);
+    expect(p).not.toContain('Order-flow delta');
+    expect(p).not.toContain('100-candle range');
     expect(p.length).toBeLessThan(12_000);
     expect(atrOf(bars)).toBeGreaterThan(0);
+    expect(kumoSources({ analysis: a, flow, reads }).every((s) => s.ok)).toBe(true);
+  });
+
+  it('says which panel is missing instead of filling the gap with other data', () => {
+    const bars = series(600);
+    const p = buildKumoPrompt({ symbol: 'X', tfLabel: '5m', tfMs: 300_000, bars });
+    expect(p).toContain('1. Top-down MTF (highest first):\n- not available on this feed');
+    expect(p).toContain('3. Liquidity scan verdict: not available');
+    expect(p).toContain('4. Quantum Flow (last closed bar):\n- not available');
+    expect(kumoSources({}).map((s) => s.ok)).toEqual([false, false, false, false]);
+    expect(KUMO_SYSTEM).toContain('ONLY on these four panels');
   });
 });
 
