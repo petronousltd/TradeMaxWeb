@@ -39,6 +39,10 @@ export class Mt5BridgeFeed extends FeedBase {
   readonly bridge: BridgeLink;
   private offs: Array<() => void> = [];
   private stale?: ReturnType<typeof setInterval>;
+  /** Between start() and stop(); hello callbacks outside that window are ignored. */
+  private running = false;
+  /** Data (or a hello) seen since the last (re)connect. */
+  private live = false;
 
   constructor(
     readonly symbol = 'MT5',
@@ -51,13 +55,20 @@ export class Mt5BridgeFeed extends FeedBase {
       void api.mt5Send(line);
       return true;
     });
+    // Registered once here: BridgeLink has no unsubscribe, so registering per start() would stack handlers.
+    this.bridge.onHello((h) => {
+      if (!this.running) return;
+      this.live = true;
+      this.emitStatus('live', `MT5 ${h.symbol}${h.mode === 'quote' ? ' (quote ticks — no exchange volume)' : ''}`);
+    });
   }
 
   start(): void {
     const api = mt5Api();
     if (!api) return this.emitStatus('error', 'MT5 bridge needs the TradeMax desktop app');
     this.emitStatus('connecting', 'waiting for the MT5 EA on 127.0.0.1:8766');
-    let live = false;
+    this.running = true;
+    this.live = false;
     this.offs.push(
       api.onMt5((line) => {
         let m: unknown;
@@ -68,8 +79,8 @@ export class Mt5BridgeFeed extends FeedBase {
         }
         for (const o of this.bridge.handle(m)) {
           if (o.k === 'trade') {
-            if (!live) {
-              live = true;
+            if (!this.live) {
+              this.live = true;
               this.emitStatus('live', this.bridge.hello ? `MT5 ${this.bridge.hello.symbol}` : undefined);
             }
             this.emitTrade(o.trade);
@@ -77,10 +88,6 @@ export class Mt5BridgeFeed extends FeedBase {
         }
       }),
     );
-    this.bridge.onHello((h) => {
-      live = true;
-      this.emitStatus('live', `MT5 ${h.symbol}${h.mode === 'quote' ? ' (quote ticks — no exchange volume)' : ''}`);
-    });
     if (api.onMt5Conn)
       this.offs.push(
         api.onMt5Conn((e) => {
@@ -89,7 +96,7 @@ export class Mt5BridgeFeed extends FeedBase {
             this.emitStatus('connecting', 'MT5 EA connected — waiting for hello / data');
           } else {
             this.bridge.setConnected(false, 'EA disconnected');
-            live = false;
+            this.live = false;
             this.emitStatus('reconnecting', 'MT5 EA disconnected — the EA reconnects on its timer');
           }
         }),
@@ -109,7 +116,7 @@ export class Mt5BridgeFeed extends FeedBase {
       const hb = this.bridge.hello?.hbMs;
       const silent = Date.now() - this.bridge.lastMsgAt;
       if (hb && this.bridge.connected && silent > Math.max(10_000, 4 * hb)) {
-        live = false;
+        this.live = false;
         this.emitStatus('reconnecting', `no message from the MT5 EA for ${Math.round(silent / 1000)}s — asking it to resync`);
         if (Date.now() - lastResync > 30_000) {
           lastResync = Date.now();
@@ -120,6 +127,7 @@ export class Mt5BridgeFeed extends FeedBase {
   }
 
   stop(): void {
+    this.running = false;
     for (const off of this.offs) off();
     this.offs = [];
     clearInterval(this.stale);

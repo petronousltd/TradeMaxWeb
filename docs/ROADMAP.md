@@ -645,6 +645,27 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.35.2 — Full audit: order safety, desktop process, feeds, maths, UI
+
+- LIVE order safety: a closing exit clears the open P&L (the daily-loss limit no longer counts a closed trade twice);
+  stops can only be tightened, never past the approved stop or to the wrong side of the market; unfilled algo children
+  count toward max position; a partly filled limit entry can be cancelled; Flatten reaches the bridge after a disarm;
+  R multiples use the original stop; zero-qty / non-finite fills are ignored.
+- Desktop process: MT5 bridge hello can no longer throw in main (strict token check), unpaired connections time out
+  after 5 s (max 8 pending); dtc-publish guarded, malformed book levels dropped, process-level error logging; recording
+  flushed before quit; MT5 port override dev-only; public REST refuses redirects; calendar fetch timeout; TradingView
+  passphrase session-only without OS encryption (legacy plaintext secrets re-sealed).
+- Feeds: no duplicate socket on stop → start during prepare(); ReconnectingSocket start is idempotent and drops frames
+  after stop, retries a failed constructor; half-row price bucketing consistent; Deriv same-second quotes kept;
+  headerless replay CSVs and zone-less timestamps (UTC); aggregate book throttles on local receive time; Bitget
+  same-ms order; MT5 hello listener registered once; vendor feeds and history requests hardened.
+- Maths: Reversal Entry + Exit books a same-candle fill + stop as −1 R (was dropped); maxDrawdown safe on long series;
+  halfLife / correlation / OLS / z-score handle λ ≤ −1 and non-finite values; late prints don't overwrite a bar close.
+- UI: sandbox rejects comment-hidden dynamic import(); plugin lines capped per source and markers removed on unload;
+  saved templates / workspaces / mini screens validated; Print Pro loupe keys ignore Ctrl / Alt / ⌘ and form fields;
+  more values escaped in panels.
+- Master User Guide 1.35: new chapter 14 (Print Pro, Pulse V2, XRay), refreshed screenshots and indicator tables.
+
 ## v1.35.1 — Highlight areas with the pointer
 
 - Print Pro: draw the Loupe Frame with the mouse — ✎ Draw on the card (next drag on the candles draws it) or

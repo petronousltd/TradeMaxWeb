@@ -1120,8 +1120,10 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   lc.addEventListener('mouseleave', hideTip);
   const onKey = (ev: KeyboardEvent) => {
     if (loupe.hidden || !app.grid) return;
-    const tag = (ev.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return; // Ctrl/⌘+= / − zoom and app shortcuts stay with their owners
+    const el = ev.target as HTMLElement | null;
+    const tag = el?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
     const cur = () => loupeTicks || autoLoupeTicks(fpBars()[loupeIdx], app.grid!);
     if (ev.key === 'Escape') closeLoupe();
     else if (ev.key === 'ArrowLeft') loupeIdx = Math.max(0, loupeIdx - 1);

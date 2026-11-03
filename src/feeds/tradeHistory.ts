@@ -205,11 +205,13 @@ export function parsePhemexTrades(rows: unknown[][]): HTrade[] {
  * https://www.bitget.com/api-doc/contract/market/Get-Fills-History
  */
 export function parseBitgetTrades(rows: Array<Record<string, unknown>>): HTrade[] {
+  const n = rows.length;
   return rows
-    .map((d) => {
+    .map((d, i) => {
       const id = String(d.tradeId ?? '');
       const ts = Number(d.ts);
-      return { id, seq: ts, ts, price: Number(d.price), size: Number(d.size), side: side(String(d.side).toLowerCase() === 'buy') };
+      // Newest first: position orders same-millisecond fills (seq = ts would leave ties unordered), as Bybit/Kraken.
+      return { id, seq: n - i, ts, price: Number(d.price), size: Number(d.size), side: side(String(d.side).toLowerCase() === 'buy') };
     })
     .filter((t) => t.id !== '' && ok(t));
 }

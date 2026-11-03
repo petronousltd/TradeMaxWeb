@@ -6,6 +6,10 @@ const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+// Last-resort loggers: message and stack only (never the data being handled, which may hold secrets or orders).
+process.on('uncaughtException', (e) => console.error('uncaughtException:', e && e.message, e && e.stack));
+process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e && e.message, e && e.stack));
+
 /**
  * IPC guard, installed before any handler is registered (here and in the modules that receive ipcMain): a message is
  * only handled when it comes from TradeMax's own page (the sign-in page only for the sso-* channels), and — apart
@@ -60,8 +64,8 @@ const { createSso } = require('./sso.cjs');
 const { registerTradeArchive } = require('./tradeArchive.cjs');
 const { registerCcxt, stopAll: stopCcxt } = require('./ccxtFeeds.cjs');
 
-// TRADEMAX_MT5_PORT: test override (the EA input Port must match); default 8766.
-const MT5_PORT = Number(process.env.TRADEMAX_MT5_PORT) || 8766;
+// TRADEMAX_MT5_PORT: test override, unpackaged builds only (the EA input Port must match); default 8766.
+const MT5_PORT = (!app.isPackaged && Number(process.env.TRADEMAX_MT5_PORT)) || 8766;
 // DTC market-data server (JSON encoding) so Sierra Chart and other DTC clients can consume TradeMax data.
 const dtc = createDtcServer({ port: 11099 });
 let win;
@@ -219,44 +223,63 @@ function helloToken(line) {
 function sendToWin(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
+/** Pairing-token check: same 48-hex format as mt5Token(), byte lengths compared before timingSafeEqual. */
+function mt5TokenOk(tok) {
+  if (typeof tok !== 'string' || !/^[a-f0-9]{48}$/.test(tok)) return false;
+  const a = Buffer.from(tok, 'utf8');
+  const b = Buffer.from(mt5Token(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+// A connection that has not sent a paired hello within this time is closed; at most this many may wait at once.
+const MT5_HELLO_MS = 5000;
+const MT5_MAX_PENDING = 8;
 function startMt5Listener() {
   const server = net.createServer((sock) => {
     if (sock.remoteAddress !== '127.0.0.1' && sock.remoteAddress !== '::ffff:127.0.0.1') return sock.destroy();
+    if ([...mt5.conns.values()].filter((c) => !c.hello).length >= MT5_MAX_PENDING) return sock.destroy();
     const id = ++mt5.seq;
     const conn = { id, sock, since: Date.now(), lastMsgAt: 0, hello: undefined };
     mt5.conns.set(id, conn);
     // A new socket only becomes the active EA by sending a hello with the pairing token (below), so a port scanner,
     // stray local tool or self-opened socket can neither read the EA channel nor inject fills and positions.
+    const helloTimer = setTimeout(() => {
+      if (!conn.hello) sock.destroy();
+    }, MT5_HELLO_MS);
     sock.setNoDelay(true);
     sendToWin('mt5-conn', { connected: true, id });
     let buf = '';
     sock.setEncoding('utf8');
     sock.on('data', (chunk) => {
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line) continue;
-        conn.lastMsgAt = Date.now();
-        if (line.startsWith('{"t":"hello"')) {
-          const tok = helloToken(line);
-          if (!tok || tok.length !== mt5Token().length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(mt5Token()))) {
-            mt5.error = 'An EA connected without this install’s pairing token — reinstall it: MetaTrader 5 bridge setup → Reinstall + compile.';
-            sock.destroy();
-            return;
+      try {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          conn.lastMsgAt = Date.now();
+          if (line.startsWith('{"t":"hello"')) {
+            if (!mt5TokenOk(helloToken(line))) {
+              mt5.error = 'An EA connected without this install’s pairing token — reinstall it: MetaTrader 5 bridge setup → Reinstall + compile.';
+              sock.destroy();
+              return;
+            }
+            mt5.error = undefined;
+            clearTimeout(helloTimer);
+            conn.hello = line.replace(/"token":"[a-f0-9]*",?/, '').slice(0, 400);
+            mt5.activeId = id; // a paired hello makes this EA the active one
+            sendToWin('mt5-bridge', conn.hello);
+            continue;
           }
-          mt5.error = undefined;
-          conn.hello = line.replace(/"token":"[a-f0-9]*",?/, '').slice(0, 400);
-          mt5.activeId = id; // a paired hello makes this EA the active one
-          sendToWin('mt5-bridge', conn.hello);
-          continue;
+          if (mt5.activeId === id && conn.hello) sendToWin('mt5-bridge', line);
         }
-        if (mt5.activeId === id && conn.hello) sendToWin('mt5-bridge', line);
+        if (buf.length > 4_000_000) buf = ''; // malformed sender guard
+      } catch {
+        sock.destroy(); // never let one sender's bad data throw in the main process
       }
-      if (buf.length > 4_000_000) buf = ''; // malformed sender guard
     });
     const drop = () => {
+      clearTimeout(helloTimer);
       if (!mt5.conns.delete(id)) return;
       if (mt5.activeId === id) {
         // Hand over only to a connection that identified itself as an EA (sent a hello).
@@ -460,12 +483,16 @@ app.whenReady().then(() => {
   dtc.start().catch(() => undefined); // port busy → DTC simply unavailable (same policy as MT5)
   ipcMain.on('dtc-publish', (_e, msg) => {
     if (!msg || typeof msg !== 'object') return;
-    if (msg.kind === 'symbol' && msg.data && typeof msg.data.symbol === 'string') {
-      dtc.setSymbol(msg.data.symbol, { tickSize: Number(msg.data.tickSize) || undefined, description: msg.data.description });
-    } else if (msg.kind === 'trades' && Array.isArray(msg.data)) {
-      for (const t of msg.data) dtc.publishTrade(t);
-    } else if (msg.kind === 'book' && msg.data) {
-      dtc.publishBook(msg.data);
+    try {
+      if (msg.kind === 'symbol' && msg.data && typeof msg.data.symbol === 'string') {
+        dtc.setSymbol(msg.data.symbol, { tickSize: Number(msg.data.tickSize) || undefined, description: msg.data.description });
+      } else if (msg.kind === 'trades' && Array.isArray(msg.data)) {
+        for (const t of msg.data) dtc.publishTrade(t);
+      } else if (msg.kind === 'book' && msg.data) {
+        dtc.publishBook(msg.data);
+      }
+    } catch (e) {
+      console.error('dtc-publish:', e && e.message); // malformed renderer data: drop it (never log the payload)
     }
   });
   ipcMain.handle('dtc-status', () => dtc.clientCount());
@@ -478,10 +505,19 @@ app.whenReady().then(() => {
   ipcMain.handle('rec-read', (_e, id) => rec.read(id));
   ipcMain.handle('rec-delete', (_e, id) => rec.remove(id));
   ipcMain.handle('rec-reveal', () => shell.openPath(rec.root));
-  app.on('before-quit', () => rec.close());
+  // An open recording delays the quit until its last gzip block is on disk (at most 3 s), then quits again.
+  let recClosing = false;
+  app.on('before-quit', (event) => {
+    if (recClosing || !rec.current()) return;
+    recClosing = true;
+    event.preventDefault();
+    Promise.race([rec.close(), new Promise((r) => setTimeout(r, 3000))])
+      .catch(() => undefined)
+      .then(() => app.quit());
+  });
   // Economic calendar (no CORS on the feed, so the main process fetches it). Fixed URL; nothing user-supplied.
   ipcMain.handle('calendar', async () => {
-    const r = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', { headers: { 'User-Agent': 'TradeMax' } });
+    const r = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', { headers: { 'User-Agent': 'TradeMax' }, signal: AbortSignal.timeout(15000) });
     if (r.status === 429) throw new Error('calendar provider is rate-limiting this network (HTTP 429) — try Refresh in a few minutes');
     if (!r.ok) throw new Error(`calendar HTTP ${r.status}`);
     return r.text();

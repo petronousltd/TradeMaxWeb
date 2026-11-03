@@ -85,11 +85,16 @@ interface Running {
   inFlight?: Promise<void>;
 }
 
+/** Horizontal lines kept per plugin source; a plugin that keeps drawing loses its oldest lines first. */
+const MAX_LINES_PER_SOURCE = 500;
+
 /** Runs plugins in sandbox workers, isolates their errors, and collects overlays for the chart. */
 export class PluginHost {
   readonly plugins: LoadedPlugin[] = [];
   readonly markers: MarkerOverlay[] = [];
   readonly lines = new Map<string, LineOverlay[]>();
+  /** Flat allLines() result, rebuilt only after a line is added or cleared (the chart asks every frame). */
+  private flatLines?: LineOverlay[];
   private readonly alertCbs: Array<(a: PluginAlert) => void> = [];
   private readonly running = new Map<LoadedPlugin, Running>();
   private readonly budget: { init: number; events: number };
@@ -119,9 +124,14 @@ export class PluginHost {
       line: (price, color = '#ffd54f', label) => {
         const l = this.lines.get(source) ?? [];
         l.push({ kind: 'line', price, color, label, source });
+        if (l.length > MAX_LINES_PER_SOURCE) l.splice(0, l.length - MAX_LINES_PER_SOURCE); // drop the oldest
         this.lines.set(source, l);
+        this.flatLines = undefined;
       },
-      clearLines: () => this.lines.delete(source),
+      clearLines: () => {
+        this.lines.delete(source);
+        this.flatLines = undefined;
+      },
       alert: (text, level = 'signal') => this.emit({ source, text, level }),
       state: {},
     };
@@ -158,6 +168,11 @@ export class PluginHost {
       this.running.delete(p);
     }
     this.lines.delete(name);
+    this.flatLines = undefined;
+    // `markers` is readonly (callers hold the array): remove this plugin's markers in place.
+    let w = 0;
+    for (const m of this.markers) if (m.source !== name) this.markers[w++] = m;
+    this.markers.length = w;
   }
 
   onTrade(t: Trade): void {
@@ -183,7 +198,7 @@ export class PluginHost {
   }
 
   allLines(): LineOverlay[] {
-    return [...this.lines.values()].flat();
+    return (this.flatLines ??= [...this.lines.values()].flat());
   }
 
   addMarker(m: MarkerOverlay): void {

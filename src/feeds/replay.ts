@@ -11,20 +11,27 @@ import { FeedBase } from './feed';
  *   size | qty | volume
  *   side | aggressor        — buy/sell, b/s, 1/-1 (aggressor side)
  */
+const TS_COLS = ['ts', 'time', 'timestamp', 'ts_event', 'ts_recv'];
+const PRICE_COLS = ['price'];
+const SIZE_COLS = ['size', 'qty', 'volume', 'quantity'];
+const SIDE_COLS = ['side', 'aggressor'];
+const HEADER_NAMES = new Set([...TS_COLS, ...PRICE_COLS, ...SIZE_COLS, ...SIDE_COLS]);
+
 export function parseTradesCsv(text: string): Trade[] {
   const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) return [];
 
   let idx = { ts: 0, price: 1, size: 2, side: 3 };
   const first = lines[0].toLowerCase().split(',').map((s) => s.trim());
-  const hasHeader = first.some((c) => /[a-z]/.test(c) && Number.isNaN(Number(c)) && !/^\d{4}-/.test(c));
+  // Only a known column name marks a header: a headerless row like "1700000000000,100.5,2,buy" has letters too.
+  const hasHeader = first.some((c) => HEADER_NAMES.has(c));
   if (hasHeader) {
     const find = (...names: string[]) => first.findIndex((c) => names.includes(c));
     idx = {
-      ts: find('ts', 'time', 'timestamp', 'ts_event', 'ts_recv'),
-      price: find('price'),
-      size: find('size', 'qty', 'volume', 'quantity'),
-      side: find('side', 'aggressor'),
+      ts: find(...TS_COLS),
+      price: find(...PRICE_COLS),
+      size: find(...SIZE_COLS),
+      side: find(...SIDE_COLS),
     };
     if (Object.values(idx).some((i) => i < 0)) throw new Error('CSV header must include ts/time, price, size/qty, side');
   }
@@ -60,6 +67,9 @@ function parseTs(s: string | undefined): number {
     if (n >= 1e14) return Math.floor(n / 1e3); // microseconds
     return n < 1e12 ? n * 1000 : n;
   }
+  // Zone-less date-times ("2024-01-02 09:30:00") are exchange/UTC exports, not the viewer's local time.
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/.exec(s);
+  if (m) return Date.parse(`${m[1]}T${m[2]}Z`);
   return Date.parse(s);
 }
 
@@ -85,6 +95,7 @@ export class ReplayFeed extends FeedBase {
     this.emitStatus('live', 'replaying');
     let clock = this.trades[0].ts;
     const tickMs = 30;
+    clearInterval(this.timer); // a second start() must not run two replay timers
     this.timer = setInterval(() => {
       if (this.speed === Infinity) {
         const end = Math.min(this.trades.length, this.i + 20_000);

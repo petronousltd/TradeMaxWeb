@@ -46,6 +46,22 @@ describe('footprint', () => {
     expect(fp.bars.length).toBe(2);
   });
 
+  it('credits a late print to its older bar without overwriting that bar close', () => {
+    const fp = new FootprintAggregator(grid, 60_000);
+    fp.add(tr(10_000, 100, 1, 'buy'));
+    fp.add(tr(50_000, 103, 1, 'buy'));
+    fp.add(tr(70_000, 105, 1, 'buy')); // opens bar 2
+    fp.add(tr(30_000, 99, 2, 'sell')); // late print for bar 1 (older than its last print)
+    const b0 = fp.bars[0];
+    expect(b0.close).toBe(103);
+    expect(b0.low).toBe(99);
+    expect(b0.volume).toBe(4);
+    fp.add(tr(60_000, 104, 1, 'buy')); // late within bar 2 — still older than its newest print
+    expect(fp.last!.close).toBe(105);
+    fp.add(tr(70_000, 106, 1, 'buy')); // same ts as the newest → newest wins
+    expect(fp.last!.close).toBe(106);
+  });
+
   it('keys rows on integers so float prices do not drift', () => {
     const g = new PriceGrid(0.25);
     expect(g.row(20000.25)).toBe(80001);

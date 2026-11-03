@@ -273,7 +273,7 @@ export class AnalysisPanels {
 
   private fillExpiries(): void {
     const groups = buildChain(this.chain!.options);
-    $<HTMLSelectElement>('pfExp').innerHTML = groups.map((g) => `<option value="${g.expiry}">${esc(String(g.label))}</option>`).join('');
+    $<HTMLSelectElement>('pfExp').innerHTML = groups.map((g) => `<option value="${esc(String(g.expiry))}">${esc(String(g.label))}</option>`).join('');
     // Default to the first expiry at least 5 days out (front weeklies are mostly theta noise).
     const pick = groups.find((g) => g.expiry - Date.now() > 5 * 86_400_000) ?? groups[0];
     if (pick) $<HTMLSelectElement>('pfExp').value = String(pick.expiry);

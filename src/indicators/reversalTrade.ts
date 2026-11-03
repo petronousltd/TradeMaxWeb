@@ -3,7 +3,8 @@
  * tested least badly in scripts/reversalStudy.ts (72 study markets per timeframe, costs + 25 % slippage, newest 30 %
  * unseen):
  *   entry  a limit halfway between the signal close and the retested level, valid 6 candles (better price than
- *          chasing the next open; cancelled if the stop is hit first);
+ *          chasing the next open; cancelled if the stop trades before the limit is touched; a fill and a
+ *          stop in the same candle is booked as a −1 R loss);
  *   stop   beyond the reversal extreme (+0.1 ATR) — the original stop beyond the retest candle lost ~1 R per 5m trade
  *          to spread and slippage;
  *   exit   from +1 R the stop trails 1.5 ATR behind the best price (chandelier), no fixed target; or a fixed 1R / 2R
@@ -88,11 +89,13 @@ export function reversalTrade(d: Ohlcv, p: ReversalTradeParams = REVERSAL_TRADE_
         out.state[i] = pos.dir;
       }
     }
-    // 2. Working entry limit: filled, stopped out before filling, or expired.
+    // 2. Working entry limit: filled (and possibly stopped out in the same candle), cancelled by the stop, or expired.
     if (order && !pos) {
-      const stopFirst = order.dir < 0 ? d.high[i] >= order.stop : d.low[i] <= order.stop;
+      const stopHit = order.dir < 0 ? d.high[i] >= order.stop : d.low[i] <= order.stop;
       const touched = order.dir < 0 ? d.high[i] >= order.px : d.low[i] <= order.px;
-      if (touched && !stopFirst) {
+      if (touched) {
+        // The limit sits between price and the stop, so it fills before the stop can trade (conservative: never
+        // assume the stop came first and the loss was dodged).
         const e = order.dir < 0 ? Math.max(order.px, d.open[i]) : Math.min(order.px, d.open[i]);
         const risk = order.dir * (e - order.stop);
         if (risk > 0) {
@@ -101,11 +104,18 @@ export function reversalTrade(d: Ohlcv, p: ReversalTradeParams = REVERSAL_TRADE_
           else out.sellIn[i] = e;
           out.entry[i] = e;
           out.stop[i] = pos.stop;
-          out.target[i] = pos.target;
-          out.state[i] = pos.dir;
+          if (stopHit) {
+            // Filled and stopped in the fill candle: book the −1 R loss (no target credit inside the fill candle).
+            out.resultR[i] = -1;
+            out.exitLoss[i] = pos.stop;
+            pos = undefined;
+          } else {
+            out.target[i] = pos.target;
+            out.state[i] = pos.dir;
+          }
         }
         order = undefined;
-      } else if (stopFirst || i >= order.until) order = undefined;
+      } else if (stopHit || i >= order.until) order = undefined;
       else {
         out.limit[i] = order.px;
         out.state[i] = order.dir / 2;

@@ -1,8 +1,10 @@
 /**
  * Statistics toolkit for the Strategy Lab (pure functions, no I/O).
  * Conventions: series are plain number arrays, oldest first. Rolling outputs have the same length as
- * their input and hold NaN until the window is full. Annualisation uses `periodsPerYear`.
+ * their input and hold NaN until the window is full. Annualisation uses `periodsPerYear`. Non-finite values
+ * (NaN gaps) are skipped like mean() does; paired functions skip a pair when either side is non-finite.
  */
+import { minOf } from '../core/arrayStats';
 
 export const mean = (x: readonly number[]): number => {
   let s = 0;
@@ -68,6 +70,7 @@ export function zscore(x: readonly number[], window: number): number[] {
   for (let i = window - 1; i < x.length; i++) {
     const w = x.slice(i - window + 1, i + 1);
     const s = std(w);
+    if (!Number.isFinite(x[i]) || !Number.isFinite(s)) continue; // gap, or too few finite points in the window
     out[i] = s > 0 ? (x[i] - mean(w)) / s : 0;
   }
   return out;
@@ -82,18 +85,21 @@ export interface OlsResult {
   seBeta: number;
 }
 
-/** Simple OLS y = α + βx + ε. */
+/** Simple OLS y = α + βx + ε. Pairs with a non-finite side are skipped (their resid is NaN, index kept). */
 export function ols(y: readonly number[], x: readonly number[]): OlsResult {
-  const n = Math.min(y.length, x.length);
+  const len = Math.min(y.length, x.length);
+  const ok = (i: number) => Number.isFinite(x[i]) && Number.isFinite(y[i]);
+  let n = 0;
   let mx = 0;
   let my = 0;
-  for (let i = 0; i < n; i++) (mx += x[i]), (my += y[i]);
+  for (let i = 0; i < len; i++) if (ok(i)) (mx += x[i]), (my += y[i]), n++;
   mx /= n;
   my /= n;
   let sxx = 0;
   let sxy = 0;
   let syy = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < len; i++) {
+    if (!ok(i)) continue;
     sxx += (x[i] - mx) ** 2;
     sxy += (x[i] - mx) * (y[i] - my);
     syy += (y[i] - my) ** 2;
@@ -102,7 +108,11 @@ export function ols(y: readonly number[], x: readonly number[]): OlsResult {
   const alpha = my - beta * mx;
   const resid: number[] = [];
   let sse = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < len; i++) {
+    if (!ok(i)) {
+      resid.push(NaN);
+      continue;
+    }
     const e = y[i] - alpha - beta * x[i];
     resid.push(e);
     sse += e * e;
@@ -263,12 +273,16 @@ export function engleGranger(y: readonly number[], x: readonly number[], lags = 
   return { beta: r.beta, alpha: r.alpha, adf, resid: r.resid, cointegrated: adf.stationary };
 }
 
-/** Ornstein-Uhlenbeck half-life in bars from Δy_t = a + λ y_{t−1}: −ln 2 / λ (Infinity if λ ≥ 0). */
+/**
+ * Ornstein-Uhlenbeck half-life in bars from Δy_t = a + λ y_{t−1}: −ln 2 / ln(1 + λ) (Infinity if λ ≥ 0 — no mean
+ * reversion; 0 if λ ≤ −1 — the whole deviation is gone, or overshot, within one bar).
+ */
 export function halfLife(series: readonly number[]): number {
   if (series.length < 4) return NaN;
   const lag = series.slice(0, -1);
   const d = series.slice(1).map((v, i) => v - series[i]);
   const { beta } = ols(d, lag);
+  if (beta <= -1) return 0;
   return beta < 0 ? -Math.LN2 / Math.log(1 + beta) : Infinity;
 }
 
@@ -290,15 +304,22 @@ export function hurst(series: readonly number[], maxLag = 20): number {
 
 // ── Correlation ──────────────────────────────────────────────────────────────
 
+/** Pearson correlation over the pairs where both sides are finite (NaN if fewer than 3 such pairs). */
 export function correlation(a: readonly number[], b: readonly number[]): number {
-  const n = Math.min(a.length, b.length);
+  const len = Math.min(a.length, b.length);
+  const ok = (i: number) => Number.isFinite(a[i]) && Number.isFinite(b[i]);
+  let n = 0;
+  let ma = 0;
+  let mb = 0;
+  for (let i = 0; i < len; i++) if (ok(i)) (ma += a[i]), (mb += b[i]), n++;
   if (n < 3) return NaN;
-  const ma = mean(a.slice(0, n));
-  const mb = mean(b.slice(0, n));
+  ma /= n;
+  mb /= n;
   let sab = 0;
   let saa = 0;
   let sbb = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < len; i++) {
+    if (!ok(i)) continue;
     sab += (a[i] - ma) * (b[i] - mb);
     saa += (a[i] - ma) ** 2;
     sbb += (b[i] - mb) ** 2;
@@ -389,7 +410,7 @@ export function drawdowns(equity: readonly number[]): number[] {
 
 /** Maximum drawdown as a positive fraction. */
 export function maxDrawdown(equity: readonly number[]): number {
-  return -Math.min(0, ...drawdowns(equity));
+  return -minOf(drawdowns(equity), 0); // no spread: Math.min(...a) throws past ~100k points
 }
 
 export function cagr(equity: readonly number[], periodsPerYear = 365): number {

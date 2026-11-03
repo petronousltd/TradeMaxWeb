@@ -5,6 +5,7 @@ import { compileCustom, SandboxedDef } from '../src/indicators/custom';
 import { IndicatorManager } from '../src/indicators/manager';
 import { PluginAlert, PluginHost } from '../src/plugins/host';
 import { SANDBOX_BUDGET } from '../src/sandbox/client';
+import { usesDynamicImport } from '../src/sandbox/sandboxCore';
 
 /** Expression (worker side) that is true when every privileged global is out of reach, per probe. */
 const PROBES = {
@@ -72,6 +73,14 @@ describe('sandboxed custom indicators', () => {
 
   it('rejects dynamic import()', async () => {
     const r = await compileCustom(`import('https://example.invalid/x.js'); return {};`, 'js');
+    expect(r.errors[0]).toMatch(/import\(\)/);
+  });
+
+  it('rejects import() / import.meta hidden behind comments, but allows identifiers like `important`', async () => {
+    for (const src of ['import/**/("x")', 'import //\n("x")', 'import/* a */ /* b */\n.meta', 'import<!--\n("x")', 'const u = "//"; import/**/("x")', 'import\t(\n"x")'])
+      expect(usesDynamicImport(src), src).toBe(true);
+    for (const src of ['const important = 1; important(2);', 'reimport(x)', '"import"', 'x.imports.length']) expect(usesDynamicImport(src), src).toBe(false);
+    const r = await compileCustom(`import/**/('https://example.invalid/x.js'); return {};`, 'js');
     expect(r.errors[0]).toMatch(/import\(\)/);
   });
 

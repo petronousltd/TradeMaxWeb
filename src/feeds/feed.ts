@@ -141,6 +141,12 @@ export class ReconnectingSocket {
   }
 
   start(): void {
+    // Idempotent: a second start() (or stop→start) replaces the old socket instead of running two side by side.
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    const prev = this.ws;
+    this.ws = undefined; // its onclose / late frames now no-op (ws !== this.ws)
+    prev?.close();
     this.stopped = false;
     this.connect();
     this.watchHost();
@@ -154,7 +160,13 @@ export class ReconnectingSocket {
     clearInterval(this.watchdog);
     this.unwatchHost?.();
     this.unwatchHost = undefined;
-    this.ws?.close();
+    // Detach before closing: frames still in flight on the old socket must not reach subscribers after stop.
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws) {
+      ws.close();
+      this.handlers.onClose?.(); // detached sockets skip onclose's handler call; bridges still need "disconnected"
+    }
   }
 
   /**
@@ -210,7 +222,10 @@ export class ReconnectingSocket {
     try {
       ws = new WebSocket(this.url());
     } catch (e) {
-      // Invalid URL etc. — surface it instead of throwing out of start().
+      // Invalid URL / transient constructor failure — surface it instead of throwing out of start(), and keep
+      // retrying on the normal backoff (the url() callback may resolve differently next time).
+      this.ws = undefined;
+      this.retry(undefined);
       this.handlers.onStatus('error', `cannot open socket: ${String(e)}`);
       return;
     }
@@ -226,6 +241,7 @@ export class ReconnectingSocket {
       }
     }, CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
+      if (ws !== this.ws) return; // replaced or stopped while connecting
       clearTimeout(this.connectTimer);
       this.attempt = 0;
       this.lastMsg = Date.now();
@@ -267,7 +283,7 @@ export class ReconnectingSocket {
   }
 
   /** Schedules the next attempt: exponential backoff 0.5 s → 30 s with ±20 % jitter (so retries do not bunch up). */
-  private retry(ws: WebSocket): void {
+  private retry(ws: WebSocket | undefined): void {
     if (this.stopped || ws !== this.ws || this.timer !== undefined) return;
     clearInterval(this.watchdog);
     const base = Math.min(30_000, 500 * 2 ** this.attempt++);

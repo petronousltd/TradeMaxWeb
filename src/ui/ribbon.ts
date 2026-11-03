@@ -134,7 +134,7 @@ export class Ribbon {
       if (!f) return;
       try {
         const ws = JSON.parse(await f.text()) as Workspace;
-        if (!ws || typeof ws.values !== 'object') throw new Error('not a TradeMax workspace file');
+        if (!ws || typeof ws.values !== 'object' || typeof ws.name !== 'string' || !ws.name) throw new Error('not a TradeMax workspace file');
         applyWorkspace(ws);
         this.writeWorkspaces([...this.workspaces().filter((w) => w.name !== ws.name), ws]);
       } catch (err) {
@@ -153,7 +153,9 @@ export class Ribbon {
 
   private workspaces(): Workspace[] {
     try {
-      return JSON.parse(load(WS_KEY) ?? '[]') as Workspace[];
+      const v: unknown = JSON.parse(load(WS_KEY) ?? '[]');
+      // Wrong shape (hand-edited / old storage): keep only entries with a usable name.
+      return Array.isArray(v) ? (v.filter((w) => w && typeof w === 'object' && typeof w.name === 'string') as Workspace[]) : [];
     } catch {
       return [];
     }

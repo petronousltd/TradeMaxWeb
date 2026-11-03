@@ -88,8 +88,10 @@ export interface AggregateFeedOptions {
   rowSizeHint?: number;
   /** Emit at most one merged book per this many ms (exchange time). */
   bookEveryMs?: number;
-  /** A venue whose last book is older than this (vs. the newest book seen) is left out of the merge. */
+  /** A venue whose last book arrived longer ago than this is left out of the merge. */
   staleMs?: number;
+  /** Local receive clock for throttling / staleness (default Date.now; inject for tests / replay). */
+  now?: () => number;
   /** Price bucket for merging (e.g. 0.5 to align 0.1- and 0.5-tick venues). Default 0 = exact prices. */
   tick?: number;
   levels?: number;
@@ -106,8 +108,9 @@ export interface AggregateFeedOptions {
  *  - book: merged per-price sum of each venue's latest snapshot (see `mergeBooks`), throttled to
  *    `bookEveryMs` and excluding venues stale by more than `staleMs`; `multibook()` gives per-venue splits
  *  - status: `combineStatus` of the children.
- * Children are tagged by `venue` (defaults to the child's `name`). Clock = exchange timestamps, so it
- * also works for replay.
+ * Children are tagged by `venue` (defaults to the child's `name`). Throttle / staleness clock = local receive
+ * time (`opts.now`), so one venue's skewed exchange clock cannot starve or stale-out the others; the merged
+ * book keeps the triggering venue's exchange timestamp.
  */
 export class AggregateFeed extends FeedBase {
   readonly name: string;
@@ -117,6 +120,9 @@ export class AggregateFeed extends FeedBase {
 
   private readonly children: Array<{ venue: string; feed: MarketFeed }>;
   private readonly books = new Map<string, BookSnapshot>();
+  /** Local receive time of each venue's latest book. */
+  private readonly recvAt = new Map<string, number>();
+  private readonly now: () => number;
   private readonly statuses = new Map<string, FeedStatus>();
   private readonly venueTradeCbs: Array<(t: VenueTrade) => void> = [];
   private lastEmit = -Infinity;
@@ -136,6 +142,7 @@ export class AggregateFeed extends FeedBase {
     this.symbol = opts.symbol ?? this.children[0].feed.symbol;
     this.rowSizeHint = opts.rowSizeHint ?? this.children[0].feed.rowSizeHint;
     this.hasDepth = this.children.some((c) => c.feed.hasDepth);
+    this.now = opts.now ?? Date.now;
     this.opts = { bookEveryMs: opts.bookEveryMs ?? 250, staleMs: opts.staleMs ?? 5000, tick: opts.tick ?? 0, levels: opts.levels ?? 400, alignBasis: opts.alignBasis ?? false };
 
     for (const { venue, feed } of this.children) {
@@ -174,6 +181,7 @@ export class AggregateFeed extends FeedBase {
   }
 
   start(): void {
+    this.lastEmit = -Infinity; // a restart must not stay throttled against the previous session's clock
     for (const c of this.children) c.feed.start();
   }
 
@@ -217,11 +225,13 @@ export class AggregateFeed extends FeedBase {
       const off = this.basis(venue);
       if (off) b = { ...b, bids: b.bids.map(([p, q]) => [p + off, q]), asks: b.asks.map(([p, q]) => [p + off, q]) };
     }
+    const now = this.now();
     this.books.set(venue, b);
-    if (b.ts - this.lastEmit < this.opts.bookEveryMs) return;
-    this.lastEmit = b.ts;
+    this.recvAt.set(venue, now);
+    if (now - this.lastEmit < this.opts.bookEveryMs) return;
+    this.lastEmit = now;
     const fresh = [...this.books]
-      .filter(([, book]) => b.ts - book.ts <= this.opts.staleMs)
+      .filter(([v]) => now - (this.recvAt.get(v) ?? -Infinity) <= this.opts.staleMs)
       .map(([v, book]) => ({ venue: v, book }));
     const merged = mergeBooks(fresh, { tick: this.opts.tick, levels: this.opts.levels });
     merged.ts = b.ts;

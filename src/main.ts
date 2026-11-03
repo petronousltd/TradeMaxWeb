@@ -593,7 +593,7 @@ function renderCot(): void {
   const num0 = (v: number) => `<span class="${v >= 0 ? 'pos' : 'neg'}">${Math.round(v).toLocaleString()}</span>`;
   $('cot').className = 'crowd';
   $('cot').innerHTML =
-    `<div class="muted">${s.report} report · week of ${s.date}</div>
+    `<div class="muted">${escapeHtml(String(s.report))} report · week of ${escapeHtml(String(s.date))}</div>
     <table><tr><th>Group</th><th>Net</th><th>Δ wk</th><th>%OI</th><th>COT idx</th></tr>
     ${s.stats
       .map((g) => `<tr><td>${GROUP_LABEL[g.group]}</td><td>${num0(g.net)}</td><td>${num0(g.weeklyChange)}</td><td>${g.netPctOi.toFixed(1)}</td><td>${Math.round(g.cotIndex)}</td></tr>`)
@@ -701,7 +701,7 @@ function renderStats(): void {
     ['Session P&L', app.risk.sessionPnl.toFixed(2)],
     ['Risk gate', app.risk.blocked() ?? 'open'],
   ];
-  $('stats').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd title="${escapeHtml(v)}">${escapeHtml(v)}</dd>`).join('');
+  $('stats').innerHTML = rows.map(([k, v]) => `<dt>${escapeHtml(String(k))}</dt><dd title="${escapeHtml(v)}">${escapeHtml(v)}</dd>`).join('');
 }
 
 function escapeHtml(s: string): string {
@@ -742,7 +742,7 @@ async function runFeedTest(): Promise<void> {
   );
   const cls = (v: string) => (v === 'OK' ? 'pos' : v === 'NEEDS KEY' ? 'muted' : 'neg');
   out.innerHTML = `<table><tr><th>Feed</th><th>Status</th><th>Trades</th></tr>${results
-    .map((r) => `<tr title="${r.note.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"><td>${r.e.label}</td><td class="${cls(r.verdict)}">${r.verdict}</td><td>${r.rate}</td></tr>`)
+    .map((r) => `<tr title="${r.note.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"><td>${escapeHtml(String(r.e.label))}</td><td class="${cls(r.verdict)}">${r.verdict}</td><td>${r.rate}</td></tr>`)
     .join('')}</table><div class="muted">Hover a row for details. Blocked = this network cannot reach the exchange.</div>`;
 }
 

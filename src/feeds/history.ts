@@ -428,7 +428,13 @@ export function wsRequest<T>(url: string, payload: unknown, pick: (msg: unknown)
     ws.onopen = () => ws.send(JSON.stringify(payload));
     ws.onerror = () => done(() => reject(new Error('socket error')));
     ws.onmessage = (e) => {
-      const m = JSON.parse(String(e.data)) as { error?: { message?: string } };
+      let m: { error?: { message?: string } };
+      try {
+        m = JSON.parse(String(e.data)) as { error?: { message?: string } };
+      } catch {
+        return; // non-JSON frame (plain-text pong / banner) — keep waiting for the reply
+      }
+      if (!m || typeof m !== 'object') return;
       if (m.error) return done(() => reject(new Error(m.error!.message ?? 'request failed')));
       const v = pick(m);
       if (v !== undefined) done(() => resolve(v));

@@ -187,7 +187,7 @@ export function mountCommandPalette(ctx: { app: OrderflowApp; indicators?: Indic
       shown
         .map(
           (it, i) =>
-            `<li data-i="${i}" class="${i === sel ? 'sel' : ''}"><span class="k">${it.kind}</span><span class="l${it.on ? ' on' : ''}">${it.on ? '● ' : ''}${esc(it.label)}</span><span class="c">${esc(it.ctx)}</span></li>`,
+            `<li data-i="${i}" class="${i === sel ? 'sel' : ''}"><span class="k">${esc(String(it.kind))}</span><span class="l${it.on ? ' on' : ''}">${it.on ? '● ' : ''}${esc(it.label)}</span><span class="c">${esc(it.ctx)}</span></li>`,
         )
         .join('') || '<li><span class="l">Nothing found</span></li>';
     list.querySelector('li.sel')?.scrollIntoView({ block: 'nearest' });

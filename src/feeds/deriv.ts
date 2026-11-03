@@ -104,6 +104,8 @@ export class DerivFeed extends FeedBase {
   private readonly socket: ReconnectingSocket;
   private readonly rule = new TickRule();
   private lastTs = 0;
+  /** Prices already emitted at `lastTs` (epochs are whole seconds, so one second can hold several quotes). */
+  private seenPrices = new Set<number>();
   private ping?: ReturnType<typeof setInterval>;
   private ws?: WebSocket;
   /** Set while the market is closed: the history reply is shown as 'closed', not 'live'. */
@@ -186,10 +188,18 @@ export class DerivFeed extends FeedBase {
     if (t) this.emit(t);
   }
 
-  /** Emits ticks strictly newer than the last one (dedupes history overlap after a reconnect). */
+  /**
+   * Emits ticks in time order, deduping history overlap after a reconnect. Older seconds are dropped; within the
+   * last second a tick is a duplicate only at an already-emitted price, so two different quotes in one second both
+   * pass. (`tick.id` is the subscription id — the same on every frame — so it cannot key the dedupe.)
+   */
   private emit(t: DerivTick): void {
-    if (t.ts <= this.lastTs) return;
-    this.lastTs = t.ts;
+    if (t.ts < this.lastTs) return;
+    if (t.ts > this.lastTs) {
+      this.lastTs = t.ts;
+      this.seenPrices.clear();
+    } else if (this.seenPrices.has(t.price)) return;
+    this.seenPrices.add(t.price);
     this.emitTrade({ ts: t.ts, price: t.price, size: 1, side: this.rule.classify(t.price) });
   }
 }

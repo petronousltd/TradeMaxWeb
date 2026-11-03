@@ -180,7 +180,8 @@ export class ToolsExtra {
 
   private loadTemplates(): BracketTemplate[] {
     try {
-      return JSON.parse(localStorage.getItem(TPL_KEY) ?? '[]') as BracketTemplate[];
+      const v: unknown = JSON.parse(localStorage.getItem(TPL_KEY) ?? '[]');
+      return Array.isArray(v) ? (v.filter((t) => t && typeof t === 'object') as BracketTemplate[]) : []; // hand-edited / old shape
     } catch {
       return [];
     }

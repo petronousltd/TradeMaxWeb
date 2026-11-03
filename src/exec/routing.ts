@@ -417,7 +417,10 @@ export class LiveTrading {
     this.alert('trade', `LIVE ${f.kind} ${f.side} ${f.qty} ${this.symbol} @ ${f.price}${pnl !== undefined ? ` · ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}` : ''} (${source})`);
     for (const cb of this.fillCbs) cb({ fill: f, source, pnl, account: this.account ?? '', symbol: this.symbol });
     for (const cb of this.sourceFillCbs.get(source) ?? []) cb(f);
-    if (pnl !== undefined) this.checkLoss(this.gate.onExit(pnl, f.qty, this.now()));
+    if (pnl === undefined) return;
+    // Flat after this exit: the open P&L last reported was for the closed position (already inside `pnl`).
+    if (!this.broker?.netQty) this.gate.unrealized = 0;
+    this.checkLoss(this.gate.onExit(pnl, f.qty, this.now()));
   }
 
   /**
@@ -446,6 +449,7 @@ export class LiveTrading {
     }
     // The broker's own open P&L (account currency, its own conversion) beats our point-value estimate.
     if (this.broker && this.broker.netQty) this.checkLoss(this.gate.setUnrealized(this.broker.upnl ?? this.broker.unrealized(this.lastPrice()), now));
+    else this.gate.unrealized = 0; // closed by a position snapshot: no stale open P&L in the daily-loss check
   }
 }
 
@@ -496,8 +500,11 @@ export class SourceBroker implements Broker {
   }
   flatten(reason: string): void {
     const lb = this.lb();
-    if (lb) lb.flatten(reason);
-    else this.paper.flatten(reason);
+    if (lb) return lb.flatten(reason);
+    // Disarmed (PAPER) with a live position this source opened still open: Flatten must still reach the bridge.
+    const live = this.live.broker;
+    if (live && (live.netQty || live.hasPending) && live.owner === this.source) live.flatten(reason);
+    this.paper.flatten(reason);
   }
   onFill(cb: (f: Fill) => void): void {
     this.paper.onFill(cb);

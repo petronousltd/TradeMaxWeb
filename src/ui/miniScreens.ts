@@ -68,7 +68,11 @@ let restoring = true;
 
 function load(): Record<string, Saved> {
   try {
-    return JSON.parse(localStorage.getItem(STORE) ?? '{}') as Record<string, Saved>;
+    const v: unknown = JSON.parse(localStorage.getItem(STORE) ?? '{}');
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}; // wrong shape: fall back to the default layout
+    const out: Record<string, Saved> = {};
+    for (const [k, s] of Object.entries(v)) if (s && typeof s === 'object') out[k] = s as Saved;
+    return out;
   } catch {
     return {};
   }

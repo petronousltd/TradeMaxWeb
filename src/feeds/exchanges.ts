@@ -48,6 +48,8 @@ export abstract class ExchangeFeed extends FeedBase {
   private socket?: ReconnectingSocket;
   private ping?: ReturnType<typeof setInterval>;
   private running = false;
+  /** Bumped on every start/stop so a prepare() from an earlier start cannot open a second socket. */
+  private startGen = 0;
   /** Application-level keepalive period (only used when `keepAlive` is implemented). */
   protected keepAliveMs = 20_000;
   /** Silence watchdog: these venues push book updates / heartbeats continuously, so 90 s of nothing = dead socket. */
@@ -63,11 +65,14 @@ export abstract class ExchangeFeed extends FeedBase {
   start(): void {
     if (this.running) return;
     this.running = true;
+    const gen = ++this.startGen;
     this.emitStatus('connecting');
     void this.prepare()
       .catch(() => undefined)
       .then(() => {
-        if (!this.running) return; // stopped while prepare() was in flight — don't leak a socket
+        // Stopped (or stopped and restarted) while prepare() was in flight — only the latest start may connect.
+        if (!this.running || gen !== this.startGen) return;
+        this.socket?.stop();
         this.socket = new ReconnectingSocket(() => this.url(), {
           onOpen: (ws) => {
             this.book.clear();
@@ -85,6 +90,7 @@ export abstract class ExchangeFeed extends FeedBase {
 
   stop(): void {
     this.running = false;
+    this.startGen++;
     clearInterval(this.ping);
     this.socket?.stop();
     this.socket = undefined;

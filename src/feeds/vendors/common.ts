@@ -210,6 +210,11 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
       this.emitStatus('error', `${this.name} needs the TradeMax desktop app (the connection runs in its main process). ${this.setupHint()}`);
       return;
     }
+    // Restart-safe: a pending backoff retry or a live connection from an earlier start must not survive this one.
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.gen++;
+    this.disconnect();
     this.open();
   }
 

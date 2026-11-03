@@ -353,9 +353,9 @@ export class Panels {
     $('jList').innerHTML = entries.length
       ? `<table>${entries
           .map(
-            (e) => `<tr><td>${new Date(e.ts).toLocaleTimeString()}</td><td>${e.side} ${e.qty}</td><td class="${cls(e.r)}">${r2(e.r)}R</td>
-            <td><select data-id="${e.id}" data-field="grade">${(['A', 'B', 'C'] as const).map((g) => `<option${g === e.grade ? ' selected' : ''}>${g}</option>`).join('')}</select></td></tr>
-            <tr><td colspan="4"><input data-id="${e.id}" data-field="mistakes" list="mistakeList" placeholder="mistakes (comma separated)" value="${esc(e.mistakes.join(', '))}" style="width:100%" /></td></tr>`,
+            (e) => `<tr><td>${new Date(e.ts).toLocaleTimeString()}</td><td>${esc(String(e.side))} ${e.qty}</td><td class="${cls(e.r)}">${r2(e.r)}R</td>
+            <td><select data-id="${esc(String(e.id))}" data-field="grade">${(['A', 'B', 'C'] as const).map((g) => `<option${g === e.grade ? ' selected' : ''}>${g}</option>`).join('')}</select></td></tr>
+            <tr><td colspan="4"><input data-id="${esc(String(e.id))}" data-field="mistakes" list="mistakeList" placeholder="mistakes (comma separated)" value="${esc(e.mistakes.join(', '))}" style="width:100%" /></td></tr>`,
           )
           .join('')}</table><datalist id="mistakeList">${COMMON_MISTAKES.map((m) => `<option value="${m}">`).join('')}</datalist>`
       : '<div class="muted">Round trips from the strategy and manual trades appear here.</div>';
@@ -425,7 +425,7 @@ export class Panels {
       ? `<table>${rules
           .map(
             (r) => `<tr><td>${esc(r.name ?? r.id)}${r.actions.webhook ? ' 🔗' : ''}</td>
-            <td><button data-act="toggle" data-id="${r.id}">${r.enabled ? 'on' : 'off'}</button><button data-act="del" data-id="${r.id}">✕</button></td></tr>`,
+            <td><button data-act="toggle" data-id="${esc(String(r.id))}">${r.enabled ? 'on' : 'off'}</button><button data-act="del" data-id="${esc(String(r.id))}">✕</button></td></tr>`,
           )
           .join('')}</table>`
       : '<div class="muted">No rules yet.</div>';

@@ -259,6 +259,27 @@ function createVendorNet(opts) {
     }
     return undefined;
   }
+  // Secrets written in the clear by older versions are re-sealed once OS encryption is available.
+  if (encOk()) {
+    let moved = false;
+    for (const e of Object.values(store.vendors || {})) {
+      for (const [k, x] of Object.entries((e && e.secrets) || {})) {
+        if (!x || !x.plain || x.enc) continue;
+        const s = openSecret(x);
+        if (s) {
+          e.secrets[k] = sealSecret(s);
+          moved = true;
+        }
+      }
+    }
+    if (moved) {
+      try {
+        persist();
+      } catch {
+        /* retried on the next start */
+      }
+    }
+  }
   function entry(vendor) {
     const sc = SCHEMA[vendor];
     const e = store.vendors[vendor] || {};

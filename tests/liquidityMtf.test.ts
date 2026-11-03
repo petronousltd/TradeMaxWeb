@@ -157,4 +157,23 @@ describe('Reversal Confirm stop and the 5m entry + exit indicator', () => {
     const f = (a: number[]) => a.map((x) => (Number.isFinite(x) ? Number(x.toFixed(9)) : null));
     for (const k of ['buyIn', 'sellIn', 'exitWin', 'exitLoss', 'resultR']) expect(f(full[k].slice(0, cut - 120)), k).toEqual(f(part[k].slice(0, cut - 120)));
   });
+
+  it('books a fill whose stop trades in the same candle as a −1 R loss (never silently cancelled)', () => {
+    const d = data();
+    const base = reversalTrade(d);
+    // Find a filled trade and widen its fill candle down / up through the stop: the limit fills, the stop is hit.
+    let i = -1;
+    for (let k = 0; k < d.close.length; k++) if (Number.isFinite(base.buyIn[k]) || Number.isFinite(base.sellIn[k])) { i = k; break; }
+    expect(i).toBeGreaterThan(0);
+    const long = Number.isFinite(base.buyIn[i]);
+    const stop = base.stop[i];
+    const m: Ohlcv = { ...d, high: [...d.high], low: [...d.low] };
+    if (long) m.low[i] = stop - 1;
+    else m.high[i] = stop + 1;
+    const r = reversalTrade(m);
+    expect(long ? r.buyIn[i] : r.sellIn[i]).toBeCloseTo(long ? base.buyIn[i] : base.sellIn[i], 9);
+    expect(r.resultR[i]).toBe(-1);
+    expect(r.exitLoss[i]).toBeCloseTo(stop, 9);
+    expect(r.state[i]).toBe(0);
+  });
 });

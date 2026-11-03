@@ -192,19 +192,38 @@ function createTvWebhook(opts) {
       return false;
     }
   };
+  // Without OS encryption the passphrase is kept for this session only (in memory), never written to disk in a
+  // readable form (same policy as vendorNet's sealSecret).
+  const sessionSecrets = new Map();
+  let sessionSeq = 0;
   function seal(s) {
     if (encOk()) return { enc: safeStorage.encryptString(s).toString('base64') };
-    return { plain: Buffer.from(s, 'utf8').toString('base64') }; // obfuscated only: no OS encryption available
+    const ref = `s${++sessionSeq}`;
+    sessionSecrets.set(ref, s);
+    return { session: ref };
   }
   function unseal(x) {
     if (!x || typeof x !== 'object') return undefined;
     try {
       if (x.enc) return safeStorage.decryptString(Buffer.from(x.enc, 'base64'));
-      if (x.plain) return Buffer.from(x.plain, 'base64').toString('utf8');
+      if (x.session) return sessionSecrets.get(x.session);
+      if (x.plain) return Buffer.from(x.plain, 'base64').toString('utf8'); // written by older versions
     } catch {
       return undefined;
     }
     return undefined;
+  }
+  // A passphrase written in the clear by an older version is re-sealed once OS encryption is available.
+  if (store.secret && store.secret.plain && !store.secret.enc && encOk()) {
+    const s = unseal(store.secret);
+    if (s) {
+      store.secret = seal(s);
+      try {
+        persist();
+      } catch {
+        /* retried on the next start */
+      }
+    }
   }
   function secret() {
     let s = unseal(store.secret);

@@ -52,6 +52,25 @@ describe('plugin host', () => {
     expect(alerts.some((a) => /disabled after 3 errors/.test(a.text))).toBe(true);
   });
 
+  it('caps lines per source (oldest dropped) and unload removes that source’s markers and lines', () => {
+    const host = new PluginHost();
+    const a = host.apiFor('a');
+    const b = host.apiFor('b');
+    for (let i = 0; i < 520; i++) a.line(i);
+    b.line(1);
+    a.marker(1, 1);
+    b.marker(2, 2);
+    const first = host.allLines();
+    expect(first).toHaveLength(501);
+    expect(first[0].price).toBe(20);
+    expect(host.allLines()).toBe(first); // cached until lines change
+    const markers = host.markers;
+    host.unload('a');
+    expect(host.markers).toBe(markers);
+    expect(host.markers.map((m) => m.source)).toEqual(['b']);
+    expect(host.allLines().map((l) => l.source)).toEqual(['b']);
+  });
+
   it('reports syntax errors at load time', async () => {
     await expect(new PluginHost().load('return {')).rejects.toThrow();
   });

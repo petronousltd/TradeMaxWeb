@@ -53,6 +53,10 @@ export const LOCKED_GLOBALS = [
 ] as const;
 
 const DYNAMIC_IMPORT = /\bimport\s*(\(|\.\s*meta\b)/;
+/** Block, line and HTML-like (Annex B) comments — all legal between `import` and `(` / `.` (`.` stops at any line terminator). */
+const COMMENTS = /\/\*[\s\S]*?\*\/|\/\/.*|<!--.*/g;
+/** `import` followed, after any whitespace / comments, by `(` or `.` (`important` etc. stay allowed). */
+const IMPORT_TOKEN = /\bimport\b(?:\s|\/\*[\s\S]*?\*\/|\/\/.*|<!--.*)*[(.]/;
 const MAX_OPS = 5000;
 
 /** Removes LOCKED_GLOBALS from `scope` and blocks the Function constructors reachable from any function. */
@@ -90,8 +94,17 @@ export function lockdown(scope: object): void {
   }
 }
 
+/**
+ * True when the source could reach import() / import.meta. Checked on the raw text (comments allowed between the
+ * keyword and `(` / `.`) and again with comments stripped, so `import` + block comment + `(` and `import//` + newline
+ * + `(` are caught. A false positive inside a string literal only rejects the upload, never lets code through.
+ */
+export function usesDynamicImport(source: string): boolean {
+  return IMPORT_TOKEN.test(source) || DYNAMIC_IMPORT.test(source.replace(COMMENTS, ' '));
+}
+
 function checkSource(source: string): void {
-  if (DYNAMIC_IMPORT.test(source)) throw new Error('import() / import.meta are not available to custom code.');
+  if (usesDynamicImport(source)) throw new Error('import() / import.meta are not available to custom code.');
 }
 
 /** Evaluates a .js indicator source and returns whatever definition object it produces. */

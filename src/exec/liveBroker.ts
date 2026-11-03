@@ -48,6 +48,10 @@ export class LiveBroker implements Broker {
   /** Source that opened the current position (fills are reported to its SourceBroker). */
   owner?: string;
   private entryId?: string;
+  /** Stop of the entry as first placed: R multiples and the "never loosen past it" check use it (moveStop trails). */
+  private initialStop?: number;
+  /** Signed qty of market child orders sent but not filled yet (max-position check of the next child). */
+  private inFlight = 0;
   private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number };
   /** The position a flat position snapshot just closed (for a protective fill that arrives after the snapshot). */
   private lastClosed?: { netQty: number; avg: number; risk: number; owner?: string; at: number };
@@ -129,13 +133,15 @@ export class LiveBroker implements Broker {
     this.d.sent(cmd, intent);
     this.pending = { id, side, qty, stop: stop as number, target, tag, source, limit };
     this.entryId = id;
+    this.initialStop = stop;
     return undefined;
   }
 
   /** Cancels the working (unfilled) entry order at the bridge. */
   cancelPending(): boolean {
     const p = this.pending;
-    if (!p || this.position) return false;
+    // A partly filled entry can still be cancelled: the remainder stops working, the filled part stays open.
+    if (!p) return false;
     const cmd: BridgeCommand = { t: 'cancel', id: p.id, account: this.d.account };
     if (!this.d.send(cmd)) return false;
     this.d.sent(cmd);
@@ -143,17 +149,26 @@ export class LiveBroker implements Broker {
     return true;
   }
 
+  /**
+   * Moves the bridge-side stop. Refused when it is not a finite price, on the wrong side of the market (would close
+   * the trade at once) or looser than the stop the entry was approved with (that would bypass the risk-per-trade check).
+   */
   moveStop(price: number): void {
-    if (!this.position || !this.entryId || !(price > 0)) return;
+    const pos = this.position;
+    if (!pos || !this.entryId || !(price > 0) || !Number.isFinite(price)) return;
+    const dir = pos.side === 'long' ? 1 : -1;
+    const last = this.d.lastPrice();
+    if (last !== undefined && (price - last) * dir >= 0) return;
+    if (this.initialStop !== undefined && (price - this.initialStop) * dir < 0) return;
     const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, sl: price };
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
-      this.position.stop = price;
+      pos.stop = price;
     }
   }
 
   setTarget(price: number | undefined): void {
-    if (!this.position || !this.entryId || price === undefined || !(price > 0)) return;
+    if (!this.position || !this.entryId || price === undefined || !(price > 0) || !Number.isFinite(price)) return;
     const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, tp: price };
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
@@ -170,6 +185,7 @@ export class LiveBroker implements Broker {
   flatten(reason: string): void {
     void reason;
     this.pending = undefined;
+    this.inFlight = 0;
     const cmd: BridgeCommand = { t: 'flatten', account: this.d.account, symbol: this.d.symbol };
     if (this.d.send(cmd)) this.d.sent(cmd);
   }
@@ -186,16 +202,18 @@ export class LiveBroker implements Broker {
     if (ref === undefined) return false;
     const ticks = this.d.algoStopTicks();
     const stop = this.position ? this.position.stop : ticks > 0 ? ref + (side === 'long' ? -1 : 1) * ticks * this.d.tick() : undefined;
-    const intent: OrderIntent & { tag: string } = { source, symbol: this.d.symbol, side: side === 'long' ? 'buy' : 'sell', qty, stop, refPrice: ref, pointValue: this.d.pointValue(), positionQty: this.netQty, tag };
+    const intent: OrderIntent & { tag: string } = { source, symbol: this.d.symbol, side: side === 'long' ? 'buy' : 'sell', qty, stop, refPrice: ref, pointValue: this.d.pointValue(), positionQty: this.netQty + this.inFlight, tag };
     const g = this.d.approve(intent);
     if (!g.ok) return false;
     const id = newOrderId(this.d.now());
     const cmd: BridgeCommand = { t: 'order', id, account: this.d.account, symbol: this.d.symbol, side: intent.side, qty, type: 'market', sl: stop, tif: 'day', tag: `${source}:${tag}`.slice(0, 60) };
     if (!this.d.send(cmd)) return false;
     this.d.sent(cmd, intent);
+    this.inFlight += side === 'long' ? qty : -qty;
     if (!this.position) {
       this.pending = { id, side, qty, stop: stop as number, tag, source };
       this.entryId = id;
+      this.initialStop = stop;
     }
     return true;
   }
@@ -214,6 +232,7 @@ export class LiveBroker implements Broker {
   onExec(ev: ExecEvent): void {
     if (ev.t === 'order-reject') {
       if (this.pending && ev.id === this.pending.id) this.pending = undefined;
+      this.inFlight = 0; // a rejected child will not fill
       for (const cb of this.rejectCbs) cb(ev.id, ev.reason);
       return;
     }
@@ -239,11 +258,12 @@ export class LiveBroker implements Broker {
       if (!ev.qty) {
         this.position = undefined;
         this.owner = undefined;
+        this.initialStop = undefined;
       } else if (this.position) {
         this.position.side = ev.qty > 0 ? 'long' : 'short';
         this.position.qty = Math.abs(ev.qty);
         this.position.entry = ev.avg;
-        this.position.risk = Math.abs(ev.avg - this.position.stop);
+        this.position.risk = Math.abs(ev.avg - (this.initialStop ?? this.position.stop));
       } else {
         // Position opened outside TradeMax (or before this session): track it, owner unknown.
         this.position = { side: ev.qty > 0 ? 'long' : 'short', qty: Math.abs(ev.qty), entry: ev.avg, stop: ev.avg, risk: 0, openedAt: this.d.now(), tag: 'external' };
@@ -252,7 +272,10 @@ export class LiveBroker implements Broker {
   }
 
   private applyFill(ev: Extract<ExecEvent, { t: 'fill' }>): void {
+    if (!(ev.qty > 0) || !Number.isFinite(ev.price)) return; // a zero / malformed fill would make avg NaN
     const delta = ev.side === 'buy' ? ev.qty : -ev.qty;
+    // Fills use up in-flight child qty (same direction), never past zero.
+    if (this.inFlight && Math.sign(this.inFlight) === Math.sign(delta)) this.inFlight = Math.sign(this.inFlight) * Math.max(0, Math.abs(this.inFlight) - ev.qty);
     this.upnl = undefined; // the reported open P&L was for the position before this fill
     // A protective / exit fill while flat closes what a position snapshot already zeroed — never a new position
     // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
@@ -286,7 +309,7 @@ export class LiveBroker implements Broker {
       } else {
         this.position.qty = Math.abs(next);
         this.position.entry = this.avg;
-        this.position.risk = Math.abs(this.avg - this.position.stop);
+        this.position.risk = Math.abs(this.avg - (this.initialStop ?? this.position.stop));
       }
       if (p && Math.abs(next) >= p.qty) this.pending = undefined;
       this.emit({ kind: 'entry', side, price: ev.price, qty: ev.qty, ts: ev.ts, reason: p?.tag }, source ?? this.owner);
@@ -304,6 +327,7 @@ export class LiveBroker implements Broker {
     if (this.netQty === 0 || Math.sign(this.netQty) !== Math.sign(prev)) {
       this.position = undefined;
       this.entryId = this.netQty === 0 ? undefined : this.entryId;
+      if (this.netQty === 0) this.initialStop = undefined;
     } else if (pos) pos.qty = Math.abs(this.netQty);
     this.emit({ kind, side: dir > 0 ? 'long' : 'short', price: ev.price, qty: closed, ts: ev.ts, points, r, reason: ev.role === 'exit' ? 'bridge exit' : undefined }, source);
     if (!this.position) this.owner = undefined;

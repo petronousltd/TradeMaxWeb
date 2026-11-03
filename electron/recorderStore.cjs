@@ -44,7 +44,12 @@ function createRecorderStore({ root, rollMinutes = 60 }) {
     gzip.on('error', fail);
     gzip.pipe(out);
     gzip.write(head + '\n');
-    stream = { gzip, file, opened: Date.now(), symbol: sym, header: JSON.parse(head) };
+    // Settles once the last gzip block is on disk (or the file failed), so a quit can wait for it.
+    const done = new Promise((resolve) => {
+      out.on('finish', resolve);
+      out.on('close', resolve);
+    });
+    stream = { gzip, out, done, file, opened: Date.now(), symbol: sym, header: JSON.parse(head) };
     return file;
   }
 
@@ -62,9 +67,13 @@ function createRecorderStore({ root, rollMinutes = 60 }) {
     stream.gzip.write(lines.join('\n') + '\n');
   }
 
+  /** Ends the open recording; the promise resolves when its output file is fully written. */
   function close() {
-    if (stream) stream.gzip.end();
+    const s = stream;
     stream = undefined;
+    if (!s) return Promise.resolve();
+    s.gzip.end();
+    return s.done;
   }
 
   /** All recordings, newest first. */

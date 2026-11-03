@@ -518,7 +518,9 @@ function createDtcServer({ port = 11099, host = '127.0.0.1', log = () => undefin
     publishBook(book) {
       if (!sym || !book || !Array.isArray(book.bids) || !Array.isArray(book.asks)) return;
       const prev = lastBook;
-      lastBook = { ts: book.ts, bids: book.bids.map((l) => [l[0], l[1]]), asks: book.asks.map((l) => [l[0], l[1]]) };
+      // Renderer data: drop malformed levels (null, non-array, non-numeric) instead of throwing in the main process.
+      const levels = (side) => side.filter((l) => Array.isArray(l) && Number.isFinite(l[0]) && Number.isFinite(l[1])).map((l) => [l[0], l[1]]);
+      lastBook = { ts: book.ts, bids: levels(book.bids), asks: levels(book.asks) };
 
       // Best bid/ask.
       const bb = lastBook.bids.find((l) => l[1] > 0) || null;

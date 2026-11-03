@@ -163,6 +163,12 @@ export function newBar(start: number, price: number): FootprintBar {
   };
 }
 
+/**
+ * Timestamp of the newest print credited to each bar (kept beside the bar so the shared FootprintBar type is
+ * unchanged): a late print credited to an older bar must not overwrite that bar's close.
+ */
+const lastPrintTs = new WeakMap<FootprintBar, number>();
+
 export function applyTrade(bar: FootprintBar, t: Trade, grid: PriceGrid): void {
   const row = grid.row(t.price);
   let lvl = bar.levels.get(row);
@@ -181,7 +187,11 @@ export function applyTrade(bar: FootprintBar, t: Trade, grid: PriceGrid): void {
   bar.trades++;
   bar.high = Math.max(bar.high, t.price);
   bar.low = Math.min(bar.low, t.price);
-  bar.close = t.price;
+  const prev = lastPrintTs.get(bar);
+  if (prev === undefined || !(t.ts < prev)) {
+    bar.close = t.price;
+    lastPrintTs.set(bar, t.ts);
+  }
   bar.maxDelta = Math.max(bar.maxDelta, bar.delta);
   bar.minDelta = Math.min(bar.minDelta, bar.delta);
 }

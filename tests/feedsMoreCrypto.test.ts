@@ -475,8 +475,8 @@ describe('Bitget trade history', () => {
       { tradeId: '', price: '1', size: '1', side: 'Buy', ts: '1' },
     ];
     expect(parseBitgetTrades(rows)).toEqual([
-      { id: '1500139566066843648', seq: 1793387064472, ts: 1793387064472, price: 76481.9, size: 0.0023, side: 'buy' },
-      { id: '1500139565274120194', seq: 1793387064283, ts: 1793387064283, price: 76481.8, size: 0.0004, side: 'sell' },
+      { id: '1500139566066843648', seq: 3, ts: 1793387064472, price: 76481.9, size: 0.0023, side: 'buy' },
+      { id: '1500139565274120194', seq: 2, ts: 1793387064283, price: 76481.8, size: 0.0004, side: 'sell' },
     ]);
     expect(hasTradeHistory(createFeed('bitget', 'BTCUSDT')!)).toBe(true);
   });

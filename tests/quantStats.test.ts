@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   adfTest,
   calmar,
+  correlation,
   correlationMatrix,
   crossCorrelation,
   csRank,
@@ -141,5 +142,32 @@ describe('quant stats: correlation & performance', () => {
     expect(maxDrawdown([1, 1.2, 0.9, 1.3, 1.04])).toBeCloseTo(0.25, 10);
     expect(calmar([1, 1.1, 1.0, 1.2], 3)).toBeGreaterThan(0);
     expect(turnover([[0, 0], [1, 0], [0, 1]])).toBeCloseTo((0.5 + 1) / 2, 10);
+  });
+});
+
+describe('quant stats: robustness', () => {
+  it('maxDrawdown handles very long curves (no argument spread)', () => {
+    const eq = Array.from({ length: 300_000 }, (_, i) => 100 + Math.sin(i / 1000) * 10);
+    expect(maxDrawdown(eq)).toBeCloseTo(20 / 110, 3);
+  });
+
+  it('halfLife is 0 (not NaN) when the deviation is fully gone or overshot within one bar', () => {
+    const alt = Array.from({ length: 50 }, (_, i) => (i % 2 ? 1 : -1) * (1 + 0.01 * i)); // λ ≈ −2
+    expect(halfLife(alt)).toBe(0);
+    expect(halfLife(Array.from({ length: 50 }, (_, i) => 1.05 ** i))).toBe(Infinity); // λ > 0: explosive
+  });
+
+  it('correlation / ols / zscore skip non-finite pairs like mean()', () => {
+    const a = [1, 2, NaN, 4, 5, 6];
+    const b = [2, 4, 6, Infinity, 10, 12];
+    expect(correlation(a, b)).toBeCloseTo(1, 12);
+    const r = ols(b, a);
+    expect(r.beta).toBeCloseTo(2, 12);
+    expect(r.alpha).toBeCloseTo(0, 12);
+    expect(r.resid[2]).toBeNaN();
+    expect(r.resid[3]).toBeNaN();
+    const z = zscore([1, 2, 3, NaN, 5, 6], 3);
+    expect(z[3]).toBeNaN();
+    expect(Number.isFinite(z[4])).toBe(true);
   });
 });

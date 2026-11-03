@@ -83,7 +83,8 @@ describe('aggregate book merge', () => {
   it('AggregateFeed throttles, drops stale venues, tags trades and combines status', () => {
     const x = new FakeFeed('X');
     const y = new FakeFeed('Y');
-    const agg = new AggregateFeed([x, y], { bookEveryMs: 250, staleMs: 5000 });
+    let clock = 1000; // local receive clock (throttle / staleness); book ts stay exchange time
+    const agg = new AggregateFeed([x, y], { bookEveryMs: 250, staleMs: 5000, now: () => clock });
     const books: BookSnapshot[] = [];
     const vts: VenueTrade[] = [];
     const statuses: Array<[FeedStatus, string | undefined]> = [];
@@ -92,14 +93,17 @@ describe('aggregate book merge', () => {
     agg.onStatus((s, d) => statuses.push([s, d]));
 
     x.book(X);
+    clock = 1100;
     y.book({ ...Y, ts: 1100 }); // throttled
     expect(books).toHaveLength(1);
+    clock = 1300;
     y.book({ ...Y, ts: 1300 });
     expect(books).toHaveLength(2);
     expect(books[1].bids[0]).toEqual([100, 4]);
     expect(agg.multibook()!.asks[1].venues).toEqual({ Y: 5 });
 
-    y.book({ ...Y, ts: 7000 }); // X (ts 1000) is now 6 s stale
+    clock = 7000;
+    y.book({ ...Y, ts: 7000 }); // X (received at 1000) is now 6 s stale
     expect(books[2].bids[0]).toEqual([100, 3]);
     expect(agg.venueBooks().get('X')!.ts).toBe(1000);
 

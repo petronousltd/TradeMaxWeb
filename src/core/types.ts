@@ -60,7 +60,10 @@ export class PriceGrid {
   }
 
   row(price: number): number {
-    return Math.round(price / this.rowSize);
+    // Tiny relative nudge so exact half-rows round the same way despite binary noise
+    // (1.025 / 0.05 = 20.4999… would round down while 1.125 / 0.05 = 22.5 rounds up).
+    const q = price / this.rowSize;
+    return Math.round(q + Math.abs(q) * 1e-12);
   }
 
   price(row: number): number {
