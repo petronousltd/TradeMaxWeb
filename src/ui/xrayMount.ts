@@ -75,6 +75,8 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   document.body.append(toastEl);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let zones: XRayZone[] = [];
+  /** Zones that passed the Filter but a close went through (hidden while Show broken is off). */
+  let brokenHidden = 0;
   const checkTouch = (bs: FootprintBar[]) => {
     const px = bs[bs.length - 1]?.close;
     if (px === undefined) return;
@@ -109,8 +111,12 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     const key = `${JSON.stringify(p)}|${bs.length}|${bs[0].start}|${app.grid.rowSize}`;
     const now = Date.now();
     if (key !== zKey || now - zAt > 250) {
-      zones = xrayZones(bs, app.grid, bs.length - 1, p);
+      const all = xrayZones(bs, app.grid, bs.length - 1, { ...p, showBroken: true, maxZones: 1000 });
+      const keep = p.showBroken ? all : all.filter((z) => z.brokenAt === undefined);
+      brokenHidden = p.showBroken ? 0 : all.length - keep.length;
+      zones = keep.slice(0, Math.max(1, Math.round(p.maxZones)));
       zKey = key;
+      updateCount();
       zAt = now;
       checkTouch(bs);
     }
@@ -310,9 +316,32 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   const pop = document.createElement('div');
   pop.className = 'xr-pop';
   pop.hidden = true;
+  /** Zone count after the slider; says why nothing is drawn (all broken, or no bin reaches the Filter). */
+  const updateCount = () => {
+    const el = leg.querySelector<HTMLElement>('[data-xr="count"]');
+    if (!el) return;
+    const n = zones.length;
+    if (n) {
+      el.textContent = `${n} zone${n === 1 ? '' : 's'}${brokenHidden ? ` · ${brokenHidden} broken hidden` : ''}`;
+      el.title = brokenHidden ? 'Zones a close went through are hidden (⚙ Show broken zones)' : '';
+      el.removeAttribute('style');
+      el.style.opacity = '.75';
+    } else if (brokenHidden) {
+      el.innerHTML = `0 active · ${brokenHidden} broken — <u data-xr="showbroken" style="cursor:pointer">show</u>`;
+      el.title = 'Every zone that reached the Filter has been broken by a close. Show them dimmed, or lower the Filter.';
+      el.style.color = 'var(--accent)';
+      el.style.opacity = '1';
+    } else {
+      el.textContent = 'no zones — lower the Filter';
+      el.title = 'No price bin reaches this volume percentile in the lookback.';
+      el.style.color = 'var(--accent)';
+      el.style.opacity = '1';
+    }
+  };
   const renderLegend = () => {
     leg.hidden = !enabled;
-    leg.innerHTML = `<b>XRay</b><span data-xr="val">${p.filter.toFixed(2)}</span><span>Filter</span><input data-xr="filter" type="range" min="0.5" max="0.99" step="0.01" value="${p.filter}" title="Volume percentile a price bin must reach"><span data-xr="gear" title="Settings" style="cursor:pointer">⚙</span><span data-xr="off" title="Remove XRay" style="cursor:pointer;opacity:.7">×</span>`;
+    leg.innerHTML = `<b>XRay</b><span data-xr="val">${p.filter.toFixed(2)}</span><span>Filter</span><input data-xr="filter" type="range" min="0.5" max="0.99" step="0.01" value="${p.filter}" title="Volume percentile a price bin must reach"><span data-xr="count"></span><span data-xr="gear" title="Settings" style="cursor:pointer">⚙</span><span data-xr="off" title="Remove XRay" style="cursor:pointer;opacity:.7">×</span>`;
+    updateCount();
   };
   leg.addEventListener('input', (ev) => {
     const el = ev.target as HTMLInputElement;
@@ -325,6 +354,14 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   });
   leg.addEventListener('click', (ev) => {
     const k = (ev.target as HTMLElement).dataset.xr;
+    if (k === 'showbroken') {
+      p = { ...p, showBroken: true };
+      save();
+      renderLegend();
+      if (!pop.hidden) renderPop();
+      app.dirty = true;
+      return;
+    }
     if (k === 'off') setEnabled(false);
     else if (k === 'gear') {
       renderPop();

@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.35.4 — XRay says why it draws nothing
+
+- XRay legend shows the zone count ("6 zones · 2 broken hidden"); when every zone that reached the Filter was broken
+  it reads "0 active · N broken — show" (click: Show broken zones on), and "no zones — lower the Filter" when no bin
+  reaches it. Before, a high Filter (0.95–0.99) on a ranging market silently drew nothing.
+- The strongest active zones are now kept after removing broken ones (Max zones counts only what is drawn).
+
 ## v1.35.3 — Print Pro floats, in the app colours
 
 - Print Pro card in the app colours (amber accent, warm panels); drag it by its header anywhere on the chart (position
