@@ -49,7 +49,15 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   const { app, chart } = ctx;
   const stored = (() => {
     try {
-      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<XRayParams> & { enabled?: boolean };
+      const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<XRayParams> & { enabled?: boolean; v?: number };
+      // Settings saved before v2 carry the old defaults — fixed 10-tick bins / break (far too fine on BTC-like ticks) and
+      // broken zones hidden (an empty chart on ranging markets): move them to the new defaults once.
+      if (!v.v) {
+        if (v.binTicks === 10) v.binTicks = 0;
+        if (v.breakTicks === 10) v.breakTicks = 0;
+        if (v.showBroken === false) v.showBroken = true;
+      }
+      return v;
     } catch {
       return {};
     }
@@ -58,11 +66,12 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   let p: XRayParams = { ...DEFAULT_XRAY, ...stored };
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ ...p, enabled }));
+      localStorage.setItem(KEY, JSON.stringify({ ...p, enabled, v: 2 }));
     } catch {
       /* storage unavailable */
     }
   };
+  if ((stored as { v?: number }).v !== 2 && localStorage.getItem(KEY) !== null) save(); // persist the one-time migration
   const bars = (): FootprintBar[] => (app.fp?.bars ?? []) as FootprintBar[];
   const tick = () => app.grid?.rowSize ?? 0.01;
 
@@ -112,6 +121,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     const now = Date.now();
     if (key !== zKey || now - zAt > 250) {
       const all = xrayZones(bs, app.grid, bs.length - 1, { ...p, showBroken: true, maxZones: 1000 });
+      // Active zones first (strongest first), then — with Show broken — the broken ones, dimmed, in the slots left.
       const keep = p.showBroken ? all : all.filter((z) => z.brokenAt === undefined);
       brokenHidden = p.showBroken ? 0 : all.length - keep.length;
       zones = keep.slice(0, Math.max(1, Math.round(p.maxZones)));
@@ -250,7 +260,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     const rc = c.getBoundingClientRect();
     const side = SIDE[d.z.side];
     call.className = `xr-call${light ? ' light' : ' pinned'}`;
-    call.innerHTML = `<b>${fmtPrice(d.z.price, tick())}</b><div class="xr-row"><span>Volume</span><span>${money2(d.z.vol$)}</span></div><div style="color:${side.text};margin-top:2px">${side.label}${d.z.brokenAt !== undefined ? ' · broken' : ''}</div>${light ? '' : '<span class="xr-x" data-xr="close" title="Close">×</span>'}`;
+    call.innerHTML = `<b>${fmtPrice(d.z.price, tick())}</b><div class="xr-row"><span>Volume</span><span>${money2(d.z.vol$)}</span></div><div style="color:${side.text};margin-top:2px">${side.label}${d.z.brokenAt !== undefined ? ' · broken' : ''}</div>${d.z.estimated >= 0.5 ? `<div style="opacity:.6;font-size:11px;margin-top:2px">${Math.round(d.z.estimated * 100)} % from candle history (estimate)</div>` : ''}${light ? '' : '<span class="xr-x" data-xr="close" title="Close">×</span>'}`;
     call.hidden = false;
     call.style.left = `${Math.max(rc.left + 90, Math.min(rc.left + d.xR - 10, clientX))}px`;
     call.style.top = `${rc.top + d.y - d.core / 2 - 10}px`;
@@ -322,7 +332,8 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     if (!el) return;
     const n = zones.length;
     if (n) {
-      el.textContent = `${n} zone${n === 1 ? '' : 's'}${brokenHidden ? ` · ${brokenHidden} broken hidden` : ''}`;
+      const dimmed = zones.filter((z) => z.brokenAt !== undefined).length;
+      el.textContent = `${n} zone${n === 1 ? '' : 's'}${dimmed ? ` (${dimmed} broken, dimmed)` : ''}${brokenHidden ? ` · ${brokenHidden} broken hidden` : ''}`;
       el.title = brokenHidden ? 'Zones a close went through are hidden (⚙ Show broken zones)' : '';
       el.removeAttribute('style');
       el.style.opacity = '.75';
@@ -375,7 +386,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
       <label>Bin size (ticks, 0 = auto)</label><input data-k="binTicks" type="number" min="0" max="1000" value="${p.binTicks}">
       <label>Max zones</label><input data-k="maxZones" type="number" min="1" max="30" value="${p.maxZones}">
       <label>Fade bars</label><input data-k="fadeBars" type="number" min="0" max="500" value="${p.fadeBars}">
-      <label>Break (ticks)</label><input data-k="breakTicks" type="number" min="0" max="1000" value="${p.breakTicks}">
+      <label>Break (ticks, 0 = auto)</label><input data-k="breakTicks" type="number" min="0" max="1000" value="${p.breakTicks}">
       <label>Show broken zones</label><input data-k="showBroken" type="checkbox"${p.showBroken ? ' checked' : ''}>
       <label>Colour by side</label><input data-k="colorBySide" type="checkbox"${p.colorBySide ? ' checked' : ''}>
       <label>Alert when price touches</label><input data-k="alertTouch" type="checkbox"${p.alertTouch ? ' checked' : ''}>

@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.36.0 — XRay for every asset: precise, distinct pressure levels
+
+- Bins and break distance scale with the market (default auto: ATR(14) / 8 bins, break = one bin) instead of a fixed
+  10 ticks ($1 bins on BTC scattered volume over thousands of bins). Saved 1.35 settings move to auto once.
+- Break rule: a zone breaks only when a close goes beyond its far edge (closes inside it never break it).
+- Runs of heavy bins split at their volume peaks (one zone per peak, grown over neighbours ≥ half its volume) instead
+  of merging into one wide band; zones ranked by their densest bin and kept ≥ max(2 bins, ATR / 2) apart.
+- Broken zones shown dimmed by default, after the active ones; legend "N zones (k broken, dimmed)".
+- Callout notes zones built mostly from candle history ("% from candle history (estimate)").
+- Master User Guide 1.36 (section 14.6).
+
 ## v1.35.4 — XRay says why it draws nothing
 
 - XRay legend shows the zone count ("6 zones · 2 broken hidden"); when every zone that reached the Filter was broken
