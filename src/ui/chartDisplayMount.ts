@@ -228,15 +228,39 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
         label(g, `L ${lo}`, xl, t.pToY(lo) + 12, 'rgba(239,83,80,0.85)', '#fff', 'center');
       }
     }
-    const lastBar = bars[bars.length - 1];
-    const now = app.replaying && app.lastTrade ? app.lastTrade.ts : Date.now();
-    // Only while the last bar is the one forming now (not on old / offline data).
-    if (st.countdown && app.feed && !t.priceBased && now - lastBar.start < tf) {
-      const last = lastBar;
-      const y = t.pToY(last.close) + 17;
-      if (y > top && y < t.priceBottom + 8) label(g, countdownText(last.start, tf, now), t.plotRight + 2, y, 'rgba(60,60,60,0.9)');
-    }
     g.restore();
+  };
+  /**
+   * Bar countdown on the price axis, right under the blue last-price tag (drawn in the axis layer, after the axis
+   * labels — the plot overlay is covered by the axis). Only while the last bar is the one forming now.
+   */
+  const drawCountdown = (g: CanvasRenderingContext2D, t: ChartTransform, axisX: number, axisW: number) => {
+    const bars = app.fp?.bars ?? [];
+    const lastBar = bars[bars.length - 1];
+    const tf = app.cfg.timeframeMs;
+    if (!st.countdown || !app.feed || !lastBar || t.priceBased || !(tf > 0)) return;
+    // Wall clock for live feeds; the feed's own clock (its latest trade) when they disagree — replays and the
+    // synthetic demo run on simulated time.
+    const lt = app.lastTrade?.ts;
+    let now = Date.now();
+    if ((app.replaying || now - lastBar.start >= tf || now < lastBar.start) && lt !== undefined) now = lt;
+    if (now - lastBar.start >= tf || now < lastBar.start) return;
+    const y = Math.round(t.pToY(t.lastPrice ?? lastBar.close)) + 8; // the last-price tag spans ±8 px
+    if (y < (t.priceTop ?? 0) || y + 16 > t.priceBottom + 16) return;
+    g.save();
+    g.fillStyle = '#0d47a1';
+    g.fillRect(axisX, y, axisW, 15);
+    g.fillStyle = '#e3f2fd';
+    g.font = '600 10px ui-monospace, Menlo, Consolas, monospace';
+    g.textBaseline = 'middle';
+    g.textAlign = 'left';
+    g.fillText(countdownText(lastBar.start, tf, now), axisX + 6, y + 8);
+    g.restore();
+  };
+  const prevAxis = chart.axisLayer;
+  chart.axisLayer = (g, t, axisX, axisW) => {
+    prevAxis?.(g, t, axisX, axisW);
+    if (!dead) drawCountdown(g, t, axisX, axisW);
   };
   // Destroy marks the layer dead instead of restoring the old chain head: a layer chained after this one
   // would otherwise be silently unhooked.

@@ -645,6 +645,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.38.1 — Bar countdown on the price axis
+
+- The bar-close countdown (View → Chart display → Bar countdown) now shows on the price axis right under the blue
+  last-price tag, for the chart's timeframe (mm:ss, h:mm:ss on hourly and daily bars). It was drawn under the axis
+  before and never visible. Live feeds count on the wall clock; replays and the synthetic demo on the feed's own clock.
+
 ## v1.38.0 — Multi-chart: 6 / 8 / 9 grids and chart windows on any monitor
 
 - Layout grids of 6 (3×2), 8 (4×2) and 9 (3×3) charts; each pane keeps its own link, feed, symbol and timeframe.
