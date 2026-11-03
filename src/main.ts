@@ -891,7 +891,7 @@ mountLiquidityScan({ app });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
-mountKumoAi({ app, chart, flow: () => quantumFlow.snapshot() });
+mountKumoAi({ app, chart, flow: () => quantumFlow.history() });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

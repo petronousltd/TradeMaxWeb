@@ -1,5 +1,14 @@
 /**
- * Kumo AI on NVIDIA's kumo-relational model (KumoRFM, in-context predictions on structured data).
+ * Kumo AI on NVIDIA's kumo-relational model (KumoRFM, in-context predictions on structured data). Its only inputs are
+ * what four panels measure, per candle and causally (each from that candle and earlier only):
+ *  - 💧 Liquidity Map: nearest pools above / below (distance in ATR, strength), the last sweep / break, the draw model's
+ *    chance the upper pool is reached first;
+ *  - 🔎 Liquidity scan: the state its WAIT / WATCH / PLAN verdict starts from — liquidity just taken (sweep / break in
+ *    the last 3 candles), price at a pool (≤ 0.35 ATR), or between pools;
+ *  - Top-down MTF: trend of the chart timeframe and of 3×, 12× and 48× it (EMA 8 / 21 of the higher-timeframe closes,
+ *    price against them), their alignment, RSI and distance from EMA20;
+ *  - ⚛ Quantum Flow: the candle forecast (any market) and, on candles its tape measured, Q-Expansion, VPIN percentile,
+ *    Kyle λ, flow imbalance and efficiency, round-lot share, burst, persistence and entropy (blank otherwise).
  *
  * Question asked for the latest closed candle: "within the next H candles, does price reach close ± k·ATR?" for
  * k = 1, 2, 3 in both directions. The request carries this market's own recent history as labelled context rows
@@ -12,78 +21,185 @@
  * relationship, arrays format). The response parser is tolerant: NVIDIA does not document the REST response.
  */
 import type { ExpBar } from '../indicators/expansion';
-import { LiquidityEngine } from '../indicators/liquidityMap';
+import { candleExpansion } from '../indicators/expansion';
+import { DrawModel, drawProbability, LiquidityEngine } from '../indicators/liquidityMap';
 import type { KumoForecast } from './kumo';
 
 export const KUMO_LEVELS = [1, 2, 3] as const;
 export const KUMO_HORIZON = 24;
 const MAX_ANCHORS = 200;
 
+/** ⚛ Quantum Flow tape readings of one closed bar (src/ui/quantumFlowMount.ts history()). NaN = not measured. */
+export interface KumoFlowBar {
+  start: number;
+  pBig: number;
+  vpinPct: number;
+  lambdaBp: number;
+  /** delta / volume, −1..1. */
+  imb: number;
+  efficiency: number;
+  roundShare: number;
+  burst: number;
+  persistence: number;
+  entropy: number;
+}
+
+type Num = number | null;
 export interface KumoFeatures {
-  ret5: number;
-  ret20: number;
-  ret100: number;
-  rangePos: number;
-  atrPct: number;
-  emaDev: number;
-  rsi: number;
+  // 💧 Liquidity Map
   poolUp: number;
   poolDn: number;
   strUp: number;
   strDn: number;
   lastSweep: number;
-  htf: number;
+  drawUp: number;
+  // 🔎 Liquidity scan
+  scanState: 'taken' | 'at-pool' | 'between' | 'building';
+  scanSide: number;
+  // Top-down MTF
+  mtf1: number;
+  mtf3: number;
+  mtf12: number;
+  mtf48: number;
+  mtfAlign: number;
+  rsi: number;
+  emaDev: number;
+  // ⚛ Quantum Flow
+  qfCandleBig: Num;
+  qfBig: Num;
+  qfVpin: Num;
+  qfLambda: Num;
+  qfImb: Num;
+  qfEff: Num;
+  qfRound: Num;
+  qfBurst: Num;
+  qfPersist: Num;
+  qfEntropy: Num;
 }
-const FEATURE_KEYS: Array<keyof KumoFeatures> = ['ret5', 'ret20', 'ret100', 'rangePos', 'atrPct', 'emaDev', 'rsi', 'poolUp', 'poolDn', 'strUp', 'strDn', 'lastSweep', 'htf'];
+export type KumoPanel = 'Liquidity Map' | 'Liquidity scan' | 'Top-down MTF' | 'Quantum Flow';
+/** Every column sent to the model and the panel it comes from (string columns are categorical, the rest numerical). */
+export const FEATURE_PANELS: Record<keyof KumoFeatures, KumoPanel> = {
+  poolUp: 'Liquidity Map',
+  poolDn: 'Liquidity Map',
+  strUp: 'Liquidity Map',
+  strDn: 'Liquidity Map',
+  lastSweep: 'Liquidity Map',
+  drawUp: 'Liquidity Map',
+  scanState: 'Liquidity scan',
+  scanSide: 'Liquidity scan',
+  mtf1: 'Top-down MTF',
+  mtf3: 'Top-down MTF',
+  mtf12: 'Top-down MTF',
+  mtf48: 'Top-down MTF',
+  mtfAlign: 'Top-down MTF',
+  rsi: 'Top-down MTF',
+  emaDev: 'Top-down MTF',
+  qfCandleBig: 'Quantum Flow',
+  qfBig: 'Quantum Flow',
+  qfVpin: 'Quantum Flow',
+  qfLambda: 'Quantum Flow',
+  qfImb: 'Quantum Flow',
+  qfEff: 'Quantum Flow',
+  qfRound: 'Quantum Flow',
+  qfBurst: 'Quantum Flow',
+  qfPersist: 'Quantum Flow',
+  qfEntropy: 'Quantum Flow',
+};
+const FEATURE_KEYS = Object.keys(FEATURE_PANELS) as Array<keyof KumoFeatures>;
+const CATEGORICAL = new Set<keyof KumoFeatures>(['scanState']);
+/** Quantum Flow columns that need its tape (the candle forecast does not). */
+const TAPE_KEYS = FEATURE_KEYS.filter((c) => c.startsWith('qf') && c !== 'qfCandleBig');
+/** Past candles with tape readings needed before the tape columns are used (else they are blank everywhere). */
+export const MIN_TAPE_ANCHORS = 20;
 
 const finite = (x: number, dflt = 0) => (Number.isFinite(x) ? +x.toFixed(4) : dflt);
+const opt = (x: number | undefined): Num => (x !== undefined && Number.isFinite(x) ? +x.toFixed(4) : null);
 
-/** Causal features for every candle (index-aligned with bars; undefined during warm-up). */
-export function kumoFeatures(bars: readonly ExpBar[]): Array<KumoFeatures | undefined> {
+/** Trend of one timeframe from its EMA 8 / 21 and the close: +1 up, −1 down, 0 mixed. */
+class TfTrend {
+  private e8 = NaN;
+  private e21 = NaN;
+  private n = 0;
+  private last = NaN;
+  constructor(private readonly every: number) {}
+  /** Feeds chart candle i (0-based); a higher-timeframe candle closes every `every` chart candles. */
+  push(i: number, close: number): void {
+    this.last = close;
+    if ((i + 1) % this.every) return;
+    this.e8 = Number.isFinite(this.e8) ? this.e8 + ((close - this.e8) * 2) / 9 : close;
+    this.e21 = Number.isFinite(this.e21) ? this.e21 + ((close - this.e21) * 2) / 22 : close;
+    this.n++;
+  }
+  get trend(): number {
+    if (this.n < 8) return 0;
+    if (this.e8 > this.e21 && this.last > this.e8) return 1;
+    if (this.e8 < this.e21 && this.last < this.e8) return -1;
+    return 0;
+  }
+}
+
+/**
+ * Causal four-panel features for every candle (index-aligned with bars; undefined during warm-up). `flow` = Quantum
+ * Flow's tape readings by bar start; `model` = the Liquidity Map draw model of the asset class.
+ */
+export function kumoFeatures(bars: readonly ExpBar[], opts: { flow?: readonly KumoFlowBar[]; model?: DrawModel } = {}): Array<KumoFeatures | undefined> {
   const e = new LiquidityEngine();
   const out: Array<KumoFeatures | undefined> = [];
-  let ema50 = NaN;
-  let ema200 = NaN;
+  const flow = new Map((opts.flow ?? []).map((q) => [q.start, q]));
+  const candleBig = bars.length > 150 ? candleExpansion(bars).pBig : [];
+  const tfs = [new TfTrend(1), new TfTrend(3), new TfTrend(12), new TfTrend(48)];
+  let ema20 = NaN;
   let gain = NaN;
   let loss = NaN;
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
     e.push(b);
-    ema50 = Number.isFinite(ema50) ? ema50 + ((b.c - ema50) * 2) / 51 : b.c;
-    ema200 = Number.isFinite(ema200) ? ema200 + ((b.c - ema200) * 2) / 201 : b.c;
+    for (const t of tfs) t.push(i, b.c);
+    ema20 = Number.isFinite(ema20) ? ema20 + ((b.c - ema20) * 2) / 21 : b.c;
     if (i > 0) {
       const ch = b.c - bars[i - 1].c;
-      const g = Math.max(0, ch);
-      const l = Math.max(0, -ch);
-      gain = Number.isFinite(gain) ? gain + (g - gain) / 14 : g;
-      loss = Number.isFinite(loss) ? loss + (l - loss) / 14 : l;
+      gain = Number.isFinite(gain) ? gain + (Math.max(0, ch) - gain) / 14 : Math.max(0, ch);
+      loss = Number.isFinite(loss) ? loss + (Math.max(0, -ch) - loss) / 14 : Math.max(0, -ch);
     }
     const atr = e.atr;
     if (i < 120 || !(atr > 0)) {
       out.push(undefined);
       continue;
     }
-    const back = (n: number) => (b.c - bars[i - n].c) / atr;
-    const win = bars.slice(i - 99, i + 1);
-    const hi = Math.max(...win.map((x) => x.h));
-    const lo = Math.min(...win.map((x) => x.l));
     const { above, below } = e.nearest(b.c);
     const last = e.sweeps[e.sweeps.length - 1];
     const recent = last && last.t >= bars[Math.max(0, i - 19)].t ? last : undefined;
+    const fresh = last && last.t >= bars[Math.max(0, i - 3)].t ? last : undefined;
+    const at = [above, below].filter((p) => !!p && Math.abs(p.price - b.c) <= 0.35 * atr).sort((x, y) => Math.abs(x!.price - b.c) - Math.abs(y!.price - b.c))[0];
+    const draw = e.drawFeatures();
+    const tr = tfs.map((t) => t.trend);
+    const q = flow.get(b.t);
     out.push({
-      ret5: finite(back(5)),
-      ret20: finite(back(20)),
-      ret100: finite(back(100)),
-      rangePos: finite((b.c - lo) / (hi - lo || 1), 0.5),
-      atrPct: finite((atr / b.c) * 100),
-      emaDev: finite((b.c - ema50) / atr),
-      rsi: finite(loss > 0 ? 100 - 100 / (1 + gain / loss) : 100, 50),
       poolUp: finite(above ? (above.price - b.c) / atr : 20, 20),
       poolDn: finite(below ? (b.c - below.price) / atr : 20, 20),
       strUp: finite(above?.strength ?? 0),
       strDn: finite(below?.strength ?? 0),
       lastSweep: recent ? (recent.pool.side === 'sell' ? 1 : -1) * (recent.how === 'sweep' ? 1 : 0.5) : 0,
-      htf: ema200 > 0 ? (ema50 > ema200 ? 1 : ema50 < ema200 ? -1 : 0) : 0,
+      drawUp: finite(draw ? drawProbability(draw, opts.model) : NaN, 0.5),
+      scanState: fresh ? 'taken' : at ? 'at-pool' : above && below ? 'between' : 'building',
+      scanSide: fresh ? (fresh.pool.side === 'buy' ? 1 : -1) : at ? (at === above ? 1 : -1) : 0,
+      mtf1: tr[0],
+      mtf3: tr[1],
+      mtf12: tr[2],
+      mtf48: tr[3],
+      mtfAlign: finite(tr.reduce((s, x) => s + x, 0) / tr.length),
+      rsi: finite(loss > 0 ? 100 - 100 / (1 + gain / loss) : 100, 50),
+      emaDev: finite((b.c - ema20) / atr),
+      qfCandleBig: opt(candleBig[i]),
+      qfBig: opt(q?.pBig),
+      qfVpin: opt(q?.vpinPct),
+      qfLambda: opt(q?.lambdaBp),
+      qfImb: opt(q?.imb),
+      qfEff: opt(q?.efficiency),
+      qfRound: opt(q?.roundShare),
+      qfBurst: opt(q?.burst),
+      qfPersist: opt(q?.persistence),
+      qfEntropy: opt(q?.entropy),
     });
   }
   return out;
@@ -120,16 +236,19 @@ export interface KumoRequest {
   price: number;
   atr: number;
   anchors: number;
+  /** The four panels and how much of the request each covered (Quantum Flow's tape only exists where it measured). */
+  sources: Array<{ name: KumoPanel; ok: boolean; note?: string }>;
 }
 
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const keyOf = (dir: 1 | -1, k: number) => `${dir > 0 ? 'up' : 'down'}${k}`;
 
 /** Builds the kumo-relational request for the latest closed candle (undefined when history is too short). */
-export function buildKumoRelational(bars: readonly ExpBar[], marketId = 1): KumoRequest | undefined {
+export function buildKumoRelational(bars: readonly ExpBar[], opts: { flow?: readonly KumoFlowBar[]; model?: DrawModel; marketId?: number } = {}): KumoRequest | undefined {
   const n = bars.length;
   if (n < 300) return undefined;
-  const feats = kumoFeatures(bars);
+  const marketId = opts.marketId ?? 1;
+  const feats = kumoFeatures(bars, opts);
   const atrs = atrSeries(bars);
   const now = n - 1;
   const fNow = feats[now];
@@ -161,6 +280,12 @@ export function buildKumoRelational(bars: readonly ExpBar[], marketId = 1): Kumo
         id++;
       }
   }
+  // Tape columns only where the model can learn them: with too few past candles measured, blank them everywhere
+  // (a value only at "now" would be a column the model never saw filled).
+  const tapeAt = relCols.indexOf('qfBig');
+  const tape = Math.round(ctxRel.filter((r) => r[tapeAt] !== null).length / (2 * KUMO_LEVELS.length));
+  const useTape = tape >= MIN_TAPE_ANCHORS;
+  if (!useTape) for (const r of ctxRel) for (const c of TAPE_KEYS) r[relCols.indexOf(c)] = null;
   const rows: KumoRequest['rows'] = [];
   const predInst: unknown[][] = [];
   const predRel: unknown[][] = [];
@@ -168,7 +293,7 @@ export function buildKumoRelational(bars: readonly ExpBar[], marketId = 1): Kumo
     for (const k of KUMO_LEVELS) {
       rows.push({ id, dir, k });
       predInst.push([id, iso(bars[now].t), marketId]);
-      predRel.push([id, marketId, dir > 0 ? 'up' : 'down', k, ...FEATURE_KEYS.map((c) => fNow[c])]);
+      predRel.push([id, marketId, dir > 0 ? 'up' : 'down', k, ...FEATURE_KEYS.map((c) => (!useTape && TAPE_KEYS.includes(c) ? null : fNow[c]))]);
       id++;
     }
   const num = (stype = 'numerical') => ({ dtype: 'float64', stype });
@@ -197,7 +322,7 @@ export function buildKumoRelational(bars: readonly ExpBar[], marketId = 1): Kumo
             market_id: { dtype: 'int64', stype: 'ID', nullable: false },
             direction: { dtype: 'string', stype: 'categorical' },
             level_atr: num(),
-            ...Object.fromEntries(FEATURE_KEYS.map((c) => [c, num()])),
+            ...Object.fromEntries(FEATURE_KEYS.map((c) => [c, CATEGORICAL.has(c) ? { dtype: 'string', stype: 'categorical' } : num()])),
           },
           primary_key: ['instance_id', 'market_id'],
         },
@@ -215,7 +340,19 @@ export function buildKumoRelational(bars: readonly ExpBar[], marketId = 1): Kumo
     output: { fields: ['prediction', 'probabilities'] },
   };
   const base = Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v.y / v.n]));
-  return { payload, rows, base, price: bars[now].c, atr: atrs[now], anchors };
+  const sources: KumoRequest['sources'] = [
+    { name: 'Liquidity Map', ok: true },
+    { name: 'Liquidity scan', ok: true },
+    { name: 'Top-down MTF', ok: true },
+    {
+      name: 'Quantum Flow',
+      ok: true,
+      note: useTape
+        ? `tape on ${tape} of ${anchors} past candles${fNow.qfBig !== null ? ' + now' : ''}`
+        : `candle forecast only — tape on ${tape} past candles, needs ${MIN_TAPE_ANCHORS} (keep the feed running)`,
+    },
+  ];
+  return { payload, rows, base, price: bars[now].c, atr: atrs[now], anchors, sources };
 }
 
 /** P(true) from one prediction item, whatever shape NVIDIA uses for it. */

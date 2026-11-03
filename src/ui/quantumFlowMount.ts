@@ -17,7 +17,7 @@ import type { FootprintAggregator } from '../core/footprint';
 import type { BookSnapshot, Trade } from '../core/types';
 import { BookPressure, QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
 import { candleExpansion } from '../indicators/expansion';
-import type { KumoFlow } from '../ai/kumo';
+import type { KumoFlowBar } from '../ai/kumoRelational';
 
 const KEY = 'trademax.quantumFlow.v1';
 
@@ -68,9 +68,9 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 const f = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '—');
 const pct = (x: number) => (Number.isFinite(x) ? `${(x * 100).toFixed(0)}%` : '—');
 
-export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): { snapshot(): KumoFlow | undefined; destroy(): void } {
+export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): { history(): KumoFlowBar[]; destroy(): void } {
   const { app, chart } = ctx;
-  if (document.getElementById('qfStyle')) return { snapshot: () => undefined, destroy() {} };
+  if (document.getElementById('qfStyle')) return { history: () => [], destroy() {} };
   const style = document.createElement('style');
   style.id = 'qfStyle';
   style.textContent = CSS;
@@ -432,45 +432,23 @@ ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (c
   }
 
   return {
-    /** The panel's readings for the last closed bar (Kumo AI reads these); undefined without a feed. */
-    snapshot(): KumoFlow | undefined {
+    /** Per-bar tape readings of every bar measured on this feed and timeframe (Kumo AI's Quantum Flow columns). */
+    history(): KumoFlowBar[] {
       sync();
-      if (!app.feed) return undefined;
-      if (!derived.length && bars.length) recompute();
-      const fb = (app.fp?.bars ?? []).slice(0, -1);
-      const ce = fb.length > 150 ? candleExpansion(fb.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close, v: x.volume }))) : undefined;
-      const b = bars[bars.length - 1];
-      const d = derived[bars.length - 1];
-      return {
-        bars: bars.length,
-        trades: b?.trades ?? 0,
-        pBig: d?.pBig ?? NaN,
-        bigHits: stats.bigHits,
-        bigCalls: stats.bigCalls,
-        pUp: d?.pUp ?? NaN,
-        hits: stats.hits,
-        calls: stats.calls,
-        candlePBig: ce ? ce.pBig[ce.pBig.length - 1] : NaN,
-        candleHits: ce?.hits ?? 0,
-        candleCalls: ce?.calls ?? 0,
-        vpinPct: d?.vpinPct ?? NaN,
-        lambdaBp: b?.lambdaBp ?? NaN,
-        entropy: b?.entropy ?? NaN,
-        persistence: b?.persistence ?? NaN,
-        delta: b?.delta ?? 0,
-        runsZ: b?.runsZ ?? NaN,
-        benford: b?.benford ?? NaN,
-        roundShare: b?.roundShare ?? NaN,
-        burst: b?.burst ?? NaN,
-        efficiency: d?.efficiency ?? NaN,
-        vacuum: b?.vacuum ?? NaN,
-        microOffset: press.offset,
-        imb1: press.imb1,
-        imb5: press.imb5,
-        cascade: b ? (cascadeBy.get(b.start) ?? NaN) : NaN,
-        mi: d?.mi ?? NaN,
-        miSign: d?.miSign ?? 0,
-      };
+      if (!app.feed) return [];
+      if (derived.length !== bars.length && bars.length) recompute();
+      return bars.map((b, i) => ({
+        start: b.start,
+        pBig: derived[i]?.pBig ?? NaN,
+        vpinPct: derived[i]?.vpinPct ?? NaN,
+        lambdaBp: b.lambdaBp,
+        imb: b.volume > 0 ? b.delta / b.volume : NaN,
+        efficiency: derived[i]?.efficiency ?? NaN,
+        roundShare: b.roundShare,
+        burst: b.burst,
+        persistence: b.persistence,
+        entropy: b.entropy,
+      }));
     },
     destroy() {
       clearInterval(syncTimer);

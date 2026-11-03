@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.36.2 — Kumo AI on NVIDIA kumo-relational, four panels only
+
+- Kumo AI asks NVIDIA's kumo-relational model (structured-data predictions) instead of a chat model. The request holds
+  ~200 past candles of this market with the four panels' readings and whether price then reached ±1 / 2 / 3 ATR within
+  24 candles, then the same readings for now; each probability is shown next to its base rate.
+- Columns come only from 💧 Liquidity Map (pools, sweeps, draw chance), 🔎 Liquidity scan (state: taken / at pool /
+  between), Top-down MTF (trend on 1×, 3×, 12×, 48× the timeframe, alignment, RSI, EMA20 distance) and ⚛ Quantum Flow
+  (candle forecast; tape readings once ≥ 20 past candles have them, blank otherwise). All causal.
+- Card shows "Read from:" with each panel's coverage; the model picker is removed.
+
 ## v1.36.1 — Kumo AI reads only four panels
 
 - Kumo AI's forecast and reasons come only from 💧 Liquidity Map, 🔎 Liquidity scan (WAIT / WATCH / PLAN),

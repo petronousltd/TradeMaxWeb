@@ -1,26 +1,25 @@
 /**
- * Kumo AI panel (Indicators → Institutional → 🔮 Kumo AI): asks an NVIDIA-hosted model where the chart's market goes
- * next, how far, and what would prove it wrong — from four panels only: 💧 Liquidity Map, 🔎 Liquidity scan
- * (WAIT / WATCH / PLAN), ⚛ Quantum Flow and Top-down MTF (src/ai/kumo.ts builds the prompt; the card lists which of
- * them had data). The answer is drawn on the chart (arrow to the target, invalidation line, horizon) and recorded; each
+ * Kumo AI panel (Indicators → Institutional → 🔮 Kumo AI): asks NVIDIA's kumo-relational model where the chart's
+ * market goes next, how far, and what would prove it wrong — from four panels only: 💧 Liquidity Map, 🔎 Liquidity scan
+ * (WAIT / WATCH / PLAN), ⚛ Quantum Flow and Top-down MTF (src/ai/kumoRelational.ts builds the request: those panels'
+ * readings for ~200 past candles with what price did next, then the same readings for now). The answer is drawn on the chart (arrow to the target, invalidation line, horizon) and recorded; each
  * forecast is scored against what price then did, next to the distance-only chance, so the track record shows
  * whether the model is worth listening to on this market. It never places orders.
  *
  * The NVIDIA API key is entered here once and goes straight to the main process (electron/aiForecast.cjs), which
  * keeps it encrypted; this page only ever learns whether a key is set.
  *
- * Usage (main.ts): mountKumoAi({ app, chart, flow: () => quantumFlow.snapshot() });
+ * Usage (main.ts): mountKumoAi({ app, chart, flow: () => quantumFlow.history() });
  */
 import type { OrderflowApp } from '../app';
-import { atrOf, baselineChance, buildKumoPrompt, KUMO_SYSTEM, KumoFlow, KumoForecast, KumoRecord, kumoSources, kumoStats, parseKumo, scoreKumo } from '../ai/kumo';
+import { baselineChance, KumoForecast, KumoRecord, kumoStats, scoreKumo } from '../ai/kumo';
+import { buildKumoRelational, KUMO_HORIZON, KumoFlowBar, KumoRequest, kumoRelationalForecast, parseKumoRelational } from '../ai/kumoRelational';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import type { ExpBar } from '../indicators/expansion';
-import { analyzeMarket } from '../indicators/liquidityBehaviour';
 import type { DrawModel } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
-import { analyzeTf, TfRead, topDown } from '../indicators/mtf';
 import { categoryOf } from '../setups/quantStudy';
 import type { ChartView } from './chart';
 
@@ -28,19 +27,11 @@ type AiStatus = { hasKey: boolean; model: string; stored: string; error?: string
 interface AiApi {
   status(): Promise<AiStatus>;
   setKey(key: string): Promise<AiStatus>;
-  setModel(id: string): Promise<AiStatus>;
-  models(): Promise<{ models?: string[]; error?: string }>;
-  forecast(req: { system: string; user: string }): Promise<{ text?: string; model?: string; error?: string; switched?: { from: string; to: string } }>;
+  kumo(payload: Record<string, unknown>): Promise<{ result?: unknown; error?: string }>;
 }
 
 const KEY = 'trademax.kumo.v1';
 const MAX_RECORDS = 300;
-const HTF: Array<{ tf: string; ms: number; bars: number }> = [
-  { tf: '1D', ms: 86_400_000, bars: 150 },
-  { tf: '4H', ms: 14_400_000, bars: 200 },
-  { tf: '1H', ms: 3_600_000, bars: 200 },
-  { tf: '15m', ms: 900_000, bars: 200 },
-];
 const MODELS = (study as unknown as { classes: Record<string, { model: DrawModel }> }).classes;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -66,7 +57,7 @@ const CSS = `
 .kai-table td,.kai-table th{padding:2px 4px;border-bottom:1px solid var(--border,#2a2e39);text-align:left}
 `;
 
-export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: () => KumoFlow | undefined }): { open(): void; destroy(): void } {
+export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: () => KumoFlowBar[] }): { open(): void; destroy(): void } {
   const { app, chart } = ctx;
   const api = (): AiApi | undefined => (window as unknown as { trademaxAi?: AiApi }).trademaxAi;
   let records: KumoRecord[] = (() => {
@@ -85,11 +76,9 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     }
   };
   let status: AiStatus | undefined;
-  let models: string[] = [];
   let busy = '';
   let error = '';
-  let notice = '';
-  let last: { rec: KumoRecord; f: KumoForecast; sources: Array<{ name: string; ok: boolean }> } | undefined;
+  let last: { rec: KumoRecord; f: KumoForecast; sources: KumoRequest['sources']; anchors: number } | undefined;
   let showOnChart = true;
   const bodies = new Set<HTMLElement>();
 
@@ -137,7 +126,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
 
   const forecastHtml = () => {
     if (!last) return '';
-    const { rec, f, sources } = last;
+    const { rec, f, sources, anchors } = last;
     const dist = rec.target - rec.price;
     const arrow = f.dir === 'up' ? '▲' : f.dir === 'down' ? '▼' : '◆';
     const head =
@@ -151,7 +140,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
       ${f.summary ? `<div style="margin-top:4px">${esc(f.summary)}</div>` : ''}
       ${f.reasons.length ? `<ul>${f.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
       ${f.risks.length ? `<div class="kai-muted" style="margin-top:4px">Risks: ${f.risks.map(esc).join(' · ')}</div>` : ''}
-      <div class="kai-muted" style="margin-top:4px">Read from: ${sources.map((s) => (s.ok ? `✓ ${esc(s.name)}` : `<s>${esc(s.name)}</s> (no data)`)).join(' · ')}</div>
+      <div class="kai-muted" style="margin-top:4px">Read from: ${sources.map((s) => `${s.ok ? '✓' : '✗'} ${esc(s.name)}${s.note ? ` (${esc(s.note)})` : ''}`).join(' · ')} — learned on ${anchors} past candles of this market</div>
       <div class="kai-muted">${esc(rec.symbol)} · ${tfLabel(rec.tfMs)} · from ${fmtP(rec.price)} · ${esc(rec.model)}</div>
     </div>`;
   };
@@ -167,21 +156,17 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
         ? `<div class="kai-row">✅ NVIDIA key saved (${status.stored === 'encrypted' ? 'encrypted' : 'this session only'}) <button data-kai="forget">Remove key</button></div>`
         : `<div class="kai-row"><input type="password" data-kai="key" placeholder="NVIDIA API key (nvapi-…)" autocomplete="off" spellcheck="false"><button data-kai="savekey">Save key</button></div>
            <div class="kai-muted">Create one at build.nvidia.com → API Keys. It is stored encrypted on this computer and only sent to NVIDIA.</div>`;
-      const opts = [...new Set([status?.model ?? '', ...models].filter(Boolean))];
       body.innerHTML = `<div class="kai">
         ${keyRow}
-        <div class="kai-row">Model <select data-kai="model">${opts.map((m) => `<option${m === status?.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select>
-          <button data-kai="models" ${status?.hasKey ? '' : 'disabled'}>Load models</button></div>
-        <div class="kai-muted">Reads only 💧 Liquidity Map · 🔎 Liquidity scan · ⚛ Quantum Flow · Top-down MTF for this market.</div>
+        <div class="kai-muted">Model: <b>nvidia/kumo-relational</b> · reads only 💧 Liquidity Map · 🔎 Liquidity scan · ⚛ Quantum Flow · Top-down MTF for this market: their readings on ~200 past candles with whether price then reached ±1 / 2 / 3 ATR within ${KUMO_HORIZON} candles, then the same readings for now.</div>
         <div class="kai-row"><button class="kai-go" data-kai="go" ${status?.hasKey && !busy && app.feed ? '' : 'disabled'}>🔮 Forecast ${esc(app.feed?.symbol ?? '')} ${tfLabel(app.cfg.timeframeMs)}</button>
           <label><input type="checkbox" data-kai="show"${showOnChart ? ' checked' : ''}> Draw on chart</label>
           ${busy ? `<span class="kai-muted">${esc(busy)}</span>` : ''}</div>
         ${app.feed ? '' : '<div class="kai-muted">Start a feed first.</div>'}
-        ${notice ? `<div class="kai-muted">ℹ ${esc(notice)}</div>` : ''}
         ${error ? `<div class="kai-err">${esc(error)}</div>` : ''}
         ${forecastHtml()}
         ${statsHtml()}
-        <p class="kai-muted">A language model's reading of those four panels — not a proven predictor and not financial advice. Kumo never places orders; check its track record before acting on it.</p>
+        <p class="kai-muted">Kumo's probabilities come from how this market's four-panel readings played out before; each is shown next to its base rate — not a proven predictor and not financial advice. Kumo never places orders; check its track record before acting on it.</p>
       </div>`;
     }
   };
@@ -211,7 +196,6 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     const ac = new AbortController();
     const changed = () => app.feed !== feed || app.cfg.timeframeMs !== tf;
     error = '';
-    notice = '';
     busy = 'Reading the market…';
     render();
     try {
@@ -220,40 +204,18 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
       if (bars.length < 150) throw new Error(`Need at least 150 closed candles (have ${bars.length}).`);
       const lastBar = bars[bars.length - 1];
       const cat = categoryOf(feed.feedKind ?? '', feed.symbol);
-      const analysis = analyzeMarket(bars, tf, cat ? MODELS[cat]?.model : undefined, fmtP);
-      const reads: TfRead[] = [];
-      if (hasHistory(feed)) {
-        for (const h of HTF) {
-          if (h.ms <= tf) continue;
-          try {
-            const hb = (await fetchHistoryBars(feed, h.ms, new PriceGrid(1), h.bars, ac.signal)).map(toExp).filter((b) => b.t + h.ms <= Date.now());
-            const r = analyzeTf(h.tf, hb);
-            if (r) reads.push(r);
-          } catch {
-            /* that timeframe is unavailable on this venue */
-          }
-          if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
-        }
-      }
-      const own = analyzeTf(tfLabel(tf), bars.slice(-300));
-      if (own) reads.push(own);
-      // ⚛ Quantum Flow: the panel's own readings for this feed and timeframe (it resets when either changes).
-      const flow = ctx.flow?.();
-      const user = buildKumoPrompt({ symbol: feed.symbol, tfLabel: tfLabel(tf), tfMs: tf, bars, analysis, flow, reads, top: reads.length ? topDown(reads) : undefined, fmt: fmtP });
-      const sources = kumoSources({ analysis, flow, reads });
-      busy = `Asking ${status?.model ?? 'the model'}…`;
+      // ⚛ Quantum Flow: the panel's per-bar tape readings for this feed and timeframe (it resets when either changes).
+      const req = buildKumoRelational(bars, { flow: ctx.flow?.() ?? [], model: cat ? MODELS[cat]?.model : undefined });
+      if (!req) throw new Error(`Kumo needs at least 300 closed candles (have ${bars.length}).`);
+      busy = `Asking NVIDIA kumo-relational (${req.anchors} past candles of four-panel readings)…`;
       render();
-      const res = await a.forecast({ system: KUMO_SYSTEM, user });
-      if (res.switched) {
-        notice = `NVIDIA retired ${res.switched.from}; switched to ${res.switched.to} (change it under Model).`;
-        status = await a.status();
-      }
-      if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
+      const res = await a.kumo(req.payload);
+      if (res.error || res.result === undefined) throw new Error(res.error ?? 'No answer.');
       if (changed()) throw new Error('The feed or timeframe changed — forecast again.');
-      const parsed = parseKumo(res.text, lastBar.c, atrOf(bars));
-      if (!parsed.ok) throw new Error(`Forecast not usable: ${parsed.error}`);
-      const f = parsed.forecast;
-      const modelName = res.model ?? status?.model ?? '';
+      const f = kumoRelationalForecast(parseKumoRelational(res.result, req), req, fmtP);
+      const sources = req.sources;
+      const anchors = req.anchors;
+      const modelName = 'nvidia/kumo-relational';
       const rec: KumoRecord = {
         id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
         symbol: feed.symbol,
@@ -271,7 +233,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
       records.push(rec);
       records = records.slice(-MAX_RECORDS);
       save();
-      last = { rec, f, sources };
+      last = { rec, f, sources, anchors };
       app.dirty = true;
     } catch (e) {
       error = String((e as Error)?.message ?? e).slice(0, 300);
@@ -345,12 +307,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     const a = api();
     if (!act || !a) return;
     if (e.type === 'change') {
-      if (act === 'model') {
-        const r = await a.setModel((t as HTMLSelectElement).value);
-        error = r.error ?? '';
-        status = r;
-        render();
-      } else if (act === 'show') {
+      if (act === 'show') {
         showOnChart = (t as HTMLInputElement).checked;
         app.dirty = true;
       }
@@ -367,14 +324,6 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     } else if (act === 'forget') {
       if (!confirm('Remove the saved NVIDIA API key from this computer?')) return;
       status = await a.setKey('');
-      render();
-    } else if (act === 'models') {
-      busy = 'Loading models…';
-      render();
-      const r = await a.models();
-      busy = '';
-      error = r.error ?? '';
-      models = r.models ?? [];
       render();
     } else if (act === 'go') void forecast();
     else if (act === 'rescore') void rescoreAll();

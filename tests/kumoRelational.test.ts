@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildKumoRelational, describeShape, kumoFeatures, kumoRelationalForecast, parseKumoRelational, reachLabel } from '../src/ai/kumoRelational';
+import { buildKumoRelational, describeShape, FEATURE_PANELS, KumoFlowBar, kumoFeatures, kumoRelationalForecast, parseKumoRelational, reachLabel } from '../src/ai/kumoRelational';
 import type { ExpBar } from '../src/indicators/expansion';
 
 function series(n: number): ExpBar[] {
@@ -49,6 +49,52 @@ describe('Kumo relational request (NVIDIA kumo-relational)', () => {
     const changed = bars.slice(0, 600).concat(bars.slice(600).map((b) => ({ ...b, c: b.c + 50, h: b.h + 50, l: b.l + 50 })));
     expect(kumoFeatures(changed)[599]).toEqual(f[599]);
     expect(reachLabel(bars, bars.length - 5, 1, 1, 1)).toBeUndefined();
+  });
+
+  it('sends only the four panels’ readings (Liquidity Map, Liquidity scan, Top-down MTF, Quantum Flow)', () => {
+    const p = req.payload as Record<string, any>;
+    const cols: string[] = p.context.related_tables.bars.columns;
+    const feats = cols.slice(4);
+    expect(cols.slice(0, 4)).toEqual(['instance_id', 'market_id', 'direction', 'level_atr']);
+    expect(new Set(feats)).toEqual(new Set(Object.keys(FEATURE_PANELS)));
+    expect(new Set(Object.values(FEATURE_PANELS))).toEqual(new Set(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'Quantum Flow']));
+    // No raw price-change / range columns from outside the panels.
+    for (const c of ['ret5', 'ret20', 'ret100', 'rangePos', 'atrPct', 'htf']) expect(cols).not.toContain(c);
+    expect(p.schema.related_tables.bars.columns.scanState).toEqual({ dtype: 'string', stype: 'categorical' });
+    expect(p.schema.related_tables.bars.columns.qfBig).toEqual({ dtype: 'float64', stype: 'numerical' });
+    const states = new Set(p.context.related_tables.bars.rows.map((r: unknown[]) => r[cols.indexOf('scanState')]));
+    for (const st of states) expect(['taken', 'at-pool', 'between', 'building']).toContain(st);
+    // Without Quantum Flow tape the tape columns are blank (the candle forecast is always there).
+    const row = p.predict.related_tables.bars.rows[0];
+    expect(row[cols.indexOf('qfBig')]).toBeNull();
+    expect(typeof row[cols.indexOf('qfCandleBig')]).toBe('number');
+    expect(req.sources.map((x) => x.name)).toEqual(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'Quantum Flow']);
+    expect(req.sources[3].note).toBe('candle forecast only — tape on 0 past candles, needs 20 (keep the feed running)');
+  });
+
+  it('fills the Quantum Flow columns on candles its tape measured', () => {
+    const flow: KumoFlowBar[] = bars.slice(-400).map((b, i) => ({ start: b.t, pBig: 0.6, vpinPct: 0.5, lambdaBp: 0.1, imb: i % 2 ? 0.2 : -0.2, efficiency: 0.3, roundShare: 0.4, burst: 3, persistence: 0.05, entropy: 0.9 }));
+    const r = buildKumoRelational(bars, { flow })!;
+    const p = r.payload as Record<string, any>;
+    const cols: string[] = p.context.related_tables.bars.columns;
+    expect(p.predict.related_tables.bars.rows[0][cols.indexOf('qfBig')]).toBe(0.6);
+    const filled = p.context.related_tables.bars.rows.filter((x: unknown[]) => x[cols.indexOf('qfVpin')] !== null).length;
+    expect(filled).toBeGreaterThan(0);
+    expect(filled).toBeLessThan(p.context.related_tables.bars.rows.length);
+    expect(r.sources[3].note).toMatch(/^tape on \d+ of \d+ past candles \+ now$/);
+  });
+
+  it('leaves the tape columns blank everywhere while too few past candles have them (not only at "now")', () => {
+    const flow: KumoFlowBar[] = bars.slice(-30).map((b) => ({ start: b.t, pBig: 0.6, vpinPct: 0.5, lambdaBp: 0.1, imb: 0.2, efficiency: 0.3, roundShare: 0.4, burst: 3, persistence: 0.05, entropy: 0.9 }));
+    const r = buildKumoRelational(bars, { flow })!;
+    const p = r.payload as Record<string, any>;
+    const cols: string[] = p.context.related_tables.bars.columns;
+    for (const c of ['qfBig', 'qfVpin', 'qfEntropy']) {
+      expect(p.predict.related_tables.bars.rows[0][cols.indexOf(c)]).toBeNull();
+      expect(p.context.related_tables.bars.rows.every((x: unknown[]) => x[cols.indexOf(c)] === null)).toBe(true);
+    }
+    expect(typeof p.predict.related_tables.bars.rows[0][cols.indexOf('qfCandleBig')]).toBe('number');
+    expect(r.sources[3].note).toMatch(/^candle forecast only — tape on \d+ past candles, needs 20/);
   });
 
   it('parses several plausible response shapes and maps rows by id / index', () => {
