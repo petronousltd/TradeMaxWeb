@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.38.0 — Multi-chart: 6 / 8 / 9 grids and chart windows on any monitor
+
+- Layout grids of 6 (3×2), 8 (4×2) and 9 (3×3) charts; each pane keeps its own link, feed, symbol and timeframe.
+- Layout → **New window** and a pane's **⧉** open a full TradeMax window: its own feed, indicators, scanners and
+  strategies. Drag it to any monitor; it reopens where it was (only on a connected display) and closes with the main
+  window or on sign-out (up to 16).
+- Each chart window keeps its own settings (scoped per window, starting from the main window's).
+- Feed data from CCXT and vendor connections goes to the window that opened them; a reloaded or closed window stops
+  only its own feeds.
+- VP Suite: on ticks-only feeds (Deriv, OANDA, tick volume) Big Trades and the pattern callouts switch off and say why.
+- Master User Guide 1.37: VP Suite (14.8–14.14) and Kumo AI on the four panels (15.2).
+
 ## v1.37.0 — Orderflow VP Suite + Pattern Callouts + Best Orderflow settings
 
 - VP Suite (Indicators → Order-flow suite): Deep ×2 bar view (delta profile + bid × ask boxes, per-bar POC / value
