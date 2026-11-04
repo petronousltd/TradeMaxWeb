@@ -273,7 +273,7 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
           }
           return lo / sorted.length;
         };
-        g.fillStyle = 'rgba(11,16,24,0.55)';
+        g.fillStyle = 'rgba(14,10,9,0.55)';
         g.fillRect(0, y, t.plotRight, laneH);
         for (let i = iFrom; i <= iTo; i++) {
           const qi = byStart.get(fb[i].start);
@@ -284,7 +284,7 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
           g.fillStyle = c;
           g.fillRect(t.barIndexToX(i) - bw / 2, y, Math.max(1, bw - 0.5), laneH);
         }
-        g.fillStyle = '#c9d1d9';
+        g.fillStyle = '#eadfce';
         g.fillText(lane.short, 3, y + laneH - 1);
       });
       // Markers: a forecast made at bar i − 1's close is drawn on bar i (the bar it is about).
@@ -392,7 +392,7 @@ ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (c
     new CustomEvent('trademax:mini-register', {
       detail: {
         key: 'quantum-flow',
-        title: '⚛ Quantum Flow',
+        title: '⚛ TM Quantum Flow',
         build: (body: HTMLElement) => {
           bodies.add(body);
           panelOpen = true;
@@ -413,7 +413,7 @@ ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (c
   const col = group?.querySelector<HTMLElement>('.rcol2');
   if (col) {
     const btn = document.createElement('button');
-    btn.textContent = '⚛ Quantum Flow panel';
+    btn.textContent = '⚛ TM Quantum Flow panel';
     btn.title = 'Current readings, both models’ live hit rates and the evidence from real tape';
     btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'quantum-flow' } })));
     col.append(btn);

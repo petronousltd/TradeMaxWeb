@@ -23,6 +23,8 @@ export interface LiveBrokerDeps {
   tick(): number;
   algoStopTicks(): number;
   now(): number;
+  /** A live command was refused or could not be sent: tell the trader (never silent). */
+  refused?(what: string, reason: string): void;
 }
 
 /** Order-ack statuses after which an order can no longer fill (bridges and broker adapters spell them differently). */
@@ -87,7 +89,8 @@ export class LiveBroker implements Broker {
 
   /** Broker.enter for an anonymous source (prefer enterFor). */
   enter(side: 'long' | 'short', qty: number, stop: number, target: number | undefined, tag: string): void {
-    this.enterFor('manual', side, qty, stop, target, tag);
+    const why = this.enterFor('manual', side, qty, stop, target, tag);
+    if (why) this.d.refused?.('entry', why);
   }
 
   /**
@@ -143,7 +146,10 @@ export class LiveBroker implements Broker {
     // A partly filled entry can still be cancelled: the remainder stops working, the filled part stays open.
     if (!p) return false;
     const cmd: BridgeCommand = { t: 'cancel', id: p.id, account: this.d.account };
-    if (!this.d.send(cmd)) return false;
+    if (!this.d.send(cmd)) {
+      this.d.refused?.('cancel', 'bridge not connected — the entry order is still working');
+      return false;
+    }
     this.d.sent(cmd);
     this.pending = undefined;
     return true;
@@ -155,16 +161,18 @@ export class LiveBroker implements Broker {
    */
   moveStop(price: number): void {
     const pos = this.position;
-    if (!pos || !this.entryId || !(price > 0) || !Number.isFinite(price)) return;
+    if (!pos || !this.entryId) return;
+    const no = (why: string) => this.d.refused?.('stop move', why);
+    if (!(price > 0) || !Number.isFinite(price)) return no('invalid price');
     const dir = pos.side === 'long' ? 1 : -1;
     const last = this.d.lastPrice();
-    if (last !== undefined && (price - last) * dir >= 0) return;
-    if (this.initialStop !== undefined && (price - this.initialStop) * dir < 0) return;
+    if (last !== undefined && (price - last) * dir >= 0) return no('the stop would be on the wrong side of the market');
+    if (this.initialStop !== undefined && (price - this.initialStop) * dir < 0) return no('looser than the approved stop');
     const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, sl: price };
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
       pos.stop = price;
-    }
+    } else no('bridge not connected — the old stop is still in place');
   }
 
   setTarget(price: number | undefined): void {
@@ -173,7 +181,12 @@ export class LiveBroker implements Broker {
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
       this.position.target = price;
-    }
+    } else this.d.refused?.('target move', 'bridge not connected — the old target is still in place');
+  }
+
+  /** Reports a refused command to the trader (alert + audit). */
+  reportRefusal(what: string, why: string): void {
+    this.d.refused?.(what, why);
   }
 
   /** Forgets the working entry (an account-wide flatten was sent: it cancels it bridge-side). */
@@ -183,11 +196,12 @@ export class LiveBroker implements Broker {
 
   /** Closes the symbol's position and cancels its working orders (bridge-side). Always allowed. */
   flatten(reason: string): void {
-    void reason;
-    this.pending = undefined;
-    this.inFlight = 0;
     const cmd: BridgeCommand = { t: 'flatten', account: this.d.account, symbol: this.d.symbol };
-    if (this.d.send(cmd)) this.d.sent(cmd);
+    if (this.d.send(cmd)) {
+      this.d.sent(cmd);
+      this.pending = undefined;
+      this.inFlight = 0;
+    } else this.d.refused?.('FLATTEN', `bridge not connected — the live position on ${this.d.symbol} is still OPEN (${reason}); flatten it in your platform`);
   }
 
   /**

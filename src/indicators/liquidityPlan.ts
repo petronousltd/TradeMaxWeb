@@ -56,6 +56,8 @@ export interface PlanTrade {
   /** Gross R of a closed trade (no costs). */
   r?: number;
   reason?: string;
+  /** Candle where the plan ended (cancelled, expired, won, lost, timeout). */
+  endIdx?: number;
   /** Live plans only: closed candles since the event. */
   ageBars?: number;
 }
@@ -97,8 +99,10 @@ export function simulatePlans(
   const close = (t: PlanTrade, state: PlanState, i: number, exit: number) => {
     t.state = state;
     t.exitIdx = i;
+    t.endIdx = i;
     t.exit = exit;
-    t.r = (t.dir * (exit - t.entry!)) / Math.abs(t.entry! - t.stop!);
+    const risk = Math.abs(t.entry! - t.stop!);
+    t.r = risk > 0 ? (t.dir * (exit - t.entry!)) / risk : 0;
   };
 
   for (let i = 0; i < bars.length; i++) {
@@ -112,16 +116,16 @@ export function simulatePlans(
         const opp = t.opp!.price;
         const swept = up ? b.l < opp && b.c >= opp : b.h > opp && b.c <= opp;
         const broken = up ? b.c < opp : b.c > opp;
-        if (reachedTarget) Object.assign(t, { state: 'cancelled', reason: 'target reached before the opposing sweep' });
-        else if (broken) Object.assign(t, { state: 'cancelled', reason: `opposing pool broken (close beyond ${opp})` });
+        if (reachedTarget) Object.assign(t, { state: 'cancelled', endIdx: i, reason: 'target reached before the opposing sweep' });
+        else if (broken) Object.assign(t, { state: 'cancelled', endIdx: i, reason: `opposing pool broken (close beyond ${opp})` });
         else if (swept) {
           const entry = b.c;
           const wick = up ? b.l : b.h;
           let stop = wick - t.dir * o.bufferAtr * t.atr;
           if (Math.abs(entry - stop) < 0.5 * t.atr) stop = entry - t.dir * 0.5 * t.atr;
-          if (up ? t.target <= entry : t.target >= entry) Object.assign(t, { state: 'cancelled', reason: 'no room to the target' });
+          if (up ? t.target <= entry : t.target >= entry) Object.assign(t, { state: 'cancelled', endIdx: i, reason: 'no room to the target' });
           else Object.assign(t, { state: 'open', entryIdx: i, entry, stop });
-        } else if (i - t.eventIdx >= o.armBars) Object.assign(t, { state: 'expired', reason: 'no opposing sweep in time' });
+        } else if (i - t.eventIdx >= o.armBars) Object.assign(t, { state: 'expired', endIdx: i, reason: 'no opposing sweep in time' });
       } else if (t.state === 'pending') {
         const filled = up ? b.l <= t.entry! : b.h >= t.entry!;
         if (filled) {
@@ -130,9 +134,10 @@ export function simulatePlans(
           // A gap through the limit fills at the open (better price); the fill candle reaching the stop = loss.
           const fill = up ? Math.min(t.entry!, b.o) : Math.max(t.entry!, b.o);
           t.entry = fill;
-          if (up ? b.l <= t.stop! : b.h >= t.stop!) close(t, 'lost', i, t.stop!);
-        } else if (reachedTarget) Object.assign(t, { state: 'expired', reason: 'target reached without a pullback' });
-        else if (i - t.eventIdx >= o.fillBars) Object.assign(t, { state: 'expired', reason: 'no pullback fill in time' });
+          if (up ? fill <= t.stop! : fill >= t.stop!) Object.assign(t, { state: 'cancelled', endIdx: i, reason: 'gapped through the stop before the fill' });
+          else if (up ? b.l <= t.stop! : b.h >= t.stop!) close(t, 'lost', i, t.stop!);
+        } else if (reachedTarget) Object.assign(t, { state: 'expired', endIdx: i, reason: 'target reached without a pullback' });
+        else if (i - t.eventIdx >= o.fillBars) Object.assign(t, { state: 'expired', endIdx: i, reason: 'no pullback fill in time' });
       } else if (t.state === 'open' && i > t.entryIdx!) {
         const hitStop = up ? b.l <= t.stop! : b.h >= t.stop!;
         if (hitStop) close(t, 'lost', i, up ? Math.min(t.stop!, b.o) : Math.max(t.stop!, b.o));
@@ -143,10 +148,9 @@ export function simulatePlans(
     }
 
     // 2. Engine update and new events.
-    const before = e.sweeps.length;
     e.push(b);
     if (cur || i < Math.max(o.warmup, from) || !(e.atr > 0)) continue;
-    const ev = e.sweeps.slice(before).filter((s) => s.t === b.t).pop();
+    const ev = e.lastSweeps.filter((s) => s.t === b.t).pop();
     if (!ev) continue;
     const dir = planDir(ev.pool, verdictFor(ev.how, i));
     if (!dir) continue;

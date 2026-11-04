@@ -209,7 +209,7 @@
         <div class="rgroup"><div class="rcol2">
           <label title="Estimated liquidation clusters (model, not observed data)"><input type="checkbox" id="liqEst" /> Liq levels (est.)</label>
           <label title="Auto-Fib, harmonic and Elliott candidates (heuristic)"><input type="checkbox" id="patterns" /> Patterns</label>
-          <label title="The Creamer strategy's Fibonacci entry zone (0.705 / 0.786 / 0.886) on the current leg"><input type="checkbox" id="stratZone" /> Strategy zone</label>
+          <label title="The TM Creamer strategy's Fibonacci entry zone (0.705 / 0.786 / 0.886) on the current leg"><input type="checkbox" id="stratZone" /> Strategy zone</label>
           <label><input type="checkbox" id="newsLines" checked /> News events</label>
         </div><div class="rcap">Models</div></div>
       </section>
@@ -396,7 +396,7 @@
           <div id="alHistory" class="crowd"></div>
         </div>
         <div class="panel tabPane scroll" id="backtestTab" hidden>
-          <h3>Backtest the Creamer strategy</h3>
+          <h3>Backtest the TM Creamer strategy</h3>
           <div class="form">
             <label>Data <select id="btSource"><option value="synthetic">Synthetic (hours →)</option><option value="csv">CSV / recording file</option><option value="recording">Current live recording</option></select></label>
             <label>Hours <input id="btHours" type="number" value="36" /></label>
@@ -489,7 +489,7 @@
           <div id="cot" class="crowd muted">Download "Traders in Financial Futures – Futures Only" from cftc.gov (free) and load it here.</div>
         </div>
         <div class="panel tabPane" id="strategyTab">
-          <h3>Strategy — Creamer process (paper)</h3>
+          <h3>Strategy — TM Creamer process (paper)</h3>
           <div class="form">
             <label>Gamma regime
               <select id="gamma"><option value="unknown">Unknown</option><option value="positive">Positive (dampened)</option><option value="negative">Negative (amplified)</option></select>

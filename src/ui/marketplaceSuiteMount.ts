@@ -342,7 +342,7 @@ const CSS = `
 .mps-pop input[type=color]{width:40px;height:18px;padding:0;border:0;background:none}
 .mps-pop .muted{color:var(--muted);font-size:10px;margin-top:6px}
 .mps-panels{position:absolute;left:8px;top:44px;display:flex;flex-direction:column;gap:4px;z-index:5;pointer-events:none;max-width:460px}
-.mps-panel{background:rgba(15,22,34,.9);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font:10px/1.35 system-ui,sans-serif;color:var(--text);pointer-events:auto}
+.mps-panel{background:rgba(21,16,14,.9);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font:10px/1.35 system-ui,sans-serif;color:var(--text);pointer-events:auto}
 .mps-panel b{color:#fff;font-weight:600}
 .mps-panel table{border-collapse:collapse}
 .mps-panel td{padding:0 6px 0 0;white-space:nowrap}

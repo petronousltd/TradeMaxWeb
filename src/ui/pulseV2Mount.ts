@@ -16,17 +16,17 @@ import type { ChartView } from './chart';
 
 const KEY = 'trademax.pulseV2.v1';
 const CSS = `
-.pv-pop{position:absolute;left:8px;top:64px;z-index:7;width:250px;background:rgba(17,19,26,.97);border:1px solid #2a2e3a;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;color:#e6e9ef;display:grid;grid-template-columns:1fr 90px;gap:6px 8px;align-items:center}
+.pv-pop{position:absolute;left:8px;top:64px;z-index:7;width:250px;background:rgba(21,16,14,.97);border:1px solid #3a2a20;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;color:#eadfce;display:grid;grid-template-columns:1fr 90px;gap:6px 8px;align-items:center}
 .pv-pop h4{grid-column:1/-1;margin:0 0 2px;font-size:12px}
-.pv-pop input,.pv-pop select{background:#0e1016;border:1px solid #2a2e3a;color:#e6e9ef;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
+.pv-pop input,.pv-pop select{background:#0e0a09;border:1px solid #3a2a20;color:#eadfce;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
 .pv-pop input[type=checkbox]{width:auto;justify-self:start}
-.pv-pop .pv-close{grid-column:1/-1;justify-self:end;background:#1b1f2a;border:1px solid #2a2e3a;color:#cfd5e1;border-radius:6px;padding:3px 10px;cursor:pointer}
-.pv-tip{position:fixed;z-index:59;pointer-events:none;background:#11131a;border:1px solid #2a2e3a;border-radius:6px;padding:6px 9px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#cfd5e1;white-space:pre}
-.pv-leg b{color:#e6e9ef;font-weight:600}
-.pv-card{position:fixed;z-index:58;background:#0f1118;border:1px solid #2a2e3a;border-left:3px solid #f5c542;border-radius:6px;padding:6px 26px 6px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#cfd5e1;white-space:nowrap;pointer-events:none}
+.pv-pop .pv-close{grid-column:1/-1;justify-self:end;background:#241914;border:1px solid #3a2a20;color:#eadfce;border-radius:6px;padding:3px 10px;cursor:pointer}
+.pv-tip{position:fixed;z-index:59;pointer-events:none;background:#15100e;border:1px solid #3a2a20;border-radius:6px;padding:6px 9px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#eadfce;white-space:pre}
+.pv-leg b{color:var(--accent);font-weight:600}
+.pv-card{position:fixed;z-index:58;background:#15100e;border:1px solid #3a2a20;border-left:3px solid var(--accent);border-radius:6px;padding:6px 26px 6px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#eadfce;white-space:nowrap;pointer-events:none}
 .pv-card.pinned{pointer-events:auto}
-.pv-card b{display:block;color:#f5c542;font-size:14px;font-weight:700;margin-bottom:2px}
-.pv-card .pv-x{position:absolute;right:7px;top:5px;cursor:pointer;color:#8a91a3;pointer-events:auto}
+.pv-card b{display:block;color:var(--accent);font-size:14px;font-weight:700;margin-bottom:2px}
+.pv-card .pv-x{position:absolute;right:7px;top:5px;cursor:pointer;color:#a8957d;pointer-events:auto}
 `;
 /** $68.67M / $412.50k / $1.20B */
 const money2 = (x: number) => {
@@ -448,7 +448,7 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
     const dec = Math.max(0, -Math.floor(Math.log10(app.grid.rowSize) + 1e-9));
     const time = (ms: number) => new Date(ms).toISOString().slice(11, 16);
     const col = b.delta$ >= 0 ? '#2ee6a0' : '#ff5c6c';
-    tip.innerHTML = `<b style="color:#e6e9ef">${b.lo.toFixed(dec)} – ${b.hi.toFixed(dec)}</b>\nvol    $${fmtCompact(b.vol$, false)}  ${(b.intensity * 100).toFixed(0)} % of max\nΔ      <span style="color:${col}">${b.delta$ >= 0 ? '+' : '-'}$${fmtCompact(Math.abs(b.delta$), false)}</span>  ${(b.ratio * 100).toFixed(0)} %\nwindow ${time(bs[d.seg.from].start)}–${time(bs[d.seg.to].start + app.cfg.timeframeMs)} UTC`;
+    tip.innerHTML = `<b style="color:#eadfce">${b.lo.toFixed(dec)} – ${b.hi.toFixed(dec)}</b>\nvol    $${fmtCompact(b.vol$, false)}  ${(b.intensity * 100).toFixed(0)} % of max\nΔ      <span style="color:${col}">${b.delta$ >= 0 ? '+' : '-'}$${fmtCompact(Math.abs(b.delta$), false)}</span>  ${(b.ratio * 100).toFixed(0)} %\nwindow ${time(bs[d.seg.from].start)}–${time(bs[d.seg.to].start + app.cfg.timeframeMs)} UTC`;
     tip.hidden = false;
     tip.style.left = `${Math.min(window.innerWidth - tip.offsetWidth - 4, ev.clientX + 14)}px`;
     tip.style.top = `${Math.min(window.innerHeight - tip.offsetHeight - 4, ev.clientY + 14)}px`;
@@ -488,10 +488,10 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   pop.hidden = true;
   const renderLegend = () => {
     leg.hidden = !enabled;
-    leg.innerHTML = `<b>Pulse V2 (Beta)</b><span>${p.lookback}</span><span>${p.bands}</span><span>${p.step}</span><span>${p.pocSmooth.toFixed(2)}</span><span>${p.hvnPct}</span><span data-pv="sel" title="Highlight an area with the pointer (or Ctrl+drag any time)" style="cursor:pointer;${selArmed ? 'color:#f5b342' : ''}">✎</span><span data-pv="gear" title="Settings" style="cursor:pointer">⚙</span><span data-pv="off" title="Remove Pulse V2" style="cursor:pointer;opacity:.7">×</span>`;
+    leg.innerHTML = `<b>TM Pulse V2 (Beta)</b><span>${p.lookback}</span><span>${p.bands}</span><span>${p.step}</span><span>${p.pocSmooth.toFixed(2)}</span><span>${p.hvnPct}</span><span data-pv="sel" title="Highlight an area with the pointer (or Ctrl+drag any time)" style="cursor:pointer;${selArmed ? 'color:#f5b342' : ''}">✎</span><span data-pv="gear" title="Settings" style="cursor:pointer">⚙</span><span data-pv="off" title="Remove TM Pulse V2" style="cursor:pointer;opacity:.7">×</span>`;
   };
   const renderPop = () => {
-    pop.innerHTML = `<h4>Pulse V2 (Beta)</h4>
+    pop.innerHTML = `<h4>TM Pulse V2 (Beta)</h4>
       <label>Lookback (bars)</label><input data-k="lookback" type="number" min="10" max="2000" value="${p.lookback}">
       <label>Bins</label><input data-k="bands" type="number" min="4" max="200" value="${p.bands}">
       <label>Step (bars)</label><input data-k="step" type="number" min="1" max="200" value="${p.step}">
@@ -575,12 +575,12 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   item.dataset.ofs = 'pulseV2';
   const tog = document.createElement('button');
   tog.className = 'ofsTog';
-  tog.textContent = 'Pulse V2';
-  tog.title = 'Pulse V2 (Beta) — rolling volume-profile heat bands, a gliding POC line and HVN cluster cards';
+  tog.textContent = 'TM Pulse V2';
+  tog.title = 'TM Pulse V2 (Beta) — rolling volume-profile heat bands, a gliding POC line and HVN cluster cards';
   const gear = document.createElement('button');
   gear.className = 'ofsGear';
   gear.textContent = '⚙';
-  gear.title = 'Pulse V2 settings';
+  gear.title = 'TM Pulse V2 settings';
   item.append(tog, gear);
   const setEnabled = (on: boolean) => {
     enabled = on;

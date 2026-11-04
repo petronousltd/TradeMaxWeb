@@ -76,7 +76,7 @@ export interface KumoFeatures {
   qfPersist: Num;
   qfEntropy: Num;
 }
-export type KumoPanel = 'Liquidity Map' | 'Liquidity scan' | 'Top-down MTF' | 'Quantum Flow';
+export type KumoPanel = 'Liquidity Map' | 'Liquidity scan' | 'Top-down MTF' | 'TM Quantum Flow';
 /** Every column sent to the model and the panel it comes from (string columns are categorical, the rest numerical). */
 export const FEATURE_PANELS: Record<keyof KumoFeatures, KumoPanel> = {
   poolUp: 'Liquidity Map',
@@ -94,16 +94,16 @@ export const FEATURE_PANELS: Record<keyof KumoFeatures, KumoPanel> = {
   mtfAlign: 'Top-down MTF',
   rsi: 'Top-down MTF',
   emaDev: 'Top-down MTF',
-  qfCandleBig: 'Quantum Flow',
-  qfBig: 'Quantum Flow',
-  qfVpin: 'Quantum Flow',
-  qfLambda: 'Quantum Flow',
-  qfImb: 'Quantum Flow',
-  qfEff: 'Quantum Flow',
-  qfRound: 'Quantum Flow',
-  qfBurst: 'Quantum Flow',
-  qfPersist: 'Quantum Flow',
-  qfEntropy: 'Quantum Flow',
+  qfCandleBig: 'TM Quantum Flow',
+  qfBig: 'TM Quantum Flow',
+  qfVpin: 'TM Quantum Flow',
+  qfLambda: 'TM Quantum Flow',
+  qfImb: 'TM Quantum Flow',
+  qfEff: 'TM Quantum Flow',
+  qfRound: 'TM Quantum Flow',
+  qfBurst: 'TM Quantum Flow',
+  qfPersist: 'TM Quantum Flow',
+  qfEntropy: 'TM Quantum Flow',
 };
 const FEATURE_KEYS = Object.keys(FEATURE_PANELS) as Array<keyof KumoFeatures>;
 const CATEGORICAL = new Set<keyof KumoFeatures>(['scanState']);
@@ -345,7 +345,7 @@ export function buildKumoRelational(bars: readonly ExpBar[], opts: { flow?: read
     { name: 'Liquidity scan', ok: true },
     { name: 'Top-down MTF', ok: true },
     {
-      name: 'Quantum Flow',
+      name: 'TM Quantum Flow',
       ok: true,
       note: useTape
         ? `tape on ${tape} of ${anchors} past candles${fNow.qfBig !== null ? ' + now' : ''}`

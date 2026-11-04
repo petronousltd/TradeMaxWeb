@@ -22,22 +22,22 @@ const SIDE: Record<XRayZone['side'], { line: string; pill: string; ink: string; 
   balanced: { line: '#ffb02e', pill: '#ffb02e', ink: '#1a1203', text: '#ffb02e', label: 'Balanced zone', mark: '' },
 };
 const CSS = `
-.xr-leg b{color:#e6e9ef;font-weight:600}
-.xr-leg input[type=range]{width:90px;vertical-align:middle;accent-color:#f5c542;margin:0 2px}
-.xr-pop{position:absolute;left:8px;top:64px;z-index:7;width:240px;background:rgba(17,19,26,.97);border:1px solid #2a2e3a;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;color:#e6e9ef;display:grid;grid-template-columns:1fr 80px;gap:6px 8px;align-items:center}
+.xr-leg b{color:var(--accent);font-weight:600}
+.xr-leg input[type=range]{width:90px;vertical-align:middle;accent-color:var(--accent);margin:0 2px}
+.xr-pop{position:absolute;left:8px;top:64px;z-index:7;width:240px;background:rgba(21,16,14,.97);border:1px solid #3a2a20;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;color:#eadfce;display:grid;grid-template-columns:1fr 80px;gap:6px 8px;align-items:center}
 .xr-pop h4{grid-column:1/-1;margin:0 0 2px;font-size:12px}
-.xr-pop input{background:#0e1016;border:1px solid #2a2e3a;color:#e6e9ef;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
+.xr-pop input{background:#0e0a09;border:1px solid #3a2a20;color:#eadfce;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
 .xr-pop input[type=checkbox]{width:auto;justify-self:start}
-.xr-pop .xr-close{grid-column:1/-1;justify-self:end;background:#1b1f2a;border:1px solid #2a2e3a;color:#cfd5e1;border-radius:6px;padding:3px 10px;cursor:pointer}
-.xr-call{position:fixed;z-index:58;min-width:170px;background:#0f1118;border:1px solid #f5b342;border-radius:6px;padding:7px 28px 7px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#cfd5e1;pointer-events:none;transform:translate(-50%,-100%)}
-.xr-call::after{content:'';position:absolute;left:50%;bottom:-6px;margin-left:-6px;width:10px;height:10px;background:#0f1118;border-right:1px solid #f5b342;border-bottom:1px solid #f5b342;transform:rotate(45deg)}
-.xr-call.light{border-color:rgba(245,179,66,.45);opacity:.9}
-.xr-call.light::after{border-color:rgba(245,179,66,.45)}
+.xr-pop .xr-close{grid-column:1/-1;justify-self:end;background:#241914;border:1px solid #3a2a20;color:#eadfce;border-radius:6px;padding:3px 10px;cursor:pointer}
+.xr-call{position:fixed;z-index:58;min-width:170px;background:#15100e;border:1px solid var(--accent);border-radius:6px;padding:7px 28px 7px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;color:#eadfce;pointer-events:none;transform:translate(-50%,-100%)}
+.xr-call::after{content:'';position:absolute;left:50%;bottom:-6px;margin-left:-6px;width:10px;height:10px;background:#15100e;border-right:1px solid var(--accent);border-bottom:1px solid var(--accent);transform:rotate(45deg)}
+.xr-call.light{border-color:rgba(242,183,5,.45);opacity:.9}
+.xr-call.light::after{border-color:rgba(242,183,5,.45)}
 .xr-call.pinned{pointer-events:auto}
-.xr-call b{display:block;color:#e6e9ef;font-size:13px;margin-bottom:3px}
+.xr-call b{display:block;color:#eadfce;font-size:13px;margin-bottom:3px}
 .xr-call .xr-row{display:flex;justify-content:space-between;gap:16px}
-.xr-call .xr-x{position:absolute;right:8px;top:5px;cursor:pointer;color:#8a91a3}
-.xr-toast{position:fixed;z-index:60;right:16px;bottom:16px;background:#0f1118;border:1px solid #f5b342;border-radius:6px;padding:8px 12px;font:12px system-ui,sans-serif;color:#e6e9ef}
+.xr-call .xr-x{position:absolute;right:8px;top:5px;cursor:pointer;color:#a8957d}
+.xr-toast{position:fixed;z-index:60;right:16px;bottom:16px;background:#15100e;border:1px solid var(--accent);border-radius:6px;padding:8px 12px;font:12px system-ui,sans-serif;color:#eadfce}
 `;
 const rgba = (hex: string, a: number) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${Math.max(0, Math.min(1, a))})`;
 const money2 = (x: number) => {
@@ -98,13 +98,13 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
       const k = z.price.toFixed(6);
       if (!crossed || Date.now() - (touched.get(k) ?? 0) < 60_000) continue;
       touched.set(k, Date.now());
-      const text = `${app.feed?.symbol ?? ''} touched XRay ${SIDE[z.side].label.toLowerCase()} ${fmtPrice(z.price, tick())} (${money2(z.vol$)})`.trim();
+      const text = `${app.feed?.symbol ?? ''} touched TM XRay ${SIDE[z.side].label.toLowerCase()} ${fmtPrice(z.price, tick())} (${money2(z.vol$)})`.trim();
       toastEl.textContent = text;
       toastEl.hidden = false;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => (toastEl.hidden = true), 6000);
       try {
-        if ('Notification' in window && Notification.permission === 'granted') new Notification('TradeMax — XRay zone touched', { body: text, silent: true });
+        if ('Notification' in window && Notification.permission === 'granted') new Notification('TradeMax — TM XRay zone touched', { body: text, silent: true });
       } catch {
         /* notifications unavailable */
       }
@@ -351,7 +351,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   };
   const renderLegend = () => {
     leg.hidden = !enabled;
-    leg.innerHTML = `<b>XRay</b><span data-xr="val">${p.filter.toFixed(2)}</span><span>Filter</span><input data-xr="filter" type="range" min="0.5" max="0.99" step="0.01" value="${p.filter}" title="Volume percentile a price bin must reach"><span data-xr="count"></span><span data-xr="gear" title="Settings" style="cursor:pointer">⚙</span><span data-xr="off" title="Remove XRay" style="cursor:pointer;opacity:.7">×</span>`;
+    leg.innerHTML = `<b>TM XRay</b><span data-xr="val">${p.filter.toFixed(2)}</span><span>Filter</span><input data-xr="filter" type="range" min="0.5" max="0.99" step="0.01" value="${p.filter}" title="Volume percentile a price bin must reach"><span data-xr="count"></span><span data-xr="gear" title="Settings" style="cursor:pointer">⚙</span><span data-xr="off" title="Remove TM XRay" style="cursor:pointer;opacity:.7">×</span>`;
     updateCount();
   };
   leg.addEventListener('input', (ev) => {
@@ -380,7 +380,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
     }
   });
   const renderPop = () => {
-    pop.innerHTML = `<h4>XRay</h4>
+    pop.innerHTML = `<h4>TM XRay</h4>
       <label>Filter (percentile)</label><input data-k="filter" type="number" min="0.5" max="0.99" step="0.01" value="${p.filter}">
       <label>Lookback (bars)</label><input data-k="lookback" type="number" min="20" max="5000" value="${p.lookback}">
       <label>Bin size (ticks, 0 = auto)</label><input data-k="binTicks" type="number" min="0" max="1000" value="${p.binTicks}">
@@ -443,12 +443,12 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   item.dataset.ofs = 'xray';
   const tog = document.createElement('button');
   tog.className = 'ofsTog';
-  tog.textContent = 'XRay';
-  tog.title = 'XRay — glowing pressure-zone lines where unusually large volume traded (sell / buy / balanced), until price trades through';
+  tog.textContent = 'TM XRay';
+  tog.title = 'TM XRay — glowing pressure-zone lines where unusually large volume traded (sell / buy / balanced), until price trades through';
   const gear = document.createElement('button');
   gear.className = 'ofsGear';
   gear.textContent = '⚙';
-  gear.title = 'XRay settings';
+  gear.title = 'TM XRay settings';
   item.append(tog, gear);
   const setEnabled = (on: boolean) => {
     enabled = on;

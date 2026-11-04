@@ -61,6 +61,8 @@ const WEEK0 = 4 * DAY; // 1970-01-05 was a Monday
 export class LiquidityEngine {
   readonly pools: Pool[] = [];
   readonly sweeps: Sweep[] = [];
+  /** Pools taken by the most recent push() (unaffected by the trimming of `sweeps`). */
+  lastSweeps: Sweep[] = [];
   readonly bars: ExpBar[] = [];
   atr = NaN;
   private ema = NaN;
@@ -72,6 +74,7 @@ export class LiquidityEngine {
 
   /** Adds one closed bar. */
   push(b: ExpBar): void {
+    this.lastSweeps = [];
     const prev = this.bars[this.bars.length - 1];
     this.bars.push(b);
     if (this.bars.length > 5000) this.bars.splice(0, 1000);
@@ -86,7 +89,9 @@ export class LiquidityEngine {
       const hit = p.side === 'buy' ? b.h > p.price : b.l < p.price;
       if (!hit) continue;
       const how = p.side === 'buy' ? (b.c > p.price ? 'break' : 'sweep') : b.c < p.price ? 'break' : 'sweep';
-      this.sweeps.push({ pool: p, t: b.t, how });
+      const sw: Sweep = { pool: p, t: b.t, how };
+      this.sweeps.push(sw);
+      this.lastSweeps.push(sw);
       this.pools.splice(i, 1);
     }
     if (this.sweeps.length > 500) this.sweeps.splice(0, 100);

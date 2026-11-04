@@ -3,13 +3,13 @@
 .indPane { position: relative; flex: 0 0 auto; min-height: 30px; background: var(--bg, #0e0a09); }
 .indPane canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
 .indPaneHandle { position: absolute; left: 0; right: 0; top: -3px; height: 7px; cursor: ns-resize; z-index: 3; }
-.indPaneHandle:hover { background: rgba(41, 121, 255, 0.35); }
+.indPaneHandle:hover { background: rgba(242, 183, 5, 0.35); }
 
 .indLegend { position: absolute; left: 6px; z-index: 3; display: flex; flex-direction: column; gap: 1px; pointer-events: none; font: 11px system-ui, sans-serif; max-width: calc(100% - 90px); }
 .indMainLegend { top: 24px; }
 .indPaneLegend { top: 3px; }
 .indLegRow { display: flex; align-items: center; gap: 6px; pointer-events: auto; padding: 1px 4px; border-radius: 3px; white-space: nowrap; color: var(--text, #eadfce); width: max-content; }
-.indLegRow:hover { background: rgba(15, 22, 34, 0.85); outline: 1px solid var(--border, #3a2a20); }
+.indLegRow:hover { background: rgba(21,16,14, 0.85); outline: 1px solid var(--border, #3a2a20); }
 .indLegRow.off { opacity: 0.5; }
 .indLegName { color: var(--muted, #a8957d); cursor: default; }
 .indLegVals { display: inline-flex; gap: 6px; font-variant-numeric: tabular-nums; }

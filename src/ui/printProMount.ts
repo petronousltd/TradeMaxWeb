@@ -74,11 +74,11 @@ const CSS = `
 .pp-row input{width:70px;background:#110c0a;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 6px;font:12px ${MONO};text-align:right}
 .pp-seg{display:flex;gap:4px}
 .pp-help{width:100%;background:#110c0a;border:1px solid var(--border);border-radius:6px;padding:8px 10px;font:12px system-ui,sans-serif;color:var(--text);line-height:1.45}
-.pp-tip{position:fixed;z-index:60;pointer-events:none;background:#11131a;border:1px solid #2a2e3a;border-radius:6px;padding:6px 9px;font:12px ${MONO};color:#cfd5e1;white-space:pre;box-shadow:0 6px 18px rgba(0,0,0,.5)}
-.pp-loupe{position:fixed;z-index:55;width:260px;height:420px;background:#11131a;border:1px solid #2a2e3a;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
+.pp-tip{position:fixed;z-index:60;pointer-events:none;background:#15100e;border:1px solid #3a2a20;border-radius:6px;padding:6px 9px;font:12px ${MONO};color:#eadfce;white-space:pre;box-shadow:0 6px 18px rgba(0,0,0,.5)}
+.pp-loupe{position:fixed;z-index:55;width:260px;height:420px;background:#15100e;border:1px solid #3a2a20;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
 .pp-loupe canvas{display:block;border-radius:8px}
 .pp-leg input[type=range]{width:64px;vertical-align:middle;accent-color:var(--accent)}
-.pp-leg b{color:var(--text);font-weight:600}
+.pp-leg b{color:var(--accent);font-weight:600}
 .pp-leg .pp-x{cursor:pointer;opacity:.7}
 .pp-seg2{display:flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
 .pp-seg2 button{background:#110c0a;border:0;color:var(--text);padding:4px 10px;cursor:pointer;font:12px system-ui,sans-serif}
@@ -86,7 +86,7 @@ const CSS = `
 .pp-mtip{position:fixed;z-index:61;pointer-events:none;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font:12px system-ui,sans-serif;color:var(--text);max-width:280px}
 .pp-dock{position:fixed;z-index:7;background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55);overflow:hidden}
 .pp-dock canvas{display:block}
-.pp-hov{position:fixed;z-index:56;pointer-events:none;background:#0f1118;border:1px solid #262a36;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
+.pp-hov{position:fixed;z-index:56;pointer-events:none;background:#15100e;border:1px solid #3a2a20;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55)}
 .pp-hov canvas{display:block;border-radius:8px}
 `;
 
@@ -257,14 +257,14 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       const textW = small ? 6 : Math.max(...pb.rows.map((r) => g.measureText(label(r)).width));
       const colW = Math.min(w - 3, textW + 16);
       const xt = x0 + 9;
-      g.fillStyle = 'rgba(20,24,36,0.75)';
+      g.fillStyle = 'rgba(21,16,14,0.75)';
       g.fillRect(x0 + 3, Math.min(yH, yL) - 1, colW, Math.abs(yL - yH) + 2);
       rowsGeo.forEach(({ r, y0, y1 }, k) => {
         const yt = Math.min(y0, y1);
         const h = Math.max(1, Math.abs(y1 - y0));
         const ym = yt + h / 2;
         const neg = s.mode !== 'volume' && r.delta$ < 0;
-        const signCol = s.mode === 'volume' ? '#cfd5e1' : neg ? RED : GREEN;
+        const signCol = s.mode === 'volume' ? '#eadfce' : neg ? RED : GREEN;
         if (k === pb.poc) {
           g.fillStyle = POC;
           g.fillRect(x0 + 3, ym - 1.5, 3, 3);
@@ -287,7 +287,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
           const tx = g.measureText('×').width;
           g.fillStyle = RED;
           g.fillText(b, xt, ym + 0.5);
-          g.fillStyle = '#6b7385';
+          g.fillStyle = '#7d6b57';
           g.fillText('×', xt + tb, ym + 0.5);
           g.fillStyle = GREEN;
           g.fillText(a, xt + tb + tx, ym + 0.5);
@@ -304,7 +304,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
           g.strokeStyle = isMax ? '#e5dcff' : neg ? RED : GREEN;
           g.lineWidth = 1;
           g.stroke();
-          g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0b0e14';
+          g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0e0a09';
         } else g.fillStyle = s.mode === 'volume' ? `rgba(220,226,236,${0.35 + 0.65 * (r.vol$ / maxVol)})` : signCol;
         g.fillText(text, xt, ym + 0.5);
       });
@@ -543,7 +543,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       const x1 = x0 + colW - 4;
       if (dockHover && dockHover.x >= x0 && dockHover.x < x0 + colW) hovFi = fi;
       g.globalAlpha = pb.approx ? 0.45 : 1;
-      g.fillStyle = 'rgba(20,24,36,0.8)';
+      g.fillStyle = 'rgba(21,16,14,0.8)';
       g.fillRect(x0, bodyTop, colW - 4, BH);
       // Candle line on the column's left edge.
       g.fillStyle = b.close >= b.open ? GREEN : RED;
@@ -574,8 +574,8 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
           g.beginPath();
           g.roundRect(xt - 5, ym - ph / 2, Math.min(tw, x1 - xt + 5), ph, 3);
           g.fill();
-          g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0b0e14';
-        } else g.fillStyle = s.mode === 'volume' ? '#cfd5e1' : neg ? RED : GREEN;
+          g.fillStyle = isMax ? (neg ? '#9b1023' : '#05603f') : '#0e0a09';
+        } else g.fillStyle = s.mode === 'volume' ? '#eadfce' : neg ? RED : GREEN;
         g.fillText(text, xt, ym + 0.5);
         if (hot) {
           g.strokeStyle = CYAN;
@@ -586,7 +586,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       g.globalAlpha = 1;
     }
     if (!dockRows.length) {
-      g.fillStyle = '#8a90a0';
+      g.fillStyle = '#a8957d';
       g.font = '12px system-ui, sans-serif';
       g.textAlign = 'center';
       g.fillText('No prints inside the frame — drag it onto the candles (or switch to Follow)', (D_GUT + W) / 2, bodyTop + BH / 2);
@@ -600,9 +600,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const curP = dockHover && dockHover.y >= bodyTop && dockHover.y <= bodyBot ? pTop - ((dockHover.y - bodyTop) / BH) * (pTop - pBot) : (frame.hi + frame.lo) / 2;
     g.font = `600 12px ${MONO}`;
     g.textAlign = 'left';
-    g.fillStyle = '#e6e9ef';
+    g.fillStyle = '#eadfce';
     g.fillText(barClock(elapsed), 10, D_HEAD / 2 + 1);
-    g.fillStyle = '#cfd5e1';
+    g.fillStyle = '#eadfce';
     g.fillText(curP.toFixed(dec), 68, D_HEAD / 2 + 1);
     g.textAlign = 'right';
     g.fillStyle = ACCENT;
@@ -615,13 +615,13 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       g.fillStyle = hr.delta$ >= 0 ? GREEN : RED;
       g.fillText(fmtCompact(hr.delta$), 8, bodyTop + 10);
       g.fillText(fmtCompact(hr.deltaU), 8, bodyTop + 26);
-      g.fillStyle = '#8a90a0';
+      g.fillStyle = '#a8957d';
       g.fillText(hr.price.toFixed(dec), 8, bodyTop + 42);
     } else {
-      g.fillStyle = '#5d6475';
+      g.fillStyle = '#7d6b57';
       g.fillText(`${+(k * grid.rowSize).toFixed(dec)}/row`, 8, bodyTop + 10);
     }
-    g.fillStyle = '#8a90a0';
+    g.fillStyle = '#a8957d';
     g.font = '11px system-ui, sans-serif';
     g.fillText('drag frame · corner / wheel resize · [ ] zoom · Esc off', 10, H - D_FOOT / 2);
   };
@@ -685,7 +685,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       const bs = fpBars();
       if (!histH || !app.grid || !bs.length) return;
       const p = { ...pane, bottom: pane.top + histH };
-      g.fillStyle = '#0d0f15';
+      g.fillStyle = '#0e0a09';
       g.fillRect(0, p.top, p.plotR, p.bottom - p.top);
       const vals: Array<{ i: number; d: number; v: number; approx: boolean }> = [];
       let maxAbs = 0;
@@ -698,7 +698,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       }
       const mid = Math.round((p.top + p.bottom) / 2) + 0.5;
       const half = (p.bottom - p.top) / 2 - 4;
-      g.strokeStyle = '#262a36';
+      g.strokeStyle = '#3a2a20';
       g.lineWidth = 1;
       g.beginPath();
       g.moveTo(0, mid);
@@ -715,7 +715,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       g.globalAlpha = 1;
       g.font = '10px system-ui, sans-serif';
       g.textBaseline = 'top';
-      g.fillStyle = '#8a90a0';
+      g.fillStyle = '#a8957d';
       g.textAlign = 'left';
       const hv = p.hover !== undefined ? vals.find((q) => q.i === p.hover) : undefined;
       if (p.hover !== undefined) {
@@ -731,11 +731,11 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       if (hv) {
         const pct = hv.v > 0 ? (hv.d / hv.v) * 100 : 0;
         const parts: Array<[string, string]> = [
-          ['Δ ', '#8a90a0'],
+          ['Δ ', '#a8957d'],
           [`${hv.d >= 0 ? '+' : '-'}$${fmtCompact(Math.abs(hv.d), false)}`, hv.d >= 0 ? '#2ee6a0' : '#ff4d79'],
-          ['   Vol ', '#8a90a0'],
-          [`$${fmtCompact(hv.v, false)}`, '#cfd5e1'],
-          ['   Δ/Vol ', '#8a90a0'],
+          ['   Vol ', '#a8957d'],
+          [`$${fmtCompact(hv.v, false)}`, '#eadfce'],
+          ['   Δ/Vol ', '#a8957d'],
           [`${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`, pct >= 0 ? '#2ee6a0' : '#ff4d79'],
         ];
         let x = 6;
@@ -762,9 +762,9 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const col = r.delta$ >= 0 ? GREEN : RED;
     const d = decimals();
     const price = Math.abs(r.hi - r.lo) < 1e-12 ? r.price.toFixed(d) : `${r.lo.toFixed(d)}–${r.hi.toFixed(d)}`;
-    const lab = (s: string) => `<span style="color:#8a90a0">${s}</span>`;
+    const lab = (s: string) => `<span style="color:#a8957d">${s}</span>`;
     return [
-      `<b style="color:#e6e9ef">${price}</b>  ${lab('price level')}`,
+      `<b style="color:#eadfce">${price}</b>  ${lab('price level')}`,
       `${lab('Δ  ')}  <span style="color:${col}">${money(r.delta$, true).padEnd(8)} (${r.deltaU >= 0 ? '+' : ''}${r.deltaU.toFixed(2)} ${u})</span>`,
       `${lab('Bid')}  <span style="color:${RED}">${money(r.bid$).padEnd(8)} (${r.bidU.toFixed(2)} ${u})</span>`,
       `${lab('Ask')}  <span style="color:${GREEN}">${money(r.ask$).padEnd(8)} (${r.askU.toFixed(2)} ${u})</span>`,
@@ -1057,7 +1057,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     g.textBaseline = 'middle';
     g.font = `600 12px ${MONO}`;
     g.textAlign = 'left';
-    g.fillStyle = '#e6e9ef';
+    g.fillStyle = '#eadfce';
     g.fillText(barClock(elapsed), 12, 18);
     g.textAlign = 'right';
     const volTxt = `Vol ${fmtCompact(pb.totalVol$, false)}`;
@@ -1116,18 +1116,18 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const dec = decimals();
     g.textAlign = 'right';
     g.font = `11px ${MONO}`;
-    g.fillStyle = '#cfd5e1';
+    g.fillStyle = '#eadfce';
     g.fillText(pb.high.toFixed(dec), W - 8, y0 + 6);
-    g.fillStyle = '#8a90a0';
+    g.fillStyle = '#a8957d';
     g.fillText(`${+(k * grid.rowSize).toFixed(dec)}/row`, W - 8, y0 + 20);
-    g.fillStyle = '#cfd5e1';
+    g.fillStyle = '#eadfce';
     g.fillText(pb.low.toFixed(dec), W - 8, y0 + rh * n - 6);
     if (pb.maxAbs >= 0) {
       g.fillStyle = POC;
       g.fillText(pb.rows[pb.maxAbs].price.toFixed(dec), W - 8, y0 + pb.maxAbs * rh + rh / 2);
     }
     g.textAlign = 'left';
-    g.fillStyle = pb.approx ? '#f5c542' : '#8a90a0';
+    g.fillStyle = pb.approx ? '#f5c542' : '#a8957d';
     g.font = '11px system-ui, sans-serif';
     g.fillText(pb.approx ? '≈ estimated from candle history' : opts.footer, 12, H - 14);
     return rows;
@@ -1180,19 +1180,19 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   const renderLegend = () => {
     const s = S();
     leg.hidden = !enabled;
-    leg.innerHTML = `<b>Print Pro</b><span>${s.lookback}</span><span title="Tick rows per label row (raised automatically when zoomed out)">${Math.max(s.rowTicks, effTicks).toFixed(2)} Ticks</span><input type="range" min="0.2" max="1" step="0.05" value="${s.opacity}" data-pp="op" title="Label / strip opacity"><span>1</span><span data-pp="gear" title="Settings" style="cursor:pointer">⚙</span><span class="pp-x" data-pp="off" title="Remove Print Pro">×</span>`;
+    leg.innerHTML = `<b>TM Print Pro</b><span>${s.lookback}</span><span title="Tick rows per label row (raised automatically when zoomed out)">${Math.max(s.rowTicks, effTicks).toFixed(2)} Ticks</span><input type="range" min="0.2" max="1" step="0.05" value="${s.opacity}" data-pp="op" title="Label / strip opacity"><span>1</span><span data-pp="gear" title="Settings" style="cursor:pointer">⚙</span><span class="pp-x" data-pp="off" title="Remove TM Print Pro">×</span>`;
   };
   const render = () => {
     const s = S();
     card.hidden = !enabled;
     card.classList.toggle('collapsed', s.collapsed);
     card.innerHTML = `
-      <div class="pp-head" data-pp="collapse"><span>☰</span>Print Pro<span class="pp-caret">${s.collapsed ? '▸' : '▾'}</span></div>
+      <div class="pp-head" data-pp="collapse"><span>☰</span>TM Print Pro<span class="pp-caret">${s.collapsed ? '▸' : '▾'}</span></div>
       <div class="pp-row"><button class="pp-btn${s.loupe ? ' on' : ''}" data-pp="loupe" title="Loupe: the frame + docked panel when zoomed out, click a column when zoomed in">Loupe</button><div class="pp-seg2"><button class="${s.follow ? 'on' : ''}" data-pp="follow" title="The frame tracks the live bar">Follow</button><button class="${s.follow ? '' : 'on'}" data-pp="fixed" title="The frame stays where you put it">Fixed</button></div><button class="pp-btn${drawArmed ? ' on' : ''}" data-pp="draw" title="Drag on the candles to highlight an area with the pointer (Shift+drag works any time)">✎ Draw</button></div>
       <div class="pp-row"><button class="pp-btn${s.big ? ' on' : ''}" data-pp="big">Big prints</button><span>$</span><input data-pp="thr" value="${s.threshold}" title="500k, 1M, 2.5M …"></div>
       <div class="pp-row"><div class="pp-seg">${(['classic', 'delta', 'volume'] as const).map((m) => `<button class="pp-btn${s.mode === m ? ' on' : ''}" data-pp="mode" data-m="${m}" data-help="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div><button class="pp-btn" data-pp="help">?</button></div>
       <div class="pp-row"><button class="pp-btn${s.hover ? ' on' : ''}" data-pp="hover" title="Hover a candle for its footprint in a mini screen (zoomed out)">Hover</button><button class="pp-btn${s.hist ? ' on' : ''}" data-pp="hist" title="Delta histogram pane under the chart">Δ hist</button></div>
-      ${help ? `<div class="pp-help"><b>Print Pro</b> — dollar delta per price row (buy − sell aggressor $).<br>Delta: net Δ$ · Volume: traded $ · Classic: bid × ask $, diagonal imbalances tinted.<br>Big prints: rows at or above the $ threshold get a pill; the bar's largest |Δ$| row is lavender.<br>Hover a row for Bid / Ask / Δ in $ and ${unitsLabel()}. Zoomed in: click a column for the loupe (← → bar · + − rows · Esc).<br>Zoomed out: candle markers (yellow POC, lavender largest print), the cyan Loupe Frame (drag · corner / wheel resize · [ ] zoom · Esc off; Follow = live bar) and a mini footprint when you hover a candle.<br>Needs real trades with sides (crypto, Kraken FX, futures); candle-history bars are estimates.</div>` : ''}`;
+      ${help ? `<div class="pp-help"><b>TM Print Pro</b> — dollar delta per price row (buy − sell aggressor $).<br>Delta: net Δ$ · Volume: traded $ · Classic: bid × ask $, diagonal imbalances tinted.<br>Big prints: rows at or above the $ threshold get a pill; the bar's largest |Δ$| row is lavender.<br>Hover a row for Bid / Ask / Δ in $ and ${unitsLabel()}. Zoomed in: click a column for the loupe (← → bar · + − rows · Esc).<br>Zoomed out: candle markers (yellow POC, lavender largest print), the cyan Loupe Frame (drag · corner / wheel resize · [ ] zoom · Esc off; Follow = live bar) and a mini footprint when you hover a candle.<br>Needs real trades with sides (crypto, Kraken FX, futures); candle-history bars are estimates.</div>` : ''}`;
     renderLegend();
   };
   card.addEventListener('click', (ev) => {
@@ -1325,11 +1325,11 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   // ⚙: lookback, row size, units.
   const openGear = () => {
     const s = S();
-    const lb = prompt('Print Pro — bars to draw (lookback)', String(s.lookback));
+    const lb = prompt('TM Print Pro — bars to draw (lookback)', String(s.lookback));
     if (lb === null) return;
-    const rt = prompt('Print Pro — tick rows per label', String(s.rowTicks));
+    const rt = prompt('TM Print Pro — tick rows per label', String(s.rowTicks));
     if (rt === null) return;
-    const un = prompt(`Print Pro — units label (blank = auto: ${unitsLabel()})`, s.units);
+    const un = prompt(`TM Print Pro — units label (blank = auto: ${unitsLabel()})`, s.units);
     set({ lookback: Math.max(10, Math.min(2000, Math.round(Number(lb)) || s.lookback)), rowTicks: Math.max(1, Math.min(500, Math.round(Number(rt)) || s.rowTicks)), units: (un ?? '').trim().slice(0, 12) });
   };
   // Settings follow the symbol.
@@ -1351,12 +1351,12 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   item.dataset.ofs = 'printPro';
   const tog = document.createElement('button');
   tog.className = 'ofsTog';
-  tog.textContent = 'Print Pro';
-  tog.title = 'Print Pro — dollar-delta footprint: Δ$ per price row, big-print pills, row tooltip and a bar loupe';
+  tog.textContent = 'TM Print Pro';
+  tog.title = 'TM Print Pro — dollar-delta footprint: Δ$ per price row, big-print pills, row tooltip and a bar loupe';
   const gearBtn = document.createElement('button');
   gearBtn.className = 'ofsGear';
   gearBtn.textContent = '⚙';
-  gearBtn.title = 'Print Pro settings';
+  gearBtn.title = 'TM Print Pro settings';
   item.append(tog, gearBtn);
   const setEnabled = (on: boolean) => {
     enabled = on;

@@ -645,6 +645,28 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.38.2 — Audit fixes, TradeMax names and colours, setup expiry shown
+
+- Audit (ECC reviewers + REA on the shipped build). Fixed:
+  - Liquidity engine: a candle whose sweeps arrived as the event log was trimmed lost them (study + behaviour). The
+    plan study was re-run: overall −0.10 R (550 trades), synthetics +0.85 R (160 trades, t 2.7).
+  - Plan simulator: a candle gapping through both the limit and the stop booked +1 R (or NaN); now no trade.
+  - Live orders never fail silently: a flatten / stop or target move / cancel / entry that is refused or cannot reach
+    the bridge raises an alert + audit entry; flatten keeps the working-order state until it is actually sent.
+  - Chart windows: live limits, the daily-loss lock and the audit log are shared by all windows (the lock is re-read
+    before arming); TradingView alerts go to the main window only; a window cannot write to / close another
+    window's vendor connection or stop another window's CCXT feed.
+  - UI: stale "Last setup" after a symbol switch, TM VP Suite canvas listeners removed on destroy, bar countdown no
+    longer overlaps the time axis.
+- Liquidity Map: the armed level is drawn across its 30-candle window ("expires in N candles", with the clock time on
+  the card); a ✕ / ✓ and a "Last setup … → EXPIRED / CANCELLED / WON / LOST at HH:MM — reason" line show when and why
+  each setup ended. Tested alternatives (60 / 90 candles, no expiry, reclaim entry) were all worse out of sample.
+- TradeMax names and colours: TM Kumo AI, TM Print Pro, TM Pulse V2, TM XRay, TM VP Suite, TM Best Orderflow,
+  TM Quantum Flow, TM Creamer; their panels, dialogs and labels in the TradeMax gold / red on dark. Data colours and
+  saved settings unchanged.
+- Docs: Master User Guide 1.38 (1.1, 3.2, 3.3, 11.8, 16.2), Indicators & Strategies Guide Part 1B (everything since
+  1.21), Feeds × Indicators Playbook updated.
+
 ## v1.38.1 — Bar countdown on the price axis
 
 - The bar-close countdown (View → Chart display → Bar countdown) now shows on the price axis right under the blue

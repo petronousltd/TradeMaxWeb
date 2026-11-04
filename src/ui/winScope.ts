@@ -10,6 +10,8 @@
  * Usage: `import './ui/winScope';` as the very first import of main.ts.
  */
 const REMOVED = '\u0000removed';
+/** Keys every window shares (never scoped): live-trading limits, the day lock, the audit log, prop accounts. */
+const SHARED = /^trademax\.live\./;
 
 /** Window number from the page address (1 = the main window). */
 export function windowIdFrom(search: string): number {
@@ -27,17 +29,17 @@ export function scopeStorage(proto: Pick<Storage, 'getItem' | 'setItem' | 'remov
   const set = proto.setItem;
   const remove = proto.removeItem;
   proto.getItem = function (this: Storage, key: string): string | null {
-    if (this !== store) return get.call(this, key);
+    if (this !== store || SHARED.test(key)) return get.call(this, key);
     const own = get.call(this, prefix + key);
     if (own === REMOVED) return null;
     return own !== null ? own : get.call(this, key);
   };
   proto.setItem = function (this: Storage, key: string, value: string): void {
-    if (this !== store) return set.call(this, key, value);
+    if (this !== store || SHARED.test(key)) return set.call(this, key, value);
     set.call(this, prefix + key, String(value));
   };
   proto.removeItem = function (this: Storage, key: string): void {
-    if (this !== store) return remove.call(this, key);
+    if (this !== store || SHARED.test(key)) return remove.call(this, key);
     set.call(this, prefix + key, REMOVED);
   };
 }

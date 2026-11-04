@@ -45,16 +45,16 @@ const CSS = `
 .kai-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .kai-row input[type=password]{flex:1;min-width:160px}
 .kai-row select{max-width:260px}
-.kai-go{background:var(--accent,#2962ff);color:#fff;border:0;padding:5px 12px;border-radius:4px;font-weight:600;cursor:pointer}
+.kai-go{background:var(--accent,#f2b705);color:#1a1000;border:0;padding:5px 12px;border-radius:4px;font-weight:600;cursor:pointer}
 .kai-go:disabled{opacity:.5;cursor:default}
-.kai-card{border:1px solid var(--border,#333);border-radius:6px;padding:8px 10px}
+.kai-card{border:1px solid var(--border,#3a2a20);border-radius:6px;padding:8px 10px}
 .kai-dir{font-size:16px;font-weight:700}
 .kai-up{color:#26a69a}.kai-down{color:#ef5350}.kai-range{color:#ffb74d}
-.kai-muted{color:var(--muted,#8a8f98)}
+.kai-muted{color:var(--muted,#a8957d)}
 .kai-err{color:#ef5350}
 .kai ul{margin:4px 0 0 16px;padding:0}
 .kai-table{width:100%;border-collapse:collapse}
-.kai-table td,.kai-table th{padding:2px 4px;border-bottom:1px solid var(--border,#2a2e39);text-align:left}
+.kai-table td,.kai-table th{padding:2px 4px;border-bottom:1px solid var(--border,#3a2a20);text-align:left}
 `;
 
 export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: () => KumoFlowBar[] }): { open(): void; destroy(): void } {
@@ -149,7 +149,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     const a = api();
     for (const body of bodies) {
       if (!a) {
-        body.innerHTML = '<div class="kai"><p>Kumo AI needs the TradeMax desktop app (the NVIDIA key is kept by the desktop process).</p></div>';
+        body.innerHTML = '<div class="kai"><p>TM Kumo AI needs the TradeMax desktop app (the NVIDIA key is kept by the desktop process).</p></div>';
         continue;
       }
       const keyRow = status?.hasKey
@@ -158,7 +158,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
            <div class="kai-muted">Create one at build.nvidia.com → API Keys. It is stored encrypted on this computer and only sent to NVIDIA.</div>`;
       body.innerHTML = `<div class="kai">
         ${keyRow}
-        <div class="kai-muted">Model: <b>nvidia/kumo-relational</b> · reads only 💧 Liquidity Map · 🔎 Liquidity scan · ⚛ Quantum Flow · Top-down MTF for this market: their readings on ~200 past candles with whether price then reached ±1 / 2 / 3 ATR within ${KUMO_HORIZON} candles, then the same readings for now.</div>
+        <div class="kai-muted">Model: <b>nvidia/kumo-relational</b> · reads only 💧 Liquidity Map · 🔎 Liquidity scan · ⚛ TM Quantum Flow · Top-down MTF for this market: their readings on ~200 past candles with whether price then reached ±1 / 2 / 3 ATR within ${KUMO_HORIZON} candles, then the same readings for now.</div>
         <div class="kai-row"><button class="kai-go" data-kai="go" ${status?.hasKey && !busy && app.feed ? '' : 'disabled'}>🔮 Forecast ${esc(app.feed?.symbol ?? '')} ${tfLabel(app.cfg.timeframeMs)}</button>
           <label><input type="checkbox" data-kai="show"${showOnChart ? ' checked' : ''}> Draw on chart</label>
           ${busy ? `<span class="kai-muted">${esc(busy)}</span>` : ''}</div>
@@ -328,7 +328,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     } else if (act === 'go') void forecast();
     else if (act === 'rescore') void rescoreAll();
     else if (act === 'clear') {
-      if (!confirm('Clear the Kumo AI track record on this computer?')) return;
+      if (!confirm('Clear the TM Kumo AI track record on this computer?')) return;
       records = [];
       last = undefined;
       save();
@@ -404,8 +404,8 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     const res = r.outcome ? (r.outcome === 'target' ? ' ✓' : r.outcome === 'invalidated' ? ' ✗' : ' · expired') : '';
     const lbl =
       r.dir === 'range'
-        ? `Kumo AI range ${fmtP(r.invalidation)}–${fmtP(r.target)}${res}`
-        : `Kumo AI ${r.dir === 'up' ? '▲' : '▼'} ${fmtP(r.target)} (${(((r.target - r.price) / r.price) * 100).toFixed(2)} %)${res}${off(ytRaw, yt)}`;
+        ? `TM Kumo AI range ${fmtP(r.invalidation)}–${fmtP(r.target)}${res}`
+        : `TM Kumo AI ${r.dir === 'up' ? '▲' : '▼'} ${fmtP(r.target)} (${(((r.target - r.price) / r.price) * 100).toFixed(2)} %)${res}${off(ytRaw, yt)}`;
     // Labels end at the arrow tip (the plot's right edge can sit under the volume profile).
     g.fillText(lbl, Math.max(8, x1 - g.measureText(lbl).width - 6), yt + (yt <= top + 1 ? 14 : -5));
     if (r.dir !== 'range') {
@@ -425,7 +425,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     new CustomEvent('trademax:mini-register', {
       detail: {
         key: 'kumo-ai',
-        title: '🔮 Kumo AI — where next, how far',
+        title: '🔮 TM Kumo AI — where next, how far',
         build: (body: HTMLElement) => {
           bodies.add(body);
           const h = (e: Event) => void onWin(e);
@@ -449,7 +449,7 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
   const col = group?.querySelector<HTMLElement>('.rcol2');
   if (col) {
     const btn = document.createElement('button');
-    btn.textContent = '🔮 Kumo AI forecast';
+    btn.textContent = '🔮 TM Kumo AI forecast';
     btn.title = 'NVIDIA-hosted AI: where this market goes next, how far, and what proves it wrong — scored afterwards';
     btn.addEventListener('click', open);
     col.append(btn);

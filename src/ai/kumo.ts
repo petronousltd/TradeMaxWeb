@@ -94,7 +94,7 @@ export function kumoSources(ctx: Pick<KumoContext, 'analysis' | 'flow' | 'reads'
   return [
     { name: 'Liquidity Map', ok: !!ctx.analysis },
     { name: 'Liquidity scan', ok: !!ctx.analysis },
-    { name: 'Quantum Flow', ok: !!ctx.flow },
+    { name: 'TM Quantum Flow', ok: !!ctx.flow },
     { name: 'Top-down MTF', ok: !!ctx.reads?.length },
   ];
 }
@@ -117,9 +117,9 @@ export function atrOf(bars: readonly ExpBar[], n = 14): number {
 export const KUMO_SYSTEM = `You are Kumo, a disciplined market analyst inside a trading platform.
 You receive the readings of exactly four panels for ONE market: (1) Top-down MTF — trend and structure per timeframe;
 (2) Liquidity Map — resting-stop pools and how this market behaved after sweeps and breaks, each next to chance;
-(3) Liquidity scan — the rule-based WAIT / WATCH / PLAN verdict; (4) Quantum Flow — trade-tape microstructure and
+(3) Liquidity scan — the rule-based WAIT / WATCH / PLAN verdict; (4) TM Quantum Flow — trade-tape microstructure and
 self-learning next-bar models with their live hit rates. Base every reason ONLY on these four panels and name the panel
-it comes from; do not invent news, candles or other indicators. Quantum Flow measured the SIZE of the next move, not its
+it comes from; do not invent news, candles or other indicators. TM Quantum Flow measured the SIZE of the next move, not its
 direction: use it for how far / how soon, and use Q-Prob for direction only if its live hit rate is 55 % or better.
 Trust a behaviour only where it beats chance. Decide where price most likely goes next on the given chart timeframe and
 how far, or say "range" when the panels do not agree on a direction. Targets should be realistic: usually the next
@@ -189,7 +189,7 @@ export function buildKumoPrompt(ctx: KumoContext): string {
   }
 
   const q = ctx.flow;
-  lines.push('', '4. Quantum Flow (last closed bar):');
+  lines.push('', '4. TM Quantum Flow (last closed bar):');
   if (q) {
     lines.push(`- candle forecast: ${share(q.candlePBig)} chance the next bar moves more than usual (${record(q.candleHits, q.candleCalls)})`);
     if (q.bars) {

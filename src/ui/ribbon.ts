@@ -267,7 +267,7 @@ function showHelp(kind: 'keys' | 'about'): void {
     kind === 'keys'
       ? `<h3>Keyboard shortcuts</h3><table>${SHORTCUTS.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td>${v}</td></tr>`).join('')}</table>`
       : `<h3>TradeMax</h3><p><b>Powered by Petronous Ltd</b></p><p>Command icons by <a href="https://icons8.com" target="_blank" rel="noopener">Icons8</a>.</p><p>Order-flow and volume-analysis platform: footprint, profiles, CVD, heatmap, DOM, absorption,
-         positioning, options/GEX, backtesting and the Creamer-process strategy engine (paper).</p>
+         positioning, options/GEX, backtesting and the TM Creamer-process strategy engine (paper).</p>
          <p class="muted">Educational software, not financial advice. Market data belongs to the respective exchanges and vendors.</p>`;
   $<HTMLDialogElement>('helpDialog').showModal();
 }

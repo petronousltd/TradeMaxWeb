@@ -204,16 +204,16 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
 .rs-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0}
 .rs-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .rs-bar select{margin-left:4px}
-.rs-go{background:#c62828;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:600;cursor:pointer}
+.rs-go{background:var(--accent2,#d32f2f);color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:600;cursor:pointer}
 .rs-chk{display:flex;gap:4px;align-items:center}
-.rs-sum{color:var(--muted,#a8968a)}
+.rs-sum{color:var(--muted,#a8957d)}
 .rs-table{width:100%;border-collapse:collapse;table-layout:auto}
-.rs-table th{text-align:left;color:var(--muted,#a8968a);font-weight:500;border-bottom:1px solid #3a2c25;padding:3px 6px}
-.rs-table td{border-bottom:1px solid #2c231f;padding:4px 6px;vertical-align:top}
+.rs-table th{text-align:left;color:var(--muted,#a8957d);font-weight:500;border-bottom:1px solid var(--border,#3a2a20);padding:3px 6px}
+.rs-table td{border-bottom:1px solid #2c1d14;padding:4px 6px;vertical-align:top}
 .rs-table button{cursor:pointer;white-space:nowrap;padding:2px 6px}
 .rs-table td:nth-child(3){white-space:normal}
 .rs-table td:last-child{width:1%}
-.rs-buy{color:#26a69a}.rs-sell{color:#ef5350}.rs-setup{color:#54aaee}.rs-muted{color:var(--muted,#a8968a);font-size:11px}
+.rs-buy{color:#26a69a}.rs-sell{color:#ef5350}.rs-setup{color:#54aaee}.rs-muted{color:var(--muted,#a8957d);font-size:11px}
 .rs-note{margin-top:4px}`;
     document.head.append(st);
   }

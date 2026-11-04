@@ -73,6 +73,16 @@ describe('Liquidity PLAN rules', () => {
     expect(simulatePlans(straight, cont, 'sweepConfirm', opts)[0]).toMatchObject({ state: 'cancelled', reason: expect.stringMatching(/target/) });
   });
 
+  it('records the candle where every plan ended (for the chart and card)', () => {
+    const flat = candles([...SETUP, ...Array.from({ length: 5 }, () => [101, 98, 99] as [number, number, number])]);
+    const [exp] = simulatePlans(flat, cont, 'sweepConfirm', { ...opts, armBars: 3 });
+    expect(exp).toMatchObject({ state: 'expired', endIdx: BREAK + 3, reason: 'no opposing sweep in time' });
+    const broken = candles([...SETUP, [103, 99, 102.5], [112, 104, 111], [111, 94, 95]]);
+    expect(simulatePlans(broken, cont, 'sweepConfirm', opts)[0]).toMatchObject({ state: 'cancelled', endIdx: BREAK + 2, reason: expect.stringMatching(/opposing pool broken/) });
+    const [won] = simulatePlans(swept, cont, 'sweepConfirm', opts);
+    expect(won.endIdx).toBe(won.exitIdx);
+  });
+
   it('counts a candle that touches both stop and target as a loss (conservative)', () => {
     const both = candles([...SETUP, [103, 99, 102.5], [110.6, 104, 107], [112, 94, 100]]);
     const [t] = simulatePlans(both, cont, 'sweepConfirm', opts);

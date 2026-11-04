@@ -386,6 +386,7 @@ function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
     if (!subs.has(sid) && subs.size >= 32) return { error: 'Too many CCXT feeds open — close some first.' };
     // Data goes back to the window that started the feed (several chart windows may run CCXT feeds at once).
     const wc = _e && _e.sender;
+    if (subs.has(sid) && wc && !(owned.get(wc) && owned.get(wc).has(sid))) return { error: 'This feed id belongs to another window.' };
     const to = wc && typeof wc.send === 'function' ? (p) => !wc.isDestroyed() && wc.send('ccxt-data', p) : (p) => send('ccxt-data', p);
     start(sid, id, String(req.symbol ?? '').slice(0, 64), to);
     if (wc && typeof wc.on === 'function') {
@@ -407,6 +408,8 @@ function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
     return { ok: true };
   });
   ipcMain.handle('ccxt-stop', (_e, req) => {
+    const own = _e && _e.sender ? owned.get(_e.sender) : undefined;
+    if (_e && _e.sender && !(own && own.has(String(req && req.sid)))) return { ok: true };
     stop(String(req && req.sid));
     if (_e && _e.sender) owned.get(_e.sender)?.delete(String(req && req.sid));
     return { ok: true };

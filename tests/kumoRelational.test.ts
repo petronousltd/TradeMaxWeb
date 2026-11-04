@@ -57,7 +57,7 @@ describe('Kumo relational request (NVIDIA kumo-relational)', () => {
     const feats = cols.slice(4);
     expect(cols.slice(0, 4)).toEqual(['instance_id', 'market_id', 'direction', 'level_atr']);
     expect(new Set(feats)).toEqual(new Set(Object.keys(FEATURE_PANELS)));
-    expect(new Set(Object.values(FEATURE_PANELS))).toEqual(new Set(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'Quantum Flow']));
+    expect(new Set(Object.values(FEATURE_PANELS))).toEqual(new Set(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'TM Quantum Flow']));
     // No raw price-change / range columns from outside the panels.
     for (const c of ['ret5', 'ret20', 'ret100', 'rangePos', 'atrPct', 'htf']) expect(cols).not.toContain(c);
     expect(p.schema.related_tables.bars.columns.scanState).toEqual({ dtype: 'string', stype: 'categorical' });
@@ -68,7 +68,7 @@ describe('Kumo relational request (NVIDIA kumo-relational)', () => {
     const row = p.predict.related_tables.bars.rows[0];
     expect(row[cols.indexOf('qfBig')]).toBeNull();
     expect(typeof row[cols.indexOf('qfCandleBig')]).toBe('number');
-    expect(req.sources.map((x) => x.name)).toEqual(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'Quantum Flow']);
+    expect(req.sources.map((x) => x.name)).toEqual(['Liquidity Map', 'Liquidity scan', 'Top-down MTF', 'TM Quantum Flow']);
     expect(req.sources[3].note).toBe('candle forecast only — tape on 0 past candles, needs 20 (keep the feed running)');
   });
 

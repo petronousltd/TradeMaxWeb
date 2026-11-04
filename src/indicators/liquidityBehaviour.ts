@@ -56,10 +56,9 @@ export function measureBehaviour(bars: readonly ExpBar[], opts: { horizon?: numb
   const out: Behaviour = { bars: bars.length, toward: vs(), sweep: after(), break: after() };
   const e = new LiquidityEngine();
   for (let i = 0; i < bars.length; i++) {
-    const before = e.sweeps.length;
     e.push(bars[i]);
     if (i < warmup || !(e.atr > 0)) continue;
-    for (const s of e.sweeps.slice(before)) {
+    for (const s of e.lastSweeps) {
       if (s.t !== bars[i].t) continue;
       const a = out[s.how];
       const dir = s.pool.side === 'buy' ? 1 : -1;
@@ -125,6 +124,9 @@ export interface NextAction {
   opp?: number;
   /** Reward : risk of an open plan. */
   rr?: number;
+  /** Armed: candles left before it expires, and the time of the event that armed it. */
+  left?: number;
+  armedAt?: number;
 }
 
 /** Rule the PLAN uses (scripts/liquidityPlanStudy.ts: best out-of-sample result after costs of the three tested). */
@@ -146,14 +148,36 @@ export function planTestedNote(cat?: string): string {
  * Only events in the last few hundred candles count; one plan at a time.
  */
 export function livePlan(bars: readonly ExpBar[], behaviour: Behaviour, rule: PlanRule = PLAN_RULE): PlanTrade | undefined {
-  if (bars.length < 150) return undefined;
+  return planHistory(bars, behaviour, rule).live;
+}
+
+const isLive = (t: PlanTrade) => t.state === 'armed' || t.state === 'open' || t.state === 'pending';
+
+/** A plan that has ended, with the times it armed and ended. */
+export type EndedPlan = PlanTrade & { endT: number; endedAgo: number };
+
+/**
+ * The running plan (as livePlan) and the most recent plan that ended within the last `maxAgo` closed candles — so the
+ * chart and card can say when and why an armed setup or a plan went away (expired, cancelled, won, lost).
+ */
+export function planHistory(bars: readonly ExpBar[], behaviour: Behaviour, rule: PlanRule = PLAN_RULE, maxAgo = 48): { live?: PlanTrade; ended?: EndedPlan } {
+  if (bars.length < 150) return {};
   const v = { sweep: verdict(behaviour.sweep), break: verdict(behaviour.break) } as Record<'sweep' | 'break', Verdict>;
-  if (![v.sweep, v.break].some((x) => x === 'continues' || x === 'reverses')) return undefined;
+  if (![v.sweep, v.break].some((x) => x === 'continues' || x === 'reverses')) return {};
   const w = bars.slice(-1500);
   const from = Math.max(DEFAULT_PLAN_OPTS.warmup, w.length - (DEFAULT_PLAN_OPTS.armBars + DEFAULT_PLAN_OPTS.maxHold + 5));
-  const last = simulatePlans(w, (how) => v[how], rule, {}, from).pop();
-  if (!last || (last.state !== 'armed' && last.state !== 'open' && last.state !== 'pending')) return undefined;
-  return { ...last, ageBars: w.length - 1 - last.eventIdx };
+  const plans = simulatePlans(w, (how) => v[how], rule, {}, from);
+  const last = plans[plans.length - 1];
+  const live = last && isLive(last) ? { ...last, ageBars: w.length - 1 - last.eventIdx } : undefined;
+  let ended: EndedPlan | undefined;
+  for (let k = plans.length - 1; k >= 0; k--) {
+    const p = plans[k];
+    if (isLive(p) || p.endIdx === undefined) continue;
+    const ago = w.length - 1 - p.endIdx;
+    if (ago <= maxAgo) ended = { ...p, endT: w[p.endIdx].t, endedAgo: ago };
+    break;
+  }
+  return { live, ended };
 }
 
 export interface ActionContext {
@@ -218,7 +242,7 @@ export function suggestNextAction(c: ActionContext): NextAction {
       if (tested) steps.push(tested);
       if (c.htf && c.htf !== pl.dir) steps.push('Against the higher-timeframe trend — size down or skip.');
       steps.push('Paper trade it first; past behaviour can change.');
-      return { kind: 'watch', stage: 'armed', headline: `Armed ${side} — ${pl.dir < 0 ? 'sell' : 'buy'} after a sweep of ${oppTxt}`, steps, dir: pl.dir, target: pl.target, opp: opp.price };
+      return { kind: 'watch', stage: 'armed', headline: `Armed ${side} — ${pl.dir < 0 ? 'sell' : 'buy'} after a sweep of ${oppTxt}`, steps, dir: pl.dir, target: pl.target, opp: opp.price, left: Math.max(0, left), armedAt: pl.eventT };
     }
     const rr = Math.abs(pl.target - pl.entry!) / Math.abs(pl.entry! - pl.stop!);
     steps.push(why);

@@ -546,21 +546,29 @@ function registerVendorNet() {
     send: (ch, payload) => {
       const owner = payload && vendorOwner.get(String(payload.id));
       if (owner && !owner.isDestroyed()) owner.send(ch, payload);
-      else if (!owner) sendToWin(ch, payload);
+      // A connection's frames never go to every window (e.g. frames arriving while it closes).
+      else if (!owner && !(payload && payload.id !== undefined)) sendToWin(ch, payload);
     },
     // TradeMax's own listeners: MT5 bridge, DTC server, both TradingView webhooks, the SSO callback.
     reservedPorts: () => [MT5_PORT, 11099, 53682, tvHook.status().port, tvSig ? tvSig.config().port : 8790].filter((p) => Number.isInteger(p)),
   });
   ipcMain.handle('vendor-config-get', () => vendorNet.view());
   ipcMain.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
+  const ownsVendor = (e, id) => {
+    const o = vendorOwner.get(String(id));
+    return !o || o === e.sender || o.isDestroyed();
+  };
   ipcMain.handle('vendor-open', (_e, id, vendor, channel, opts) => {
+    if (!ownsVendor(_e, id)) return { error: 'This connection id belongs to another window.' };
     vendorOwner.set(String(id), _e.sender);
     return vendorNet.open(String(id), String(vendor), String(channel), opts && typeof opts === 'object' ? { path: String(opts.path || '') } : {});
   });
   ipcMain.on('vendor-write', (_e, id, data) => {
+    if (!ownsVendor(_e, id)) return;
     vendorNet.write(String(id), typeof data === 'string' ? data : data instanceof Uint8Array ? data : undefined);
   });
   ipcMain.on('vendor-close', (_e, id) => {
+    if (!ownsVendor(_e, id)) return;
     vendorOwner.delete(String(id));
     vendorNet.close(String(id));
   });
@@ -573,7 +581,7 @@ function registerVendorNet() {
 const { createTvWebhook } = require('./tvSignalHook.cjs');
 let tvSig;
 function registerTvSignals() {
-  tvSig = createTvWebhook({ file: path.join(app.getPath('userData'), 'tv-signals.json'), safeStorage, send: (ch, p) => sendToWin(ch, p) });
+  tvSig = createTvWebhook({ file: path.join(app.getPath('userData'), 'tv-signals.json'), safeStorage, send: (ch, p) => win && !win.isDestroyed() && win.webContents.send(ch, p) });
   ipcMain.handle('tvsig-config-get', () => tvSig.config());
   ipcMain.handle('tvsig-config-set', (_e, patch) =>
     tvSig.setConfig(patch && typeof patch === 'object' ? { enabled: patch.enabled, port: patch.port, restrictToTvIps: patch.restrictToTvIps, rotatePassphrase: !!patch.rotatePassphrase } : {}),

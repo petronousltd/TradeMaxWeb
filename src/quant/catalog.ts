@@ -161,7 +161,7 @@ export const CATALOG: CatalogEntry[] = [
   e('obi', HF, 'Order-book imbalance / order-flow alpha', 'Predict short-term moves from book imbalance, microprice and aggressive flow.', 'live', arb('Microstructure')),
   e('queue', HF, 'Queue positioning & rebate capture', 'Manage queue priority to earn rebates.', 'scanner', arb('Microstructure (queue-position estimate)')),
   e('leadlag', HF, 'Cross-asset lead-lag', 'Futures leading cash, one ETF leading another, one venue leading another.', 'backtest', lab('leadlag')),
-  e('ofdelta', HF, 'Footprint delta, absorption & imbalances', 'TradeMax’s order-flow engine: CVD, stacked imbalances, absorption and the Creamer process (TradeMax extra).', 'live', { where: 'strategyTab', panel: 'Chart + Strategy tab (paper)' }),
+  e('ofdelta', HF, 'Footprint delta, absorption & imbalances', 'TradeMax’s order-flow engine: CVD, stacked imbalances, absorption and the TM Creamer process (TradeMax extra).', 'live', { where: 'strategyTab', panel: 'Chart + Strategy tab (paper)' }),
   e('icebergs', HF, 'Iceberg & stop-run detection', 'Spot refilling hidden orders and stop cascades in the tape (TradeMax extra).', 'live', { where: 'vistaTab', panel: 'Vista / Tape' }),
 
   // 10. Portfolio Construction & Risk-Based

@@ -19,7 +19,9 @@ import type { ExpBar } from '../indicators/expansion';
 import { baselineProbability, bookPools, drawProbability, DrawModel, LiquidityEngine, liquidationClusters, Pool } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
-import { AWAY_BARS, Behaviour, latestExpansion, livePlan, measureBehaviour, NextAction, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
+import { AWAY_BARS, Behaviour, EndedPlan, latestExpansion, measureBehaviour, NextAction, planHistory, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
+import { DEFAULT_PLAN_OPTS } from '../indicators/liquidityPlan';
+import { localTime } from '../core/session';
 import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ChartView } from './chart';
@@ -47,6 +49,20 @@ interface ClassRecord {
 }
 const STUDY = study as unknown as { classes: Record<string, ClassRecord>; horizon: number };
 
+/** Short words for why a plan ended (the simulator's reasons). */
+function endedWords(p: EndedPlan, fmt: (x: number) => string): { outcome: string; why: string; good: boolean } {
+  const opp = p.opp ? `${p.opp.side === 'buy' ? 'BSL' : 'SSL'} ${fmt(p.opp.price)}` : 'the opposing pool';
+  const r = p.reason ?? '';
+  if (p.state === 'won') return { outcome: 'WON', why: `target ${fmt(p.target)} reached${p.r !== undefined ? ` (+${p.r.toFixed(1)} R)` : ''}`, good: true };
+  if (p.state === 'lost') return { outcome: 'LOST', why: 'stop hit (−1 R)', good: false };
+  if (p.state === 'timeout') return { outcome: 'CLOSED', why: `still open after ${DEFAULT_PLAN_OPTS.maxHold} candles`, good: (p.r ?? 0) > 0 };
+  if (r === 'no opposing sweep in time') return { outcome: 'EXPIRED', why: `no sweep of ${opp} within ${DEFAULT_PLAN_OPTS.armBars} candles`, good: false };
+  if (r === 'target reached before the opposing sweep') return { outcome: 'CANCELLED', why: `target ${fmt(p.target)} reached before any sweep — the move came without an entry`, good: false };
+  if (r.startsWith('opposing pool broken')) return { outcome: 'CANCELLED', why: `a candle closed ${p.dir > 0 ? 'below' : 'above'} ${opp}: the pool broke`, good: false };
+  if (r === 'no room to the target') return { outcome: 'CANCELLED', why: 'the sweep closed beyond the target: no room left', good: false };
+  return { outcome: p.state.toUpperCase(), why: r || p.state, good: false };
+}
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 /** This market's behaviour as two small SVG charts: observed vs chance bars, and "back where it came from" over time. */
@@ -67,10 +83,10 @@ function behaviourCharts(b: Behaviour): string {
       const tag = vd === 'continues' ? 'above chance' : vd === 'reverses' ? 'below chance' : vd === 'chance' ? '≈ chance' : 'too few';
       const col = vd === 'continues' ? '#26a69a' : vd === 'reverses' ? '#ef5350' : '#90a4ae';
       if (!Number.isFinite(r.obs)) return `<text x="0" y="${y + 12}" fill="#9e9e9e" font-size="11">${label}: no cases yet</text>`;
-      return `<text x="0" y="${y + 9}" fill="#cfd8dc" font-size="10.5">${label}</text>
+      return `<text x="0" y="${y + 9}" fill="#eadfce" font-size="10.5">${label}</text>
 <text x="0" y="${y + 21}" fill="${col}" font-size="10">${(r.obs * 100).toFixed(0)}% vs ${(r.chance * 100).toFixed(0)}% · n ${v.n} · ${tag}</text>
 <rect x="${X0}" y="${y + 2}" width="${x(r.obs * 100) - X0}" height="9" fill="${col}" rx="2"/>
-<rect x="${X0}" y="${y + 13}" width="${x(r.chance * 100) - X0}" height="5" fill="#607d8b" rx="1"/>`;
+<rect x="${X0}" y="${y + 13}" width="${x(r.chance * 100) - X0}" height="5" fill="#7d6b57" rx="1"/>`;
     })
     .join('');
   const pts = (a: { away: number[]; awayN: number[] }) =>
@@ -81,14 +97,14 @@ function behaviourCharts(b: Behaviour): string {
   const y50 = 8 + 20 * 2.2;
   return `<svg viewBox="0 0 ${W} 98" width="100%" style="max-width:${W}px;display:block;margin:2px 0 6px" role="img" aria-label="This market's rates vs chance">
 ${bars}
-<text x="${X0}" y="96" fill="#78909c" font-size="9">bar = this market · thin = chance</text>
+<text x="${X0}" y="96" fill="#a8957d" font-size="9">bar = this market · thin = chance</text>
 </svg>
 <svg viewBox="0 0 340 110" width="100%" style="max-width:340px;display:block;margin:0 0 4px" role="img" aria-label="Share back on the side it came from after 5 to 50 bars">
-<line x1="25" x2="320" y1="${y50}" y2="${y50}" stroke="#78909c" stroke-dasharray="4 3"/>
-<text x="322" y="${y50 + 3}" fill="#78909c" font-size="9">50%</text>
+<line x1="25" x2="320" y1="${y50}" y2="${y50}" stroke="#a8957d" stroke-dasharray="4 3"/>
+<text x="322" y="${y50 + 3}" fill="#a8957d" font-size="9">50%</text>
 <polyline points="${pts(b.sweep)}" fill="none" stroke="#ffb74d" stroke-width="2"/>
 <polyline points="${pts(b.break)}" fill="none" stroke="#4dd0e1" stroke-width="2" stroke-dasharray="2 3"/>
-${AWAY_BARS.map((h, k) => `<text x="${30 + k * 95}" y="106" fill="#90a4ae" font-size="9" text-anchor="middle">${h} bars</text>`).join('')}
+${AWAY_BARS.map((h, k) => `<text x="${30 + k * 95}" y="106" fill="#a8957d" font-size="9" text-anchor="middle">${h} bars</text>`).join('')}
 <text x="25" y="8" fill="#ffb74d" font-size="9.5">after sweeps (${b.sweep.n})</text><text x="140" y="8" fill="#4dd0e1" font-size="9.5">after breaks (${b.break.n})</text>
 </svg>
 <p class="mu" style="margin-top:0">Lines: share back on the side it came from (moved away from the taken level), 30–70 % scale. A rate is called above / below chance only with ≥ 30 cases and ≥ 2 standard errors.</p>`;
@@ -179,16 +195,27 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
       behBusy = false;
     }
   }
-  let actionCache: { sig: string; a: NextAction } | undefined;
+  let actionCache: { sig: string; a: NextAction; ended?: EndedPlan } | undefined;
+  /** The last plan that ended recently (shown on the chart and the card with why it ended). */
+  const lastEnded = (): EndedPlan | undefined => (nextAction(), actionCache?.ended);
+  /** HH:MM in the chart's time zone (the time axis clock). */
+  const hhmm = (ts: number) => {
+    const m = localTime(ts, app.cfg.strategy.tz).minutes;
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  };
   const nextAction = (): NextAction | undefined => {
     const price = app.lastTrade?.price ?? engine.bars[engine.bars.length - 1]?.c;
-    if (price === undefined || !(engine.atr > 0)) return undefined;
+    if (price === undefined || !(engine.atr > 0)) {
+      actionCache = undefined;
+      return undefined;
+    }
     const sig2 = `${sig}|${beh?.key}|${Math.round(price / (engine.atr * 0.05))}`;
     if (actionCache?.sig === sig2) return actionCache.a;
     const d = nextDraw();
     const dp = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid.rowSize) - 1e-9)));
     const b = beh?.key === behKey() ? beh.b : undefined;
     const f = app.feed;
+    const hist = b ? planHistory(engine.bars, b) : {};
     const a = suggestNextAction({
       engine,
       price,
@@ -198,10 +225,10 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
       pBig: latestExpansion(engine.bars),
       htf: beh?.htf,
       fmt: (p) => p.toFixed(dp),
-      plan: b ? livePlan(engine.bars, b) : undefined,
+      plan: hist.live,
       cat: f ? categoryOf(f.feedKind ?? '', f.symbol) : undefined,
     });
-    actionCache = { sig: sig2, a };
+    actionCache = { sig: sig2, a, ended: hist.ended };
     return a;
   };
 
@@ -298,20 +325,59 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
                 [act.target, 'Plan target', '#26a69a'],
               ]
             : [];
+      const tfMs = app.cfg.timeframeMs;
+      const xOf = (t: number) => Math.max(0, Math.min(right, tr.tsToX(t) + (tr.barW ?? 0) / 2));
       if (levels.length)
         for (const [p, label, col] of levels) {
           if (p === undefined || !inView(p)) continue;
           const y = Math.round(tr.pToY(p)) + 0.5;
+          // The armed level spans the window it is live for: from the event to its expiry candle.
+          const armedLine = act?.stage === 'armed' && p === act.opp && act.armedAt !== undefined;
+          const x0 = armedLine ? xOf(act.armedAt!) : right * 0.6;
+          const x1 = armedLine ? xOf(act.armedAt! + DEFAULT_PLAN_OPTS.armBars * tfMs) : right;
           g.strokeStyle = col;
           g.lineWidth = 1.5;
           g.setLineDash([2, 3]);
           g.beginPath();
-          g.moveTo(right * 0.6, y);
-          g.lineTo(right, y);
+          g.moveTo(x0, y);
+          g.lineTo(Math.max(x0 + 4, x1), y);
           g.stroke();
           g.setLineDash([]);
-          if (tr.labels) tr.labels.price({ price: p, text: label, color: col, priority: 95 });
+          const text = armedLine && act.left !== undefined ? `${label} · expires in ${act.left} candle${act.left === 1 ? '' : 's'}` : label;
+          if (tr.labels) tr.labels.price({ price: p, text, color: col, priority: 95 });
         }
+      // The last setup that ended: its level from where it armed to where it ended, with ✕ / ✓ and why.
+      const ended = bodies.size ? lastEnded() : undefined;
+      const endLevel = ended ? (ended.entry ?? ended.opp?.price) : undefined;
+      if (ended && endLevel !== undefined && inView(endLevel)) {
+        const dpE = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid.rowSize) - 1e-9)));
+        const w = endedWords(ended, (x) => x.toFixed(dpE));
+        const y = Math.round(tr.pToY(endLevel)) + 0.5;
+        const x0 = xOf(ended.eventT);
+        const x1 = xOf(ended.endT);
+        const col = w.good ? '#26a69a' : '#9e9e9e';
+        g.strokeStyle = col;
+        g.lineWidth = 1.5;
+        g.setLineDash([2, 3]);
+        g.beginPath();
+        g.moveTo(x0, y);
+        g.lineTo(Math.max(x0 + 4, x1), y);
+        g.stroke();
+        g.setLineDash([]);
+        g.font = '700 12px system-ui, sans-serif';
+        g.fillStyle = w.good ? '#26a69a' : '#ef5350';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(w.good ? '✓' : '✕', x1, y);
+        const leftward = x1 > right - 300;
+        g.font = '600 10px system-ui, sans-serif';
+        g.textAlign = leftward ? 'right' : 'left';
+        g.fillStyle = '#eadfce';
+        const side = ended.dir > 0 ? 'long' : 'short';
+        g.fillText(`${ended.entryIdx !== undefined ? 'Plan' : 'Armed'} ${side} ${w.outcome.toLowerCase()} ${hhmm(ended.endT + tfMs)}: ${w.why}`, x1 + (leftward ? -10 : 10), y - 10);
+        g.textAlign = 'left';
+        g.textBaseline = 'alphabetic';
+      }
       const d = s.draw ? nextDraw() : undefined;
       if (d && price !== undefined) {
         const up = d.p >= 0.5;
@@ -381,10 +447,17 @@ ${
 <div style="font-weight:600;color:${actColor}">${act.kind === 'plan' ? 'PLAN' : act.stage === 'armed' ? 'ARMED' : act.kind === 'watch' ? 'WATCH' : 'WAIT'} · ${esc(act.headline)}</div>
 <ul style="margin:4px 0 0 16px;padding:0">${act.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
 ${act.kind === 'plan' ? `<div class="mu" style="margin-top:4px">Entry ${act.entry !== undefined ? act.entry.toFixed(dp) : '—'} · stop ${act.stop !== undefined ? act.stop.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'}${act.rr ? ` · R:R ${act.rr.toFixed(1)}` : ''} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
-${act.stage === 'armed' ? `<div class="mu" style="margin-top:4px">Waiting for a sweep of ${act.opp !== undefined ? act.opp.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
+${act.stage === 'armed' ? `<div class="mu" style="margin-top:4px">Waiting for a sweep of ${act.opp !== undefined ? act.opp.toFixed(dp) : '—'} · target ${act.target !== undefined ? act.target.toFixed(dp) : '—'}${act.left !== undefined && act.armedAt !== undefined ? ` · expires in ${act.left} candle${act.left === 1 ? '' : 's'} (at ${hhmm(act.armedAt + (DEFAULT_PLAN_OPTS.armBars + 1) * app.cfg.timeframeMs)})` : ''} (drawn on the chart). Paper first — not financial advice.</div>` : ''}
 </div>`
     : ''
 }
+${(() => {
+  const e = lastEnded();
+  if (!e) return '';
+  const w = endedWords(e, (x) => x.toFixed(dp));
+  const tf = app.cfg.timeframeMs;
+  return `<div class="mu" style="margin:0 0 8px;padding:4px 8px;border-left:3px solid ${w.good ? '#26a69a' : '#ef5350'}">Last setup: ${e.entryIdx !== undefined ? 'PLAN' : 'ARMED'} ${e.dir > 0 ? 'LONG' : 'SHORT'} (armed ${hhmm(e.eventT + tf)}) → <b style="color:${w.good ? '#26a69a' : '#ef5350'}">${w.outcome}</b> at ${hhmm(e.endT + tf)} — ${esc(w.why)}.</div>`;
+})()}
 <p style="margin:0 0 6px"><button data-lmscan="1" title="Run this WAIT / WATCH / PLAN analysis on every asset of the selected feed">🔎 Scan all assets on this feed</button></p>
 <h4>This market ·${esc(app.feed?.symbol ?? '')} ${tfLabel}${B ? ` · ${B.b.bars.toLocaleString()} candles (${esc(B.source)})` : ''}</h4>
 ${B ? behaviourCharts(B.b) : `<p class="mu">${behBusy ? 'Measuring this market’s history…' : 'Loading history…'}</p>`}

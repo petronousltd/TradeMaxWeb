@@ -200,7 +200,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
   });
 
   const h3 = pane.querySelector('h3')!;
-  h3.textContent = 'Strategy — Creamer process (paper, live data)';
+  h3.textContent = 'Strategy — TM Creamer process (paper, live data)';
 
   // ── Data status ──
   const status = document.createElement('div');
@@ -290,7 +290,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
     $('lsDesktop')!.textContent = r === 'granted' ? '🔔 On' : '🔕 Blocked';
   });
   $('lsTest')!.addEventListener('click', () =>
-    notifier.custom({ type: 'triggered', title: `Creamer · ${app.feed?.symbol ?? '—'}`, text: 'test alert', tag: 'creamer-test', ts: Date.now(), source: 'TradeMax Creamer' }),
+    notifier.custom({ type: 'triggered', title: `TM Creamer · ${app.feed?.symbol ?? '—'}`, text: 'test alert', tag: 'creamer-test', ts: Date.now(), source: 'TM Creamer' }),
   );
   $('lsClear')!.addEventListener('click', () => {
     ledger = [];
@@ -326,7 +326,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
         const c = classifyCreamer(e);
         if (!c) return;
         const sim = SIM.test(app.feed?.name ?? '') ? ' (simulated data)' : '';
-        notifier.custom({ type: c.type, title: `Creamer · ${label()} · ${c.title}${sim}`, text: e.text, tag: `creamer-${c.type}`, ts: e.ts, source: 'TradeMax Creamer' });
+        notifier.custom({ type: c.type, title: `TM Creamer · ${label()} · ${c.title}${sim}`, text: e.text, tag: `creamer-${c.type}`, ts: e.ts, source: 'TM Creamer' });
       });
     }
     if (app.broker && app.broker !== boundBroker) {

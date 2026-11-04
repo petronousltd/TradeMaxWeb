@@ -161,38 +161,38 @@ export function entryGrade(e: EntStat | undefined): { grade: 'A+' | 'B' | 'unpro
 }
 
 const CSS = `
-.vps-leg b{color:#e6e9ef;font-weight:600}
+.vps-leg b{color:var(--accent);font-weight:600}
 .vps-leg .vps-stat{font-variant-numeric:tabular-nums;margin-left:6px}
-.vps-strip{position:fixed;z-index:6;display:flex;gap:10px;align-items:center;padding:3px 8px;background:rgba(5,6,10,.82);border:1px solid #1d2130;border-radius:6px;font:11px system-ui,sans-serif;color:#aab1c2}
+.vps-strip{position:fixed;z-index:6;display:flex;gap:10px;align-items:center;padding:3px 8px;background:rgba(14,10,9,.82);border:1px solid #2c1d14;border-radius:6px;font:11px system-ui,sans-serif;color:#a8957d}
 .vps-strip label{display:flex;gap:3px;align-items:center;cursor:pointer;white-space:nowrap}
-.vps-strip input{margin:0;accent-color:#39ff14}
-.vps-strip .sep{width:1px;height:14px;background:#2a2e3a}
-.vps-pop{position:absolute;left:8px;top:64px;z-index:7;width:640px;max-width:calc(100vw - 40px);height:min(560px,76vh);display:grid;grid-template-columns:150px 1fr;grid-template-rows:auto 1fr auto;background:#1b1d24;border:1px solid #39ff14;border-radius:8px;font:12px system-ui,sans-serif;color:#e6e9ef;box-shadow:0 12px 40px rgba(0,0,0,.5)}
-.vps-pop .hd{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #2a2e3a}
+.vps-strip input{margin:0;accent-color:var(--accent)}
+.vps-strip .sep{width:1px;height:14px;background:#3a2a20}
+.vps-pop{position:absolute;left:8px;top:64px;z-index:7;width:640px;max-width:calc(100vw - 40px);height:min(560px,76vh);display:grid;grid-template-columns:150px 1fr;grid-template-rows:auto 1fr auto;background:#15100e;border:1px solid var(--accent);border-radius:8px;font:12px system-ui,sans-serif;color:#eadfce;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+.vps-pop .hd{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #3a2a20}
 .vps-pop .hd b{font-size:13px}
 .vps-pop .hd .sp{flex:1}
-.vps-pop .nav{border-right:1px solid #2a2e3a;padding:6px 0;overflow:auto}
-.vps-pop .nav div{padding:6px 12px;font-size:11px;font-weight:600;letter-spacing:.3px;color:#aab1c2;cursor:pointer}
-.vps-pop .nav div.on{background:#0e1016;color:#e6e9ef;border-left:3px solid #39ff14;padding-left:9px}
+.vps-pop .nav{border-right:1px solid #3a2a20;padding:6px 0;overflow:auto}
+.vps-pop .nav div{padding:6px 12px;font-size:11px;font-weight:600;letter-spacing:.3px;color:#a8957d;cursor:pointer}
+.vps-pop .nav div.on{background:#0e0a09;color:#eadfce;border-left:3px solid var(--accent);padding-left:9px}
 .vps-pop .bd{overflow:auto;padding:6px 12px}
-.vps-pop details{border-bottom:1px solid #23262f;padding:4px 0}
-.vps-pop summary{cursor:pointer;font-size:11px;font-weight:700;color:#cfd5e1;letter-spacing:.3px;list-style:none}
-.vps-pop summary::before{content:'⌃ ';color:#8a91a3}
+.vps-pop details{border-bottom:1px solid #2c1d14;padding:4px 0}
+.vps-pop summary{cursor:pointer;font-size:11px;font-weight:700;color:#eadfce;letter-spacing:.3px;list-style:none}
+.vps-pop summary::before{content:'⌃ ';color:#a8957d}
 .vps-pop details:not([open]) summary::before{content:'⌄ '}
 .vps-pop .g{display:grid;grid-template-columns:1fr 150px;gap:5px 10px;align-items:center;padding:6px 0 4px 14px}
-.vps-pop input,.vps-pop select{background:#0e1016;border:1px solid #2a2e3a;color:#e6e9ef;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
-.vps-pop input[type=checkbox]{width:auto;justify-self:start;accent-color:#39ff14}
+.vps-pop input,.vps-pop select{background:#0e0a09;border:1px solid #3a2a20;color:#eadfce;border-radius:5px;padding:3px 5px;font:12px system-ui,sans-serif;width:100%;box-sizing:border-box}
+.vps-pop input[type=checkbox]{width:auto;justify-self:start;accent-color:var(--accent)}
 .vps-pop input[type=color]{padding:0;height:22px;width:44px}
 .vps-pop table{width:100%;border-collapse:collapse;font-size:11px;margin-top:4px}
-.vps-pop td{padding:2px 4px;border-bottom:1px solid #20242f}
-.vps-pop .mu{color:#8a91a3}
+.vps-pop td{padding:2px 4px;border-bottom:1px solid #2c1d14}
+.vps-pop .mu{color:#a8957d}
 .vps-pop .ok{color:#39ff14}.vps-pop .bad{color:#ff5a3c}
-.vps-pop .ft{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid #2a2e3a}
+.vps-pop .ft{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid #3a2a20}
 .vps-pop .ft select{width:auto;max-width:190px}
 .vps-pop .ft input[type=text]{width:120px}
-.vps-pop .btn{background:#0e1016;border:1px solid #2a2e3a;color:#cfd5e1;border-radius:6px;padding:4px 10px;cursor:pointer}
-.vps-pop .apply{border-color:#39ff14;color:#39ff14}
-.vps-pop .save{background:#2ecc40;border-color:#2ecc40;color:#04140a;font-weight:700}
+.vps-pop .btn{background:#0e0a09;border:1px solid #3a2a20;color:#eadfce;border-radius:6px;padding:4px 10px;cursor:pointer}
+.vps-pop .apply{border-color:var(--accent);color:var(--accent)}
+.vps-pop .save{background:var(--accent);border-color:var(--accent);color:#1a1000;font-weight:700}
 .vps-pop fieldset{border:0;margin:0;padding:0;min-width:0}
 `;
 
@@ -414,12 +414,12 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const alert = (c: CT) => {
     const sym = app.feed?.symbol ?? '';
     const text = `${sym} ${c.title} @ ${fmt(c.price)}${c.entry ? ` · stop ${fmt(c.entry.stop)} · target ${fmt(c.entry.target)} (R:R ${c.entry.rr.toFixed(1)})` : ''}`;
-    app.pushEvent?.({ ts: Date.now(), level: 'signal', text: `VP Suite: ${text}` });
+    app.pushEvent?.({ ts: Date.now(), level: 'signal', text: `TM VP Suite: ${text}` });
     if (S.alertSound) beep();
-    if (S.alertDesktop && 'Notification' in window && Notification.permission === 'granted') new Notification('TradeMax — VP Suite', { body: text });
+    if (S.alertDesktop && 'Notification' in window && Notification.permission === 'granted') new Notification('TradeMax — TM VP Suite', { body: text });
     if (S.webhook)
       void sendWebhook(S.webhook, {
-        source: 'TradeMax VP Suite',
+        source: 'TM VP Suite',
         symbol: sym,
         pattern: c.kind,
         title: c.title,
@@ -688,13 +688,13 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     g.textBaseline = 'alphabetic';
     if (cfg.ratio) {
       const rt = extremeRatios(rows);
-      g.fillStyle = '#c9ced8';
+      g.fillStyle = '#eadfce';
       if (rt.high !== undefined) g.fillText(rt.high.toFixed(2), x0, t.pToY(b.high) - 4);
       if (rt.low !== undefined) g.fillText(rt.low.toFixed(2), x0, t.pToY(b.low) + 12);
     }
     const pb = cfg.pullback ? pull.get(b.start) : undefined;
     if (pb) {
-      g.fillStyle = '#8a91a3';
+      g.fillStyle = '#a8957d';
       g.fillText(`PB ${fmtK(pb.afterHi)}`, x0, t.pToY(b.high) - (cfg.ratio ? 14 : 4));
       g.fillText(`PB ${fmtK(pb.afterLo)}`, x0, t.pToY(b.low) + (cfg.ratio ? 22 : 12));
     }
@@ -706,7 +706,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       g.fillText(fmtK(b.volume), x0, y0);
       g.fillStyle = b.delta >= 0 ? C.up : C.sellBub;
       g.fillText(fmtK(b.delta), x0, y0 + 11);
-      g.fillStyle = '#8a91a3';
+      g.fillStyle = '#a8957d';
       g.fillText(fmtK(b.trades), x0, y0 + 22);
     }
   };
@@ -877,7 +877,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       g.fillStyle = '#ffe600';
       g.fillText(label, x + 6, y - 11);
       g.font = '600 9px system-ui, sans-serif';
-      g.fillStyle = '#c9ced8';
+      g.fillStyle = '#eadfce';
       g.fillText(sub, x + w + 6, y - 11);
     }
   };
@@ -990,11 +990,11 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       g.fillStyle = col;
       g.fillText(grade?.grade === 'A+' ? `${c.title}  ★ A+` : c.title, box.x + 7, box.y + 15);
       g.font = '600 10px system-ui, sans-serif';
-      g.fillStyle = '#c9ced8';
+      g.fillStyle = '#eadfce';
       body.forEach((l, k) => g.fillText(l, box.x + 7, box.y + 29 + k * 12));
-      g.fillStyle = grade ? (grade.grade === 'unproven' ? '#ff8a6a' : '#8fffa0') : '#8a91a3';
+      g.fillStyle = grade ? (grade.grade === 'unproven' ? '#ff8a6a' : '#8fffa0') : '#a8957d';
       footLines.forEach((l, k) => g.fillText(l, box.x + 7, box.y + 29 + body.length * 12 + k * 11));
-      g.fillStyle = '#8a91a3';
+      g.fillStyle = '#a8957d';
       g.font = '700 12px system-ui, sans-serif';
       g.fillText('×', box.x + W - 13, box.y + 14);
       boxes.push({ ...box, id, c, ax, ay, close: { x: box.x + W - 18, y: box.y, w: 18, h: 18 } });
@@ -1017,7 +1017,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
         };
         seg(c.entry.stop, '#ff3355', `stop ${fmt(c.entry.stop)}`);
         seg(c.entry.target, '#39ff14', `${c.entry.targetName} ${fmt(c.entry.target)}`);
-        seg(c.entry.price, '#e6e9ef', `${c.dir < 0 ? 'SELL' : 'BUY'} ${fmt(c.entry.price)} · RR ${c.entry.rr.toFixed(2)}`);
+        seg(c.entry.price, '#eadfce', `${c.dir < 0 ? 'SELL' : 'BUY'} ${fmt(c.entry.price)} · RR ${c.entry.rr.toFixed(2)}`);
       }
     }
   };
@@ -1037,14 +1037,14 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     const h = lines.length * 13 + 8;
     const x = Math.max(4, Math.min(t.plotRight - w - 4, box.x));
     const y = box.y + box.h + 4 + h > t.priceBottom ? box.y - h - 4 : box.y + box.h + 4;
-    g.fillStyle = 'rgba(17,19,26,.97)';
-    g.strokeStyle = '#2a2e3a';
+    g.fillStyle = 'rgba(21,16,14,.97)';
+    g.strokeStyle = '#3a2a20';
     g.lineWidth = 1;
     g.beginPath();
     g.roundRect(x, y, w, h, 4);
     g.fill();
     g.stroke();
-    g.fillStyle = '#cfd5e1';
+    g.fillStyle = '#eadfce';
     lines.forEach((l, k) => g.fillText(l, x + 7, y + 15 + k * 13));
   };
 
@@ -1143,7 +1143,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     }
     g.globalAlpha = 1;
     g.textAlign = 'right';
-    g.fillStyle = '#cfd5e1';
+    g.fillStyle = '#eadfce';
     rows.forEach((k, n) => g.fillText(k === 'volume' ? 'V' : k === 'delta' ? 'ΔV' : 'Δ%', p.plotR - 4, p.top + n * rh + rh / 2));
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
@@ -1172,7 +1172,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
         g.fillStyle = DELTA_COLORS[deltaBucket(b.delta, b.volume)];
         g.fillRect(x, p.bottom - h, w, h);
         if (p.barW >= 26 && h > 14) {
-          g.fillStyle = 'rgba(5,6,10,.6)';
+          g.fillStyle = 'rgba(14,10,9,.6)';
           g.fillText(fmtK(b.volume), x + w / 2, p.bottom - h + 10);
         }
       }
@@ -1180,7 +1180,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       g.textAlign = 'left';
       const hb = p.hover !== undefined ? bs[p.hover] : undefined;
       if (hb) {
-        g.fillStyle = '#cfd5e1';
+        g.fillStyle = '#eadfce';
         g.fillText(`Vol ${fmtK(hb.volume)} · Δ ${fmtK(hb.delta)} (${hb.volume ? Math.round((hb.delta / hb.volume) * 100) : 0} %)${hb.approx ? ' · estimated' : ''}`, 6, p.top + 12);
       }
     },
@@ -1195,7 +1195,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   };
   const inBox = (m: { x: number; y: number }, b: Box) => m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h;
   const onMove = (ev: MouseEvent) => {
-    if (!S.enabled) return;
+    if (!S.enabled || dead) return;
     const m = local(ev);
     if (drag) {
       moved.set(drag.id, { dx: drag.dx + m.x - drag.sx, dy: drag.dy + m.y - drag.sy });
@@ -1205,7 +1205,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     if (drag || hovering || hoverBubbles.some((h) => Math.hypot(m.x - h.x, m.y - h.y) <= Math.max(5, h.r)) || boxes.some((b) => inBox(m, b))) app.dirty = true;
   };
   const onDown = (ev: MouseEvent) => {
-    if (!S.enabled || ev.button !== 0) return;
+    if (!S.enabled || dead || ev.button !== 0) return;
     const m = local(ev);
     const b = boxes.find((x) => inBox(m, x));
     if (!b) return;
@@ -1247,7 +1247,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     strip.innerHTML = [
       r('bar', 'OF-VP', S.bar === 'OF-VP', 'Per-bar volume profiles'),
       r('bar', 'OF-B/A', S.bar === 'OF-B/A', 'Bid × ask numbers in boxes'),
-      r('bar', 'DEEP', S.bar === 'DEEP', 'Deep ×2: delta profile + bid × ask boxes side by side (Best Orderflow layout)'),
+      r('bar', 'DEEP', S.bar === 'DEEP', 'Deep ×2: delta profile + bid × ask boxes side by side (TM Best Orderflow layout)'),
       '<span class="sep"></span>',
       r('prof', 'D-VP', S.prof === 'D-VP', 'Today’s volume profile (click again to hide)'),
       r('prof', 'D-DP', S.prof === 'D-DP', 'Today’s delta profile'),
@@ -1314,10 +1314,10 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       net = o ? `${(((bs[bs.length - 1].close - o) / o) * 100).toFixed(2)}%` : '—';
     }
     const g = entryGrade(entStat('full|all'));
-    leg.innerHTML = `<b>VP Suite</b><span class="vps-stat" style="color:${net.startsWith('-') ? C.negDelta : C.up}">%V: ${net}</span><span class="vps-stat">ΣV: ${fmtK(vol)}</span><span class="vps-stat" style="color:${del >= 0 ? C.up : C.negDelta}">ΔV: ${fmtK(del)}</span>${
+    leg.innerHTML = `<b>TM VP Suite</b><span class="vps-stat" style="color:${net.startsWith('-') ? C.negDelta : C.up}">%V: ${net}</span><span class="vps-stat">ΣV: ${fmtK(vol)}</span><span class="vps-stat" style="color:${del >= 0 ? C.up : C.negDelta}">ΔV: ${fmtK(del)}</span>${
       ticksOnly()
         ? '<span class="vps-stat" style="color:#ffa31a" title="This feed sends price ticks (size 1, side guessed), not real trades: bars and profiles count ticks, and there are no big orders for Big Trades or the pattern callouts to read. Use a feed with real trades (crypto exchanges, futures bridges, Kraken FX …).">ticks only — Big Trades and callouts off</span>'
-        : `<span class="vps-stat" title="Entry track record on real trades (⚙ for details)" style="color:${g.grade === 'A+' ? C.up : g.grade === 'B' ? '#ffe600' : '#8a91a3'}">Entry: ${g.grade}</span>`
+        : `<span class="vps-stat" title="Entry track record on real trades (⚙ for details)" style="color:${g.grade === 'A+' ? C.up : g.grade === 'B' ? '#ffe600' : '#a8957d'}">Entry: ${g.grade}</span>`
     } <span data-vps="gear" title="Settings and tested record" style="cursor:pointer">⚙</span> <span data-vps="off" title="Remove" style="cursor:pointer;opacity:.7">×</span>`;
   };
   leg.addEventListener('click', (ev) => {
@@ -1443,9 +1443,9 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
             : schemaPage(page);
     const ut = userTemplates();
     const tplNames = [...Object.keys(TEMPLATES), ...Object.keys(ut).filter((k) => !TEMPLATES[k])];
-    const tplOpts = tplNames.map((n) => `<option${n === draft.template ? ' selected' : ''}>${esc(n)}</option>`).join('');
+    const tplOpts = tplNames.map((n) => `<option value="${esc(n)}"${n === draft.template ? ' selected' : ''}>${esc(TEMPLATES[n] ? `TM ${n}` : n)}</option>`).join('');
     const sym = app.feed?.symbol ?? '—';
-    pop.innerHTML = `<div class="hd"><b>VP Suite</b><label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-path="enabled" data-kind="bool"${draft.enabled ? ' checked' : ''}> On</label><span class="mu">${esc(sym)} · ${tfLabel(app.cfg?.timeframeMs ?? 0)} (settings are kept per symbol and timeframe)</span><span class="sp"></span><span data-vps="close" style="cursor:pointer;color:#8a91a3" title="Close">✕</span></div>
+    pop.innerHTML = `<div class="hd"><b>TM VP Suite</b><label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-path="enabled" data-kind="bool"${draft.enabled ? ' checked' : ''}> On</label><span class="mu">${esc(sym)} · ${tfLabel(app.cfg?.timeframeMs ?? 0)} (settings are kept per symbol and timeframe)</span><span class="sp"></span><span data-vps="close" style="cursor:pointer;color:#a8957d" title="Close">✕</span></div>
       <div class="nav">${PAGES.map(([k, l]) => `<div data-page="${k}" class="${k === page ? 'on' : ''}">${l}</div>`).join('')}</div>
       <div class="bd"><fieldset${draft.protected ? ' disabled' : ''}>${body}</fieldset></div>
       <div class="ft"><span class="mu">Indicator Template</span><select data-vps="tpl"${draft.protected ? ' disabled' : ''}>${tplOpts}</select>
@@ -1554,12 +1554,12 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   item.dataset.ofs = 'vpSuite';
   const tog = document.createElement('button');
   tog.className = 'ofsTog';
-  tog.textContent = 'VP Suite';
-  tog.title = 'Orderflow VP Suite — per-bar volume profiles, big-order bubbles, session profile with POC / VAH / VAL, delta volume bars and automatic pattern callouts';
+  tog.textContent = 'TM VP Suite';
+  tog.title = 'TM VP Suite — per-bar volume profiles, big-order bubbles, session profile with POC / VAH / VAL, delta volume bars and automatic pattern callouts';
   const gear = document.createElement('button');
   gear.className = 'ofsGear';
   gear.textContent = '⚙';
-  gear.title = 'VP Suite settings and tested record';
+  gear.title = 'TM VP Suite settings and tested record';
   item.append(tog, gear);
   const setEnabled = (on: boolean) => {
     S.enabled = on;
@@ -1596,6 +1596,10 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
       clearInterval(legTimer);
       mo.disconnect();
       window.removeEventListener('mouseup', onUp);
+      const c = canvas();
+      c?.removeEventListener('mousemove', onMove, true);
+      c?.removeEventListener('mousedown', onDown, true);
+      c?.removeEventListener('mouseleave', onLeave);
       for (const el of [leg, pop, strip, item, style]) el.remove();
       app.dirty = true;
     },

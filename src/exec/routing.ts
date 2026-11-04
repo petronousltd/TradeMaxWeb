@@ -20,7 +20,7 @@ import { Broker, Fill, PaperBroker, Position } from './paper';
 export type LiveMode = 'paper' | 'live-manual' | 'live-auto';
 export const MANUAL_SOURCE = 'manual';
 export const AUTO_SOURCES: Record<string, string> = {
-  creamer: 'Creamer strategy',
+  creamer: 'TM Creamer strategy',
   tm: 'Trade manager',
   algo: 'Exec algos',
   tv: 'TradingView alerts',
@@ -250,6 +250,12 @@ export class LiveTrading {
     const a = link.accounts.get(account);
     if (!a) return `account ${account} was not reported by the bridge`;
     if (!a.ordersAllowed) return `the bridge does not allow orders on ${a.name}${a.reason ? `: ${a.reason}` : ' (turn on "Allow order commands from TradeMax" in the bridge)'}`;
+    try {
+      // Another window may have tripped the lock since this one started (the lock key is shared by all windows).
+      this.gate.restoreLock(JSON.parse(this.kv.get(K_LOCK) ?? 'null') ?? undefined, this.now());
+    } catch {
+      /* unreadable: keep the current lock state */
+    }
     const lock = this.gate.lockedReason(this.now());
     if (lock) return `live trading is locked for today: ${lock}`;
     return undefined;
@@ -292,6 +298,9 @@ export class LiveTrading {
       tick: () => p.tick,
       algoStopTicks: () => this.gate.limits.algoStopTicks,
       now: this.now,
+      refused: (what, why) => {
+        this.alert('warn', `LIVE ${what} NOT DONE on ${p.symbol}: ${why}`);
+      },
     });
     broker.onSourceFill((f, source) => this.onBrokerFill(f, source ?? 'external'));
     broker.onReject((oid, reason) => this.alert('warn', `LIVE order ${oid} rejected by the bridge: ${reason}`));
@@ -478,7 +487,8 @@ export class SourceBroker implements Broker {
     return lb ? lb.position : this.paper.position;
   }
   enter(side: 'long' | 'short', qty: number, stop: number, target: number | undefined, tag: string): void {
-    this.enterChecked(side, qty, stop, target, tag);
+    const why = this.enterChecked(side, qty, stop, target, tag);
+    if (why && this.isLive) this.live.broker?.reportRefusal('entry', `${this.source}: ${why}`);
   }
   /** Like enter, but returns why a live order was refused. */
   enterChecked(side: 'long' | 'short', qty: number, stop: number | undefined, target: number | undefined, tag: string, limit?: number): string | undefined {

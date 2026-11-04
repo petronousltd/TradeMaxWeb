@@ -282,17 +282,17 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
       const rh = 15;
       const x0 = 10;
       const y0 = top + 26;
-      g.fillStyle = 'rgba(8,11,18,0.88)';
+      g.fillStyle = 'rgba(14,10,9,0.88)';
       g.fillRect(x0, y0, w, rows.length * rh + 4);
-      g.strokeStyle = 'rgba(225,45,65,0.55)';
+      g.strokeStyle = 'rgba(242,183,5,0.45)';
       g.strokeRect(x0 + 0.5, y0 + 0.5, w, rows.length * rh + 4);
-      g.fillStyle = 'rgb(125,15,35)';
+      g.fillStyle = '#3a2a20';
       g.fillRect(x0, y0, w, rh + 2);
       rows.forEach(([k, v, col], r) => {
         const y = y0 + 2 + r * rh + rh / 2;
         g.textBaseline = 'middle';
         g.textAlign = 'left';
-        g.fillStyle = r === 0 ? '#fff' : 'rgba(255,255,255,0.68)';
+        g.fillStyle = r === 0 ? '#f2b705' : 'rgba(255,255,255,0.68)';
         g.fillText(k, x0 + 6, y);
         g.textAlign = 'right';
         g.fillStyle = col ?? '#fff';

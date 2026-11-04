@@ -469,7 +469,7 @@ const CSS = `
 .ppk-pop input[type=color]{width:40px;height:18px;padding:0;border:0;background:none}
 .ppk-pop .muted{color:var(--muted);font-size:10px;margin-top:6px}
 .ppk-panels{position:absolute;right:84px;top:44px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;z-index:5;pointer-events:none;max-width:380px}
-.ppk-panel{background:rgba(15,22,34,.9);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font:10px/1.35 system-ui,sans-serif;color:var(--text);pointer-events:auto}
+.ppk-panel{background:rgba(21,16,14,.9);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font:10px/1.35 system-ui,sans-serif;color:var(--text);pointer-events:auto}
 .ppk-panel b{color:#fff;font-weight:600}
 .ppk-panel .up{color:#26a69a}.ppk-panel .dn{color:#ef5350}.ppk-panel .mu{color:var(--muted)}
 `;

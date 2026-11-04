@@ -246,7 +246,7 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
     if ((app.replaying || now - lastBar.start >= tf || now < lastBar.start) && lt !== undefined) now = lt;
     if (now - lastBar.start >= tf || now < lastBar.start) return;
     const y = Math.round(t.pToY(t.lastPrice ?? lastBar.close)) + 8; // the last-price tag spans ±8 px
-    if (y < (t.priceTop ?? 0) || y + 16 > t.priceBottom + 16) return;
+    if (y < (t.priceTop ?? 0) || y + 15 > t.priceBottom) return;
     g.save();
     g.fillStyle = '#0d47a1';
     g.fillRect(axisX, y, axisW, 15);

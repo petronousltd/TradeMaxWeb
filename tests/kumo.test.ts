@@ -84,7 +84,7 @@ describe('Kumo AI prompt', () => {
     expect(p).toMatch(/nearer pool reached first (\d+ % of \d+ cases \(distance alone predicts \d+ %\)|no cases)/);
     expect(p).toContain('after a sweep');
     expect(p).toMatch(/3\. Liquidity scan verdict: (WAIT|WATCH|PLAN) — /);
-    expect(p).toContain('4. Quantum Flow');
+    expect(p).toContain('4. TM Quantum Flow');
     expect(p).toContain('Q-Expansion: 71 % chance the next bar moves more than usual (live 64 % right of 110 calls)');
     expect(p).toContain('flow selling');
     expect(p).toContain('(reversal)');
@@ -103,7 +103,7 @@ describe('Kumo AI prompt', () => {
     const p = buildKumoPrompt({ symbol: 'X', tfLabel: '5m', tfMs: 300_000, bars });
     expect(p).toContain('1. Top-down MTF (highest first):\n- not available on this feed');
     expect(p).toContain('3. Liquidity scan verdict: not available');
-    expect(p).toContain('4. Quantum Flow (last closed bar):\n- not available');
+    expect(p).toContain('4. TM Quantum Flow (last closed bar):\n- not available');
     expect(kumoSources({}).map((s) => s.ok)).toEqual([false, false, false, false]);
     expect(KUMO_SYSTEM).toContain('ONLY on these four panels');
   });
