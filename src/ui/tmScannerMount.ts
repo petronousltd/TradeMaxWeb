@@ -14,6 +14,7 @@
  * Usage (main.ts): mountTmScanners({ app });
  */
 import type { OrderflowApp } from '../app';
+import type { ChartView } from './chart';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { candleToBar, fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
@@ -60,6 +61,12 @@ export interface ScanIdea {
   own?: { n: number; win: number; avgR: number };
   estimated?: boolean;
   price?: number;
+  /** Start time of the setup (or watch) candle. */
+  t?: number;
+  /** TM XRay zone behind the setup / watch (confluence scanner). */
+  zone?: { lo: number; hi: number };
+  /** Value-area level behind the entry / watch (VP Suite scanner). */
+  level?: { name: string; price: number };
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -135,7 +142,7 @@ export function confluenceScan(bars: readonly FootprintBar[], grid: PriceGrid, c
     const s = confluenceSetup(bars, i, confluenceContext(bars, grid, i - 1), rule.params);
     if (!s) continue;
     if (simulateConfluence(bars, s, rule.params.maxHold)) continue; // already finished (stop, target or time)
-    return { ...base, own, state: i === n - 1 ? 'setup' : 'active', dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, age: n - 1 - i, reasons: s.reasons, estimated: s.estimated };
+    return { ...base, own, state: i === n - 1 ? 'setup' : 'active', dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, age: n - 1 - i, t: bars[i].start, zone: { lo: s.zone.lo, hi: s.zone.hi }, reasons: s.reasons, estimated: s.estimated };
   }
   // WATCH: price at an active TM XRay zone now, waiting for the trigger candle.
   const now = confluenceContext(bars, grid, n - 1);
@@ -143,7 +150,7 @@ export function confluenceScan(bars: readonly FootprintBar[], grid: PriceGrid, c
   const z = now.zones.find((q) => last.close >= q.lo - 0.3 * now.atr && last.close <= q.hi + 0.3 * now.atr);
   if (z) {
     const inHvn = now.clusters.some((c) => c.lo < z.hi && z.lo < c.hi);
-    return { ...base, own, state: 'watch', reasons: [`at TM XRay zone ${fmtP(z.lo)}–${fmtP(z.hi)} (${z.side})${inHvn ? ', inside a TM Pulse V2 high-volume node' : ''} — wait for the trigger candle`] };
+    return { ...base, own, state: 'watch', t: last.start, zone: { lo: z.lo, hi: z.hi }, reasons: [`at TM XRay zone ${fmtP(z.lo)}–${fmtP(z.hi)} (${z.side})${inHvn ? ', inside a TM Pulse V2 high-volume node' : ''} — wait for the trigger candle`] };
   }
   return { ...base, own };
 }
@@ -169,10 +176,150 @@ const CSS = `
 .tm-note{margin:4px 0 0;line-height:1.4}
 .tm-grade{display:inline-block;padding:0 5px;border-radius:3px;font-weight:700;font-size:11px;border:1px solid currentColor}
 .tm-chk{display:inline-flex;gap:4px;align-items:center;color:#a8957d}
+.tm-plan-chip{position:absolute;left:50%;top:6px;transform:translateX(-50%);z-index:6;background:#15100e;border:1px solid #f2b705;border-radius:6px;padding:3px 8px;font-size:12px;color:#eadfce;display:flex;gap:6px;align-items:center;white-space:nowrap}
+.tm-plan-chip button{background:none;border:none;color:#a8957d;cursor:pointer;font-size:14px;padding:0 2px}
+.tm-plan-chip[hidden]{display:none}
 `;
 
-export function mountTmScanners(ctx: { app: OrderflowApp }): { openConfluence(): void; openVp(): void } {
-  const { app } = ctx;
+/** Plan opened from a scanner row: drawn on the chart while that market is shown. */
+interface ChartPlan {
+  which: Kind;
+  kind: string;
+  symbol: string;
+  tfMs: number;
+  idea: ScanIdea;
+}
+
+/** Indicators each scanner reads (their ribbon toggle labels). */
+const SCANNER_INDICATORS: Record<Kind, string[]> = { conf: ['TM XRay', 'TM Pulse V2', 'TM Print Pro'], vp: ['TM VP Suite'] };
+
+/** Switches the given Order-flow suite indicators on (leaves ones already on alone). */
+export function enableIndicators(names: readonly string[]): void {
+  for (const item of Array.from(document.querySelectorAll<HTMLElement>('.ofsItem'))) {
+    const tog = item.querySelector<HTMLButtonElement>('.ofsTog');
+    if (tog && names.includes(tog.textContent?.trim() ?? '') && !item.classList.contains('on')) tog.click();
+  }
+}
+
+const normSym = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): { openConfluence(): void; openVp(): void } {
+  const { app, chart } = ctx;
+  let plan: ChartPlan | undefined;
+  const planShown = () => !!plan && !!app.feed && normSym(app.feed.symbol) === normSym(plan.symbol);
+
+  // ── The plan on the chart: zone / level, entry, stop, target, risk and reward boxes, the setup candle, a legend. ──
+  const chip = document.createElement('div');
+  chip.className = 'tm-plan-chip';
+  chip.hidden = true;
+  chip.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('[data-tmplan="x"]')) {
+      plan = undefined;
+      chip.hidden = true;
+      app.dirty = true;
+    }
+  });
+  document.getElementById('chart')?.parentElement?.append(chip);
+  const syncChip = () => {
+    const on = planShown();
+    if (chip.hidden === on) chip.hidden = !on;
+    if (!on || !plan) return;
+    const i = plan.idea;
+    const side = i.dir ? (i.dir > 0 ? 'LONG' : 'SHORT') : '';
+    const rrTxt = i.entry !== undefined && i.stop !== undefined && i.target !== undefined ? ` · R:R ${(Math.abs(i.target - i.entry) / Math.abs(i.entry - i.stop)).toFixed(1)}` : '';
+    const html = `<b>${plan.which === 'conf' ? '🎯 TM Confluence' : '🫧 TM VP Suite'}</b> ${i.state.toUpperCase()} ${side}${rrTxt} <span class="tm-grade" style="color:${GRADE_COL[i.grade] ?? '#a8957d'}">${i.grade === 'unproven' ? 'UNPROVEN' : esc(i.grade)}</span> <button data-tmplan="x" title="Remove the plan from the chart">×</button>`;
+    if (chip.innerHTML !== html) chip.innerHTML = html;
+  };
+  if (chart) {
+    const prev = chart.overlay;
+    chart.overlay = (g, tr) => {
+      prev?.(g, tr);
+      syncChip();
+      if (!plan || !planShown()) return;
+      const i = plan.idea;
+      const top = tr.priceTop ?? 0;
+      const bottom = tr.priceBottom;
+      const right = tr.plotRight;
+      const y = (p: number) => Math.round(tr.pToY(p)) + 0.5;
+      const x0 = i.t !== undefined ? Math.max(0, Math.min(right - 40, tr.tsToX(i.t))) : right * 0.6;
+      const dp = Math.min(8, Math.max(2, Math.ceil(-Math.log10(app.grid?.rowSize ?? 0.01) - 1e-9)));
+      g.save();
+      g.beginPath();
+      g.rect(0, top, right, bottom - top);
+      g.clip();
+      // Zone / level behind the idea.
+      if (i.zone) {
+        const ya = y(i.zone.hi);
+        const yb = y(i.zone.lo);
+        const h = Math.max(2, Math.abs(yb - ya));
+        g.fillStyle = 'rgba(242,183,5,0.10)';
+        g.fillRect(x0, Math.min(ya, yb), right - x0, h);
+        g.strokeStyle = 'rgba(242,183,5,0.6)';
+        g.setLineDash([3, 3]);
+        g.strokeRect(x0 + 0.5, Math.min(ya, yb), right - x0 - 1, h);
+        g.setLineDash([]);
+        tr.labels?.price({ price: (i.zone.lo + i.zone.hi) / 2, text: 'TM XRay zone', color: '#f2b705', priority: 70 });
+      }
+      if (i.level) {
+        const yl = y(i.level.price);
+        g.strokeStyle = '#b388ff';
+        g.setLineDash([5, 4]);
+        g.beginPath();
+        g.moveTo(x0, yl);
+        g.lineTo(right, yl);
+        g.stroke();
+        g.setLineDash([]);
+        tr.labels?.price({ price: i.level.price, text: i.level.name, color: '#b388ff', priority: 70 });
+      }
+      if (i.entry !== undefined && i.stop !== undefined && i.target !== undefined) {
+        const ye = y(i.entry);
+        const ys = y(i.stop);
+        const yt = y(i.target);
+        // Risk (red) and reward (green) boxes from the setup candle to the right edge.
+        g.fillStyle = 'rgba(239,83,80,0.16)';
+        g.fillRect(x0, Math.min(ye, ys), right - x0, Math.abs(ys - ye));
+        g.fillStyle = 'rgba(38,166,154,0.16)';
+        g.fillRect(x0, Math.min(ye, yt), right - x0, Math.abs(yt - ye));
+        const line = (yy: number, col: string, w: number, dash: number[]) => {
+          g.strokeStyle = col;
+          g.lineWidth = w;
+          g.setLineDash(dash);
+          g.beginPath();
+          g.moveTo(x0, yy);
+          g.lineTo(right, yy);
+          g.stroke();
+          g.setLineDash([]);
+        };
+        line(ye, '#f2b705', 2, []);
+        line(ys, '#ef5350', 1.5, [6, 4]);
+        line(yt, '#26a69a', 1.5, [6, 4]);
+        g.lineWidth = 1;
+        tr.labels?.price({ price: i.entry, text: `Entry ${i.entry.toFixed(dp)}`, color: '#f2b705', priority: 98 });
+        tr.labels?.price({ price: i.stop, text: `Stop ${i.stop.toFixed(dp)}`, color: '#ef5350', priority: 97 });
+        tr.labels?.price({ price: i.target, text: `Target ${i.target.toFixed(dp)}`, color: '#26a69a', priority: 97 });
+        // The setup candle: an arrow under (long) / over (short) it.
+        if (i.t !== undefined && i.dir) {
+          const cx = tr.tsToX(i.t) + (tr.barW ?? 0) / 2;
+          if (cx >= 0 && cx <= right) {
+            const ay = i.dir > 0 ? Math.max(ye, ys) + 14 : Math.min(ye, ys) - 14;
+            g.fillStyle = i.dir > 0 ? '#26a69a' : '#ef5350';
+            g.beginPath();
+            g.moveTo(cx, ay + (i.dir > 0 ? -8 : 8));
+            g.lineTo(cx - 6, ay + (i.dir > 0 ? 2 : -2));
+            g.lineTo(cx + 6, ay + (i.dir > 0 ? 2 : -2));
+            g.closePath();
+            g.fill();
+          }
+        }
+        g.font = '600 11px system-ui, sans-serif';
+        g.fillStyle = '#eadfce';
+        g.textBaseline = 'bottom';
+        const head = `${plan.which === 'conf' ? 'TM Confluence' : 'TM VP Suite'} ${i.dir && i.dir > 0 ? 'LONG' : 'SHORT'} — ${i.grade === 'unproven' ? 'UNPROVEN' : i.grade}, paper first`;
+        g.fillText(head, Math.max(4, Math.min(x0 + 6, right - g.measureText(head).width - 6)), Math.max(top + 14, Math.min(ye, ys, yt) - 4));
+      }
+      g.restore();
+    };
+  }
   if (!document.getElementById('tm-scan-css')) {
     const st = document.createElement('style');
     st.id = 'tm-scan-css';
@@ -330,6 +477,11 @@ export function mountTmScanners(ctx: { app: OrderflowApp }): { openConfluence():
     };
 
     const view = (symbol: string) => {
+      // The scanner's indicators on, and its plan drawn while this market is on the chart.
+      enableIndicators(SCANNER_INDICATORS[which]);
+      const row = rows.find((r) => r.info.symbol === symbol);
+      plan = row?.idea && row.idea.state !== 'none' ? { which, kind, symbol, tfMs, idea: row.idea } : undefined;
+      app.dirty = true;
       const fs = feedSel();
       if (fs && fs.value !== kind) {
         fs.value = kind;

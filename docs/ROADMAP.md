@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.39.1 — Scanner rows open with their indicators and the plan drawn
+
+- 📈 on a TM Confluence / TM VP Suite scanner row switches that scanner's indicators on (TM XRay + TM Pulse V2 +
+  TM Print Pro / TM VP Suite) and draws the plan on the chart while that market is shown: entry (gold), stop (red),
+  target (green) with axis prices, risk / reward boxes from the setup candle, an arrow on the setup candle, the TM
+  XRay zone or value-area level behind it, a headline with the grade, and a chip with × to remove it. WATCH rows
+  draw their zone / level only.
+
 ## v1.39.0 — TM Confluence scanner and TM VP Suite scanner
 
 - Indicators & Strategies → Institutional ▾ → **🎯 TM Confluence scanner**: TM XRay (active pressure zone = location) +

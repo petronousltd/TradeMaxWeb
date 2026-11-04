@@ -128,7 +128,7 @@ export async function vpScanAsset(feed: MarketFeed, tfMs: number, signal: AbortS
     const e = entries[k];
     if (e.at < last - 12) break;
     if (simulateScan(cb, e, rule.maxBars, 0)) continue; // already finished
-    return { ...base, state: e.at === last ? 'setup' : 'active', dir: e.dir, entry: e.entry, stop: e.stop, target: e.target, age: last - e.at, reasons: [...e.reasons, ...base.reasons] };
+    return { ...base, state: e.at === last ? 'setup' : 'active', dir: e.dir, entry: e.entry, stop: e.stop, target: e.target, age: last - e.at, t: cb[e.at].t, level: e.level ? { name: e.level.name, price: e.level.price } : undefined, reasons: [...e.reasons, ...base.reasons] };
   }
   // WATCH: at a value-area edge / prior POC with a big order on the last closed candle.
   const L = lv[last];
@@ -137,7 +137,7 @@ export async function vpScanAsset(feed: MarketFeed, tfMs: number, signal: AbortS
   const near = (['pvah', 'pval', 'ppoc'] as const).find((k) => Number.isFinite(L?.[k]) && Math.abs(c - L[k]) <= 0.3 * atr);
   if (near && (bub[last]?.length ?? 0) > 0) {
     const name = near === 'pvah' ? 'prior VAH' : near === 'pval' ? 'prior VAL' : 'prior POC';
-    return { ...base, state: 'watch', reasons: [`at the ${name} ${L[near].toPrecision(6)} with ${bub[last].length} big order${bub[last].length === 1 ? '' : 's'} on the last candle — wait for the callout entry`, ...base.reasons] };
+    return { ...base, state: 'watch', t: cb[last].t, level: { name: near === 'pvah' ? 'VAH' : near === 'pval' ? 'VAL' : 'pPOC', price: L[near] }, reasons: [`at the ${name} ${L[near].toPrecision(6)} with ${bub[last].length} big order${bub[last].length === 1 ? '' : 's'} on the last candle — wait for the callout entry`, ...base.reasons] };
   }
   return base;
 }
