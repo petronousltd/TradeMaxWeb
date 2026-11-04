@@ -1,0 +1,769 @@
+{
+ "generated": "2026-11-04",
+ "markets": 113,
+ "split": "older 70 % of each market = TRAIN (choose), newest 30 % = TEST (judge)",
+ "costs": "each market's round-trip cost × 1.25",
+ "grid": 64,
+ "rule": {
+  "version": "break · pulse both · strict · target 2R",
+  "params": {
+   "mode": "break",
+   "pulse": "both",
+   "strict": true,
+   "target": 2,
+   "bufferAtr": 0.25,
+   "maxHold": 48
+  }
+ },
+ "train": {
+  "n": 587,
+  "win": 0.387,
+  "avgR": -0.423,
+  "t": -6.3
+ },
+ "test": {
+  "n": 263,
+  "win": 0.395,
+  "avgR": -0.425,
+  "t": -4,
+  "grossR": 0.153,
+  "halves": [
+   {
+    "n": 134,
+    "win": 0.351,
+    "avgR": -0.329,
+    "t": -2.6
+   },
+   {
+    "n": 129,
+    "win": 0.442,
+    "avgR": -0.524,
+    "t": -3
+   }
+  ],
+  "byClass": {
+   "commodities": {
+    "n": 59,
+    "win": 0.339,
+    "avgR": -0.552,
+    "t": -2.6
+   },
+   "crypto": {
+    "n": 56,
+    "win": 0.339,
+    "avgR": -0.193,
+    "t": -1
+   },
+   "gold": {
+    "n": 15,
+    "win": 0.533,
+    "avgR": -0.423,
+    "t": -0.9
+   },
+   "indices": {
+    "n": 24,
+    "win": 0.375,
+    "avgR": -0.956,
+    "t": -2.6
+   },
+   "stocks": {
+    "n": 109,
+    "win": 0.44,
+    "avgR": -0.359,
+    "t": -2
+   }
+  },
+  "byTf": {
+   "15m": {
+    "n": 66,
+    "win": 0.5,
+    "avgR": -0.092,
+    "t": -0.5
+   },
+   "1h": {
+    "n": 77,
+    "win": 0.364,
+    "avgR": -0.12,
+    "t": -0.7
+   },
+   "4h": {
+    "n": 41,
+    "win": 0.268,
+    "avgR": -0.272,
+    "t": -1.3
+   },
+   "5m": {
+    "n": 79,
+    "win": 0.405,
+    "avgR": -1.079,
+    "t": -4.4
+   }
+  },
+  "longs": {
+   "n": 134,
+   "win": 0.396,
+   "avgR": -0.481,
+   "t": -3.2
+  },
+  "shorts": {
+   "n": 129,
+   "win": 0.395,
+   "avgR": -0.367,
+   "t": -2.4
+  }
+ },
+ "grade": "unproven",
+ "runnersUp": [
+  {
+   "version": "break · pulse both · strict · target 1.5R",
+   "train": {
+    "n": 588,
+    "win": 0.439,
+    "avgR": -0.452,
+    "t": -7.4
+   },
+   "test": {
+    "n": 264,
+    "win": 0.432,
+    "avgR": -0.528,
+    "t": -5.6
+   }
+  },
+  {
+   "version": "break · pulse both · strict · target next zone",
+   "train": {
+    "n": 586,
+    "win": 0.379,
+    "avgR": -0.46,
+    "t": -6.8
+   },
+   "test": {
+    "n": 264,
+    "win": 0.39,
+    "avgR": -0.455,
+    "t": -4.2
+   }
+  },
+  {
+   "version": "break · pulse slope · strict · target 2R",
+   "train": {
+    "n": 713,
+    "win": 0.386,
+    "avgR": -0.474,
+    "t": -7.4
+   },
+   "test": {
+    "n": 326,
+    "win": 0.368,
+    "avgR": -0.508,
+    "t": -5.4
+   }
+  }
+ ],
+ "classes": {
+  "commodities": {
+   "version": "break · pulse both · strict · target 2R",
+   "params": {
+    "mode": "break",
+    "pulse": "both",
+    "strict": true,
+    "target": 2,
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 102,
+    "win": 0.402,
+    "avgR": -0.185,
+    "t": -1.3
+   },
+   "test": {
+    "n": 59,
+    "win": 0.339,
+    "avgR": -0.552,
+    "t": -2.6
+   },
+   "halves": [
+    {
+     "n": 27,
+     "win": 0.259,
+     "avgR": -0.597,
+     "t": -2.3
+    },
+    {
+     "n": 32,
+     "win": 0.406,
+     "avgR": -0.515,
+     "t": -1.6
+    }
+   ],
+   "grade": "unproven"
+  },
+  "crypto": {
+   "version": "fade · pulse both · strict · target next zone",
+   "params": {
+    "mode": "fade",
+    "pulse": "both",
+    "strict": true,
+    "target": "zone",
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 67,
+    "win": 0.433,
+    "avgR": 0.108,
+    "t": 0.5
+   },
+   "test": {
+    "n": 37,
+    "win": 0.459,
+    "avgR": 0.344,
+    "t": 1.2
+   },
+   "halves": [
+    {
+     "n": 21,
+     "win": 0.381,
+     "avgR": 0.047,
+     "t": 0.1
+    },
+    {
+     "n": 16,
+     "win": 0.563,
+     "avgR": 0.734,
+     "t": 1.7
+    }
+   ],
+   "grade": "A"
+  },
+  "gold": {
+   "version": "fade · pulse none · loose · target 2R",
+   "params": {
+    "mode": "fade",
+    "pulse": "none",
+    "strict": false,
+    "target": 2,
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 264,
+    "win": 0.367,
+    "avgR": -0.896,
+    "t": -6.4
+   },
+   "test": {
+    "n": 121,
+    "win": 0.322,
+    "avgR": -1.62,
+    "t": -5.2
+   },
+   "halves": [
+    {
+     "n": 64,
+     "win": 0.406,
+     "avgR": -0.731,
+     "t": -3.2
+    },
+    {
+     "n": 57,
+     "win": 0.228,
+     "avgR": -2.618,
+     "t": -4.5
+    }
+   ],
+   "grade": "unproven"
+  },
+  "indices": {
+   "version": "break · pulse both · strict · target next zone",
+   "params": {
+    "mode": "break",
+    "pulse": "both",
+    "strict": true,
+    "target": "zone",
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 51,
+    "win": 0.49,
+    "avgR": -0.431,
+    "t": -1.7
+   },
+   "test": {
+    "n": 24,
+    "win": 0.375,
+    "avgR": -0.956,
+    "t": -2.6
+   },
+   "halves": [
+    {
+     "n": 13,
+     "win": 0.308,
+     "avgR": -0.667,
+     "t": -1.6
+    },
+    {
+     "n": 11,
+     "win": 0.455,
+     "avgR": -1.298,
+     "t": -2
+    }
+   ],
+   "grade": "unproven"
+  },
+  "stocks": {
+   "version": "break · pulse both · strict · target 2R",
+   "params": {
+    "mode": "break",
+    "pulse": "both",
+    "strict": true,
+    "target": 2,
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 264,
+    "win": 0.402,
+    "avgR": -0.438,
+    "t": -4.5
+   },
+   "test": {
+    "n": 109,
+    "win": 0.44,
+    "avgR": -0.359,
+    "t": -2
+   },
+   "halves": [
+    {
+     "n": 65,
+     "win": 0.4,
+     "avgR": -0.139,
+     "t": -0.8
+    },
+    {
+     "n": 44,
+     "win": 0.5,
+     "avgR": -0.683,
+     "t": -1.8
+    }
+   ],
+   "grade": "unproven"
+  }
+ },
+ "timeframes": {
+  "5m": {
+   "version": "break · pulse both · strict · target 1.5R",
+   "params": {
+    "mode": "break",
+    "pulse": "both",
+    "strict": true,
+    "target": 1.5,
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 164,
+    "win": 0.445,
+    "avgR": -1.032,
+    "t": -7.4
+   },
+   "test": {
+    "n": 80,
+    "win": 0.475,
+    "avgR": -1.136,
+    "t": -5.1,
+    "grossR": 0.178
+   },
+   "halves": [
+    {
+     "n": 38,
+     "win": 0.5,
+     "avgR": -0.481,
+     "t": -2
+    },
+    {
+     "n": 42,
+     "win": 0.452,
+     "avgR": -1.729,
+     "t": -5.1
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 12,
+     "win": 0.333,
+     "avgR": -2.129,
+     "t": -5.3
+    },
+    "crypto": {
+     "n": 14,
+     "win": 0.571,
+     "avgR": -0.022,
+     "t": -0.1
+    },
+    "gold": {
+     "n": 6,
+     "win": 0.5,
+     "avgR": -1.286,
+     "t": -1.6
+    },
+    "indices": {
+     "n": 9,
+     "win": 0.556,
+     "avgR": -1.476,
+     "t": -1.9
+    },
+    "stocks": {
+     "n": 39,
+     "win": 0.462,
+     "avgR": -1.129,
+     "t": -3.3
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "break · pulse both · strict · target next zone",
+     "train": {
+      "n": 162,
+      "win": 0.37,
+      "avgR": -1.038,
+      "t": -7.1
+     },
+     "test": {
+      "n": 79,
+      "win": 0.392,
+      "avgR": -1.125,
+      "t": -4.5
+     }
+    },
+    {
+     "version": "break · pulse both · strict · target 2R",
+     "train": {
+      "n": 163,
+      "win": 0.374,
+      "avgR": -1.044,
+      "t": -7.2
+     },
+     "test": {
+      "n": 79,
+      "win": 0.405,
+      "avgR": -1.079,
+      "t": -4.4
+     }
+    }
+   ]
+  },
+  "15m": {
+   "version": "break · pulse slope · strict · target 2R",
+   "params": {
+    "mode": "break",
+    "pulse": "slope",
+    "strict": true,
+    "target": 2,
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 205,
+    "win": 0.395,
+    "avgR": -0.413,
+    "t": -3.9
+   },
+   "test": {
+    "n": 83,
+    "win": 0.482,
+    "avgR": -0.155,
+    "t": -1,
+    "grossR": 0.335
+   },
+   "halves": [
+    {
+     "n": 40,
+     "win": 0.475,
+     "avgR": -0.041,
+     "t": -0.2
+    },
+    {
+     "n": 43,
+     "win": 0.488,
+     "avgR": -0.261,
+     "t": -1.2
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 19,
+     "win": 0.421,
+     "avgR": -0.297,
+     "t": -0.8
+    },
+    "crypto": {
+     "n": 23,
+     "win": 0.261,
+     "avgR": -0.396,
+     "t": -1.4
+    },
+    "gold": {
+     "n": 7,
+     "win": 0.714,
+     "avgR": 0.179,
+     "t": 0.3
+    },
+    "indices": {
+     "n": 3,
+     "win": 0.333,
+     "avgR": -1.741,
+     "t": -7.9
+    },
+    "stocks": {
+     "n": 31,
+     "win": 0.645,
+     "avgR": 0.189,
+     "t": 0.7
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "break · pulse both · strict · target 2R",
+     "train": {
+      "n": 172,
+      "win": 0.401,
+      "avgR": -0.413,
+      "t": -3.6
+     },
+     "test": {
+      "n": 66,
+      "win": 0.5,
+      "avgR": -0.092,
+      "t": -0.5
+     }
+    },
+    {
+     "version": "fade · pulse both · strict · target next zone",
+     "train": {
+      "n": 92,
+      "win": 0.413,
+      "avgR": -0.42,
+      "t": -2.5
+     },
+     "test": {
+      "n": 30,
+      "win": 0.3,
+      "avgR": -0.796,
+      "t": -2.5
+     }
+    }
+   ]
+  },
+  "1h": {
+   "version": "fade · pulse both · strict · target next zone",
+   "params": {
+    "mode": "fade",
+    "pulse": "both",
+    "strict": true,
+    "target": "zone",
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 97,
+    "win": 0.351,
+    "avgR": -0.032,
+    "t": -0.2
+   },
+   "test": {
+    "n": 46,
+    "win": 0.435,
+    "avgR": -0.02,
+    "t": -0.1,
+    "grossR": 0.251
+   },
+   "halves": [
+    {
+     "n": 16,
+     "win": 0.5,
+     "avgR": 0.229,
+     "t": 0.6
+    },
+    {
+     "n": 30,
+     "win": 0.4,
+     "avgR": -0.152,
+     "t": -0.5
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 9,
+     "win": 0.222,
+     "avgR": -0.6,
+     "t": -1.5
+    },
+    "crypto": {
+     "n": 5,
+     "win": 0.8,
+     "avgR": 1.474,
+     "t": 1.8
+    },
+    "gold": {
+     "n": 1,
+     "win": 1,
+     "avgR": 0.405,
+     "t": null
+    },
+    "indices": {
+     "n": 7,
+     "win": 0.143,
+     "avgR": -0.902,
+     "t": -2.1
+    },
+    "stocks": {
+     "n": 24,
+     "win": 0.5,
+     "avgR": 0.127,
+     "t": 0.4
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "break · pulse both · strict · target 2R",
+     "train": {
+      "n": 147,
+      "win": 0.388,
+      "avgR": -0.071,
+      "t": -0.6
+     },
+     "test": {
+      "n": 77,
+      "win": 0.364,
+      "avgR": -0.12,
+      "t": -0.7
+     }
+    },
+    {
+     "version": "break · pulse slope · strict · target 2R",
+     "train": {
+      "n": 173,
+      "win": 0.387,
+      "avgR": -0.072,
+      "t": -0.7
+     },
+     "test": {
+      "n": 89,
+      "win": 0.348,
+      "avgR": -0.17,
+      "t": -1.1
+     }
+    }
+   ]
+  },
+  "4h": {
+   "version": "break · pulse slope · loose · target next zone",
+   "params": {
+    "mode": "break",
+    "pulse": "slope",
+    "strict": false,
+    "target": "zone",
+    "bufferAtr": 0.25,
+    "maxHold": 48
+   },
+   "train": {
+    "n": 283,
+    "win": 0.47,
+    "avgR": 0.327,
+    "t": 3.6
+   },
+   "test": {
+    "n": 121,
+    "win": 0.347,
+    "avgR": -0.109,
+    "t": -0.9,
+    "grossR": -0.019
+   },
+   "halves": [
+    {
+     "n": 67,
+     "win": 0.373,
+     "avgR": -0.043,
+     "t": -0.3
+    },
+    {
+     "n": 54,
+     "win": 0.315,
+     "avgR": -0.19,
+     "t": -1
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 16,
+     "win": 0.5,
+     "avgR": 0.263,
+     "t": 0.7
+    },
+    "crypto": {
+     "n": 52,
+     "win": 0.365,
+     "avgR": -0.02,
+     "t": -0.1
+    },
+    "gold": {
+     "n": 9,
+     "win": 0.333,
+     "avgR": -0.174,
+     "t": -0.3
+    },
+    "indices": {
+     "n": 6,
+     "win": 0.167,
+     "avgR": -0.679,
+     "t": -1.3
+    },
+    "stocks": {
+     "n": 38,
+     "win": 0.289,
+     "avgR": -0.281,
+     "t": -1.3
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "break · pulse slope · loose · target 2R",
+     "train": {
+      "n": 284,
+      "win": 0.472,
+      "avgR": 0.321,
+      "t": 3.7
+     },
+     "test": {
+      "n": 118,
+      "win": 0.331,
+      "avgR": -0.106,
+      "t": -0.8
+     }
+    },
+    {
+     "version": "break · pulse both · loose · target next zone",
+     "train": {
+      "n": 245,
+      "win": 0.453,
+      "avgR": 0.289,
+      "t": 2.9
+     },
+     "test": {
+      "n": 99,
+      "win": 0.364,
+      "avgR": -0.065,
+      "t": -0.5
+     }
+    }
+   ]
+  }
+ }
+}

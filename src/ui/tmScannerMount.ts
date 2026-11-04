@@ -1,0 +1,422 @@
+/**
+ * TradeMax scanners (Indicators & Strategies → Order-flow suite):
+ *
+ *  - 🎯 TM Confluence scanner — TM XRay (location) + TM Pulse V2 (context) + TM Print Pro (trigger) on every asset of
+ *    the selected feed (src/indicators/tmConfluence.ts, the same rule the study tested). Candle history works for every
+ *    venue that publishes volume; with candle history the per-price volume and delta are estimates (shown as such).
+ *  - 🫧 TM VP Suite scanner — the TM VP Suite pattern callouts + entry filter (src/indicators/vpScanner.ts) on the
+ *    assets of a feed that publishes REAL trade history (crypto exchanges): big aggressive orders need real prints.
+ *
+ * Each row shows SETUP (a valid trade on the last closed candle), ACTIVE (a setup from the last candles still open:
+ * neither stop nor target hit), or WATCH (price at a zone / level, no trigger yet), with entry, stop, target, R:R,
+ * the reasons, this asset's own record with the rule, and the out-of-sample test grade. Nothing is traded.
+ *
+ * Usage (main.ts): mountTmScanners({ app });
+ */
+import type { OrderflowApp } from '../app';
+import { FootprintBar, PriceGrid } from '../core/types';
+import { candleToBar, fetchHistoryBars } from '../feeds/history';
+import { createFeed } from '../feeds/registry';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import { ConfluenceParams, confluenceContext, confluenceSetup, simulateConfluence } from '../indicators/tmConfluence';
+import study from '../indicators/tmConfluenceStudy.json';
+import { categoryOf } from '../setups/quantStudy';
+import { vpScanAsset, vpScannerAvailable, vpTestedNote } from './tmVpScan';
+
+const KEY = 'trademax.tmscan.v1';
+const TFS: Array<[number, string]> = [
+  [300_000, '5m'],
+  [900_000, '15m'],
+  [3_600_000, '1h'],
+  [14_400_000, '4h'],
+];
+
+type Stat = { n: number; win: number | null; avgR: number | null; t: number | null };
+type ClassEntry = { version: string; params: ConfluenceParams; test: Stat; grade: string };
+type TfEntry = ClassEntry & { test: Stat & { grossR: number | null }; byClass?: Record<string, Stat> };
+const STUDY = study as unknown as {
+  rule: { version: string; params: ConfluenceParams };
+  test: Stat & { grossR: number | null };
+  grade: string;
+  markets: number;
+  classes: Record<string, ClassEntry>;
+  timeframes?: Record<string, TfEntry>;
+};
+
+export type ScanState = 'setup' | 'active' | 'watch' | 'none';
+export interface ScanIdea {
+  state: ScanState;
+  dir?: 1 | -1;
+  entry?: number;
+  stop?: number;
+  target?: number;
+  /** Bars since the setup candle (0 = the last closed candle). */
+  age?: number;
+  reasons: string[];
+  /** Grade of the rule out of sample for this asset's class. */
+  grade: string;
+  tested: string;
+  /** This asset's own record with the rule on the scanned history (in sample, before costs). */
+  own?: { n: number; win: number; avgR: number };
+  estimated?: boolean;
+  price?: number;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
+export const pct = (x: number | null | undefined) => (x === null || x === undefined ? '—' : `${Math.round(x * 100)} %`);
+export const rr = (x: number | null | undefined) => (x === null || x === undefined ? '—' : `${x >= 0 ? '+' : ''}${x.toFixed(2)} R`);
+const GRADE_COL: Record<string, string> = { 'A+': '#26a69a', A: '#8bc34a', B: '#f2b705', unproven: '#a8957d' };
+const RANK: Record<ScanState, number> = { setup: 0, active: 1, watch: 2, none: 3 };
+
+/**
+ * Confluence rule for the scanned timeframe: the version chosen on that timeframe's TRAIN data and graded on its TEST
+ * (costs weigh far more on short candles, so each timeframe has its own). Falls back to the class / global version.
+ */
+export function confluenceRuleFor(cat: string | undefined, tf?: string): { params: ConfluenceParams; grade: string; tested: string } {
+  const f = tf ? STUDY.timeframes?.[tf] : undefined;
+  if (f) {
+    const cl = cat ? f.byClass?.[cat] : undefined;
+    const clTxt = cl && cl.n ? ` · ${cat} alone: ${cl.n} trades, win ${pct(cl.win)}, ${rr(cl.avgR)}` : '';
+    return { params: f.params, grade: f.grade, tested: `${tf} candles: ${f.test.n} out-of-sample trades, win ${pct(f.test.win)}, ${rr(f.test.avgR)} per trade after costs (t ${f.test.t ?? '—'}; before costs ${rr(f.test.grossR)})${clTxt} — ${f.version}` };
+  }
+  const c = cat ? STUDY.classes?.[cat] : undefined;
+  if (c && (c.grade === 'A+' || c.grade === 'A')) {
+    return { params: c.params, grade: c.grade, tested: `${cat}: ${c.test.n} out-of-sample trades, win ${pct(c.test.win)}, ${rr(c.test.avgR)} per trade after costs (t ${c.test.t ?? '—'}) — ${c.version}` };
+  }
+  const t = STUDY.test;
+  const cls = c ? ` · ${cat} on its own: ${c.test.n} trades, ${rr(c.test.avgR)}` : '';
+  return { params: STUDY.rule.params, grade: STUDY.grade, tested: `All ${STUDY.markets} markets: ${t.n} out-of-sample trades, win ${pct(t.win)}, ${rr(t.avgR)} per trade after costs (t ${t.t ?? '—'})${cls} — ${STUDY.rule.version}` };
+}
+
+function medianAtr(bars: readonly FootprintBar[]): number {
+  const tr: number[] = [];
+  for (let i = 1; i < bars.length; i++) tr.push(Math.max(bars[i].high - bars[i].low, Math.abs(bars[i].high - bars[i - 1].close), Math.abs(bars[i].low - bars[i - 1].close)));
+  tr.sort((a, b) => a - b);
+  return tr[tr.length >> 1] ?? 0;
+}
+
+/** Rebuilds candle-history bars on a price grid scaled to the asset (≈ 16 rows per typical candle), keeping the buy/sell split. */
+export function regrid(bars: readonly FootprintBar[]): { bars: FootprintBar[]; grid: PriceGrid } {
+  const grid = new PriceGrid(Math.max(medianAtr(bars) / 16, 1e-9));
+  const out = bars.map((b) =>
+    candleToBar({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume, buy: b.volume > 0 ? (b.volume + b.delta) / 2 : undefined, trades: b.trades }, grid),
+  );
+  return { bars: out, grid };
+}
+
+/** TM Confluence analysis of one asset's closed candles (pure: no I/O). */
+export function confluenceScan(bars: readonly FootprintBar[], grid: PriceGrid, cat: string | undefined, tf?: string, lookback = 12): ScanIdea {
+  const rule = confluenceRuleFor(cat, tf);
+  const n = bars.length;
+  const base: ScanIdea = { state: 'none', reasons: [], grade: rule.grade, tested: rule.tested, price: bars[n - 1]?.close, estimated: bars.some((b) => b.approx) };
+  if (n < 260) return { ...base, reasons: ['not enough history'] };
+  // This asset's own record with the rule (one trade at a time; zones refreshed every 2 candles, as in the study).
+  let wins = 0;
+  let sumR = 0;
+  let trades = 0;
+  let busy = -1;
+  let ctx = confluenceContext(bars, grid, 219);
+  for (let i = 220; i < n - 1; i++) {
+    if ((i - 220) % 2 === 0) ctx = confluenceContext(bars, grid, i - 1);
+    if (i <= busy) continue;
+    const s = confluenceSetup(bars, i, ctx, rule.params);
+    if (!s) continue;
+    const tr = simulateConfluence(bars, s, rule.params.maxHold);
+    if (!tr) continue;
+    busy = tr.exitIdx;
+    trades++;
+    sumR += tr.r;
+    if (tr.r > 0) wins++;
+  }
+  const own = trades ? { n: trades, win: wins / trades, avgR: sumR / trades } : undefined;
+  // Newest first: a setup on the last closed candle, else the latest setup still open.
+  for (let i = n - 1; i >= Math.max(220, n - lookback); i--) {
+    const s = confluenceSetup(bars, i, confluenceContext(bars, grid, i - 1), rule.params);
+    if (!s) continue;
+    if (simulateConfluence(bars, s, rule.params.maxHold)) continue; // already finished (stop, target or time)
+    return { ...base, own, state: i === n - 1 ? 'setup' : 'active', dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, age: n - 1 - i, reasons: s.reasons, estimated: s.estimated };
+  }
+  // WATCH: price at an active TM XRay zone now, waiting for the trigger candle.
+  const now = confluenceContext(bars, grid, n - 1);
+  const last = bars[n - 1];
+  const z = now.zones.find((q) => last.close >= q.lo - 0.3 * now.atr && last.close <= q.hi + 0.3 * now.atr);
+  if (z) {
+    const inHvn = now.clusters.some((c) => c.lo < z.hi && z.lo < c.hi);
+    return { ...base, own, state: 'watch', reasons: [`at TM XRay zone ${fmtP(z.lo)}–${fmtP(z.hi)} (${z.side})${inHvn ? ', inside a TM Pulse V2 high-volume node' : ''} — wait for the trigger candle`] };
+  }
+  return { ...base, own };
+}
+
+interface Row {
+  info: SymbolInfo;
+  idea?: ScanIdea;
+  err?: string;
+}
+
+type Kind = 'conf' | 'vp';
+
+const CSS = `
+.tm-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0;color:#eadfce}
+.tm-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.tm-bar select,.tm-bar button{background:#241914;color:#eadfce;border:1px solid #3a2a20;border-radius:4px;padding:3px 6px;font:inherit}
+.tm-go{background:#f2b705!important;color:#1a1000!important;border-color:#f2b705!important;font-weight:700}
+.tm-sum{color:#a8957d}
+.tm-table{width:100%;border-collapse:collapse}
+.tm-table th{text-align:left;color:#a8957d;font-weight:600;border-bottom:1px solid #3a2a20;padding:3px 4px;position:sticky;top:0;background:#15100e}
+.tm-table td{border-bottom:1px solid #2a1f19;padding:4px;vertical-align:top}
+.tm-muted{color:#a8957d;font-size:11px}
+.tm-note{margin:4px 0 0;line-height:1.4}
+.tm-grade{display:inline-block;padding:0 5px;border-radius:3px;font-weight:700;font-size:11px;border:1px solid currentColor}
+.tm-chk{display:inline-flex;gap:4px;align-items:center;color:#a8957d}
+`;
+
+export function mountTmScanners(ctx: { app: OrderflowApp }): { openConfluence(): void; openVp(): void } {
+  const { app } = ctx;
+  if (!document.getElementById('tm-scan-css')) {
+    const st = document.createElement('style');
+    st.id = 'tm-scan-css';
+    st.textContent = CSS;
+    document.head.append(st);
+  }
+  const feedSel = () => document.getElementById('feed') as HTMLSelectElement | null;
+  const symEl = () => document.getElementById('symbol') as HTMLInputElement | null;
+  const tfSel = () => document.getElementById('tf') as HTMLSelectElement | null;
+  const kindNow = () => app.feed?.feedKind ?? feedSel()?.value ?? 'deriv';
+
+  const saved = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; bars?: number };
+    } catch {
+      return {};
+    }
+  })();
+
+  const make = (which: Kind) => {
+    let tfMs = TFS.some(([v]) => v === saved.tf) ? saved.tf! : 900_000;
+    let max = saved.max ?? 40;
+    let nBars = saved.bars ?? 1000;
+    let showAll = false;
+    let rows: Row[] = [];
+    let kind = '';
+    let running: AbortController | undefined;
+    let progress = '';
+    const bodies = new Set<HTMLElement>();
+    const save = () => {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars }));
+      } catch {
+        /* storage unavailable */
+      }
+    };
+
+    const stateCell = (r: Row) => {
+      if (r.err) return `<span class="tm-muted">${esc(r.err)}</span>`;
+      const i = r.idea;
+      if (!i) return '<span class="tm-muted">…</span>';
+      const col = i.state === 'setup' ? '#26a69a' : i.state === 'active' ? '#f2b705' : i.state === 'watch' ? '#ffb74d' : '#a8957d';
+      const side = i.dir ? (i.dir > 0 ? ' LONG' : ' SHORT') : '';
+      const label = i.state === 'none' ? 'NOTHING' : i.state.toUpperCase();
+      return `<b style="color:${col}">${label}${side}</b>${i.age ? `<div class="tm-muted">${i.age} candle${i.age === 1 ? '' : 's'} ago</div>` : ''}`;
+    };
+    const detailCell = (r: Row) => {
+      const i = r.idea;
+      if (!i) return '';
+      const lv =
+        i.entry !== undefined && i.stop !== undefined && i.target !== undefined
+          ? `<div>entry <b>${fmtP(i.entry)}</b> · stop ${fmtP(i.stop)} · target ${fmtP(i.target)} · R:R ${(Math.abs(i.target - i.entry) / Math.abs(i.entry - i.stop)).toFixed(1)}</div>`
+          : '';
+      const why = i.reasons.length ? `<div class="tm-muted">${i.reasons.map(esc).join(' · ')}</div>` : '';
+      const own = i.own ? `<div class="tm-muted">This asset with the rule (scanned history, in sample, before costs): ${i.own.n} trades · win ${pct(i.own.win)} · ${rr(i.own.avgR)}</div>` : '';
+      const est = i.estimated && which === 'conf' ? '<div class="tm-muted">Candle-history volume: per-price volume and delta are estimates.</div>' : '';
+      return `${lv}${why}${own}${est}`;
+    };
+    const gradeCell = (r: Row) => {
+      const i = r.idea;
+      if (!i) return '';
+      const col = GRADE_COL[i.grade] ?? '#a8957d';
+      return `<span class="tm-grade" style="color:${col}" title="${esc(i.tested)}">${esc(i.grade === 'unproven' ? 'UNPROVEN' : i.grade)}</span>`;
+    };
+
+    const render = () => {
+      const sorted = [...rows].sort((x, y) => RANK[x.idea?.state ?? 'none'] - RANK[y.idea?.state ?? 'none'] || (y.idea?.own?.avgR ?? -9) - (x.idea?.own?.avgR ?? -9));
+      const shown = showAll ? sorted : sorted.filter((r) => r.idea && r.idea.state !== 'none');
+      const c = { setup: 0, active: 0, watch: 0 };
+      for (const r of rows) if (r.idea && r.idea.state !== 'none') c[r.idea.state]++;
+      const avail = which === 'vp' ? vpScannerAvailable(kind || kindNow()) : undefined;
+      const tested = which === 'conf' ? confluenceRuleFor(undefined, TFS.find(([v]) => v === tfMs)?.[1]).tested : vpTestedNote();
+      for (const body of bodies) {
+        body.innerHTML = `<div class="tm-win">
+          <div class="tm-bar">
+            <b>${esc(kind || kindNow())}</b>
+            <select data-tm="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select>
+            <select data-tm="max">${[20, 40, 80, 150].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>Top ${n}</option>`).join('')}</select>
+            ${which === 'conf' ? `<select data-tm="bars" title="Candles of history per asset">${[600, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select>` : ''}
+            ${running ? '<button data-tm="stop">■ Stop</button>' : '<button data-tm="scan" class="tm-go">Scan</button>'}
+            <label class="tm-chk"><input type="checkbox" data-tm="all"${showAll ? ' checked' : ''}> Show assets with nothing</label>
+          </div>
+          ${avail ? `<div class="tm-muted" style="color:#ffb74d">${esc(avail)}</div>` : ''}
+          <div class="tm-sum">${esc(progress)}${rows.length && !running ? ` · ${c.setup} SETUP · ${c.active} ACTIVE · ${c.watch} WATCH` : ''}</div>
+          <table class="tm-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Trade</th><th>Grade</th><th></th></tr></thead><tbody>
+          ${
+            shown.length
+              ? shown
+                  .map(
+                    (r) =>
+                      `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tm-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.idea?.price)}</td><td>${stateCell(r)}</td><td>${detailCell(r)}</td><td>${gradeCell(r)}</td><td><button data-tm="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                  )
+                  .join('')
+              : `<tr><td colspan="6" class="tm-muted">${rows.length ? (running ? 'Scanning…' : 'No SETUP, ACTIVE or WATCH right now — tick “Show assets with nothing” to see every asset.') : 'Press Scan.'}</td></tr>`
+          }
+          </tbody></table>
+          <p class="tm-muted tm-note"><b>Tested out of sample:</b> ${esc(tested)}. The grade is that test: <b>A+</b> = positive after costs with t ≥ 2 on ≥ 30 unseen trades and both halves positive; <b>A</b> = positive, t ≥ 1; <b>B</b> = positive but weak; <b>UNPROVEN</b> = not positive after costs. A high win rate alone is not an edge — check R:R and the grade. Paper trade first; not financial advice.</p>
+        </div>`;
+      }
+    };
+
+    const scanOne = async (r: Row, ac: AbortController) => {
+      const feed = createFeed(kind, r.info.symbol);
+      if (!feed) throw new Error('not available');
+      const cat = categoryOf(kind, r.info.symbol);
+      if (which === 'vp') {
+        r.idea = await vpScanAsset(feed, tfMs, ac.signal, cat);
+        return;
+      }
+      const now = Date.now();
+      const raw = (await fetchHistoryBars(feed, tfMs, new PriceGrid(1), nBars, ac.signal)).filter((b) => b.start + tfMs <= now);
+      if (raw.length < 260) throw new Error('not enough history');
+      if (raw.filter((b) => b.volume > 0).length < 0.9 * raw.length) throw new Error('no volume on this feed (TM XRay / TM Pulse V2 need volume)');
+      const { bars, grid } = regrid(raw);
+      r.idea = confluenceScan(bars, grid, cat, TFS.find(([v]) => v === tfMs)?.[1]);
+    };
+
+    const scan = async () => {
+      running?.abort();
+      const ac = new AbortController();
+      running = ac;
+      kind = kindNow();
+      rows = [];
+      progress = 'Loading symbols…';
+      render();
+      try {
+        const avail = which === 'vp' ? vpScannerAvailable(kind) : undefined;
+        if (avail) throw new Error(avail);
+        const list = await fetchSymbols(kind);
+        rows = list.symbols.slice(0, max).map((info) => ({ info }));
+        let done = 0;
+        let next = 0;
+        const worker = async () => {
+          while (!ac.signal.aborted && next < rows.length) {
+            const r = rows[next++];
+            try {
+              await scanOne(r, ac);
+            } catch (e) {
+              if (ac.signal.aborted) return;
+              r.err = String((e as Error)?.message ?? e).slice(0, 80);
+            }
+            done++;
+            progress = `${done}/${rows.length}`;
+            render();
+            await new Promise((res) => setTimeout(res, which === 'vp' ? 400 : 150)); // gentle on public rate limits
+          }
+        };
+        await Promise.all(which === 'vp' ? [worker(), worker()] : [worker(), worker(), worker()]);
+        progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${TFS.find(([v]) => v === tfMs)?.[1]}`;
+      } catch (e) {
+        progress = `${String((e as Error)?.message ?? e).slice(0, 160)}`;
+      }
+      if (running === ac) running = undefined;
+      render();
+    };
+
+    const view = (symbol: string) => {
+      const fs = feedSel();
+      if (fs && fs.value !== kind) {
+        fs.value = kind;
+        fs.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const tf = tfSel();
+      if (tf) {
+        if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
+          const o = document.createElement('option');
+          o.value = String(tfMs);
+          o.textContent = TFS.find(([v]) => v === tfMs)?.[1] ?? String(tfMs);
+          tf.appendChild(o);
+        }
+        tf.value = String(tfMs);
+      }
+      const s = symEl();
+      if (!s) return;
+      s.value = symbol;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      if (app.feed) document.getElementById('stop')?.click();
+      document.getElementById('start')?.click();
+    };
+
+    const onWin = (e: Event) => {
+      const t = e.target as HTMLElement;
+      const act = t.closest<HTMLElement>('[data-tm]')?.dataset.tm;
+      if (!act) return;
+      if (e.type === 'change') {
+        if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
+        else if (act === 'max') max = Number((t as HTMLSelectElement).value);
+        else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
+        else if (act === 'all') showAll = (t as HTMLInputElement).checked;
+        else return;
+        save();
+        render();
+        return;
+      }
+      if (act === 'scan') void scan();
+      else if (act === 'stop') {
+        running?.abort();
+        running = undefined;
+        render();
+      } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    };
+
+    const key = which === 'conf' ? 'tm-confluence-scan' : 'tm-vp-scan';
+    document.dispatchEvent(
+      new CustomEvent('trademax:mini-register', {
+        detail: {
+          key,
+          title: which === 'conf' ? '🎯 TM Confluence scanner — TM XRay + TM Pulse V2 + TM Print Pro' : '🫧 TM VP Suite scanner — pattern callouts on real trades',
+          build: (body: HTMLElement) => {
+            bodies.add(body);
+            body.addEventListener('click', onWin);
+            body.addEventListener('change', onWin);
+            render();
+            return () => {
+              bodies.delete(body);
+              body.removeEventListener('click', onWin);
+              body.removeEventListener('change', onWin);
+            };
+          },
+        },
+      }),
+    );
+    return () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
+  };
+
+  const openConfluence = make('conf');
+  const openVp = make('vp');
+
+  // Buttons in Indicators & Strategies → Order-flow suite (Institutional as a fallback).
+  const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
+  const groups = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup') ?? []);
+  const group = groups.find((g) => /order-flow suite/i.test(g.querySelector('.rcap')?.textContent ?? '')) ?? groups.find((g) => g.querySelector('.rcap')?.textContent?.trim() === 'Institutional');
+  const col = group?.querySelector<HTMLElement>('.rcol2') ?? group;
+  if (col) {
+    for (const [label, tip, fn] of [
+      ['🎯 TM Confluence scanner', 'TM XRay + TM Pulse V2 + TM Print Pro setups on every asset of the selected feed', openConfluence],
+      ['🫧 TM VP Suite scanner', 'TM VP Suite pattern-callout entries on every asset with real trade history', openVp],
+    ] as const) {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.title = tip;
+      btn.addEventListener('click', fn);
+      col.append(btn);
+    }
+  }
+  return { openConfluence, openVp };
+}

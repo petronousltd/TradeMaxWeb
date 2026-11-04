@@ -906,6 +906,8 @@ import { mountLiquidityMap } from './ui/liquidityMapMount';
 mountLiquidityMap({ app, chart });
 import { mountLiquidityScan } from './ui/liquidityScanMount';
 mountLiquidityScan({ app });
+import { mountTmScanners } from './ui/tmScannerMount';
+mountTmScanners({ app });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';

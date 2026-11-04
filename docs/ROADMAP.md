@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.39.0 — TM Confluence scanner and TM VP Suite scanner
+
+- Indicators & Strategies → Institutional ▾ → **🎯 TM Confluence scanner**: TM XRay (active pressure zone = location) +
+  TM Pulse V2 (high-volume node, POC slope = context) + TM Print Pro (rejection / break candle with volume, delta
+  agreement on real trades = trigger) on every asset of the feed with volume. SETUP / ACTIVE / WATCH with entry, stop,
+  target, R:R, reasons, the asset's own record and the tested grade. Rule in src/indicators/tmConfluence.ts.
+- **🫧 TM VP Suite scanner**: real recent trades per crypto asset → exact footprint bars, 50 ms aggressive orders,
+  99.9th-percentile bubbles, prior-day / developing value area, Pattern Callouts + EMA16-slope trend filter
+  (src/indicators/vpScanner.ts). Ticks-only feeds (Deriv, OANDA) are refused with the reason.
+- Tested honestly (choose on older data, judge on unseen data, costs included):
+  - TM Confluence (scripts/tmConfluenceStudy.ts, 113 markets with volume, 64 versions, per timeframe): before costs
+    positive on unseen 5m / 15m / 1h (+0.18 / +0.34 / +0.25 R) but negative after costs (15m −0.16 R over 83 trades,
+    1h −0.02 R over 46); the 4h version (+0.33 R in training) failed out of sample (−0.11 R). Graded UNPROVEN.
+  - TM VP Suite (scripts/vpScannerStudy.ts, BTC / ETH / SOL, 31 days, 48 versions): unseen −0.01 R over 60 trades,
+    +0.16 R before costs. Graded B.
+  - Grades shown on every row: A+ / A / B / UNPROVEN. No rule is presented as a proven edge.
+
 ## v1.38.2 — Audit fixes, TradeMax names and colours, setup expiry shown
 
 - Audit (ECC reviewers + REA on the shipped build). Fixed:
