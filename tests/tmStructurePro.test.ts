@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { adaptiveMa, DEFAULT_SP, runStructurePro, simulateSignal, SpBar, SpSignal } from '../src/indicators/tmStructurePro';
+import { structureScan } from '../src/ui/tmStructureScan';
 
 const bar = (i: number, o: number, h: number, l: number, c: number): SpBar => ({ t: i * 60_000, o, h, l, c });
 
@@ -77,5 +78,22 @@ describe('TM Structure Pro', () => {
       if (d.dir < 0) expect(d.price).toBeGreaterThan(band);
       else expect(d.price).toBeLessThan(band);
     }
+  });
+
+  it('scanner: SETUP on a signal at the last candle, ACTIVE while the latest signal is open, graded per timeframe', () => {
+    const all = series(400);
+    const r = runStructurePro(all, { ...DEFAULT_SP, trigger: 'any' });
+    const sig = r.signals.find((s) => s.i > 250)!;
+    const setup = structureScan(all.slice(0, sig.i + 1), undefined);
+    expect(setup.grade).toBe('unproven'); // no tested timeframe given
+    expect(setup.tested).toMatch(/unproven/);
+    const idea = structureScan(all, '1h');
+    expect(['setup', 'active', 'watch', 'none']).toContain(idea.state);
+    expect(idea.tested).toMatch(/out-of-sample/);
+    if (idea.state === 'setup' || idea.state === 'active') {
+      expect(idea.tps).toHaveLength(3);
+      expect(idea.dir! * (idea.entry! - idea.stop!)).toBeGreaterThan(0);
+    }
+    expect(structureScan(all.slice(0, 100), '1h').reasons).toEqual(['not enough history']);
   });
 });

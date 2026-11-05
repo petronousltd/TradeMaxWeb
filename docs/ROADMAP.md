@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.40.1 — TM Structure scanner
+
+- Indicators & Strategies → Structure (Flow & structure) → **🔎 TM Structure scanner**: TM Structure Pro on every asset
+  of the feed (candle history, every feed incl. Deriv) with the version tested for the scanned timeframe. SETUP (signal
+  on the last closed candle), ACTIVE (latest signal still open, ≤ 24 candles, TP hits shown), WATCH (ribbon set and
+  price within 0.5 ATR of the swing whose close-through would fire a signal), with entry, SL, TP1–TP3, reasons,
+  recent ◆ diamonds, the asset's own record and the grade. 📈 opens the chart with TM Structure Pro on and a plan chip.
+
 ## v1.40.0 — TM Structure Pro (Flow & structure)
 
 - Indicators & Strategies → Structure (Flow & structure) → **🧭 TM Structure Pro**: TM Trend MA (Kaufman adaptive),

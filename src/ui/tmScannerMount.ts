@@ -22,6 +22,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { ConfluenceParams, confluenceContext, confluenceSetup, simulateConfluence } from '../indicators/tmConfluence';
 import study from '../indicators/tmConfluenceStudy.json';
 import { categoryOf } from '../setups/quantStudy';
+import { structureScan, structureTestedNote } from './tmStructureScan';
 import { vpScanAsset, vpScannerAvailable, vpTestedNote } from './tmVpScan';
 
 const KEY = 'trademax.tmscan.v1';
@@ -67,6 +68,8 @@ export interface ScanIdea {
   zone?: { lo: number; hi: number };
   /** Value-area level behind the entry / watch (VP Suite scanner). */
   level?: { name: string; price: number };
+  /** TP1–TP3 (TM Structure scanner). */
+  tps?: [number, number, number];
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -161,7 +164,8 @@ interface Row {
   err?: string;
 }
 
-type Kind = 'conf' | 'vp';
+type Kind = 'conf' | 'vp' | 'sp';
+const SCANNER_NAME: Record<Kind, string> = { conf: '🎯 TM Confluence', vp: '🫧 TM VP Suite', sp: '🧭 TM Structure Pro' };
 
 const CSS = `
 .tm-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0;color:#eadfce}
@@ -191,7 +195,13 @@ interface ChartPlan {
 }
 
 /** Indicators each scanner reads (their ribbon toggle labels). */
-const SCANNER_INDICATORS: Record<Kind, string[]> = { conf: ['TM XRay', 'TM Pulse V2', 'TM Print Pro'], vp: ['TM VP Suite'] };
+const SCANNER_INDICATORS: Record<Kind, string[]> = { conf: ['TM XRay', 'TM Pulse V2', 'TM Print Pro'], vp: ['TM VP Suite'], sp: [] };
+
+/** Switches TM Structure Pro on (its ribbon button under Flow & structure) when it is off. */
+function enableStructurePro(): void {
+  const b = Array.from(document.querySelectorAll<HTMLButtonElement>('button.rbig')).find((x) => /TM Structure Pro/.test(x.textContent ?? ''));
+  if (b && !b.classList.contains('active')) b.click();
+}
 
 /** Switches the given Order-flow suite indicators on (leaves ones already on alone). */
 export function enableIndicators(names: readonly string[]): void {
@@ -203,7 +213,7 @@ export function enableIndicators(names: readonly string[]): void {
 
 const normSym = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): { openConfluence(): void; openVp(): void } {
+export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): { openConfluence(): void; openVp(): void; openStructure(): void } {
   const { app, chart } = ctx;
   let plan: ChartPlan | undefined;
   const planShown = () => !!plan && !!app.feed && normSym(app.feed.symbol) === normSym(plan.symbol);
@@ -227,7 +237,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
     const i = plan.idea;
     const side = i.dir ? (i.dir > 0 ? 'LONG' : 'SHORT') : '';
     const rrTxt = i.entry !== undefined && i.stop !== undefined && i.target !== undefined ? ` · R:R ${(Math.abs(i.target - i.entry) / Math.abs(i.entry - i.stop)).toFixed(1)}` : '';
-    const html = `<b>${plan.which === 'conf' ? '🎯 TM Confluence' : '🫧 TM VP Suite'}</b> ${i.state.toUpperCase()} ${side}${rrTxt} <span class="tm-grade" style="color:${GRADE_COL[i.grade] ?? '#a8957d'}">${i.grade === 'unproven' ? 'UNPROVEN' : esc(i.grade)}</span> <button data-tmplan="x" title="Remove the plan from the chart">×</button>`;
+    const html = `<b>${SCANNER_NAME[plan.which]}</b> ${i.state.toUpperCase()} ${side}${rrTxt} <span class="tm-grade" style="color:${GRADE_COL[i.grade] ?? '#a8957d'}">${i.grade === 'unproven' ? 'UNPROVEN' : esc(i.grade)}</span> <button data-tmplan="x" title="Remove the plan from the chart">×</button>`;
     if (chip.innerHTML !== html) chip.innerHTML = html;
   };
   if (chart) {
@@ -271,7 +281,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         g.setLineDash([]);
         tr.labels?.price({ price: i.level.price, text: i.level.name, color: '#b388ff', priority: 70 });
       }
-      if (i.entry !== undefined && i.stop !== undefined && i.target !== undefined) {
+      if (plan.which !== 'sp' && i.entry !== undefined && i.stop !== undefined && i.target !== undefined) {
         const ye = y(i.entry);
         const ys = y(i.stop);
         const yt = y(i.target);
@@ -314,7 +324,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         g.font = '600 11px system-ui, sans-serif';
         g.fillStyle = '#eadfce';
         g.textBaseline = 'bottom';
-        const head = `${plan.which === 'conf' ? 'TM Confluence' : 'TM VP Suite'} ${i.dir && i.dir > 0 ? 'LONG' : 'SHORT'} — ${i.grade === 'unproven' ? 'UNPROVEN' : i.grade}, paper first`;
+        const head = `${SCANNER_NAME[plan.which].replace(/^\S+ /, '')} ${i.dir && i.dir > 0 ? 'LONG' : 'SHORT'} — ${i.grade === 'unproven' ? 'UNPROVEN' : i.grade}, paper first`;
         g.fillText(head, Math.max(4, Math.min(x0 + 6, right - g.measureText(head).width - 6)), Math.max(top + 14, Math.min(ye, ys, yt) - 4));
       }
       g.restore();
@@ -370,7 +380,9 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       const i = r.idea;
       if (!i) return '';
       const lv =
-        i.entry !== undefined && i.stop !== undefined && i.target !== undefined
+        i.tps && i.entry !== undefined && i.stop !== undefined
+          ? `<div>entry <b>${fmtP(i.entry)}</b> · SL ${fmtP(i.stop)} · TP1 ${fmtP(i.tps[0])} · TP2 ${fmtP(i.tps[1])} · TP3 ${fmtP(i.tps[2])}</div>`
+          : i.entry !== undefined && i.stop !== undefined && i.target !== undefined
           ? `<div>entry <b>${fmtP(i.entry)}</b> · stop ${fmtP(i.stop)} · target ${fmtP(i.target)} · R:R ${(Math.abs(i.target - i.entry) / Math.abs(i.entry - i.stop)).toFixed(1)}</div>`
           : '';
       const why = i.reasons.length ? `<div class="tm-muted">${i.reasons.map(esc).join(' · ')}</div>` : '';
@@ -391,14 +403,15 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       const c = { setup: 0, active: 0, watch: 0 };
       for (const r of rows) if (r.idea && r.idea.state !== 'none') c[r.idea.state]++;
       const avail = which === 'vp' ? vpScannerAvailable(kind || kindNow()) : undefined;
-      const tested = which === 'conf' ? confluenceRuleFor(undefined, TFS.find(([v]) => v === tfMs)?.[1]).tested : vpTestedNote();
+      const tfL = TFS.find(([v]) => v === tfMs)?.[1];
+      const tested = which === 'conf' ? confluenceRuleFor(undefined, tfL).tested : which === 'sp' ? structureTestedNote(tfL) : vpTestedNote();
       for (const body of bodies) {
         body.innerHTML = `<div class="tm-win">
           <div class="tm-bar">
             <b>${esc(kind || kindNow())}</b>
             <select data-tm="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select>
             <select data-tm="max">${[20, 40, 80, 150].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>Top ${n}</option>`).join('')}</select>
-            ${which === 'conf' ? `<select data-tm="bars" title="Candles of history per asset">${[600, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select>` : ''}
+            ${which !== 'vp' ? `<select data-tm="bars" title="Candles of history per asset">${[600, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select>` : ''}
             ${running ? '<button data-tm="stop">■ Stop</button>' : '<button data-tm="scan" class="tm-go">Scan</button>'}
             <label class="tm-chk"><input type="checkbox" data-tm="all"${showAll ? ' checked' : ''}> Show assets with nothing</label>
           </div>
@@ -431,6 +444,14 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       }
       const now = Date.now();
       const raw = (await fetchHistoryBars(feed, tfMs, new PriceGrid(1), nBars, ac.signal)).filter((b) => b.start + tfMs <= now);
+      if (which === 'sp') {
+        if (raw.length < 200) throw new Error('not enough history');
+        r.idea = structureScan(
+          raw.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close })),
+          TFS.find(([v]) => v === tfMs)?.[1],
+        );
+        return;
+      }
       if (raw.length < 260) throw new Error('not enough history');
       if (raw.filter((b) => b.volume > 0).length < 0.9 * raw.length) throw new Error('no volume on this feed (TM XRay / TM Pulse V2 need volume)');
       const { bars, grid } = regrid(raw);
@@ -479,6 +500,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
     const view = (symbol: string) => {
       // The scanner's indicators on, and its plan drawn while this market is on the chart.
       enableIndicators(SCANNER_INDICATORS[which]);
+      if (which === 'sp') enableStructurePro();
       const row = rows.find((r) => r.info.symbol === symbol);
       plan = row?.idea && row.idea.state !== 'none' ? { which, kind, symbol, tfMs, idea: row.idea } : undefined;
       app.dirty = true;
@@ -527,12 +549,12 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
     };
 
-    const key = which === 'conf' ? 'tm-confluence-scan' : 'tm-vp-scan';
+    const key = which === 'conf' ? 'tm-confluence-scan' : which === 'sp' ? 'tm-structure-scan' : 'tm-vp-scan';
     document.dispatchEvent(
       new CustomEvent('trademax:mini-register', {
         detail: {
           key,
-          title: which === 'conf' ? '🎯 TM Confluence scanner — TM XRay + TM Pulse V2 + TM Print Pro' : '🫧 TM VP Suite scanner — pattern callouts on real trades',
+          title: which === 'conf' ? '🎯 TM Confluence scanner — TM XRay + TM Pulse V2 + TM Print Pro' : which === 'sp' ? '🧭 TM Structure scanner — TM Structure Pro signals on every asset' : '🫧 TM VP Suite scanner — pattern callouts on real trades',
           build: (body: HTMLElement) => {
             bodies.add(body);
             body.addEventListener('click', onWin);
@@ -552,6 +574,24 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
 
   const openConfluence = make('conf');
   const openVp = make('vp');
+  const openStructure = make('sp');
+
+  // TM Structure scanner: next to TM Structure Pro under Flow & structure.
+  {
+    const pane0 = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
+    const fsg = Array.from(pane0?.querySelectorAll<HTMLElement>('.rgroup') ?? []).find((g) => g.querySelector('.rcap')?.textContent?.trim() === 'Flow & structure');
+    const row = fsg?.querySelector<HTMLElement>('.rrow') ?? fsg;
+    if (row) {
+      const b = document.createElement('button');
+      b.className = 'rbig';
+      b.title = 'TM Structure Pro BUY / SELL setups, open signals and near-trigger markets on every asset of the selected feed';
+      b.innerHTML = '<span>🔎</span>TM Structure scanner';
+      b.addEventListener('click', openStructure);
+      const sp = row.querySelector('.mps-item');
+      if (sp) sp.after(b);
+      else row.prepend(b);
+    }
+  }
 
   // Buttons in Indicators & Strategies → Order-flow suite (Institutional as a fallback).
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
@@ -570,5 +610,5 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       col.append(btn);
     }
   }
-  return { openConfluence, openVp };
+  return { openConfluence, openVp, openStructure };
 }
