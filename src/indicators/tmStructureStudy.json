@@ -1,0 +1,776 @@
+{
+ "generated": "2026-11-05",
+ "markets": 286,
+ "split": "older 70 % = TRAIN (choose), newest 30 % = TEST (judge)",
+ "costs": "each market's round-trip cost × 1.25",
+ "grid": 36,
+ "timeframes": {
+  "5m": {
+   "version": "BOS · swing 5 · TP hybrid · SL swing",
+   "params": {
+    "erLen": 10,
+    "fast": 2,
+    "slow": 30,
+    "pivot": 5,
+    "bandInner": 1.5,
+    "bandOuter": 2.5,
+    "trigger": "bos",
+    "tpMode": "hybrid",
+    "slMode": "swing",
+    "slAtr": 1.5,
+    "maxHold": 96
+   },
+   "train": {
+    "n": 3602,
+    "win": 0.429,
+    "tp1": 0.493,
+    "avgR": -0.377,
+    "t": -16.7,
+    "grossR": 0.003
+   },
+   "test": {
+    "n": 1508,
+    "win": 0.416,
+    "tp1": 0.475,
+    "avgR": -0.458,
+    "t": -12.7,
+    "grossR": -0.056
+   },
+   "halves": [
+    {
+     "n": 790,
+     "win": 0.448,
+     "tp1": 0.486,
+     "avgR": -0.268,
+     "t": -6.4,
+     "grossR": -0.027
+    },
+    {
+     "n": 718,
+     "win": 0.38,
+     "tp1": 0.464,
+     "avgR": -0.668,
+     "t": -11.2,
+     "grossR": -0.088
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 215,
+     "win": 0.335,
+     "tp1": 0.465,
+     "avgR": -0.933,
+     "t": -8.1,
+     "grossR": -0.191
+    },
+    "crypto": {
+     "n": 166,
+     "win": 0.512,
+     "tp1": 0.548,
+     "avgR": -0.104,
+     "t": -1.2,
+     "grossR": 0.099
+    },
+    "forex": {
+     "n": 243,
+     "win": 0.42,
+     "tp1": 0.42,
+     "avgR": -0.306,
+     "t": -4.6,
+     "grossR": -0.14
+    },
+    "gold": {
+     "n": 66,
+     "win": 0.197,
+     "tp1": 0.318,
+     "avgR": -1.532,
+     "t": -6.8,
+     "grossR": -0.33
+    },
+    "indices": {
+     "n": 188,
+     "win": 0.34,
+     "tp1": 0.426,
+     "avgR": -0.8,
+     "t": -6.9,
+     "grossR": -0.22
+    },
+    "stocks": {
+     "n": 202,
+     "win": 0.351,
+     "tp1": 0.465,
+     "avgR": -0.644,
+     "t": -6.9,
+     "grossR": 0.004
+    },
+    "synthetic": {
+     "n": 428,
+     "win": 0.514,
+     "tp1": 0.535,
+     "avgR": -0.041,
+     "t": -0.7,
+     "grossR": 0.087
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "BOS · swing 5 · TP traditional · SL swing",
+     "train": {
+      "n": 3443,
+      "win": 0.426,
+      "tp1": 0.492,
+      "avgR": -0.381,
+      "t": -16.8,
+      "grossR": -0.003
+     },
+     "test": {
+      "n": 1426,
+      "win": 0.411,
+      "tp1": 0.47,
+      "avgR": -0.475,
+      "t": -12.4,
+      "grossR": -0.063
+     }
+    },
+    {
+     "version": "BOS · swing 5 · TP minimal · SL swing",
+     "train": {
+      "n": 3891,
+      "win": 0.49,
+      "tp1": 0.564,
+      "avgR": -0.39,
+      "t": -20.7,
+      "grossR": -0.009
+     },
+     "test": {
+      "n": 1642,
+      "win": 0.483,
+      "tp1": 0.552,
+      "avgR": -0.442,
+      "t": -14.2,
+      "grossR": -0.046
+     }
+    },
+    {
+     "version": "ANY · swing 5 · TP minimal · SL swing",
+     "train": {
+      "n": 5898,
+      "win": 0.489,
+      "tp1": 0.563,
+      "avgR": -0.39,
+      "t": -25.8,
+      "grossR": -0.011
+     },
+     "test": {
+      "n": 2550,
+      "win": 0.475,
+      "tp1": 0.544,
+      "avgR": -0.459,
+      "t": -18.1,
+      "grossR": -0.057
+     }
+    }
+   ]
+  },
+  "15m": {
+   "version": "ANY · swing 3 · TP hybrid · SL swing",
+   "params": {
+    "erLen": 10,
+    "fast": 2,
+    "slow": 30,
+    "pivot": 3,
+    "bandInner": 1.5,
+    "bandOuter": 2.5,
+    "trigger": "any",
+    "tpMode": "hybrid",
+    "slMode": "swing",
+    "slAtr": 1.5,
+    "maxHold": 96
+   },
+   "train": {
+    "n": 5869,
+    "win": 0.456,
+    "tp1": 0.485,
+    "avgR": -0.215,
+    "t": -13.1,
+    "grossR": 0.004
+   },
+   "test": {
+    "n": 2461,
+    "win": 0.462,
+    "tp1": 0.489,
+    "avgR": -0.193,
+    "t": -8,
+    "grossR": -0.01
+   },
+   "halves": [
+    {
+     "n": 1237,
+     "win": 0.468,
+     "tp1": 0.497,
+     "avgR": -0.156,
+     "t": -4.6,
+     "grossR": 0.016
+    },
+    {
+     "n": 1224,
+     "win": 0.455,
+     "tp1": 0.481,
+     "avgR": -0.23,
+     "t": -6.9,
+     "grossR": -0.036
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 347,
+     "win": 0.418,
+     "tp1": 0.461,
+     "avgR": -0.334,
+     "t": -5,
+     "grossR": -0.045
+    },
+    "crypto": {
+     "n": 260,
+     "win": 0.473,
+     "tp1": 0.469,
+     "avgR": -0.135,
+     "t": -1.9,
+     "grossR": -0.021
+    },
+    "forex": {
+     "n": 405,
+     "win": 0.519,
+     "tp1": 0.519,
+     "avgR": -0.046,
+     "t": -0.8,
+     "grossR": 0.054
+    },
+    "gold": {
+     "n": 118,
+     "win": 0.288,
+     "tp1": 0.415,
+     "avgR": -0.636,
+     "t": -5.8,
+     "grossR": -0.178
+    },
+    "indices": {
+     "n": 279,
+     "win": 0.448,
+     "tp1": 0.495,
+     "avgR": -0.223,
+     "t": -3.1,
+     "grossR": 0.022
+    },
+    "stocks": {
+     "n": 338,
+     "win": 0.411,
+     "tp1": 0.47,
+     "avgR": -0.341,
+     "t": -5.3,
+     "grossR": -0.031
+    },
+    "synthetic": {
+     "n": 714,
+     "win": 0.504,
+     "tp1": 0.513,
+     "avgR": -0.074,
+     "t": -1.7,
+     "grossR": 0
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "CHOCH · swing 5 · TP hybrid · SL swing",
+     "train": {
+      "n": 3681,
+      "win": 0.456,
+      "tp1": 0.476,
+      "avgR": -0.216,
+      "t": -10.7,
+      "grossR": -0.009
+     },
+     "test": {
+      "n": 1509,
+      "win": 0.461,
+      "tp1": 0.484,
+      "avgR": -0.182,
+      "t": -6.1,
+      "grossR": -0.005
+     }
+    },
+    {
+     "version": "ANY · swing 5 · TP hybrid · SL swing",
+     "train": {
+      "n": 5156,
+      "win": 0.455,
+      "tp1": 0.476,
+      "avgR": -0.216,
+      "t": -12.5,
+      "grossR": -0.013
+     },
+     "test": {
+      "n": 2181,
+      "win": 0.463,
+      "tp1": 0.491,
+      "avgR": -0.179,
+      "t": -7.1,
+      "grossR": -0.002
+     }
+    },
+    {
+     "version": "BOS · swing 5 · TP hybrid · SL swing",
+     "train": {
+      "n": 3424,
+      "win": 0.45,
+      "tp1": 0.475,
+      "avgR": -0.221,
+      "t": -10.5,
+      "grossR": -0.021
+     },
+     "test": {
+      "n": 1491,
+      "win": 0.457,
+      "tp1": 0.487,
+      "avgR": -0.185,
+      "t": -6.1,
+      "grossR": -0.006
+     }
+    }
+   ]
+  },
+  "1h": {
+   "version": "CHOCH · swing 5 · TP minimal · SL swing",
+   "params": {
+    "erLen": 10,
+    "fast": 2,
+    "slow": 30,
+    "pivot": 5,
+    "bandInner": 1.5,
+    "bandOuter": 2.5,
+    "trigger": "choch",
+    "tpMode": "minimal",
+    "slMode": "swing",
+    "slAtr": 1.5,
+    "maxHold": 96
+   },
+   "train": {
+    "n": 3544,
+    "win": 0.563,
+    "tp1": 0.569,
+    "avgR": -0.066,
+    "t": -4.3,
+    "grossR": 0
+   },
+   "test": {
+    "n": 1546,
+    "win": 0.574,
+    "tp1": 0.578,
+    "avgR": -0.048,
+    "t": -2.1,
+    "grossR": 0.025
+   },
+   "halves": [
+    {
+     "n": 785,
+     "win": 0.581,
+     "tp1": 0.583,
+     "avgR": -0.031,
+     "t": -0.9,
+     "grossR": 0.041
+    },
+    {
+     "n": 761,
+     "win": 0.566,
+     "tp1": 0.573,
+     "avgR": -0.066,
+     "t": -2,
+     "grossR": 0.009
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 252,
+     "win": 0.548,
+     "tp1": 0.556,
+     "avgR": -0.119,
+     "t": -2.1,
+     "grossR": -0.027
+    },
+    "crypto": {
+     "n": 173,
+     "win": 0.636,
+     "tp1": 0.63,
+     "avgR": 0.103,
+     "t": 1.5,
+     "grossR": 0.148
+    },
+    "forex": {
+     "n": 249,
+     "win": 0.602,
+     "tp1": 0.602,
+     "avgR": 0.027,
+     "t": 0.5,
+     "grossR": 0.075
+    },
+    "gold": {
+     "n": 71,
+     "win": 0.535,
+     "tp1": 0.549,
+     "avgR": -0.159,
+     "t": -1.6,
+     "grossR": -0.042
+    },
+    "indices": {
+     "n": 171,
+     "win": 0.561,
+     "tp1": 0.561,
+     "avgR": -0.106,
+     "t": -1.5,
+     "grossR": 0.008
+    },
+    "stocks": {
+     "n": 228,
+     "win": 0.618,
+     "tp1": 0.632,
+     "avgR": 0.015,
+     "t": 0.2,
+     "grossR": 0.147
+    },
+    "synthetic": {
+     "n": 402,
+     "win": 0.532,
+     "tp1": 0.537,
+     "avgR": -0.106,
+     "t": -2.3,
+     "grossR": -0.076
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "ANY · swing 5 · TP minimal · SL swing",
+     "train": {
+      "n": 5348,
+      "win": 0.559,
+      "tp1": 0.566,
+      "avgR": -0.075,
+      "t": -6,
+      "grossR": -0.011
+     },
+     "test": {
+      "n": 2257,
+      "win": 0.561,
+      "tp1": 0.567,
+      "avgR": -0.075,
+      "t": -3.9,
+      "grossR": -0.003
+     }
+    },
+    {
+     "version": "CHOCH · swing 5 · TP traditional · SL swing",
+     "train": {
+      "n": 3171,
+      "win": 0.485,
+      "tp1": 0.491,
+      "avgR": -0.08,
+      "t": -4,
+      "grossR": -0.013
+     },
+     "test": {
+      "n": 1359,
+      "win": 0.491,
+      "tp1": 0.494,
+      "avgR": -0.086,
+      "t": -2.8,
+      "grossR": -0.012
+     }
+    },
+    {
+     "version": "CHOCH · swing 5 · TP hybrid · SL swing",
+     "train": {
+      "n": 3352,
+      "win": 0.485,
+      "tp1": 0.49,
+      "avgR": -0.08,
+      "t": -4.1,
+      "grossR": -0.015
+     },
+     "test": {
+      "n": 1447,
+      "win": 0.504,
+      "tp1": 0.506,
+      "avgR": -0.052,
+      "t": -1.8,
+      "grossR": 0.021
+     }
+    }
+   ]
+  },
+  "4h": {
+   "version": "CHOCH · swing 5 · TP traditional · SL swing",
+   "params": {
+    "erLen": 10,
+    "fast": 2,
+    "slow": 30,
+    "pivot": 5,
+    "bandInner": 1.5,
+    "bandOuter": 2.5,
+    "trigger": "choch",
+    "tpMode": "traditional",
+    "slMode": "swing",
+    "slAtr": 1.5,
+    "maxHold": 96
+   },
+   "train": {
+    "n": 1395,
+    "win": 0.503,
+    "tp1": 0.496,
+    "avgR": -0.007,
+    "t": -0.2,
+    "grossR": 0.019
+   },
+   "test": {
+    "n": 585,
+    "win": 0.479,
+    "tp1": 0.475,
+    "avgR": -0.082,
+    "t": -1.8,
+    "grossR": -0.053
+   },
+   "halves": [
+    {
+     "n": 319,
+     "win": 0.495,
+     "tp1": 0.492,
+     "avgR": -0.067,
+     "t": -1.1,
+     "grossR": -0.041
+    },
+    {
+     "n": 266,
+     "win": 0.459,
+     "tp1": 0.455,
+     "avgR": -0.099,
+     "t": -1.4,
+     "grossR": -0.068
+    }
+   ],
+   "byClass": {
+    "commodities": {
+     "n": 49,
+     "win": 0.388,
+     "tp1": 0.388,
+     "avgR": -0.274,
+     "t": -1.8,
+     "grossR": -0.238
+    },
+    "crypto": {
+     "n": 147,
+     "win": 0.497,
+     "tp1": 0.49,
+     "avgR": -0.13,
+     "t": -1.6,
+     "grossR": -0.107
+    },
+    "forex": {
+     "n": 72,
+     "win": 0.583,
+     "tp1": 0.583,
+     "avgR": 0.13,
+     "t": 1,
+     "grossR": 0.152
+    },
+    "gold": {
+     "n": 28,
+     "win": 0.464,
+     "tp1": 0.464,
+     "avgR": 0.018,
+     "t": 0.1,
+     "grossR": 0.071
+    },
+    "indices": {
+     "n": 37,
+     "win": 0.486,
+     "tp1": 0.486,
+     "avgR": 0.067,
+     "t": 0.3,
+     "grossR": 0.132
+    },
+    "stocks": {
+     "n": 81,
+     "win": 0.556,
+     "tp1": 0.543,
+     "avgR": 0.107,
+     "t": 0.8,
+     "grossR": 0.151
+    },
+    "synthetic": {
+     "n": 171,
+     "win": 0.409,
+     "tp1": 0.409,
+     "avgR": -0.212,
+     "t": -2.7,
+     "grossR": -0.198
+    }
+   },
+   "grade": "unproven",
+   "runnersUp": [
+    {
+     "version": "CHOCH · swing 3 · TP traditional · SL swing",
+     "train": {
+      "n": 1607,
+      "win": 0.498,
+      "tp1": 0.492,
+      "avgR": -0.012,
+      "t": -0.4,
+      "grossR": 0.018
+     },
+     "test": {
+      "n": 677,
+      "win": 0.446,
+      "tp1": 0.448,
+      "avgR": -0.113,
+      "t": -2.6,
+      "grossR": -0.08
+     }
+    },
+    {
+     "version": "CHOCH · swing 5 · TP minimal · SL swing",
+     "train": {
+      "n": 1577,
+      "win": 0.569,
+      "tp1": 0.566,
+      "avgR": -0.016,
+      "t": -0.7,
+      "grossR": 0.01
+     },
+     "test": {
+      "n": 668,
+      "win": 0.549,
+      "tp1": 0.549,
+      "avgR": -0.057,
+      "t": -1.6,
+      "grossR": -0.029
+     }
+    },
+    {
+     "version": "BOS · swing 3 · TP traditional · SL swing",
+     "train": {
+      "n": 1791,
+      "win": 0.503,
+      "tp1": 0.503,
+      "avgR": -0.024,
+      "t": -0.9,
+      "grossR": 0.005
+     },
+     "test": {
+      "n": 745,
+      "win": 0.459,
+      "tp1": 0.455,
+      "avgR": -0.11,
+      "t": -2.7,
+      "grossR": -0.075
+     }
+    }
+   ]
+  }
+ },
+ "defaults": {
+  "version": "BOS · swing 3 · TP traditional · SL swing",
+  "byTf": {
+   "15m": {
+    "n": 1716,
+    "win": 0.47,
+    "tp1": 0.497,
+    "avgR": -0.178,
+    "t": -6.2,
+    "grossR": 0.009
+   },
+   "1h": {
+    "n": 1715,
+    "win": 0.48,
+    "tp1": 0.485,
+    "avgR": -0.124,
+    "t": -4.5,
+    "grossR": -0.039
+   },
+   "4h": {
+    "n": 745,
+    "win": 0.459,
+    "tp1": 0.455,
+    "avgR": -0.11,
+    "t": -2.7,
+    "grossR": -0.075
+   },
+   "5m": {
+    "n": 1790,
+    "win": 0.425,
+    "tp1": 0.493,
+    "avgR": -0.441,
+    "t": -12.4,
+    "grossR": -0.016
+   }
+  },
+  "byClass": {
+   "commodities": {
+    "n": 811,
+    "win": 0.403,
+    "tp1": 0.457,
+    "avgR": -0.458,
+    "t": -8.4,
+    "grossR": -0.081
+   },
+   "crypto": {
+    "n": 788,
+    "win": 0.501,
+    "tp1": 0.513,
+    "avgR": -0.089,
+    "t": -2.3,
+    "grossR": 0.013
+   },
+   "forex": {
+    "n": 933,
+    "win": 0.517,
+    "tp1": 0.519,
+    "avgR": -0.045,
+    "t": -1.2,
+    "grossR": 0.061
+   },
+   "gold": {
+    "n": 272,
+    "win": 0.368,
+    "tp1": 0.452,
+    "avgR": -0.572,
+    "t": -6.2,
+    "grossR": -0.051
+   },
+   "indices": {
+    "n": 691,
+    "win": 0.402,
+    "tp1": 0.446,
+    "avgR": -0.464,
+    "t": -9.5,
+    "grossR": -0.147
+   },
+   "stocks": {
+    "n": 871,
+    "win": 0.444,
+    "tp1": 0.495,
+    "avgR": -0.288,
+    "t": -6.8,
+    "grossR": 0.036
+   },
+   "synthetic": {
+    "n": 1600,
+    "win": 0.477,
+    "tp1": 0.49,
+    "avgR": -0.112,
+    "t": -3.8,
+    "grossR": -0.033
+   }
+  }
+ }
+}

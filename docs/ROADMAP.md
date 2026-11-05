@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.40.0 — TM Structure Pro (Flow & structure)
+
+- Indicators & Strategies → Structure (Flow & structure) → **🧭 TM Structure Pro**: TM Trend MA (Kaufman adaptive),
+  blue / red trend ribbon, BOS / CHoCH on closes (optional HH / HL / LH / LL), reversal bands (± 1.5 / 2.5 ATR) with
+  ◆ diamonds (outer band pierced, closed back inside, RSI stretched), BUY / SELL on a structure break that agrees
+  with the ribbon, with SL beyond the last swing and TP1–TP3 (Traditional 1 / 2 / 3R, Minimal 0.75 / 1.25 / 2R,
+  Hybrid 1 / 2R + trail on the MA; break-even after TP1). Latest signal drawn in full, past ones tagged with their
+  R; legend with state and grade; ⚙ settings; alerts on new signals. Original TradeMax design
+  (src/indicators/tmStructurePro.ts, causal, tests/tmStructurePro.test.ts).
+- Tested (scripts/tmStructureStudy.ts, 286 markets, 36 versions, per timeframe, chosen on older data, judged on
+  unseen data after costs): ≈ 0 R before costs on every timeframe and negative after (5m −0.46, 15m −0.19,
+  1h −0.05 with 57 % wins, 4h −0.08 R). Graded UNPROVEN; by default it uses the version tested for the chart's
+  timeframe.
+- Kumo check (scripts/tmStructureKumoStudy.ts, Kumo-style in-context forecast on the same four-panel inputs): the
+  direction call was right 50–54 % (chance 50 %) and the filter chosen on training data did not improve unseen
+  results on any timeframe — no Kumo filter added.
+
 ## v1.39.1 — Scanner rows open with their indicators and the plan drawn
 
 - 📈 on a TM Confluence / TM VP Suite scanner row switches that scanner's indicators on (TM XRay + TM Pulse V2 +

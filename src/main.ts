@@ -885,6 +885,8 @@ mountVpSuite({ app, chart });
 // Indicators → Reversal engines → Pressure flip (Candle Pressure Flip engine on the chart).
 import { mountPressureFlip } from './ui/pressureFlipMount';
 mountPressureFlip({ app, chart });
+import { mountTmStructure } from './ui/tmStructureMount';
+mountTmStructure({ app, chart });
 
 import { mountProfilePack } from './ui/profilePackMount';
 mountProfilePack({ app, chart });
