@@ -201,6 +201,17 @@ export class ChartView {
   readonly claims = new Map<string, () => boolean>();
   /** Right gutter reserved for the price-label column (from the previous frame's labels). */
   private gutter = 0;
+  /** Frames in a row the label column wanted less room than the gutter (it shrinks only after ~1 s). */
+  private gutterShrink = 0;
+  /** Sub-bar pan in px (0 ≤ panPx < barW): dragging moves the bars pixel by pixel, not a whole bar at a time. */
+  private panPx = 0;
+  /** Steady auto-scale: the price range in use (eased toward the visible bars' range). */
+  private fitLo?: number;
+  private fitHi?: number;
+  private fitKey = '';
+  /** Labels shown last frame: kept in preference when labels compete for room (no flicker). */
+  private prevColumn: ReadonlySet<string> = new Set();
+  private prevInline: ReadonlySet<string> = new Set();
   private padR = PAD_RIGHT;
   /** Price formatting tick of the last render. */
   private tick = 0;
@@ -311,7 +322,11 @@ export class ChartView {
           this.autoFit = false;
           this.vZoom = clamp(this.vZoom * f, 0.2, 40);
         }
-        else this.barW = clamp(this.barW * f, 3, 240);
+        else {
+          const w0 = this.barW;
+          this.barW = clamp(this.barW * f, 3, 240);
+          this.panPx = Math.min(this.barW * 0.999, (this.panPx * this.barW) / w0);
+        }
       },
       { passive: false },
     );
@@ -341,11 +356,17 @@ export class ChartView {
         }
         return;
       }
-      const dBars = Math.round((e.clientX - this.dragX) / this.barW);
-      if (dBars !== 0) {
-        this.offset = Math.max(0, this.offset + dBars);
-        this.dragX = e.clientX;
+      // Pixel-exact pan: whole bars go to `offset`, the remainder shifts the bars by `panPx`.
+      const acc = this.panPx + (e.clientX - this.dragX);
+      this.dragX = e.clientX;
+      let dBars = Math.floor(acc / this.barW);
+      let rest = acc - dBars * this.barW;
+      if (this.offset + dBars < 0) {
+        dBars = -this.offset;
+        rest = 0;
       }
+      this.offset += dBars;
+      this.panPx = rest;
       if (dy !== 0 && this.pxToScale > 0) {
         // Content follows the mouse: dragging down shows higher prices.
         this.vShift += dy * this.pxToScale * (this.invertScale ? -1 : 1);
@@ -356,6 +377,7 @@ export class ChartView {
     });
     canvas.addEventListener('dblclick', () => {
       this.offset = 0;
+      this.panPx = 0;
       this.vZoom = 1;
       this.vShift = 0;
       this.autoFit = false;
@@ -402,12 +424,14 @@ export class ChartView {
     if (!s.length) return;
     const i = barIndexAt(s, ts, 0, s.length - 1) ?? 0;
     this.offset = Math.max(0, s.length - 1 - i - Math.floor(this.visibleCount / 2));
+    this.panPx = 0;
     this.invalidate();
   }
 
   /** Back to the live edge with default zoom. */
   resetView(): void {
     this.offset = 0;
+    this.panPx = 0;
     this.vShift = 0;
     this.barWByMode.footprint = 110;
     this.barWByMode.standard = 9;
@@ -511,13 +535,16 @@ export class ChartView {
     // Visible bars.
     // Room for the price-label column right of the live bar (only at the live edge; sized from the last frame).
     this.offset = Math.min(this.offset, Math.max(0, bars.length - 1));
-    this.padR = PAD_RIGHT + (this.offset === 0 ? this.gutter : 0);
+    // The same right margin at the live edge and scrolled back: returning to the live bar no longer shifts every bar.
+    this.padR = PAD_RIGHT + this.gutter;
     const padR = this.padR;
     const count = Math.max(1, Math.floor((plotR - padR) / this.barW));
     this.visibleCount = count;
     const last = bars.length - 1 - this.offset;
-    const first = Math.max(0, last - count + 1);
-    const xLeft = (i: number) => plotR - padR - (last - i + 1) * this.barW;
+    if (this.offset === 0 && this.panPx > 0 && this.dragX === undefined) this.panPx = 0;
+    const panPx = Math.min(this.panPx, this.barW);
+    const first = Math.max(0, last - count + 1 - (panPx > 0 ? 1 : 0));
+    const xLeft = (i: number) => plotR - padR - (last - i + 1) * this.barW + panPx;
 
     // Compare symbols, normalised to the main close at the first bar where both exist.
     const cmpVals: Array<Array<number | undefined>> = [];
@@ -563,6 +590,34 @@ export class ChartView {
     if (type === 'baseline' && this.typeParams.baseline !== undefined) {
       lo = Math.min(lo, this.typeParams.baseline);
       hi = Math.max(hi, this.typeParams.baseline);
+    }
+    // Steady auto-scale: keep the range in use while the visible bars still fit comfortably inside it, and ease to
+    // a new one over a few frames instead of snapping (each tick / each new bar used to rescale the whole chart).
+    // New highs / lows are always shown at once: the range never cuts a visible bar off.
+    {
+      const fk = `${type}|${grid.rowSize}|${this.scaleMode}|${bars[0]?.start ?? 0}`;
+      if (fk !== this.fitKey || this.fitLo === undefined || this.fitHi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi) || !Number.isFinite(this.fitLo) || !Number.isFinite(this.fitHi)) {
+        this.fitKey = fk;
+        this.fitLo = lo;
+        this.fitHi = hi;
+      } else {
+        const span = Math.max(hi - lo, 1e-12);
+        const cur = this.fitHi - this.fitLo;
+        const fits = lo >= this.fitLo && hi <= this.fitHi && span >= 0.75 * cur;
+        const tLo = fits ? this.fitLo : lo - span * 0.02;
+        const tHi = fits ? this.fitHi : hi + span * 0.02;
+        // A new high / low expands in one step to the padded range (no two-step jump); shrinking eases.
+        let nLo = lo < this.fitLo ? tLo : Math.min(this.fitLo + (tLo - this.fitLo) * 0.35, lo);
+        let nHi = hi > this.fitHi ? tHi : Math.max(this.fitHi + (tHi - this.fitHi) * 0.35, hi);
+        if (Math.abs(nLo - tLo) <= span * 0.002 && Math.abs(nHi - tHi) <= span * 0.002) {
+          nLo = tLo;
+          nHi = tHi;
+        } else this.invalidate();
+        this.fitLo = nLo;
+        this.fitHi = nHi;
+      }
+      lo = this.fitLo;
+      hi = this.fitHi;
     }
     const minSpan = grid.rowSize * 12;
     if (hi - lo < minSpan) {
@@ -647,6 +702,8 @@ export class ChartView {
       fmt: (p) => this.fmtPrice(p),
       maxPriceLabels: density.maxPriceLabels,
       maxInlineLabels: density.maxInlineLabels,
+      prevColumn: this.prevColumn,
+      prevInline: this.prevInline,
     });
     board.live(liveBar.close);
     const fp = (p: number) => this.fmtPrice(p);
@@ -1024,12 +1081,23 @@ export class ChartView {
     if (!this.hideOverlays) this.overlay?.(g, this.transform!);
     // Every queued label (chart + overlays) is laid out and painted once, on top.
     board.flush(g);
+    this.prevColumn = board.shownColumn;
+    this.prevInline = board.shownInline;
     // Next frame reserves a gutter for the label column (hysteresis so bars don't jitter).
     const want = board.columnWidth > 0 ? Math.min(160, Math.ceil((board.columnWidth + 6) / 8) * 8) : 0;
-    if (Math.abs(want - this.gutter) >= 8 || (want === 0) !== (this.gutter === 0)) {
+    // Grow at once (labels must fit); shrink only after ~1 s of needing less, so labels that come and go no longer
+    // push every bar sideways and back.
+    if (want > this.gutter) {
       this.gutter = want;
-      if (this.offset === 0) this.invalidate();
-    }
+      this.gutterShrink = 0;
+      this.invalidate();
+    } else if (want <= this.gutter - 8) {
+      if (++this.gutterShrink > 60) {
+        this.gutter = want;
+        this.gutterShrink = 0;
+      }
+      this.invalidate();
+    } else this.gutterShrink = 0;
 
     // Crosshair (snapped to the bar centre; magnet also snaps to the nearest O/H/L/C).
     const m = this.mouse;

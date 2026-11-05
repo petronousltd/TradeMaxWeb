@@ -35,16 +35,22 @@ export type ToolKind =
   // lines
   | 'trendline' | 'ray' | 'extended' | 'hline' | 'hray' | 'vline' | 'cross'
   | 'channel' | 'regression' | 'flattop' | 'disjoint' | 'pitchfork' | 'schiff' | 'modschiff'
+  | 'trendangle' | 'infoline' | 'pitchfan'
   // fib
   | 'fib' | 'ote' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
+  | 'fibwedge' | 'fibspiral' | 'fibtimetrend'
   // patterns
   | 'xabcd' | 'abcd' | 'hs' | 'tripattern' | 'elliott5' | 'elliott3' | 'cycles' | 'sine'
+  | 'cypher' | 'threedrives' | 'elliotttri' | 'elliottdbl' | 'elliotttpl'
   // projection / measure
   | 'long' | 'short' | 'pricerange' | 'daterange' | 'dprange' | 'avwap' | 'frvp'
+  | 'forecast' | 'barspattern'
   // shapes
   | 'rect' | 'rotrect' | 'circle' | 'ellipse' | 'triangle' | 'polyline' | 'path' | 'arc'
+  | 'curve' | 'doublecurve'
   // annotation
   | 'text' | 'note' | 'pricelabel' | 'flag' | 'arrow' | 'arrowup' | 'arrowdown'
+  | 'signpost' | 'comment' | 'pricenote'
   // brushes
   | 'brush' | 'highlighter';
 
@@ -105,6 +111,9 @@ export const TOOLS: ToolDef[] = [
   { kind: 'pitchfork', label: "Andrews' pitchfork", icon: 'Ψ', group: 'lines', n: 3, alert: 'line' },
   { kind: 'schiff', label: 'Schiff pitchfork', icon: 'Ψ', group: 'lines', n: 3, alert: 'line' },
   { kind: 'modschiff', label: 'Modified Schiff pitchfork', icon: 'Ψ', group: 'lines', n: 3, alert: 'line' },
+  { kind: 'trendangle', label: 'Trend angle', icon: '∠', group: 'lines', n: 2, drag: true },
+  { kind: 'infoline', label: 'Info line', icon: 'ⓘ', group: 'lines', n: 2, drag: true },
+  { kind: 'pitchfan', label: 'Pitchfan', icon: '⋔', group: 'lines', n: 3 },
   { kind: 'fib', label: 'Fib retracement', icon: '𝐅', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'ote', label: 'OTE — Fib 62 / 70.5 / 79 % (ICT)', icon: '⌖', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'fibext', label: 'Trend-based fib extension', icon: '𝐄', group: 'fib', n: 3, alert: 'line' },
@@ -113,12 +122,20 @@ export const TOOLS: ToolDef[] = [
   { kind: 'fibcircles', label: 'Fib circles', icon: '◎', group: 'fib', n: 2, drag: true },
   { kind: 'fibarcs', label: 'Fib speed resistance arcs', icon: '◠', group: 'fib', n: 2, drag: true },
   { kind: 'fibfan', label: 'Fib speed resistance fan', icon: '⋰', group: 'fib', n: 2, drag: true },
+  { kind: 'fibwedge', label: 'Fib wedge', icon: '◺', group: 'fib', n: 3 },
+  { kind: 'fibspiral', label: 'Fib spiral', icon: '◍', group: 'fib', n: 2, drag: true },
+  { kind: 'fibtimetrend', label: 'Trend-based fib time', icon: '⦙', group: 'fib', n: 3 },
   { kind: 'xabcd', label: 'XABCD pattern', icon: 'W', group: 'patterns', n: 5 },
   { kind: 'abcd', label: 'ABCD pattern', icon: 'N', group: 'patterns', n: 4 },
   { kind: 'hs', label: 'Head and shoulders', icon: '⋀', group: 'patterns', n: 7 },
   { kind: 'tripattern', label: 'Triangle pattern', icon: '◁', group: 'patterns', n: 4 },
   { kind: 'elliott5', label: 'Elliott impulse wave (12345)', icon: '⑤', group: 'patterns', n: 6 },
   { kind: 'elliott3', label: 'Elliott correction wave (ABC)', icon: 'Ⓒ', group: 'patterns', n: 4 },
+  { kind: 'cypher', label: 'Cypher pattern', icon: 'Ϲ', group: 'patterns', n: 5 },
+  { kind: 'threedrives', label: 'Three drives pattern', icon: '③', group: 'patterns', n: 6 },
+  { kind: 'elliotttri', label: 'Elliott triangle wave (ABCDE)', icon: 'Ⓔ', group: 'patterns', n: 6 },
+  { kind: 'elliottdbl', label: 'Elliott double combo wave (WXY)', icon: 'Ⓨ', group: 'patterns', n: 4 },
+  { kind: 'elliotttpl', label: 'Elliott triple combo wave (WXYXZ)', icon: 'Ⓩ', group: 'patterns', n: 6 },
   { kind: 'cycles', label: 'Cycle lines', icon: '⫼', group: 'patterns', n: 2, drag: true },
   { kind: 'sine', label: 'Sine line', icon: '∿', group: 'patterns', n: 2, drag: true },
   { kind: 'long', label: 'Long position', icon: '⬆', group: 'measure', n: 1 },
@@ -128,6 +145,8 @@ export const TOOLS: ToolDef[] = [
   { kind: 'dprange', label: 'Date & price range', icon: '⤡', group: 'measure', n: 2, drag: true, alert: 'zone' },
   { kind: 'avwap', label: 'Anchored VWAP', icon: '〰', group: 'measure', n: 1 },
   { kind: 'frvp', label: 'Fixed range volume profile', icon: '▤', group: 'measure', n: 2, drag: true },
+  { kind: 'forecast', label: 'Forecast', icon: '⇗', group: 'measure', n: 2, drag: true },
+  { kind: 'barspattern', label: 'Bars pattern (copy bars)', icon: '⫶', group: 'measure', n: 3 },
   { kind: 'rect', label: 'Rectangle', icon: '▭', group: 'shapes', n: 2, drag: true, alert: 'zone' },
   { kind: 'rotrect', label: 'Rotated rectangle', icon: '◇', group: 'shapes', n: 3 },
   { kind: 'circle', label: 'Circle', icon: '○', group: 'shapes', n: 2, drag: true },
@@ -136,6 +155,8 @@ export const TOOLS: ToolDef[] = [
   { kind: 'polyline', label: 'Polyline', icon: '⌇', group: 'shapes', n: 0 },
   { kind: 'path', label: 'Path', icon: '⤳', group: 'shapes', n: 0 },
   { kind: 'arc', label: 'Arc', icon: '⌒', group: 'shapes', n: 3 },
+  { kind: 'curve', label: 'Curve', icon: '⌢', group: 'shapes', n: 3 },
+  { kind: 'doublecurve', label: 'Double curve', icon: '∽', group: 'shapes', n: 3 },
   { kind: 'text', label: 'Text', icon: 'T', group: 'annotation', n: 1 },
   { kind: 'note', label: 'Note / callout', icon: '🗨', group: 'annotation', n: 2, drag: true },
   { kind: 'pricelabel', label: 'Price label', icon: '🏷', group: 'annotation', n: 1 },
@@ -143,6 +164,9 @@ export const TOOLS: ToolDef[] = [
   { kind: 'arrow', label: 'Arrow', icon: '➚', group: 'annotation', n: 2, drag: true },
   { kind: 'arrowup', label: 'Arrow marker up', icon: '⇧', group: 'annotation', n: 1 },
   { kind: 'arrowdown', label: 'Arrow marker down', icon: '⇩', group: 'annotation', n: 1 },
+  { kind: 'signpost', label: 'Signpost', icon: '⚐', group: 'annotation', n: 1 },
+  { kind: 'comment', label: 'Comment', icon: '💬', group: 'annotation', n: 1 },
+  { kind: 'pricenote', label: 'Price note', icon: '📌', group: 'annotation', n: 2, drag: true },
   { kind: 'brush', label: 'Brush', icon: '✎', group: 'brushes', n: -1 },
   { kind: 'highlighter', label: 'Highlighter', icon: '🖍', group: 'brushes', n: -1 },
 ];
@@ -165,6 +189,8 @@ export const FIB_CHANNEL_LEVELS = [0, 0.382, 0.5, 0.618, 1, 1.618];
 export const FIB_CIRCLE_LEVELS = [0.382, 0.5, 0.618, 1, 1.618, 2.618];
 export const FIB_ARC_LEVELS = [0.382, 0.5, 0.618, 1];
 export const FIB_FAN_LEVELS = [0, 0.25, 0.382, 0.5, 0.618, 0.75, 1];
+export const FIB_WEDGE_LEVELS = [0.236, 0.382, 0.5, 0.618, 0.786, 1];
+export const FIB_TIME_TREND_LEVELS = [0, 0.382, 0.5, 0.618, 1, 1.382, 1.618, 2, 2.618, 3.618, 4.236];
 
 const COLOR: Partial<Record<ToolGroup, string>> = {
   lines: '#ffd54f',
@@ -203,6 +229,7 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
     case 'ellipse':
     case 'triangle':
     case 'xabcd':
+    case 'cypher':
     case 'pricerange':
     case 'daterange':
     case 'dprange':
@@ -244,6 +271,18 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       out.levels = [...FIB_FAN_LEVELS];
       style.extendRight = true;
       break;
+    case 'fibwedge':
+      out.levels = [...FIB_WEDGE_LEVELS];
+      break;
+    case 'fibtimetrend':
+      out.levels = [...FIB_TIME_TREND_LEVELS];
+      break;
+    case 'pitchfan':
+      style.extendRight = true;
+      break;
+    case 'barspattern':
+      style.color = '#90caf9';
+      break;
     case 'long':
     case 'short':
       out.pos = { account: 10_000, riskPct: 1 };
@@ -253,6 +292,8 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
     case 'text':
     case 'note':
     case 'flag':
+    case 'signpost':
+    case 'comment':
       out.text = kind === 'flag' ? '' : 'Text';
       style.fontSize = 13;
       break;
@@ -305,7 +346,7 @@ export function cloneObj(d: DObj): DObj {
 }
 
 export function displayName(d: DObj): string {
-  return d.name || (d.text && ['text', 'note', 'flag'].includes(d.kind) ? `${TOOL_BY_KIND.get(d.kind)?.label}: ${d.text}` : TOOL_BY_KIND.get(d.kind)?.label ?? d.kind);
+  return d.name || (d.text && ['text', 'note', 'flag', 'signpost', 'comment'].includes(d.kind) ? `${TOOL_BY_KIND.get(d.kind)?.label}: ${d.text}` : TOOL_BY_KIND.get(d.kind)?.label ?? d.kind);
 }
 
 // ── Serialisation ────────────────────────────────────────────────────────────

@@ -116,7 +116,9 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     reset();
     app.dirty = true;
   };
+  let lastRecompute = 0;
   const recompute = () => {
+    lastRecompute = performance.now();
     const r = qfDerive(bars);
     derived = r.derived;
     stats = { calls: r.calls, hits: r.hits, bigCalls: r.bigCalls, bigHits: r.bigHits };
@@ -169,8 +171,11 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     bars.push(cur.finish());
     if (bars.length > MAX_BARS) bars.splice(0, bars.length - MAX_BARS);
     byStart = new Map(bars.map((b, i) => [b.start, i]));
-    if (anyOn()) recompute();
-    render();
+    // Recompute at most every 0.75 s, never per bar during a history replay: qfDerive walks every bar, and on
+    // second candles (every trade closes a bar) recomputing per bar froze the app for minutes. The lanes / panel
+    // recompute when they draw a stale series, so the view stays current.
+    if (anyOn() && !app.replaying && performance.now() - lastRecompute > 750) recompute();
+    if (!app.replaying) render();
   };
 
   const host = app.plugins;
@@ -246,6 +251,8 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
       const lanes = LANES.filter((l) => on[l.key]);
       const fb = app.fp?.bars ?? [];
       if (!lanes.length || !bars.length || !fb.length || t.priceBased) return;
+      // Catch up after the throttled bar-close recompute (at most every 0.75 s; never mid-replay).
+      if (derived.length !== bars.length && !app.replaying && performance.now() - lastRecompute > 750) recompute();
       const iFrom = Math.max(0, t.first);
       const iTo = Math.min(fb.length - 1, t.last);
       const bw = t.barW ?? Math.max(1, t.barIndexToX(t.first + 1) - t.barIndexToX(t.first));

@@ -515,6 +515,228 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       if (d.text) out.push(lbl(x + 18, y - 21, d.text, s.textColor ?? C, { base: 'middle', size: 11 }));
       break;
     }
+    // ── TradingView-style additions ──
+    case 'trendangle': {
+      const A = pt(0), B = pt(1);
+      seg(A, B, s.extendLeft, s.extendRight);
+      const th = Math.atan2(B.y - A.y, B.x - A.x); // canvas angle (y down)
+      const deg = (-th * 180) / Math.PI;
+      const r = Math.max(28, Math.min(70, Math.hypot(B.x - A.x, B.y - A.y) * 0.45));
+      out.push({ k: 'seg', x0: A.x, y0: A.y, x1: A.x + r * 1.3, y1: A.y, dash: 'dot', alpha: 0.7, hit: false });
+      out.push({ k: 'ell', cx: A.x, cy: A.y, rx: r, ry: r, rot: 0, a0: Math.min(0, th), a1: Math.max(0, th), alpha: 0.8, hit: false });
+      out.push(lbl(A.x + r + 6, A.y + (deg >= 0 ? -6 : 6), `${deg.toFixed(1)}°`, s.textColor ?? C, { base: deg >= 0 ? 'bottom' : 'top', size: 11 }));
+      break;
+    }
+    case 'infoline': {
+      const A = pt(0), B = pt(1);
+      seg(A, B, s.extendLeft, s.extendRight);
+      const a = tp(0), b = tp(1);
+      const dp = b.p - a.p;
+      const pctTxt = a.p !== 0 ? `${((dp / a.p) * 100).toFixed(2)}%` : '–';
+      const bars = ctx.barMs > 0 ? Math.round((b.t - a.t) / ctx.barMs) : 0;
+      const deg = (-Math.atan2(B.y - A.y, B.x - A.x) * 180) / Math.PI;
+      const txt = `${dp >= 0 ? '+' : ''}${fmtP(dp)} (${pctTxt}) · ${bars} bars, ${fmtDur(b.t - a.t)} · ${deg.toFixed(1)}°`;
+      out.push({ k: 'text', x: B.x + 8, y: B.y, text: txt, c: '#fff', size: 11, base: 'middle', bg: C, hit: false });
+      break;
+    }
+    case 'pitchfan': {
+      const A = pt(0), B = pt(1), Cc = pt(2);
+      const M = { x: (B.x + Cc.x) / 2, y: (B.y + Cc.y) / 2 };
+      const ext = s.extendRight !== false;
+      seg(A, B, false, ext);
+      seg(A, M, false, ext, { w: Math.max(1, s.width) + 0.5 });
+      seg(A, Cc, false, ext);
+      if (d.pts.length >= 3) seg(B, Cc, false, false, { dash: 'dash', alpha: 0.6 });
+      break;
+    }
+    case 'fibwedge': {
+      const A = pt(0), B = pt(1), Cc = pt(2);
+      const r = Math.hypot(B.x - A.x, B.y - A.y);
+      seg(A, B);
+      if (d.pts.length >= 3) seg(A, Cc);
+      let a0 = Math.atan2(B.y - A.y, B.x - A.x);
+      let a1 = d.pts.length >= 3 ? Math.atan2(Cc.y - A.y, Cc.x - A.x) : a0;
+      // Sweep the smaller side between the two rays.
+      const sweep = (((a1 - a0) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      if (sweep > Math.PI) [a0, a1] = [a1, a0];
+      if (a1 < a0) a1 += 2 * Math.PI;
+      for (const lv of d.levels ?? []) {
+        if (!(r * lv > 0)) continue;
+        out.push({ k: 'ell', cx: A.x, cy: A.y, rx: r * lv, ry: r * lv, rot: 0, a0, a1, alpha: lv === 1 ? 1 : 0.75 });
+        out.push(lbl(A.x + Math.cos(a0) * r * lv, A.y + Math.sin(a0) * r * lv - 3, String(lv), C, { size: 9, base: 'bottom' }));
+      }
+      break;
+    }
+    case 'fibspiral': {
+      const A = pt(0), B = pt(1);
+      const r0 = Math.hypot(B.x - A.x, B.y - A.y);
+      seg(A, B, false, false, { dash: 'dash', alpha: 0.6 });
+      if (r0 > 0) {
+        const phi = (1 + Math.sqrt(5)) / 2;
+        const th0 = Math.atan2(B.y - A.y, B.x - A.x);
+        const pts: number[] = [];
+        for (let k = -6 * Math.PI; k <= 4 * Math.PI; k += 0.08) {
+          const r = r0 * Math.pow(phi, k / (Math.PI / 2));
+          if (r > far) break;
+          if (r < 0.5) continue;
+          pts.push(A.x + r * Math.cos(th0 + k), A.y + r * Math.sin(th0 + k));
+        }
+        if (pts.length >= 4) out.push({ k: 'poly', pts });
+      }
+      break;
+    }
+    case 'fibtimetrend': {
+      const A = pt(0), B = pt(1);
+      seg(A, B, false, false, { dash: 'dash', alpha: 0.6 });
+      if (d.pts.length >= 3) {
+        const Cc = pt(2);
+        seg(B, Cc, false, false, { dash: 'dash', alpha: 0.6 });
+        const dt = tp(1).t - tp(0).t;
+        for (const lv of d.levels ?? []) {
+          const x = pr.tsToX(tp(2).t + lv * dt);
+          out.push({ k: 'seg', x0: x, y0: -far, x1: x, y1: far, alpha: lv === 0 || lv === 1 ? 1 : 0.7 });
+          out.push(lbl(x + 3, 12, String(lv), C, { size: 9, base: 'top' }));
+        }
+      }
+      break;
+    }
+    case 'cypher':
+    case 'threedrives':
+    case 'elliotttri':
+    case 'elliottdbl':
+    case 'elliotttpl': {
+      const L: Record<string, string[]> = {
+        cypher: ['X', 'A', 'B', 'C', 'D'],
+        threedrives: ['', '1', 'A', '2', 'B', '3'],
+        elliotttri: ['0', 'A', 'B', 'C', 'D', 'E'],
+        elliottdbl: ['0', 'W', 'X', 'Y'],
+        elliotttpl: ['0', 'W', 'X', 'Y', 'X', 'Z'],
+      };
+      const names = L[d.kind];
+      const n = d.pts.length;
+      const Q = d.pts.map((_, i) => pt(i));
+      const wave = d.kind.startsWith('elliott');
+      if (d.kind === 'cypher' && fill && n >= 3) {
+        out.push({ k: 'poly', pts: flat([Q[0], Q[1], Q[2]]), closed: true, fill, fillAlpha: fa, noStroke: true, hit: false });
+        if (n >= 5) out.push({ k: 'poly', pts: flat([Q[2], Q[3], Q[4]]), closed: true, fill, fillAlpha: fa, noStroke: true, hit: false });
+      }
+      out.push({ k: 'poly', pts: flat(Q), w: wave ? Math.max(1, s.width) : undefined });
+      Q.forEach((q, i) => {
+        if (!names[i]) return;
+        const above = i === 0 ? d.pts[0].p >= d.pts[Math.min(1, n - 1)].p : d.pts[i].p >= d.pts[i - 1].p;
+        out.push(lbl(q.x, q.y + (above ? -6 : 6), wave ? `(${names[i]})` : names[i], s.textColor ?? C, { align: 'center', base: above ? 'bottom' : 'top', size: 11 }));
+      });
+      const legTxt = (num: number, den: number) => (den > 0 ? (num / den).toFixed(3) : '–');
+      const mid = (i: number, k: number) => ({ x: (Q[i].x + Q[k].x) / 2, y: (Q[i].y + Q[k].y) / 2 });
+      if (d.kind === 'cypher' && n >= 5) {
+        const P = d.pts;
+        // AB / XA, XC / XA (C as an extension of XA), CD / XC — the ratios the Cypher is defined by.
+        const xa = Math.abs(P[1].p - P[0].p);
+        const xc = Math.abs(P[3].p - P[0].p);
+        seg(Q[0], Q[2], false, false, { dash: 'dot', alpha: 0.6, hit: false });
+        const m1 = mid(0, 2);
+        out.push(lbl(m1.x, m1.y, `AB/XA ${legTxt(Math.abs(P[2].p - P[1].p), xa)}`, C, { align: 'center', size: 9 }));
+        seg(Q[0], Q[3], false, false, { dash: 'dot', alpha: 0.6, hit: false });
+        const m2 = mid(0, 3);
+        out.push(lbl(m2.x, m2.y, `XC/XA ${legTxt(xc, xa)}`, C, { align: 'center', size: 9 }));
+        seg(Q[3], Q[4], false, false, { dash: 'dot', alpha: 0.6, hit: false });
+        const m3 = mid(3, 4);
+        out.push(lbl(m3.x + 4, m3.y, `CD/XC ${legTxt(Math.abs(P[4].p - P[3].p), xc)}`, C, { size: 9 }));
+      }
+      if (d.kind === 'threedrives' && n >= 6) {
+        const P = d.pts;
+        // Each correction against its drive, and each drive against the previous one.
+        out.push(lbl(Q[2].x, Q[2].y + (P[2].p >= P[1].p ? -18 : 18), legTxt(Math.abs(P[2].p - P[1].p), Math.abs(P[1].p - P[0].p)), C, { align: 'center', size: 9 }));
+        out.push(lbl(Q[4].x, Q[4].y + (P[4].p >= P[3].p ? -18 : 18), legTxt(Math.abs(P[4].p - P[3].p), Math.abs(P[3].p - P[2].p)), C, { align: 'center', size: 9 }));
+        seg(Q[1], Q[3], false, false, { dash: 'dot', alpha: 0.6, hit: false });
+        seg(Q[3], Q[5], false, false, { dash: 'dot', alpha: 0.6, hit: false });
+      }
+      if (d.kind === 'elliotttri' && n >= 6) {
+        // Triangle boundaries A–C–E and B–D.
+        seg(Q[1], Q[3], false, true, { dash: 'dash', alpha: 0.7 });
+        seg(Q[2], Q[4], false, true, { dash: 'dash', alpha: 0.7 });
+      }
+      break;
+    }
+    case 'forecast': {
+      const A = pt(0), B = pt(1);
+      out.push({ k: 'seg', x0: A.x, y0: A.y, x1: B.x, y1: B.y, head: true, w: Math.max(1.5, s.width) });
+      out.push({ k: 'ell', cx: A.x, cy: A.y, rx: 3, ry: 3, rot: 0, a0: 0, a1: Math.PI * 2, fill: C, fillAlpha: 1 });
+      const a = tp(0), b = tp(1);
+      const dp = b.p - a.p;
+      const bars = ctx.barMs > 0 ? Math.round((b.t - a.t) / ctx.barMs) : 0;
+      // Outcome once the candles show it: target touched by the forecast time, or time ran out.
+      let status = '';
+      const after = ctx.bars.filter((x) => x.start > a.t);
+      const lastT = ctx.bars.length ? ctx.bars[ctx.bars.length - 1].start : -Infinity;
+      const reached = after.some((x) => x.start <= b.t && (dp >= 0 ? x.high >= b.p : x.low <= b.p));
+      if (reached) status = ' · ✓ reached';
+      else if (lastT >= b.t) status = ' · ✗ missed';
+      const txt = `${dp >= 0 ? '+' : ''}${fmtP(dp)} (${a.p !== 0 ? ((dp / a.p) * 100).toFixed(2) : '–'}%) in ${bars} bars${status}`;
+      out.push({ k: 'text', x: B.x + 8, y: B.y, text: txt, c: '#fff', size: 11, base: 'middle', bg: reached ? '#26a69a' : status ? '#ef5350' : C, hit: false });
+      break;
+    }
+    case 'barspattern': {
+      const A = pt(0), B = pt(1);
+      const t0 = Math.min(tp(0).t, tp(1).t);
+      const t1 = Math.max(tp(0).t, tp(1).t);
+      // Source range box (what is copied).
+      out.push({ k: 'poly', pts: [A.x, A.y, B.x, A.y, B.x, B.y, A.x, B.y], closed: true, dash: 'dash', alpha: 0.6 });
+      if (d.pts.length < 3) break;
+      const src = ctx.bars.filter((x) => x.start >= t0 && x.start <= t1).slice(0, 400);
+      if (!src.length) break;
+      const dest = tp(2);
+      const dt = dest.t - src[0].start;
+      const dp = dest.p - src[0].open;
+      const bw = Math.max(1, (pr.tsToX(src[0].start + ctx.barMs) - pr.tsToX(src[0].start)) * 0.6);
+      for (const x of src) {
+        const cx = pr.tsToX(x.start + dt + ctx.barMs / 2);
+        const up = x.close >= x.open;
+        const col = up ? '#26a69a' : '#ef5350';
+        out.push({ k: 'seg', x0: cx, y0: pr.pToY(x.high + dp), x1: cx, y1: pr.pToY(x.low + dp), c: col, alpha: 0.55, hit: false });
+        const yo = pr.pToY(x.open + dp);
+        const yc = pr.pToY(x.close + dp);
+        out.push({ k: 'poly', pts: [cx - bw / 2, yo, cx + bw / 2, yo, cx + bw / 2, yc, cx - bw / 2, yc], closed: true, c: col, fill: col, fillAlpha: 0.25, alpha: 0.7, hit: false });
+      }
+      const D = pt(2);
+      out.push({ k: 'ell', cx: D.x, cy: D.y, rx: 3, ry: 3, rot: 0, a0: 0, a1: Math.PI * 2, fill: C, fillAlpha: 1 });
+      break;
+    }
+    case 'curve': {
+      const A = pt(0), B = pt(1), Cc = pt(2);
+      if (d.pts.length < 3) seg(A, B);
+      else out.push({ k: 'quad', x0: A.x, y0: A.y, cx: B.x, cy: B.y, x1: Cc.x, y1: Cc.y });
+      break;
+    }
+    case 'doublecurve': {
+      const A = pt(0), B = pt(1), Cc = pt(2);
+      if (d.pts.length < 3) seg(A, B);
+      else {
+        out.push({ k: 'quad', x0: A.x, y0: A.y, cx: (A.x + B.x) / 2, cy: A.y, x1: B.x, y1: B.y });
+        out.push({ k: 'quad', x0: B.x, y0: B.y, cx: (B.x + Cc.x) / 2, cy: Cc.y, x1: Cc.x, y1: Cc.y });
+      }
+      break;
+    }
+    case 'signpost': {
+      const { x, y } = pt(0);
+      out.push({ k: 'seg', x0: x, y0: y, x1: x, y1: y - 40, w: 2 });
+      out.push({ k: 'ell', cx: x, cy: y, rx: 3, ry: 3, rot: 0, a0: 0, a1: Math.PI * 2, fill: C, fillAlpha: 1 });
+      out.push({ k: 'text', x, y: y - 42, text: d.text || ' ', c: s.textColor ?? '#fff', size: s.fontSize ?? 12, base: 'bottom', align: 'center', bg: C, hit: true });
+      break;
+    }
+    case 'comment': {
+      const { x, y } = pt(0);
+      out.push({ k: 'poly', pts: [x, y, x + 6, y - 14, x + 16, y - 14], closed: true, fill: s.fill ?? C, fillAlpha: 1, hit: false });
+      out.push({ k: 'text', x: x + 4, y: y - 24, text: d.text || ' ', c: s.textColor ?? '#fff', size: s.fontSize ?? 12, base: 'middle', bg: s.fill ?? C, hit: true });
+      break;
+    }
+    case 'pricenote': {
+      const A = pt(0), B = pt(1);
+      out.push({ k: 'seg', x0: A.x, y0: A.y, x1: B.x, y1: B.y });
+      out.push({ k: 'ell', cx: A.x, cy: A.y, rx: 3, ry: 3, rot: 0, a0: 0, a1: Math.PI * 2, fill: C, fillAlpha: 1 });
+      out.push({ k: 'text', x: B.x, y: B.y, text: d.text || fmtP(tp(0).p), c: '#fff', size: 11, base: 'middle', align: 'center', bg: C, hit: true });
+      break;
+    }
   }
   return out;
 }

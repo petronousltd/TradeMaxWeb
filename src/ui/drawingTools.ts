@@ -417,7 +417,7 @@ export class DrawingTools {
       this.setTool(undefined);
       this.select(d.id);
     }
-    if (['text', 'note', 'flag'].includes(kind) && !this.keepDrawing) this.openEditor(d.id, true);
+    if (['text', 'note', 'flag', 'signpost', 'comment'].includes(kind) && !this.keepDrawing) this.openEditor(d.id, true);
     this.dirty();
   }
 
@@ -910,7 +910,7 @@ export class DrawingTools {
     const before = this.objs.map(cloneObj);
     const k = d0.kind;
     const label = TOOL_BY_KIND.get(k)!.label;
-    const hasText = ['text', 'note', 'flag', 'pricelabel', 'rect', 'arrowup', 'arrowdown', 'hline', 'trendline', 'ray', 'extended', 'hray', 'vline'].includes(k);
+    const hasText = ['text', 'note', 'flag', 'signpost', 'comment', 'pricelabel', 'rect', 'arrowup', 'arrowdown', 'hline', 'trendline', 'ray', 'extended', 'hray', 'vline'].includes(k);
     const hasFill = d0.style.fill !== undefined || ['rect', 'rotrect', 'circle', 'ellipse', 'triangle', 'channel', 'flattop', 'disjoint', 'regression', 'xabcd', 'note', 'pricerange', 'daterange', 'dprange'].includes(k);
     const hasExt = ['trendline', 'ray', 'extended', 'channel', 'flattop', 'disjoint', 'regression', 'fib', 'fibext', 'fibchannel', 'fibfan', 'rect', 'pitchfork', 'schiff', 'modschiff'].includes(k);
     const hasPrice = ['trendline', 'ray', 'extended', 'hline', 'hray', 'cross', 'fib', 'fibext', 'rect'].includes(k);

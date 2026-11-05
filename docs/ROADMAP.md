@@ -645,6 +645,21 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.41.0 — Steady chart, no freeze on second candles, 16 TradingView-style drawing tools
+
+- Chart no longer shakes:
+  - Pixel-exact panning (drag follows the mouse; whole bars go to the offset, the remainder shifts the bars).
+  - Steady auto-scale: the range in use is kept while the visible bars fit comfortably, shrinks by easing, and a new
+    high / low expands it in one padded step (no visible bar is ever cut off).
+  - Constant right margin at the live edge and scrolled back; it grows at once and shrinks only after ~1 s.
+  - Label board keeps the labels already on screen when labels compete for room (no flicker).
+- 1-second candles no longer freeze the app: TM Quantum Flow recomputed its whole history on every bar close (every
+  trade at 1 s, ~18 s of CPU while loading R_100). It now recomputes at most every 0.75 s and never during a history
+  replay; R_100 1s goes live with 3,000 bars in < 12 s.
+- Drawing tools: Trend angle, Info line, Pitchfan; Fib wedge, Fib spiral, Trend-based fib time; Cypher, Three drives,
+  Elliott triangle (ABCDE), Elliott double combo (WXY), Elliott triple combo (WXYXZ); Forecast (✓ reached / ✗ missed),
+  Bars pattern (copy bars); Curve, Double curve; Signpost, Comment, Price note (tests/drawingNewTools.test.ts).
+
 ## v1.40.1 — TM Structure scanner
 
 - Indicators & Strategies → Structure (Flow & structure) → **🔎 TM Structure scanner**: TM Structure Pro on every asset

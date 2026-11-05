@@ -76,6 +76,8 @@ export interface ColumnItem {
   w: number;
   /** Invisible obstacle (live price). */
   ghost?: boolean;
+  /** Label names without the price (stability key). */
+  name?: string;
 }
 
 export interface InlineItem extends Rect {
@@ -104,6 +106,9 @@ export interface LabelBoardOptions {
   maxInlineLabels?: number;
   /** Widest column label, px. */
   maxColumnW?: number;
+  /** Column label names / inline texts shown last frame: preferred when labels compete for room (no flicker). */
+  prevColumn?: ReadonlySet<string>;
+  prevInline?: ReadonlySet<string>;
 }
 
 // ───────────────────────────── Number formatting ─────────────────────────────
@@ -272,6 +277,9 @@ export class LabelBoard {
   private seq = 0;
   /** Width of the widest column label of the last layout (0 = no column). */
   columnWidth = 0;
+  /** What the last layout showed (pass to the next frame's board as prevColumn / prevInline). */
+  shownColumn: Set<string> = new Set();
+  shownInline: Set<string> = new Set();
 
   constructor(readonly o: LabelBoardOptions) {}
 
@@ -355,7 +363,7 @@ export class LabelBoard {
         while (n.length > 3 && measure(`${n}…${priceTxt}`) + 8 > maxW) n = n.slice(0, -1);
         text = `${n}…${priceTxt}`;
       }
-      items.push({ y: lead.y!, desiredY: lead.y!, text, color: lead.color, priority: lead.priority, price: lead.price, w: Math.min(maxW, Math.ceil(measure(text)) + 8) });
+      items.push({ y: lead.y!, desiredY: lead.y!, text, color: lead.color, priority: lead.priority, price: lead.price, w: Math.min(maxW, Math.ceil(measure(text)) + 8), name: names.join(' · ') });
     }
     const hasLive = this.liveY !== undefined && Number.isFinite(this.liveY) && this.liveY >= top && this.liveY <= bottom;
     if (hasLive) items.push({ y: this.liveY!, desiredY: this.liveY!, text: '', color: '', priority: LP.live, price: this.livePrice ?? NaN, w: 0, ghost: true });
@@ -364,7 +372,10 @@ export class LabelBoard {
     const cap = Math.min(fit, this.maxPriceLabels + (hasLive ? 1 : 0));
     if (items.length > cap) {
       const ref = hasLive ? this.liveY! : (top + bottom) / 2;
-      items.sort((a, b) => b.priority - a.priority || Math.abs(a.desiredY - ref) - Math.abs(b.desiredY - ref));
+      const prev = this.o.prevColumn;
+      const was = (i: ColumnItem) => (prev && i.name !== undefined && prev.has(i.name) ? 1 : 0);
+      // Highest priority first; among equals the labels already on screen stay (no flicker), then the nearest.
+      items.sort((a, b) => b.priority - a.priority || was(b) - was(a) || Math.abs(a.desiredY - ref) - Math.abs(b.desiredY - ref));
       items = items.slice(0, cap);
     }
     // 3) Nudge apart.
@@ -377,6 +388,7 @@ export class LabelBoard {
     );
     items.forEach((it, i) => (it.y = ys[i]));
     this.columnWidth = items.reduce((m, i) => Math.max(m, i.w), 0);
+    this.shownColumn = new Set(items.filter((i) => !i.ghost && i.name !== undefined).map((i) => i.name!));
     void right;
     return items;
   }
@@ -387,7 +399,9 @@ export class LabelBoard {
     const blocked: Rect[] = [...this.reserved, ...this.placed];
     for (const c of column) if (!c.ghost) blocked.push({ x: right - 2 - c.w, y: c.y - LABEL_H / 2, w: c.w, h: LABEL_H });
     const out: InlineItem[] = [];
-    const reqs = [...this.inline].sort((a, b) => (b.priority ?? LP.other) - (a.priority ?? LP.other) || a.seq - b.seq);
+    const prevIn = this.o.prevInline;
+    const wasIn = (q: { text: string }) => (prevIn?.has(q.text) ? 1 : 0);
+    const reqs = [...this.inline].sort((a, b) => (b.priority ?? LP.other) - (a.priority ?? LP.other) || wasIn(b) - wasIn(a) || a.seq - b.seq);
     let budget = this.maxInlineLabels - this.placed.length;
     for (const q of reqs) {
       if (budget <= 0) break;
@@ -403,6 +417,7 @@ export class LabelBoard {
       out.push({ ...r, text: q.text, color: q.color, bg: q.bg ? (typeof q.bg === 'string' ? q.bg : LABEL_BG) : undefined, tx: x + pad, ty: y + h - 3 });
       budget--;
     }
+    this.shownInline = new Set(out.map((o) => o.text));
     return out;
   }
 
