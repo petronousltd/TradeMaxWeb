@@ -1,5 +1,5 @@
 //+------------------------------------------------------------------+
-//| TradeMaxBridge.mq5 v2 - streams ticks (with buy/sell flags),      |
+//| TradeMaxBridge.mq5 v3 - streams ticks (with buy/sell flags),      |
 //| market depth and recent history from MetaTrader 5 to the TradeMax |
 //| desktop app, and (only when you allow it) executes TradeMax order |
 //| commands on this terminal's account.                              |
@@ -19,6 +19,11 @@
 //|                  order-ack, order-reject                            |
 //|  TradeMax -> EA: resync, ping, accounts, order, modify, cancel,     |
 //|                  flatten                                            |
+//| v3 data API (read-only, works with order commands off):            |
+//|  symbols -> symbols-res (Market Watch list)                         |
+//|  rates   -> rates-res   (candles, any symbol / timeframe / range)   |
+//|  ticks   -> ticks-res   (tick history, any symbol / range)          |
+//|  subscribe / unsubscribe -> live trade/book messages with "sym"     |
 //| All timestamps are sent as UTC ms (server time - server offset).   |
 //|                                                                   |
 //| Real aggressor flags (TICK_FLAG_BUY/SELL) exist only on exchange   |
@@ -31,7 +36,7 @@
 //| the TradeMax app this EA itself connected to on 127.0.0.1.         |
 //+------------------------------------------------------------------+
 #property copyright "TradeMax"
-#property version   "2.00"
+#property version   "3.00"
 #property strict
 
 #include <Trade\Trade.mqh>
@@ -117,6 +122,304 @@ bool SendRaw(string json)
 void SendLine(string json) { SendRaw(json); }
 
 //+------------------------------------------------------------------+
+//| v3 data API (read-only, always allowed): Market Watch symbols,     |
+//| candles and tick history for any symbol, live ticks / depth for     |
+//| extra subscribed symbols. Replies carry the request id; long        |
+//| answers are sent in chunks, the last one has "done":true.           |
+//+------------------------------------------------------------------+
+#define MAX_SUBS        30
+#define SUB_TTL_MS      90000
+#define MAX_RATES       20000
+#define MAX_TICKS       50000
+
+string   subSyms[];
+ulong    subLastMsc[];
+int      subAtLast[];
+double   subLastPrice[];
+int      subLastDir[];
+bool     subQuote[];
+ulong    subSeenMs[];
+ulong    subBookMs[];
+
+// Tick -> trade with explicit per-symbol state (Classify uses the chart symbol's globals).
+bool ClassifyFor(const MqlTick &k, bool qm, double &lp, int &ld, double &price, double &vol, int &dir)
+{
+   if(qm)
+   {
+      if((k.flags & TICK_FLAG_BID) == 0 || k.bid <= 0 || k.bid == lp) return false;
+      price = k.bid;
+      vol = 1;
+      dir = price > lp ? 1 : (price < lp ? -1 : ld);
+   }
+   else
+   {
+      if(k.last <= 0) return false;
+      price = k.last;
+      vol = k.volume_real > 0 ? k.volume_real : (double)k.volume;
+      if(vol <= 0) return false;
+      if((k.flags & TICK_FLAG_BUY) != 0 && (k.flags & TICK_FLAG_SELL) == 0) dir = 1;
+      else if((k.flags & TICK_FLAG_SELL) != 0 && (k.flags & TICK_FLAG_BUY) == 0) dir = -1;
+      else dir = price > lp ? 1 : (price < lp ? -1 : ld);
+   }
+   ld = dir;
+   lp = price;
+   return true;
+}
+
+bool IsQuoteSymbol(string sym) { return SymbolInfoInteger(sym, SYMBOL_CHART_MODE) != SYMBOL_CHART_MODE_LAST; }
+
+bool TfFromSec(long sec, ENUM_TIMEFRAMES &tf)
+{
+   switch((int)sec)
+   {
+      case 60: tf = PERIOD_M1; return true;
+      case 120: tf = PERIOD_M2; return true;
+      case 180: tf = PERIOD_M3; return true;
+      case 240: tf = PERIOD_M4; return true;
+      case 300: tf = PERIOD_M5; return true;
+      case 360: tf = PERIOD_M6; return true;
+      case 600: tf = PERIOD_M10; return true;
+      case 720: tf = PERIOD_M12; return true;
+      case 900: tf = PERIOD_M15; return true;
+      case 1200: tf = PERIOD_M20; return true;
+      case 1800: tf = PERIOD_M30; return true;
+      case 3600: tf = PERIOD_H1; return true;
+      case 7200: tf = PERIOD_H2; return true;
+      case 10800: tf = PERIOD_H3; return true;
+      case 14400: tf = PERIOD_H4; return true;
+      case 21600: tf = PERIOD_H6; return true;
+      case 28800: tf = PERIOD_H8; return true;
+      case 43200: tf = PERIOD_H12; return true;
+      case 86400: tf = PERIOD_D1; return true;
+      case 604800: tf = PERIOD_W1; return true;
+      case 2592000: tf = PERIOD_MN1; return true;
+   }
+   return false;
+}
+
+void DataError(string kind, string id, string err)
+{
+   SendLine(StringFormat("{\"t\":\"%s-res\",\"id\":\"%s\",\"error\":\"%s\",\"done\":true}", kind, Esc(id), Esc(err)));
+}
+
+// Symbol known to this terminal (adds it to Market Watch so its history can be loaded).
+bool UseSymbol(string sym)
+{
+   if(sym == "" || StringLen(sym) > 64) return false;
+   bool custom = false;
+   if(!SymbolExist(sym, custom)) return false;
+   return SymbolSelect(sym, true);
+}
+
+void DoSymbols(string id)
+{
+   int total = SymbolsTotal(true);
+   string chunk = "";
+   int inChunk = 0;
+   for(int i = 0; i < total; i++)
+   {
+      string name = SymbolName(i, true);
+      if(name == "") continue;
+      double ts = SymbolInfoDouble(name, SYMBOL_TRADE_TICK_SIZE);
+      double pt = SymbolInfoDouble(name, SYMBOL_POINT);
+      if(ts <= 0) ts = pt;
+      string row = StringFormat("[\"%s\",\"%s\",%d,%s,%s,%s,%s,%s,\"%s\",\"%s\",\"%s\",%s]",
+                                Esc(name), Esc(SymbolInfoString(name, SYMBOL_DESCRIPTION)), (int)SymbolInfoInteger(name, SYMBOL_DIGITS),
+                                D(pt), D(ts), D(SymbolInfoDouble(name, SYMBOL_TRADE_TICK_VALUE)), D(SymbolInfoDouble(name, SYMBOL_TRADE_CONTRACT_SIZE)),
+                                IsQuoteSymbol(name) ? "true" : "false",
+                                Esc(SymbolInfoString(name, SYMBOL_CURRENCY_BASE)), Esc(SymbolInfoString(name, SYMBOL_CURRENCY_PROFIT)),
+                                Esc(SymbolInfoString(name, SYMBOL_PATH)), D(SymbolInfoDouble(name, SYMBOL_BID)));
+      chunk = inChunk == 0 ? row : chunk + "," + row;
+      if(++inChunk >= 200)
+      {
+         if(!SendRaw("{\"t\":\"symbols-res\",\"id\":\"" + Esc(id) + "\",\"d\":[" + chunk + "],\"done\":false}")) return;
+         chunk = "";
+         inChunk = 0;
+      }
+   }
+   SendLine("{\"t\":\"symbols-res\",\"id\":\"" + Esc(id) + "\",\"d\":[" + chunk + "],\"done\":true}");
+}
+
+// Candles: {t:"rates", id, symbol, tf:<seconds>, from?:<utc ms>, to?:<utc ms>, max?}. Newest `max` bars of the range.
+void DoRates(string line, string id)
+{
+   string sym = JStr(line, "symbol");
+   if(!UseSymbol(sym)) { DataError("rates", id, "unknown symbol " + sym); return; }
+   double tfs = 60, from = 0, to = 0, mx = 5000;
+   JNum(line, "tf", tfs);
+   JNum(line, "from", from);
+   JNum(line, "to", to);
+   JNum(line, "max", mx);
+   ENUM_TIMEFRAMES tf;
+   if(!TfFromSec((long)tfs, tf)) { DataError("rates", id, StringFormat("unsupported timeframe %.0f s", tfs)); return; }
+   int maxN = (int)MathMax(1, MathMin(MAX_RATES, mx));
+   datetime dTo = to > 0 ? (datetime)((long)(to / 1000) + tzOff) : TimeCurrent() + 86400;
+   MqlRates r[];
+   int n = -1;
+   // History may still be downloading from the trade server: a few short retries.
+   for(int k = 0; k < 6 && n < 0; k++)
+   {
+      if(from > 0) n = CopyRates(sym, tf, (datetime)((long)(from / 1000) + tzOff), dTo, r);
+      else n = CopyRates(sym, tf, dTo, maxN, r);
+      if(n < 0) Sleep(250);
+   }
+   if(n < 0) { DataError("rates", id, StringFormat("no candles for %s yet (error %d) - try again in a moment", sym, GetLastError())); return; }
+   bool qm = IsQuoteSymbol(sym);
+   int start = n > maxN ? n - maxN : 0;
+   string chunk = "";
+   int inChunk = 0;
+   for(int i = start; i < n; i++)
+   {
+      double v = r[i].real_volume > 0 && !qm ? (double)r[i].real_volume : (double)r[i].tick_volume;
+      string row = StringFormat("[%I64d,%s,%s,%s,%s,%s]", ((long)r[i].time - tzOff) * 1000, D(r[i].open), D(r[i].high), D(r[i].low), D(r[i].close), D(v));
+      chunk = inChunk == 0 ? row : chunk + "," + row;
+      if(++inChunk >= 500)
+      {
+         if(!SendRaw("{\"t\":\"rates-res\",\"id\":\"" + Esc(id) + "\",\"d\":[" + chunk + "],\"done\":false}")) return;
+         chunk = "";
+         inChunk = 0;
+      }
+   }
+   SendLine(StringFormat("{\"t\":\"rates-res\",\"id\":\"%s\",\"tf\":%I64d,\"d\":[%s],\"done\":true}", Esc(id), (long)tfs * 1000, chunk));
+}
+
+// Ticks: {t:"ticks", id, symbol, from:<utc ms>, to?:<utc ms>, max?}. Rows [ts, price, size, dir]; newest `max` prints.
+void DoTicks(string line, string id)
+{
+   string sym = JStr(line, "symbol");
+   if(!UseSymbol(sym)) { DataError("ticks", id, "unknown symbol " + sym); return; }
+   double from = 0, to = 0, mx = 20000;
+   JNum(line, "from", from);
+   JNum(line, "to", to);
+   JNum(line, "max", mx);
+   int maxN = (int)MathMax(1, MathMin(MAX_TICKS, mx));
+   bool qm = IsQuoteSymbol(sym);
+   MqlTick cur;
+   ulong toMsc = to > 0 ? (ulong)((long)to + tzOff * 1000) : (SymbolInfoTick(sym, cur) ? (ulong)cur.time_msc + 1 : (ulong)(TimeCurrent() + 60) * 1000);
+   ulong fromMsc = from > 0 ? (ulong)((long)from + tzOff * 1000) : (toMsc > 3600000 ? toMsc - 3600000 : 0);
+   MqlTick ticks[];
+   int n = -1;
+   for(int k = 0; k < 6 && n < 0; k++)
+   {
+      n = CopyTicksRange(sym, ticks, qm ? COPY_TICKS_INFO : COPY_TICKS_TRADE, fromMsc, toMsc);
+      if(n < 0) Sleep(250);
+   }
+   if(n < 0) { DataError("ticks", id, StringFormat("no ticks for %s yet (error %d) - try again in a moment", sym, GetLastError())); return; }
+   string rows[];
+   ArrayResize(rows, maxN);
+   int head = 0, count = 0;   // ring buffer: keeps the newest maxN prints
+   double lp = 0;
+   int ld = 1;
+   for(int i = 0; i < n; i++)
+   {
+      double p, v; int dir;
+      if(!ClassifyFor(ticks[i], qm, lp, ld, p, v, dir)) continue;
+      rows[head] = StringFormat("[%I64d,%s,%s,%d]", UtcMsL(ticks[i].time_msc), D(p), D(v), dir);
+      head = (head + 1) % maxN;
+      if(count < maxN) count++;
+   }
+   string chunk = "";
+   int inChunk = 0;
+   int first = count < maxN ? 0 : head;
+   for(int j = 0; j < count; j++)
+   {
+      string row = rows[(first + j) % maxN];
+      chunk = inChunk == 0 ? row : chunk + "," + row;
+      if(++inChunk >= 1000)
+      {
+         if(!SendRaw("{\"t\":\"ticks-res\",\"id\":\"" + Esc(id) + "\",\"d\":[" + chunk + "],\"done\":false}")) return;
+         chunk = "";
+         inChunk = 0;
+      }
+   }
+   SendLine(StringFormat("{\"t\":\"ticks-res\",\"id\":\"%s\",\"mode\":\"%s\",\"d\":[%s],\"done\":true}", Esc(id), qm ? "quote" : "trade", chunk));
+}
+
+int SubFind(string sym)
+{
+   for(int i = ArraySize(subSyms) - 1; i >= 0; i--) if(subSyms[i] == sym) return i;
+   return -1;
+}
+
+void SubRemove(int i)
+{
+   if(subSyms[i] != _Symbol) MarketBookRelease(subSyms[i]);
+   ArrayRemove(subSyms, i, 1);
+   ArrayRemove(subLastMsc, i, 1);
+   ArrayRemove(subAtLast, i, 1);
+   ArrayRemove(subLastPrice, i, 1);
+   ArrayRemove(subLastDir, i, 1);
+   ArrayRemove(subQuote, i, 1);
+   ArrayRemove(subSeenMs, i, 1);
+   ArrayRemove(subBookMs, i, 1);
+}
+
+void SubClear()
+{
+   for(int i = ArraySize(subSyms) - 1; i >= 0; i--) SubRemove(i);
+}
+
+// {t:"subscribe", symbols:"EURUSD,GBPUSD"} adds or refreshes (a subscription lapses after 90 s without a refresh);
+// {t:"unsubscribe", symbols:"..."} drops them. Live messages for these symbols carry "sym".
+void DoSubscribe(string line, bool add)
+{
+   string parts[];
+   int k = StringSplit(JStr(line, "symbols"), ',', parts);
+   ulong now = GetTickCount64();
+   for(int j = 0; j < k; j++)
+   {
+      string sym = parts[j];
+      StringTrimLeft(sym);
+      StringTrimRight(sym);
+      if(sym == "") continue;
+      int i = SubFind(sym);
+      if(!add) { if(i >= 0) SubRemove(i); continue; }
+      if(i >= 0) { subSeenMs[i] = now; continue; }
+      if(ArraySize(subSyms) >= MAX_SUBS || !UseSymbol(sym)) continue;
+      int n = ArraySize(subSyms);
+      ArrayResize(subSyms, n + 1); ArrayResize(subLastMsc, n + 1); ArrayResize(subAtLast, n + 1); ArrayResize(subLastPrice, n + 1);
+      ArrayResize(subLastDir, n + 1); ArrayResize(subQuote, n + 1); ArrayResize(subSeenMs, n + 1); ArrayResize(subBookMs, n + 1);
+      MqlTick t;
+      subSyms[n] = sym;
+      subLastMsc[n] = SymbolInfoTick(sym, t) ? (ulong)t.time_msc : 0;
+      subAtLast[n] = 0;
+      subLastPrice[n] = 0;
+      subLastDir[n] = 1;
+      subQuote[n] = IsQuoteSymbol(sym);
+      subSeenMs[n] = now;
+      subBookMs[n] = 0;
+      if(sym != _Symbol) MarketBookAdd(sym);
+   }
+}
+
+void PollSubs()
+{
+   ulong now = GetTickCount64();
+   for(int i = ArraySize(subSyms) - 1; i >= 0; i--)
+   {
+      if(now - subSeenMs[i] > SUB_TTL_MS) { SubRemove(i); continue; }
+      string sym = subSyms[i];
+      MqlTick ticks[];
+      int n = CopyTicks(sym, ticks, subQuote[i] ? COPY_TICKS_INFO : COPY_TICKS_TRADE, subLastMsc[i], 2000);
+      int skip = subAtLast[i];
+      double lp = subLastPrice[i];
+      int ld = subLastDir[i];
+      for(int j = 0; j < n; j++)
+      {
+         ulong tm = (ulong)ticks[j].time_msc;
+         if(tm < subLastMsc[i]) continue;
+         if(tm == subLastMsc[i] && skip > 0) { skip--; continue; }
+         if(tm == subLastMsc[i]) subAtLast[i]++; else { subLastMsc[i] = tm; subAtLast[i] = 1; }
+         double p, v; int dir;
+         if(!ClassifyFor(ticks[j], subQuote[i], lp, ld, p, v, dir)) continue;
+         if(!SendRaw(StringFormat("{\"t\":\"trade\",\"sym\":\"%s\",\"ts\":%I64d,\"p\":%s,\"s\":%s,\"side\":\"%s\"}", Esc(sym), UtcMsL(ticks[j].time_msc), D(p), D(v), dir > 0 ? "buy" : "sell"))) return;
+      }
+      subLastPrice[i] = lp;
+      subLastDir[i] = ld;
+   }
+}
+
+//+------------------------------------------------------------------+
 bool Connect()
 {
    if(sock != INVALID_HANDLE) return true;
@@ -129,6 +432,7 @@ bool Connect()
    rx = "";
    lastPosMsg = "";
    lastAcctMsg = "";
+   SubClear();
    OnConnected();
    return sock != INVALID_HANDLE;
 }
@@ -151,7 +455,7 @@ void SendHello()
    double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
    if(tickSize <= 0) tickSize = point;
    string allowed = (OrdersBlockReason() == "") ? "true" : "false";
-   SendLine(StringFormat("{\"t\":\"hello\",\"token\":\"%s\",\"v\":2,\"src\":\"mt5\",\"symbol\":\"%s\",\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,\"mode\":\"%s\",\"hbMs\":%d,\"tzOffsetSec\":%I64d,\"orders\":{\"allowed\":%s},\"accounts\":[\"%s\"]}",
+   SendLine(StringFormat("{\"t\":\"hello\",\"token\":\"%s\",\"v\":3,\"data\":true,\"src\":\"mt5\",\"symbol\":\"%s\",\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,\"mode\":\"%s\",\"hbMs\":%d,\"tzOffsetSec\":%I64d,\"orders\":{\"allowed\":%s},\"accounts\":[\"%s\"]}",
                          Esc(Token), Esc(_Symbol), (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS), D(point), D(tickSize),
                          D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE)), D(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE)),
                          quoteMode ? "quote" : "trade", MathMax(1, HeartbeatSec) * 1000, tzOff, allowed, AccountId()));
@@ -300,6 +604,7 @@ int OnInit()
    lastTickMsc = 0; sentAtLast = 0; lastPrice = 0; lastDir = 1; lastConnTryMs = 0; rx = "";
    ArrayResize(mapIds, 0);
    ArrayResize(mapTickets, 0);
+   SubClear();
    trade.SetExpertMagicNumber(MagicNumber);
    trade.SetDeviationInPoints(MaxDeviationPoints);
    trade.SetTypeFilling(FillingMode());
@@ -316,6 +621,7 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   SubClear();
    MarketBookRelease(_Symbol);
    EventKillTimer();
    if(sock != INVALID_HANDLE) { SocketClose(sock); sock = INVALID_HANDLE; }
@@ -326,6 +632,8 @@ void OnTimer()
 {
    if(sock == INVALID_HANDLE) { Connect(); return; }
    ReadCommands();
+   if(sock == INVALID_HANDLE) return;
+   PollSubs();
    if(sock == INVALID_HANDLE) return;
    ulong now = GetTickCount64();
    if(now - lastHbMs >= (ulong)MathMax(1, HeartbeatSec) * 1000)
@@ -360,14 +668,10 @@ void OnTick()
    }
 }
 
-void OnBookEvent(const string &symbol)
+string BookJson(string sym, string tag)
 {
-   if(symbol != _Symbol || sock == INVALID_HANDLE) return;
-   ulong now = GetTickCount64();
-   if(now - lastBookMs < (ulong)BookThrottleMs) return;
-   lastBookMs = now;
    MqlBookInfo book[];
-   if(!MarketBookGet(_Symbol, book)) return;
+   if(!MarketBookGet(sym, book)) return "";
    string bids = "", asks = "";
    for(int i = 0; i < ArraySize(book); i++)
    {
@@ -376,7 +680,25 @@ void OnBookEvent(const string &symbol)
       if(book[i].type == BOOK_TYPE_SELL || book[i].type == BOOK_TYPE_SELL_MARKET) asks = (asks == "" ? lvl : lvl + "," + asks); // MT5 lists asks high->low
       else bids = (bids == "" ? lvl : bids + "," + lvl);
    }
-   SendLine(StringFormat("{\"t\":\"book\",\"ts\":%I64d,\"bids\":[%s],\"asks\":[%s]}", (long)TimeGMT() * 1000, bids, asks));
+   return StringFormat("{\"t\":\"book\"%s,\"ts\":%I64d,\"bids\":[%s],\"asks\":[%s]}", tag, (long)TimeGMT() * 1000, bids, asks);
+}
+
+void OnBookEvent(const string &symbol)
+{
+   if(sock == INVALID_HANDLE) return;
+   ulong now = GetTickCount64();
+   int si = SubFind(symbol);
+   if(si >= 0 && now - subBookMs[si] >= (ulong)BookThrottleMs)
+   {
+      subBookMs[si] = now;
+      string tagged = BookJson(symbol, ",\"sym\":\"" + Esc(symbol) + "\"");
+      if(tagged != "") SendLine(tagged);
+   }
+   if(symbol != _Symbol) return;
+   if(now - lastBookMs < (ulong)BookThrottleMs) return;
+   lastBookMs = now;
+   string msg = BookJson(_Symbol, "");
+   if(msg != "") SendLine(msg);
 }
 
 //+------------------------------------------------------------------+
@@ -465,6 +787,12 @@ void HandleCommand(string line)
    if(t == "pong") return;
    if(t == "resync") { OnConnected(); return; }
    if(t == "accounts") { SendAccount(true); SendPosition(true); return; }
+   // v3 data API: read-only, never touches orders, so it works with order commands off.
+   if(t == "symbols") { DoSymbols(JStr(line, "id")); return; }
+   if(t == "rates") { DoRates(line, JStr(line, "id")); return; }
+   if(t == "ticks") { DoTicks(line, JStr(line, "id")); return; }
+   if(t == "subscribe") { DoSubscribe(line, true); return; }
+   if(t == "unsubscribe") { DoSubscribe(line, false); return; }
    if(t != "order" && t != "modify" && t != "cancel" && t != "flatten") return;
 
    string id = JStr(line, "id");

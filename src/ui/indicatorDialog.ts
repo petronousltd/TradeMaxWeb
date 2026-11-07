@@ -80,6 +80,27 @@ function download(name: string, text: string, type = 'text/javascript'): void {
 
 type View = 'Favourites' | 'All' | Category;
 
+/**
+ * Panel-style indicators (their own mount, settings and pane — e.g. Stops Tracker) listed in the Indicators dialog
+ * next to the library: they show up in search, favourites and their category; clicking one turns it on.
+ */
+export interface IndicatorLauncher {
+  id: string;
+  name: string;
+  category: Category;
+  doc: string;
+  placement: 'overlay' | 'pane';
+  /** Extra search words. */
+  keywords?: string;
+  open(): void;
+}
+const launchers: IndicatorLauncher[] = [];
+export function registerIndicatorLauncher(l: IndicatorLauncher): void {
+  const i = launchers.findIndex((x) => x.id === l.id);
+  if (i >= 0) launchers[i] = l;
+  else launchers.push(l);
+}
+
 export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All'): void {
   const m = modal('Indicators', 'wide');
   let view: View = initial;
@@ -150,12 +171,21 @@ export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All
       return;
     }
     let defs = mgr.allDefs();
-    if (q) defs = defs.filter((d) => `${d.name} ${d.short} ${d.id} ${d.category}`.toLowerCase().includes(q));
-    else if (view === 'Favourites') defs = defs.filter((d) => mgr.favourites.has(d.id));
-    else if (view !== 'All') defs = defs.filter((d) => d.category === view);
-    defs.sort((a, b) => a.name.localeCompare(b.name));
-    for (const d of defs) list.append(defRow(d));
-    if (!defs.length) list.append(h('div', { class: 'muted indEmpty', text: view === 'Favourites' ? 'Star (★) indicators to keep them here and in the ribbon.' : 'Nothing found.' }));
+    let ls = [...launchers];
+    if (q) {
+      defs = defs.filter((d) => `${d.name} ${d.short} ${d.id} ${d.category}`.toLowerCase().includes(q));
+      ls = ls.filter((l) => `${l.name} ${l.id} ${l.category} ${l.keywords ?? ''}`.toLowerCase().includes(q));
+    } else if (view === 'Favourites') {
+      defs = defs.filter((d) => mgr.favourites.has(d.id));
+      ls = ls.filter((l) => mgr.favourites.has(l.id));
+    } else if (view !== 'All') {
+      defs = defs.filter((d) => d.category === view);
+      ls = ls.filter((l) => l.category === view);
+    }
+    const rows: Array<{ name: string; el: HTMLElement }> = [...defs.map((d) => ({ name: d.name, el: defRow(d) })), ...ls.map((l) => ({ name: l.name, el: launcherRow(l) }))];
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    for (const r of rows) list.append(r.el);
+    if (!rows.length) list.append(h('div', { class: 'muted indEmpty', text: view === 'Favourites' ? 'Star (★) indicators to keep them here and in the ribbon.' : 'Nothing found.' }));
   };
 
   const defRow = (d: IndicatorDef) => {
@@ -169,6 +199,22 @@ export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All
     row.append(star, h('span', { class: 'indName', text: d.name }), h('span', { class: 'indTag', text: d.category }), h('span', { class: 'indTag dim', text: d.placement === 'overlay' ? 'on chart' : 'pane' }));
     row.addEventListener('click', () => {
       if (mgr.add(d.id)) flash(`Added ${d.name}`);
+    });
+    return row;
+  };
+
+  const launcherRow = (l: IndicatorLauncher) => {
+    const row = h('div', { class: 'indRow', title: l.doc });
+    const star = h('button', { class: `indStar${mgr.favourites.has(l.id) ? ' on' : ''}`, text: '★', title: 'Favourite' });
+    star.addEventListener('click', (e) => {
+      e.stopPropagation();
+      mgr.toggleFavourite(l.id);
+      star.classList.toggle('on', mgr.favourites.has(l.id));
+    });
+    row.append(star, h('span', { class: 'indName', text: l.name }), h('span', { class: 'indTag', text: l.category }), h('span', { class: 'indTag dim', text: l.placement === 'overlay' ? 'on chart' : 'pane' }));
+    row.addEventListener('click', () => {
+      l.open();
+      flash(`Added ${l.name}`);
     });
     return row;
   };

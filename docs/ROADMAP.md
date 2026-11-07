@@ -645,6 +645,29 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.0 — MT5 data API, Stops Tracker
+
+- MetaTrader 5 data API (bridge EA v3, read-only, works with order commands off):
+  - `symbols` (your Market Watch), `rates` (candles for any symbol / MT5 timeframe / range), `ticks` (tick history),
+    `subscribe` (live ticks + depth of extra symbols, tagged with their symbol; lapses after 90 s without a refresh).
+  - Feed → MetaTrader 5 bridge: the symbol picker lists your Market Watch; any symbol other than the EA's chart
+    symbol loads 2 days of M1 candles + 4 h of ticks through the API and streams live (view only — the EA still
+    trades only its chart symbol). Scanners / MTF / Kumo read MT5 candles for any symbol.
+  - The MT5 feed no longer runs a second candle backfill on connect. Older (v2) EAs keep working; reinstall + compile
+    the EA (Tools → Bridges → MT5) for the data API. EA compiles with 0 errors / 0 warnings.
+- Stops Tracker (Flow & structure, or Indicators → search "stops"):
+  - MBO mode: Databento `mbo` files (DBN uncompressed, CSV, JSON) replayed through the live path; a stop = an
+    aggressor that never rested, chained in the same matching event at / through the previous trade (an exchange
+    stop flag wins). Out-of-order packets reordered by sequence number.
+  - EST mode on every feed: ≥ 15 same-side prints in 300 ms over ≥ 3 levels breaking a swing / prior-day high or low.
+  - Runs (window from the first trade, range, volume / stops / multi-level filters, one alert per run); decaying
+    pink / teal stop-pressure sub-chart (exponential half-life, sum, reset, sliding, same-side sum; contracts or
+    stops; symmetric) with crosshair labels; spike / triangle / bubble markers, tooltip, run line; stop pools.
+  - Stop-hunt reversal signal (off by default): UNPROVEN on 1m / 5m / 15m out of sample after costs
+    (scripts/stopsTrackerStudy.ts: 5m −0.61 R over 141 test trades, 15m −0.35 R over 42). EST runs on BTC / ETH / SOL:
+    5 minutes later price continued or reversed about equally often.
+  - A stop run shows that stop orders were triggered, not whether they were entries or exits.
+
 ## v1.41.0 — Steady chart, no freeze on second candles, 16 TradingView-style drawing tools
 
 - Chart no longer shakes:

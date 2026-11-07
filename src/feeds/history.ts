@@ -9,6 +9,7 @@ import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
 import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, bitmexToBase, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { publicFetch } from './publicRest';
+import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
 import { AlpacaIexFeed } from './alpaca';
 import { FinnhubFeed } from './finnhub';
 
@@ -130,6 +131,12 @@ function code(map: Record<number, string>, ms: number): string {
 }
 
 function sourceFor(feed: MarketFeed): Source | undefined {
+  // MetaTrader 5: candles of any Market Watch symbol from your terminal, through the bridge EA's data API (v3).
+  // (Duck-typed: importing Mt5BridgeFeed here would make an import cycle through bridgeProtocol.)
+  if (feed.feedKind === 'mt5' || feed.name === 'MetaTrader 5 bridge') {
+    const symbol = () => (feed as { bridge?: { hello?: { symbol?: string } } }).bridge?.hello?.symbol ?? feed.symbol;
+    return { intervals: MT5_INTERVALS_MS, max: 20_000, fetch: (ms, n) => mt5Rates(symbol(), ms, { max: n }) };
+  }
   // TradingView preset: history from whichever free source the symbol resolved to.
   if (feed instanceof TradingViewPresetFeed) return sourceFor(feed.inner);
   // CCXT venues: candles through the desktop main process (it aggregates when a venue lacks the timeframe).

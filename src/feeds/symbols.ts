@@ -4,6 +4,7 @@ import { publicFetch } from './publicRest';
 import { APEX_SYMBOLS } from './ninjaBridge';
 import { isVendorKind, vendorPickerSymbols } from './vendors';
 import { TRADINGVIEW_POPULAR } from './tradingview';
+import { mt5Symbols } from './mt5Data';
 
 /**
  * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
@@ -444,6 +445,19 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         }
         if (isCcxtKind(kind)) {
           symbols = await ccxtSymbols(kind);
+          break;
+        }
+        if (kind === 'mt5') {
+          // Your MT5 terminal's Market Watch, through the bridge EA's data API (v3).
+          symbols = (await mt5Symbols()).map((s) => ({
+            symbol: s.symbol,
+            base: s.base || s.symbol,
+            quote: s.profit,
+            last: s.bid,
+            name: s.description || undefined,
+            pip: s.tickSize || undefined,
+            market: s.path.split('\\')[0] || undefined,
+          }));
           break;
         }
         return { venue: kind, symbols: [], fallback: false, at: Date.now() };

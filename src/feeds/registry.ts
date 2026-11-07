@@ -13,6 +13,7 @@ import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto
 import { FinnhubFeed } from './finnhub';
 import { futuresTick } from './futuresSpecs';
 import { ApexBridgeFeed } from './ninjaBridge';
+import { Mt5BridgeFeed } from './mt5Bridge';
 import { AtasBridgeFeed } from './atasBridge';
 import { createAtasPresetFeed, isAtasPreset } from './atasPresets';
 import { createVendorFeed, isVendorKind, VENDOR_DEFAULT_SYMBOL, vendorRowSize } from './vendors';
@@ -75,6 +76,8 @@ export interface CreateFeedOptions {
 
 /** Symbol in the exact form the venue expects (case matters for Deriv and Bitstamp). */
 export function normalizeSymbol(kind: string, raw: string): string {
+  // MT5 symbol names are broker-specific and case-sensitive (EURUSD.m, XAUUSDm, US500.cash): kept verbatim.
+  if (kind === 'mt5') return raw.trim() || 'MT5';
   const s = raw.trim() || DEFAULT_SYMBOL[kind] || (isVendorKind(kind) ? VENDOR_DEFAULT_SYMBOL : 'BTCUSDT');
   if (kind === 'deriv') return normalizeDerivSymbol(s);
   if (kind === 'oanda') return oandaInstrument(s);
@@ -129,6 +132,8 @@ export function autoRowSize(kind: string, symbol: string): number {
   // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
   if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
+  // MT5: the symbol's tick size from your Market Watch list (the bridge hello's tick size wins when it streams).
+  if (kind === 'mt5') return cachedSymbol('mt5', symbol)?.pip ?? 0.25;
   // Institutional FX venues: 0.1 pip (third decimal for JPY pairs).
   if (isVenueKind(kind)) return fxRowSize(symbol);
   // ATAS: the bridge hello's tick size wins; until then the CME tick table for a typed futures root.
@@ -213,6 +218,9 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
       return new AlpacaIexFeed(symbol, keys.alpacaKey ?? '', keys.alpacaSecret ?? '', row);
     case 'apex':
       return new ApexBridgeFeed(symbol, row);
+    case 'mt5':
+      // Any MT5 symbol: the EA's chart symbol streams as before, others through the v3 data API (candles for scanners).
+      return new Mt5BridgeFeed(symbol, row);
     case 'atas':
       // Label until the indicator's hello names the chart instrument (main.ts restarts the feed on it).
       return new AtasBridgeFeed(rawSymbol.trim() ? symbol : 'ATAS', row);

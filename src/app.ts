@@ -140,6 +140,8 @@ export class OrderflowApp {
   private wallPulls?: WallPullDetector;
   private stopRuns?: StopRunDetector;
   private powerTrades?: PowerTradeDetector;
+  /** Every print through the per-trade pipeline (live and history replay, `replay` = true), for tick-level mounts. */
+  readonly tradeTaps = new Set<(t: Trade, replay: boolean) => void>();
   status: { state: FeedStatus; detail?: string } = { state: 'stopped' };
   tradeCount = 0;
   lastTrade?: Trade;
@@ -254,6 +256,9 @@ export class OrderflowApp {
     });
     if (isBridgeFeed(feed)) this.wireBridge(feed as MarketFeed & BridgeFeedLike);
     feed.start();
+    // The MT5 bridge brings its own history (the EA's hello + history, or the data API for other symbols): its candle
+    // source is for scanners / other timeframes, not a second backfill of the live chart.
+    if (isBridgeFeed(feed) && feed.bridge.kind === 'mt5') return;
     if (tradeHistory) this.loadTradeHistory(feed);
     else this.loadHistory(feed);
   }
@@ -607,6 +612,13 @@ export class OrderflowApp {
     this.plugins.onTrade(t);
     if (!replay) this.python?.onTrade(t);
     this.runDetectors(t, replay);
+    for (const tap of this.tradeTaps) {
+      try {
+        tap(t, replay);
+      } catch (e) {
+        console.error('trade tap failed', e);
+      }
+    }
     if (tape) this.tape.add(t);
     if (!replay) {
       this.heatHi.onTrade(t);

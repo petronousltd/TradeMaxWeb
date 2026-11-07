@@ -1,0 +1,288 @@
+{
+  "markets": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+  ],
+  "days": 31,
+  "trainDays": 22,
+  "split": "2026-10-02 … 2026-10-23 train / 2026-10-24 … 2026-11-02 test",
+  "costRoundTrip": 0.001,
+  "detection": {
+    "1m": {
+      "BTCUSDT": {
+        "runs": 4643,
+        "perDay": 149.8,
+        "sell": 2333,
+        "buy": 2310,
+        "medPrints": 70,
+        "reversed5": 2232,
+        "continued5": 2411
+      },
+      "ETHUSDT": {
+        "runs": 4364,
+        "perDay": 140.8,
+        "sell": 2226,
+        "buy": 2138,
+        "medPrints": 42,
+        "reversed5": 2220,
+        "continued5": 2144
+      },
+      "SOLUSDT": {
+        "runs": 680,
+        "perDay": 21.9,
+        "sell": 389,
+        "buy": 291,
+        "medPrints": 24,
+        "reversed5": 346,
+        "continued5": 334
+      }
+    },
+    "5m": {
+      "BTCUSDT": {
+        "runs": 1017,
+        "perDay": 32.8,
+        "sell": 523,
+        "buy": 494,
+        "medPrints": 146,
+        "reversed5": 486,
+        "continued5": 531
+      },
+      "ETHUSDT": {
+        "runs": 1013,
+        "perDay": 32.7,
+        "sell": 526,
+        "buy": 487,
+        "medPrints": 78,
+        "reversed5": 539,
+        "continued5": 474
+      },
+      "SOLUSDT": {
+        "runs": 337,
+        "perDay": 10.9,
+        "sell": 203,
+        "buy": 134,
+        "medPrints": 24,
+        "reversed5": 177,
+        "continued5": 160
+      }
+    },
+    "15m": {
+      "BTCUSDT": {
+        "runs": 345,
+        "perDay": 11.1,
+        "sell": 177,
+        "buy": 168,
+        "medPrints": 265,
+        "reversed5": 155,
+        "continued5": 190
+      },
+      "ETHUSDT": {
+        "runs": 338,
+        "perDay": 10.9,
+        "sell": 184,
+        "buy": 154,
+        "medPrints": 145,
+        "reversed5": 181,
+        "continued5": 157
+      },
+      "SOLUSDT": {
+        "runs": 195,
+        "perDay": 6.3,
+        "sell": 115,
+        "buy": 80,
+        "medPrints": 26,
+        "reversed5": 96,
+        "continued5": 99
+      }
+    }
+  },
+  "timeframes": {
+    "1m": {
+      "rule": {
+        "needOppositeRise": false,
+        "targetR": 2,
+        "k": 3
+      },
+      "train": {
+        "n": 1648,
+        "win": 0.237,
+        "avgR": -1.737,
+        "t": -32.1,
+        "grossR": 0.044
+      },
+      "test": {
+        "n": 657,
+        "win": 0.222,
+        "avgR": -1.667,
+        "t": -20.3,
+        "grossR": 0.07
+      },
+      "halves": [
+        {
+          "n": 294,
+          "win": 0.214,
+          "avgR": -1.727,
+          "t": -13.4,
+          "grossR": 0.073
+        },
+        {
+          "n": 363,
+          "win": 0.229,
+          "avgR": -1.618,
+          "t": -15.3,
+          "grossR": 0.068
+        }
+      ],
+      "bySymbol": {
+        "BTCUSDT": {
+          "n": 321,
+          "win": 0.174,
+          "avgR": -2.137,
+          "t": -16.5,
+          "grossR": 0.085
+        },
+        "ETHUSDT": {
+          "n": 285,
+          "win": 0.249,
+          "avgR": -1.372,
+          "t": -12.9,
+          "grossR": 0.038
+        },
+        "SOLUSDT": {
+          "n": 51,
+          "win": 0.373,
+          "avgR": -0.362,
+          "t": -2.1,
+          "grossR": 0.159
+        }
+      },
+      "grade": "unproven",
+      "enoughTrain": true
+    },
+    "5m": {
+      "rule": {
+        "needOppositeRise": false,
+        "targetR": 1.5,
+        "k": 3
+      },
+      "train": {
+        "n": 292,
+        "win": 0.421,
+        "avgR": -0.45,
+        "t": -5.9,
+        "grossR": 0.152
+      },
+      "test": {
+        "n": 141,
+        "win": 0.369,
+        "avgR": -0.612,
+        "t": -5.4,
+        "grossR": -0.055
+      },
+      "halves": [
+        {
+          "n": 68,
+          "win": 0.485,
+          "avgR": -0.299,
+          "t": -1.9,
+          "grossR": 0.213
+        },
+        {
+          "n": 73,
+          "win": 0.26,
+          "avgR": -0.904,
+          "t": -5.7,
+          "grossR": -0.304
+        }
+      ],
+      "bySymbol": {
+        "BTCUSDT": {
+          "n": 55,
+          "win": 0.327,
+          "avgR": -0.884,
+          "t": -4.4,
+          "grossR": -0.125
+        },
+        "ETHUSDT": {
+          "n": 61,
+          "win": 0.377,
+          "avgR": -0.55,
+          "t": -3.5,
+          "grossR": -0.072
+        },
+        "SOLUSDT": {
+          "n": 25,
+          "win": 0.44,
+          "avgR": -0.165,
+          "t": -0.7,
+          "grossR": 0.143
+        }
+      },
+      "grade": "unproven",
+      "enoughTrain": true
+    },
+    "15m": {
+      "rule": {
+        "needOppositeRise": false,
+        "targetR": 2,
+        "k": 3
+      },
+      "train": {
+        "n": 94,
+        "win": 0.436,
+        "avgR": -0.119,
+        "t": -0.8,
+        "grossR": 0.223
+      },
+      "test": {
+        "n": 42,
+        "win": 0.333,
+        "avgR": -0.349,
+        "t": -1.7,
+        "grossR": -0.085
+      },
+      "halves": [
+        {
+          "n": 20,
+          "win": 0.35,
+          "avgR": -0.243,
+          "t": -0.8,
+          "grossR": 0.017
+        },
+        {
+          "n": 22,
+          "win": 0.318,
+          "avgR": -0.445,
+          "t": -1.6,
+          "grossR": -0.177
+        }
+      ],
+      "bySymbol": {
+        "BTCUSDT": {
+          "n": 15,
+          "win": 0.467,
+          "avgR": -0.062,
+          "t": -0.2,
+          "grossR": 0.245
+        },
+        "ETHUSDT": {
+          "n": 17,
+          "win": 0.176,
+          "avgR": -0.759,
+          "t": -2.8,
+          "grossR": -0.471
+        },
+        "SOLUSDT": {
+          "n": 10,
+          "win": 0.4,
+          "avgR": -0.082,
+          "t": -0.2,
+          "grossR": 0.076
+        }
+      },
+      "grade": "unproven",
+      "enoughTrain": true
+    }
+  }
+}

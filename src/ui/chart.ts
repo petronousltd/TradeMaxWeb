@@ -271,6 +271,11 @@ export class ChartView {
   private seriesCache?: { key: string; value: SeriesBar[] };
   private scaleBtns: Array<{ x: number; y: number; w: number; h: number; mode: ScaleMode }> = [];
 
+  /** The chart canvas (for mounts that show hover tooltips). */
+  get element(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
   constructor(
     private readonly canvas: HTMLCanvasElement,
     public opts: ChartOptions,

@@ -8,6 +8,7 @@ import { checkFeed, FEED_CATALOG, probeKind } from './feeds/health';
 import { ApexBridgeFeed, NinjaTraderBridgeFeed } from './feeds/ninjaBridge';
 import { BridgeHello, bridgeNeedsRestart, pointValueFromHello, rowSizeFromHello } from './feeds/bridgeProtocol';
 import { Mt5BridgeFeed } from './feeds/mt5Bridge';
+import { mt5KnownSymbol } from './feeds/mt5Data';
 import { AtasBridgeFeed } from './feeds/atasBridge';
 import { atasPreset, createAtasPresetFeed, isAtasPreset } from './feeds/atasPresets';
 import { isVendorKind, VENDOR_DEFAULT_SYMBOL } from './feeds/vendors';
@@ -220,7 +221,8 @@ function cachedHello(kind: string): BridgeHello | undefined {
 function makeBridgeFeed(kind: string, h: BridgeHello | undefined, rawSymbol = ''): MarketFeed {
   const row = num('row') > 0 ? num('row') : (h && rowSizeFromHello(h)) || 0;
   let feed: MarketFeed;
-  if (kind === 'mt5') feed = new Mt5BridgeFeed(h?.symbol ?? 'MT5', row || 0.25);
+  // MT5: a symbol picked from your Market Watch list (v3 data API) wins; else the EA's chart symbol.
+  if (kind === 'mt5') feed = new Mt5BridgeFeed(rawSymbol && mt5KnownSymbol(rawSymbol) ? rawSymbol : h?.symbol ?? 'MT5', row || 0.25);
   else if (kind === 'atas') {
     // ATAS-routed presets (Rithmic / CQG … via ATAS) keep their label across hello restarts.
     const sel = $<HTMLSelectElement>('feed').value;
@@ -276,9 +278,10 @@ function makeFeedFor(kind: string, rawSymbol: string): MarketFeed | undefined {
   if (isAtasPreset(kind)) return makeBridgeFeed('atas', cachedHello('atas'));
   switch (kind) {
     case 'ninja':
-    case 'mt5':
     case 'atas':
       return makeBridgeFeed(kind, cachedHello(kind));
+    case 'mt5':
+      return makeBridgeFeed('mt5', cachedHello('mt5'), rawSymbol.trim());
     case 'apex':
       return makeBridgeFeed('apex', cachedHello('apex'), rawSymbol);
     case 'csv': {
@@ -887,6 +890,8 @@ import { mountPressureFlip } from './ui/pressureFlipMount';
 mountPressureFlip({ app, chart });
 import { mountTmStructure } from './ui/tmStructureMount';
 mountTmStructure({ app, chart });
+import { mountStopsTracker } from './ui/stopsTrackerMount';
+mountStopsTracker({ app, chart, startFeed });
 
 import { mountProfilePack } from './ui/profilePackMount';
 mountProfilePack({ app, chart });

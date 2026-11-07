@@ -429,7 +429,8 @@ function mt5Status() {
   };
 }
 /** Writes one TradeMax → EA command line to the active EA connection. Only JSON objects with a known t. */
-const MT5_COMMANDS = new Set(['resync', 'ping', 'pong', 'accounts', 'order', 'modify', 'cancel', 'flatten']);
+// v3 data API (read-only): symbols / rates / ticks requests and live subscriptions for extra symbols.
+const MT5_COMMANDS = new Set(['resync', 'ping', 'pong', 'accounts', 'order', 'modify', 'cancel', 'flatten', 'symbols', 'rates', 'ticks', 'subscribe', 'unsubscribe']);
 function mt5Send(line) {
   const a = mt5Active();
   if (!a || typeof line !== 'string' || line.length > 10_000 || line.includes('\n')) return false;
