@@ -44,6 +44,16 @@ export const MT5_REINSTALL =
 /** Candle lengths the EA can serve natively (MT5 timeframes), ms. */
 export const MT5_INTERVALS_MS = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 10080].map((m) => m * 60_000);
 
+/**
+ * Candle request for a chart timeframe: the largest native MT5 timeframe that divides it (M1 for second / tick
+ * charts) and enough candles for about `bars` chart bars (500 … 20,000).
+ */
+export function mt5HistoryPlan(chartTfMs: number, bars = 1500): { tfMs: number; count: number } {
+  const native = [...MT5_INTERVALS_MS].reverse().find((iv) => iv <= chartTfMs && chartTfMs % iv === 0) ?? 60_000;
+  const count = Math.max(500, Math.min(20_000, Math.ceil((bars * Math.max(chartTfMs, 60_000)) / native)));
+  return { tfMs: native, count };
+}
+
 const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 
@@ -98,6 +108,7 @@ interface Pending {
   resolve(r: { rows: unknown[]; meta: Record<string, unknown> }): void;
   reject(e: Error): void;
   timer: ReturnType<typeof setTimeout>;
+  idleMs: number;
 }
 
 /** Request / reply client over the MT5 bridge link (one per window). */
@@ -145,7 +156,7 @@ export class Mt5DataClient {
     const p = this.pending.get(id);
     if (!p) return;
     clearTimeout(p.timer);
-    p.timer = setTimeout(() => this.finish(id, new Mt5DataError('MT5 did not answer in time (is the EA still attached and Algo Trading on?)')), this.opts.idleTimeoutMs ?? 25_000);
+    p.timer = setTimeout(() => this.finish(id, new Mt5DataError(`MT5 did not answer within ${Math.round(p.idleMs / 1000)} s (history still downloading, or the EA was removed)`)), p.idleMs);
   }
 
   private finish(id: string, err?: Error): void {
@@ -167,12 +178,12 @@ export class Mt5DataClient {
     if (this.version < 3) throw new Mt5DataError(MT5_REINSTALL);
   }
 
-  async request(t: 'symbols' | 'rates' | 'ticks', params: Record<string, string | number> = {}): Promise<{ rows: unknown[]; meta: Record<string, unknown> }> {
+  async request(t: 'symbols' | 'rates' | 'ticks', params: Record<string, string | number> = {}, idleMs = this.opts.idleTimeoutMs ?? 25_000): Promise<{ rows: unknown[]; meta: Record<string, unknown> }> {
     await this.ready();
     const id = `${this.prefix}${++this.seq}`;
     const line = JSON.stringify({ t, id, ...params });
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { rows: [], meta: {}, resolve, reject, timer: setTimeout(() => undefined, 0) });
+      this.pending.set(id, { rows: [], meta: {}, resolve, reject, timer: setTimeout(() => undefined, 0), idleMs });
       this.arm(id);
       void (this.api.mt5Send?.(line) ?? Promise.resolve(false)).then(
         (ok) => {
@@ -195,12 +206,12 @@ export class Mt5DataClient {
   }
 
   /** Candles of `tfMs` (a native MT5 timeframe), ascending, newest `max` of the range. */
-  async rates(symbol: string, tfMs: number, o: { from?: number; to?: number; max?: number } = {}): Promise<Candle[]> {
+  async rates(symbol: string, tfMs: number, o: { from?: number; to?: number; max?: number; idleMs?: number } = {}): Promise<Candle[]> {
     if (!MT5_INTERVALS_MS.includes(tfMs)) throw new Mt5DataError(`MT5 has no ${tfMs / 60_000}-minute candles`);
     const p: Record<string, string | number> = { symbol, tf: tfMs / 1000, max: Math.max(1, Math.min(20_000, Math.round(o.max ?? 5000))) };
     if (o.from) p.from = Math.round(o.from);
     if (o.to) p.to = Math.round(o.to);
-    const { rows } = await this.request('rates', p);
+    const { rows } = await this.request('rates', p, o.idleMs);
     const out: Candle[] = [];
     for (const r of rows) {
       const c = parseMt5Candle(r);
@@ -210,11 +221,11 @@ export class Mt5DataClient {
   }
 
   /** Prints (or quote ticks for forex / CFDs) in [from, to], ascending, newest `max`. */
-  async ticks(symbol: string, o: { from?: number; to?: number; max?: number } = {}): Promise<{ trades: Trade[]; mode: 'trade' | 'quote' }> {
+  async ticks(symbol: string, o: { from?: number; to?: number; max?: number; idleMs?: number } = {}): Promise<{ trades: Trade[]; mode: 'trade' | 'quote' }> {
     const p: Record<string, string | number> = { symbol, max: Math.max(1, Math.min(50_000, Math.round(o.max ?? 20_000))) };
     if (o.from) p.from = Math.round(o.from);
     if (o.to) p.to = Math.round(o.to);
-    const { rows, meta } = await this.request('ticks', p);
+    const { rows, meta } = await this.request('ticks', p, o.idleMs);
     const trades: Trade[] = [];
     for (const r of rows) {
       const t = parseMt5Tick(r);
@@ -266,12 +277,15 @@ export function mt5KnownSymbol(symbol: string): boolean {
 }
 
 let client: Mt5DataClient | undefined;
+let clientApi: DataApi | undefined;
 
-/** The window's MT5 data client (desktop app only). */
+/** The window's MT5 data client (desktop app only; rebuilt if the desktop API object changes). */
 export function mt5Data(): Mt5DataClient | undefined {
-  if (client) return client;
   const api = typeof window === 'undefined' ? undefined : (window as unknown as { trademaxDesktop?: DataApi }).trademaxDesktop;
   if (!api?.onMt5 || !api.mt5Send) return undefined;
+  if (client && api === clientApi) return client;
+  client?.dispose();
+  clientApi = api;
   return (client = new Mt5DataClient(api));
 }
 

@@ -59,12 +59,29 @@ interface AtasDetect {
   installed: boolean;
   running: boolean;
 }
+interface Mt5LoginRequest {
+  termId: string;
+  login: string;
+  server: string;
+  password?: string;
+  /** Keep the password in TradeMax (encrypted with the OS keychain). */
+  remember: boolean;
+  /** Let MT5 itself remember the password. */
+  mt5Remember: boolean;
+  allowOrders: boolean;
+  symbol: string;
+  tfMs: number;
+}
+
 interface BridgesApi {
   detect(): Promise<DetectResult>;
   installMt5(id: string): Promise<{ ok: boolean; file?: string; compile?: CompileResult; error?: string }>;
   compileMt5(id: string): Promise<{ ok: boolean; compile?: CompileResult; error?: string }>;
   launchMt5(id: string): Promise<{ ok: boolean; already?: boolean; error?: string }>;
   revealMt5(id: string): Promise<boolean>;
+  mt5Accounts?(): Promise<{ accounts: Array<{ login: string; server: string; hasPassword: boolean }>; canEncrypt: boolean }>;
+  mt5Login?(req: Mt5LoginRequest): Promise<{ ok: boolean; error?: string; period?: string; symbol?: string; usedSavedPassword?: boolean; noPassword?: boolean }>;
+  mt5Forget?(login: string, server: string): Promise<boolean>;
   installNt8(): Promise<{ ok: boolean; file?: string; error?: string }>;
   installAtas?(): Promise<{ ok: boolean; file?: string; running?: boolean; error?: string }>;
 }
@@ -311,6 +328,9 @@ export function mountBridgeSetup(ctx: { app: OrderflowApp; feedKind: () => strin
         const r = await api.launchMt5(t.id);
         out.textContent = r.ok ? (r.already ? 'Already running.' : 'Terminal starting…') : `Could not start: ${r.error}`;
       });
+      const login = el('button', { text: 'Log in to MT5 account…', title: 'Start this MetaTrader 5 terminal logged in to your broker account, with the TradeMax bridge attached' });
+      login.hidden = !api.mt5Login;
+      login.addEventListener('click', () => void openLogin(t, out));
       mt5Box.append(
         el(
           'div',
@@ -318,12 +338,93 @@ export function mountBridgeSetup(ctx: { app: OrderflowApp; feedKind: () => strin
           el('div', {}, el('b', { text: t.label }), ' ', el('span', { class: t.running ? 'pos' : 'muted', text: t.running ? '● running' : '○ not running' })),
           el('div', { class: 'muted', style: 'font-size:11px;word-break:break-all', text: `${t.installDir} · data ${t.dataDir}` }),
           el('div', { class: 'muted', style: 'font-size:11px', text: `Bridge: ${t.installed ? (t.compiled ? 'installed + compiled' : 'installed, not compiled') : 'not installed'}${t.metaeditor ? '' : ' · MetaEditor64.exe not found'}` }),
-          el('div', { class: 'btnrow' }, install, compile, reveal, launch),
+          el('div', { class: 'btnrow' }, install, compile, reveal, launch, login),
           out,
         ),
       );
     }
     mt5Box.append(el('details', {}, el('summary', { text: 'Manual steps after installing' }), steps(d.mt5Steps)));
+  };
+
+  /** Account login form: the official terminal starts logged in to your account with the bridge on a chart. */
+  const openLogin = async (t: DetectResult['mt5'][number], out: HTMLElement): Promise<void> => {
+    if (!api.mt5Login || !api.mt5Accounts) return;
+    const saved = await api.mt5Accounts();
+    out.innerHTML = '';
+    const inp = (attrs: Record<string, string>) => el('input', { style: 'width:170px', ...attrs });
+    const fLogin = inp({ type: 'text', inputmode: 'numeric', placeholder: 'Login (account number)', autocomplete: 'off' });
+    const fServer = inp({ type: 'text', placeholder: 'Server (e.g. MetaQuotes-Demo)', autocomplete: 'off', spellcheck: 'false' });
+    const fPass = inp({ type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
+    const sym = ctx.app.feed?.feedKind === 'mt5' && ctx.app.feed.symbol !== 'MT5' ? ctx.app.feed.symbol : 'EURUSD';
+    const fSym = inp({ type: 'text', value: sym, placeholder: 'Chart symbol', spellcheck: 'false' });
+    const chk = (label: string, on: boolean, title = '') => {
+      const c = el('input', { type: 'checkbox' });
+      c.checked = on;
+      return { c, row: el('label', { style: 'display:flex;gap:6px;align-items:center', title }, c, label) };
+    };
+    const remember = chk('Remember the password in TradeMax (encrypted)', saved.canEncrypt, saved.canEncrypt ? '' : 'Encryption is not available on this PC: the password is not stored');
+    remember.c.disabled = !saved.canEncrypt;
+    const mt5Remember = chk('Let MetaTrader 5 remember it too', false);
+    const orders = chk('Allow order commands from TradeMax (live orders on this account)', false, 'Off = data only. On = the EA accepts TradeMax orders (every order needs a stop loss); TradeMax live trading still starts in PAPER.');
+    const go = el('button', { class: 'primary', text: 'Log in + start MT5' });
+    const msg = el('div', { style: 'font-size:12px' });
+    const list = el('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' });
+    for (const a of saved.accounts) {
+      const chip = el('button', { text: `${a.login} · ${a.server}${a.hasPassword ? ' 🔒' : ''}`, title: a.hasPassword ? 'Saved (password encrypted)' : 'Saved (no password stored)' });
+      chip.addEventListener('click', () => {
+        fLogin.value = a.login;
+        fServer.value = a.server;
+        fPass.value = '';
+        fPass.placeholder = a.hasPassword ? 'Saved password will be used' : 'Password';
+      });
+      const x = el('button', { text: '✕', title: 'Forget this account (and its saved password)' });
+      x.addEventListener('click', async () => {
+        await api.mt5Forget?.(a.login, a.server);
+        void openLogin(t, out);
+      });
+      list.append(el('span', { style: 'display:inline-flex;gap:2px' }, chip, x));
+    }
+    go.addEventListener('click', async () => {
+      go.disabled = true;
+      msg.className = 'muted';
+      msg.textContent = 'Starting MetaTrader 5…';
+      const r = await api.mt5Login!({
+        termId: t.id,
+        login: fLogin.value.trim(),
+        server: fServer.value.trim(),
+        password: fPass.value || undefined,
+        remember: remember.c.checked,
+        mt5Remember: mt5Remember.c.checked,
+        allowOrders: orders.c.checked,
+        symbol: fSym.value.trim(),
+        tfMs: ctx.app.cfg.timeframeMs,
+      });
+      fPass.value = '';
+      go.disabled = false;
+      if (!r.ok) {
+        msg.className = 'neg';
+        msg.textContent = r.error ?? 'could not start';
+        return;
+      }
+      msg.className = 'pos';
+      msg.textContent = `MetaTrader 5 is starting, logged in to ${fLogin.value.trim()} on ${fServer.value.trim()}, with TradeMaxBridge on ${r.symbol} ${r.period}${r.usedSavedPassword ? ' (saved password)' : ''}${r.noPassword ? ' (no password given: MT5 uses the one it remembers, or asks)' : ''}. Then choose Feed → MetaTrader 5 bridge and press Connect. First time only: in MT5 Tools → Options → Expert Advisors, allow WebRequest for 127.0.0.1.`;
+    });
+    out.append(
+      el(
+        'div',
+        { class: 'crowd', style: 'margin-top:6px;display:grid;gap:4px' },
+        el('b', { text: 'Log in to your MetaTrader 5 account' }),
+        el('div', { class: 'muted', style: 'font-size:11px', text: 'TradeMax starts the official MetaTrader 5 terminal logged in to your broker account (MetaQuotes allows no other client) and attaches the bridge to a chart. Close the terminal first. Your password goes only to that terminal; it is kept only if you tick Remember (encrypted with Windows), and the short-lived startup file holding it is deleted after 20 s.' }),
+        saved.accounts.length ? list : el('span'),
+        el('div', { class: 'btnrow' }, fLogin, fServer),
+        el('div', { class: 'btnrow' }, fPass, fSym),
+        remember.row,
+        mt5Remember.row,
+        orders.row,
+        el('div', { class: 'btnrow' }, go),
+        msg,
+      ),
+    );
   };
 
   const renderNt8 = (d: DetectResult) => {

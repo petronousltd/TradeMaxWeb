@@ -1,7 +1,7 @@
 import { FeedBase } from './feed';
 import { BridgeLink, parseHello } from './bridgeProtocol';
-import { Trade } from '../core/types';
-import { helloVersion, MT5_REINSTALL, mt5Data, Mt5Symbol } from './mt5Data';
+import type { BridgeHello } from './bridgeProtocol';
+import { helloVersion, MT5_REINSTALL, mt5Data, mt5HistoryPlan, Mt5Symbol } from './mt5Data';
 
 /** Status of the desktop app's MT5 listener (127.0.0.1:8766). */
 export interface Mt5ListenerStatus {
@@ -35,11 +35,14 @@ export function mt5Api(): Mt5DesktopApi | undefined {
  * Note: exchange-traded symbols (futures/stocks) carry real volume and buy/sell flags; forex/CFD symbols
  * only have quotes, so the v2 EA streams bid changes as 1-lot "quote ticks" (tick rule) — an approximation.
  *
- * Two modes:
- *  - chart: the EA's own chart symbol (or 'MT5' = whatever the EA is on). Hello / history / live / orders as above.
- *  - symbol (v3 EA): any other MT5 symbol. The feed subscribes to it, loads its M1 candles and recent ticks through
- *    the data API, replays them to the app as a bridge history, then streams the EA's "sym"-tagged live ticks and
- *    depth. Read-only: its hello says orders are not allowed (the EA trades only its chart symbol anyway).
+ * Two modes (v3 EA = data API):
+ *  - chart: the EA's own chart symbol (or 'MT5' = whatever the EA is on). Its hello (orders, accounts) is used as is;
+ *    with a v3 EA the EA's short history (2 days of M1) is replaced by candles at the chart's own timeframe from the
+ *    data API (≈ 1,500 chart bars) + recent ticks — and kept as the fallback if the API fails.
+ *  - symbol: any other MT5 symbol. The feed announces it (view-only hello: orders not allowed), subscribes to its live
+ *    ticks / depth ("sym"-tagged by the EA) and loads its history through the data API the same way.
+ * History order: candles first (they always backfill the chart), then up to 2 h of ticks (optional — a symbol whose
+ * tick history is still downloading backfills with candles only and says so).
  */
 export class Mt5BridgeFeed extends FeedBase {
   readonly name = 'MetaTrader 5 bridge';
@@ -53,16 +56,18 @@ export class Mt5BridgeFeed extends FeedBase {
   private live = false;
   /** chart = the EA's own chart symbol; symbol = another MT5 symbol through the v3 data API; pending = EA unknown yet. */
   mode: 'pending' | 'chart' | 'symbol' = 'pending';
-  /** Symbol mode: history load generation (a newer load or stop() cancels an older one). */
-  private bootGen = 0;
-  private booting = false;
-  /** Symbol mode: live trades that arrived while the history was loading. */
-  private early: Trade[] = [];
+  /** History load generation (a newer load or stop() cancels an older one). */
+  private loadGen = 0;
+  /** Chart mode: the EA's own history is being replaced by the data API's; its messages are held as the fallback. */
+  private apiHist = false;
+  private held: unknown[] = [];
   private refresh?: ReturnType<typeof setInterval>;
 
   constructor(
     readonly symbol = 'MT5',
     readonly rowSizeHint = 0.25,
+    /** The chart's timeframe (history is loaded at it). */
+    private readonly chartTf: () => number = () => 60_000,
   ) {
     super();
     this.bridge = new BridgeLink('mt5', (line) => {
@@ -97,12 +102,21 @@ export class Mt5BridgeFeed extends FeedBase {
         if (!o0 || typeof o0.t !== 'string' || o0.t.endsWith('-res')) return; // data replies: the data client
         if (o0.t === 'hello') {
           const h = parseHello(m);
-          if (this.mode === 'pending' && h) this.decide(h.symbol, helloVersion(line));
+          const v = helloVersion(line);
+          if (this.mode === 'pending' && h) this.decide(h.symbol, v);
           if (this.mode === 'symbol') {
             // EA (re)connected or resynced: its chart history is not ours — reload this symbol instead.
             this.bridge.handle({ t: 'ping' });
-            if (helloVersion(line) >= 3) void this.bootSymbol(line);
+            if (v >= 3) void this.loadSymbol(line);
             else this.emitStatus('error', MT5_REINSTALL);
+            return;
+          }
+          if (this.mode === 'chart' && h && v >= 3) {
+            // The real hello (orders, accounts) opens the app's backfill; the history comes from the data API.
+            this.held = [];
+            this.apiHist = true;
+            this.bridge.handle(m);
+            void this.loadChart(h);
             return;
           }
         }
@@ -116,11 +130,13 @@ export class Mt5BridgeFeed extends FeedBase {
           const rest = { ...(m as Record<string, unknown>) };
           delete rest.sym;
           m = rest;
-          if (this.booting && o0.t === 'trade') {
-            for (const o of this.bridge.handle(m)) if (o.k === 'trade' && this.early.length < 20_000) this.early.push(o.trade);
+        } else {
+          if (o0.sym !== undefined) return; // chart mode: another symbol's tagged live data
+          if (this.apiHist && (o0.t === 'hbars' || o0.t === 'hticks' || o0.t === 'hclusters' || o0.t === 'history-end')) {
+            if (this.held.length < 2000) this.held.push(m);
             return;
           }
-        } else if (o0.sym !== undefined) return; // chart mode: another symbol's tagged live data
+        }
         for (const o of this.bridge.handle(m)) {
           if (o.k === 'trade') {
             if (!this.live) {
@@ -139,6 +155,8 @@ export class Mt5BridgeFeed extends FeedBase {
             this.bridge.setConnected(true);
             this.emitStatus('connecting', 'MT5 EA connected — waiting for hello / data');
           } else {
+            this.loadGen++;
+            this.apiHist = false;
             this.bridge.setConnected(false, 'EA disconnected');
             this.live = false;
             this.emitStatus('reconnecting', 'MT5 EA disconnected — the EA reconnects on its timer');
@@ -162,7 +180,7 @@ export class Mt5BridgeFeed extends FeedBase {
           this.decide(sym || this.symbol, helloVersion(st.active.hello));
         }
         if (this.mode === 'symbol') {
-          if (helloVersion(st.active.hello) >= 3) void this.bootSymbol(st.active.hello);
+          if (helloVersion(st.active.hello) >= 3) void this.loadSymbol(st.active.hello);
           else this.emitStatus('error', MT5_REINSTALL);
           return;
         }
@@ -174,8 +192,8 @@ export class Mt5BridgeFeed extends FeedBase {
     this.refresh = setInterval(() => {
       if (this.mode === 'symbol' && this.bridge.connected) mt5Data()?.subscribe([this.symbol]);
     }, 20_000);
-    // v2 EAs ping every few seconds: silence while "connected" = stale. Ask the EA to resync (hello + history fills
-    // the gap) at most every 30 s instead of only reporting it; it answers as soon as MT5 runs its timer again.
+    // The EA pings every few seconds: silence while "connected" = stale. Ask it to resync (hello + history fills the
+    // gap) at most every 30 s instead of only reporting it; it answers as soon as MT5 runs its timer again.
     let lastResync = 0;
     this.stale = setInterval(() => {
       const hb = this.bridge.hello?.hbMs;
@@ -185,7 +203,7 @@ export class Mt5BridgeFeed extends FeedBase {
         this.emitStatus('reconnecting', `no message from the MT5 EA for ${Math.round(silent / 1000)}s — asking it to resync`);
         if (Date.now() - lastResync > 30_000) {
           lastResync = Date.now();
-          if (this.mode === 'symbol') void this.bootSymbol();
+          if (this.mode === 'symbol') void this.loadSymbol();
           else this.bridge.send({ t: 'resync' });
         }
       }
@@ -200,20 +218,71 @@ export class Mt5BridgeFeed extends FeedBase {
   }
 
   /**
-   * Symbol mode: subscribe, load 2 days of M1 candles + 4 h of ticks through the data API and hand them to the app as
-   * a bridge hello + history (so the chart backfills exactly like the EA's own symbol), then flush the live ticks that
-   * arrived meanwhile.
+   * Candles at the chart's timeframe (always), then recent ticks (optional). Throws only if the candles fail.
+   * Returns null when a newer load / stop() superseded this one.
    */
-  private async bootSymbol(helloLine?: string): Promise<void> {
+  private async loadHistory(symbol: string, gen: number): Promise<{ bars: number[][]; tfMs: number; ticks: number[][]; quote?: boolean; note: string } | null> {
+    const client = mt5Data();
+    if (!client) throw new Error('MT5 data needs the TradeMax desktop app');
+    const plan = mt5HistoryPlan(this.chartTf());
+    this.emitStatus('connecting', `MT5 ${symbol}: loading ${plan.count.toLocaleString()} candles…`);
+    const bars = await client.rates(symbol, plan.tfMs, { max: plan.count, idleMs: 45_000 });
+    if (gen !== this.loadGen || !this.running) return null;
+    if (!bars.length) throw new Error(`MT5 has no candles for ${symbol} yet — open its chart in MT5 once (or wait for the history download) and reconnect`);
+    this.emitStatus('connecting', `MT5 ${symbol}: ${bars.length.toLocaleString()} candles loaded — loading recent ticks…`);
+    let ticks: number[][] = [];
+    let quote: boolean | undefined;
+    let note = '';
+    try {
+      const r = await client.ticks(symbol, { from: Date.now() - 2 * 3_600_000, max: 30_000, idleMs: 60_000 });
+      ticks = r.trades.map((t) => [t.ts, t.price, t.size, t.side === 'buy' ? 1 : -1]);
+      quote = r.mode === 'quote';
+    } catch (e) {
+      note = ` · candles only (ticks: ${String((e as Error)?.message ?? e)})`;
+    }
+    if (gen !== this.loadGen || !this.running) return null;
+    return { bars: bars.map((b) => [b.t, b.o, b.h, b.l, b.c, b.v]), tfMs: plan.tfMs, ticks, quote, note };
+  }
+
+  private inject(h: { bars: number[][]; tfMs: number; ticks: number[][] }): void {
+    this.bridge.handle({ t: 'hbars', tf: h.tfMs, stamp: 'open', d: h.bars });
+    if (h.ticks.length) this.bridge.handle({ t: 'hticks', d: h.ticks });
+    this.bridge.handle({ t: 'history-end', ticks: h.ticks.length, bars: h.bars.length });
+  }
+
+  /** Chart mode (v3 EA): replace the EA's 2-day M1 history with the chart-timeframe history; fall back to the EA's. */
+  private async loadChart(hello: BridgeHello): Promise<void> {
+    const gen = ++this.loadGen;
+    try {
+      const r = await this.loadHistory(hello.symbol, gen);
+      if (!r) return;
+      this.apiHist = false;
+      this.held = [];
+      this.inject(r);
+      this.live = true;
+      this.emitStatus('live', `MT5 ${hello.symbol}${hello.mode === 'quote' ? ' (quote ticks — no exchange volume)' : ''} · ${r.bars.length.toLocaleString()} candles${r.note}`);
+    } catch (e) {
+      if (gen !== this.loadGen || !this.running) return;
+      // The EA's own history (held) still backfills the chart.
+      this.apiHist = false;
+      const held = this.held;
+      this.held = [];
+      for (const x of held) this.bridge.handle(x);
+      this.emitStatus('live', `MT5 ${hello.symbol} · EA history only (data API: ${String((e as Error)?.message ?? e)})`);
+    }
+  }
+
+  /**
+   * Symbol mode: announce the symbol (view-only hello — the app parks live prints from here on), subscribe to its live
+   * ticks / depth, then load its history through the data API.
+   */
+  private async loadSymbol(helloLine?: string): Promise<void> {
     const client = mt5Data();
     if (!client || !this.running) return;
-    const gen = ++this.bootGen;
-    this.booting = true;
-    this.early = [];
+    const gen = ++this.loadGen;
     this.live = false;
-    this.emitStatus('connecting', `MT5 ${this.symbol}: loading candles and ticks…`);
+    this.emitStatus('connecting', `MT5 ${this.symbol}: reading symbol details…`);
     try {
-      client.subscribe([this.symbol]);
       let hbMs = this.bridge.hello?.hbMs ?? 5000;
       try {
         const eh = JSON.parse(helloLine ?? '{}') as { hbMs?: unknown };
@@ -225,13 +294,9 @@ export class Mt5BridgeFeed extends FeedBase {
       try {
         info = (await client.symbols()).find((s) => s.symbol === this.symbol);
       } catch {
-        /* the symbol list is optional: candles / ticks still say whether the symbol exists */
+        /* the symbol list is optional: candles still say whether the symbol exists */
       }
-      const now = Date.now();
-      const bars = await client.rates(this.symbol, 60_000, { from: now - 2 * 86_400_000, max: 5000 });
-      const ticks = await client.ticks(this.symbol, { from: now - 4 * 3_600_000, max: 50_000 });
-      if (gen !== this.bootGen || !this.running) return;
-      const quote = info ? info.quote : ticks.mode === 'quote';
+      if (gen !== this.loadGen || !this.running) return;
       this.bridge.handle({
         t: 'hello',
         v: 3,
@@ -242,31 +307,29 @@ export class Mt5BridgeFeed extends FeedBase {
         tickSize: info?.tickSize || undefined,
         tickValue: info?.tickValue || undefined,
         contractSize: info?.contractSize || undefined,
-        mode: quote ? 'quote' : 'trade',
+        mode: info?.quote === false ? 'trade' : 'quote',
         hbMs,
         orders: { allowed: false },
       });
-      this.bridge.handle({ t: 'hbars', tf: 60_000, stamp: 'open', d: bars.map((b) => [b.t, b.o, b.h, b.l, b.c, b.v]) });
-      this.bridge.handle({ t: 'hticks', d: ticks.trades.map((t) => [t.ts, t.price, t.size, t.side === 'buy' ? 1 : -1]) });
-      this.bridge.handle({ t: 'history-end', ticks: ticks.trades.length, bars: bars.length });
-      const lastTs = ticks.trades.length ? ticks.trades[ticks.trades.length - 1].ts : 0;
-      this.booting = false;
-      for (const t of this.early) if (t.ts > lastTs) this.emitTrade(t);
-      this.early = [];
+      client.subscribe([this.symbol]);
+      const r = await this.loadHistory(this.symbol, gen);
+      if (!r) return;
+      this.inject(r);
       this.live = true;
-      this.emitStatus('live', `MT5 ${this.symbol}${quote ? ' (quote ticks — no exchange volume)' : ''} · data API · view only`);
+      this.emitStatus('live', `MT5 ${this.symbol}${info?.quote === false ? '' : ' (quote ticks — no exchange volume)'} · ${r.bars.length.toLocaleString()} candles${r.note} · data API · view only`);
     } catch (e) {
-      if (gen !== this.bootGen || !this.running) return;
-      this.booting = false;
+      if (gen !== this.loadGen || !this.running) return;
+      // Close the history the hello opened, so live prints are not parked forever.
+      this.bridge.handle({ t: 'history-end', ticks: 0, bars: 0 });
       this.emitStatus('error', `MT5 ${this.symbol}: ${String((e as Error)?.message ?? e)}`);
     }
   }
 
   stop(): void {
     this.running = false;
-    this.bootGen++;
-    this.booting = false;
-    this.early = [];
+    this.loadGen++;
+    this.apiHist = false;
+    this.held = [];
     if (this.mode === 'symbol') mt5Data()?.subscribe([this.symbol], false);
     for (const off of this.offs) off();
     this.offs = [];

@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.1 — MT5 backfill fix, MT5 account login
+
+- MT5 backfill: history is now candles at the chart's own timeframe first (≈ 1,500 chart bars from the data API),
+  then up to 2 h of ticks with a 60 s allowance. Ticks are optional: a symbol whose tick history is still
+  downloading backfills with candles only and says so. Before, a 4 h tick request (e.g. XAUUSD on a symbol that is
+  not on an MT5 chart) could time out after 25 s and leave the chart with live ticks only.
+- The EA's own chart symbol (v3 EA) also gets the deeper chart-timeframe history; the EA's 2-day M1 history is kept
+  as the fallback. Other symbols announce themselves first, so live prints are parked and merged after the history.
+- Log in to an MT5 account (Tools → Bridges → MetaTrader 5 → Log in to MT5 account…): TradeMax starts the official
+  terminal with its documented startup file (login / server / password, TradeMaxBridge attached on your symbol and
+  timeframe). Password optional; kept only on request, encrypted with the OS keychain; the startup file is deleted
+  after 20 s. Order commands stay off unless ticked.
+
 ## v1.42.0 — MT5 data API, Stops Tracker
 
 - MetaTrader 5 data API (bridge EA v3, read-only, works with order commands off):

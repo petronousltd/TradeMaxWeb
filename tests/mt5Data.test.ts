@@ -5,7 +5,7 @@ import { BridgeHistory } from '../src/feeds/bridgeProtocol';
 import { Trade } from '../src/core/types';
 
 /** In-memory stand-in for the desktop api + a scripted v3 EA. */
-function fakeEa(o: { chart?: string; v?: number; connected?: boolean } = {}) {
+function fakeEa(o: { chart?: string; v?: number; connected?: boolean; ratesError?: boolean; ticksError?: boolean } = {}) {
   const chart = o.chart ?? 'XAUUSD';
   const v = o.v ?? 3;
   const listeners = new Set<(line: string) => void>();
@@ -31,11 +31,12 @@ function fakeEa(o: { chart?: string; v?: number; connected?: boolean } = {}) {
           emit({ t: 'symbols-res', id, d: [['EURUSD', 'Euro vs US Dollar', 5, 0.00001, 0.00001, 1, 100000, true, 'EUR', 'USD', 'Forex\\EURUSD', 1.08]], done: false });
           emit({ t: 'symbols-res', id, d: [['XAUUSD', 'Gold', 2, 0.01, 0.01, 1, 100, true, 'XAU', 'USD', 'Metals\\XAUUSD', 2400]], done: true });
         } else if (m.t === 'rates') {
-          if (m.symbol === 'NOPE') return emit({ t: 'rates-res', id, error: 'unknown symbol NOPE', done: true });
+          if (m.symbol === 'NOPE' || o.ratesError) return emit({ t: 'rates-res', id, error: `unknown symbol ${String(m.symbol)}`, done: true });
           const t0 = Math.floor((now - 3 * 60_000) / 60_000) * 60_000;
           emit({ t: 'rates-res', id, d: [[t0, 1.08, 1.081, 1.079, 1.0805, 12]], done: false });
           emit({ t: 'rates-res', id, tf: 60000, d: [[t0 + 60_000, 1.0805, 1.082, 1.08, 1.0815, 9]], done: true });
         } else if (m.t === 'ticks') {
+          if (o.ticksError) return emit({ t: 'ticks-res', id, error: 'no ticks for EURUSD yet', done: true });
           emit({ t: 'ticks-res', id, mode: 'quote', d: [[now - 2000, 1.0811, 1, 1], [now - 1000, 1.081, 1, -1]], done: true });
         }
       }, 1);
@@ -153,6 +154,54 @@ describe('Mt5BridgeFeed symbol mode', () => {
     ea.emit({ t: 'trade', ts: ea.now + 11, p: 2400.5, s: 1, side: 'buy' });
     expect(trades.map((t) => t.price)).toEqual([2400.5]);
     feed.stop();
+  });
+
+  it('loads candles at the chart timeframe; a tick failure still backfills with candles only', async () => {
+    const ea = fakeEa({ chart: 'XAUUSD', ticksError: true });
+    g.window = { trademaxDesktop: ea.api };
+    const feed = new Mt5BridgeFeed('EURUSD', 0.00001, () => 300_000);
+    const hist: BridgeHistory[] = [];
+    const status: string[] = [];
+    feed.bridge.onHistory((h) => hist.push(h));
+    feed.onStatus((_s, d) => status.push(d ?? ''));
+    feed.start();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(ea.sent.find((m) => m.t === 'rates')).toMatchObject({ symbol: 'EURUSD', tf: 300 });
+    expect(hist).toHaveLength(1);
+    expect(hist[0].candles).toHaveLength(2);
+    expect(hist[0].candleTfMs).toBe(300_000);
+    expect(hist[0].trades).toHaveLength(0);
+    expect(status.at(-1)).toMatch(/candles only/);
+    feed.stop();
+  });
+
+  it('chart mode with a v3 EA replaces the EA history with the data API history, and falls back to it on failure', async () => {
+    for (const ratesError of [false, true]) {
+      const ea = fakeEa({ chart: 'XAUUSD', ratesError });
+      g.window = { trademaxDesktop: ea.api };
+      const feed = new Mt5BridgeFeed('XAUUSD', 0.01, () => 900_000);
+      const hist: BridgeHistory[] = [];
+      feed.bridge.onHistory((h) => hist.push(h));
+      feed.start();
+      await flush();
+      // The EA answers the resync with its hello + its own (short) history.
+      ea.emit(ea.hello);
+      ea.emit({ t: 'hbars', tf: 60_000, stamp: 'open', d: [[ea.now - 120_000, 2400, 2401, 2399, 2400.5, 3]] });
+      ea.emit({ t: 'history-end', ticks: 0, bars: 1 });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(feed.mode).toBe('chart');
+      expect(feed.bridge.hello?.ordersAllowed).toBe(true); // the real hello is kept in chart mode
+      expect(hist).toHaveLength(1);
+      if (!ratesError) {
+        expect(ea.sent.find((m) => m.t === 'rates')).toMatchObject({ symbol: 'XAUUSD', tf: 900 });
+        expect(hist[0].candles).toHaveLength(2); // the API's candles, not the EA's single M1 bar
+        expect(hist[0].candleTfMs).toBe(900_000);
+      } else {
+        expect(hist[0].candles).toHaveLength(1); // fallback: the EA's own history
+        expect(hist[0].candleTfMs).toBe(60_000);
+      }
+      feed.stop();
+    }
   });
 
   it('an old (v2) EA on another symbol falls back to chart mode', async () => {

@@ -222,7 +222,7 @@ function makeBridgeFeed(kind: string, h: BridgeHello | undefined, rawSymbol = ''
   const row = num('row') > 0 ? num('row') : (h && rowSizeFromHello(h)) || 0;
   let feed: MarketFeed;
   // MT5: a symbol picked from your Market Watch list (v3 data API) wins; else the EA's chart symbol.
-  if (kind === 'mt5') feed = new Mt5BridgeFeed(rawSymbol && mt5KnownSymbol(rawSymbol) ? rawSymbol : h?.symbol ?? 'MT5', row || 0.25);
+  if (kind === 'mt5') feed = new Mt5BridgeFeed(rawSymbol && mt5KnownSymbol(rawSymbol) ? rawSymbol : h?.symbol ?? 'MT5', row || 0.25, () => app.cfg.timeframeMs);
   else if (kind === 'atas') {
     // ATAS-routed presets (Rithmic / CQG … via ATAS) keep their label across hello restarts.
     const sel = $<HTMLSelectElement>('feed').value;

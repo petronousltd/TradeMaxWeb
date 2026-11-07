@@ -502,6 +502,8 @@ function registerBridgeSetup() {
       return fail(e);
     }
   });
+  // Log in to an MT5 account: the official terminal starts with your login and the bridge EA attached (mt5Account.cjs).
+  require('./mt5Account.cjs').registerMt5Account({ ipcMain, app, safeStorage, userData: app.getPath('userData'), findTerm });
   ipcMain.handle('bridge-mt5-reveal', async (_e, id) => {
     try {
       const term = await findTerm(String(id));
