@@ -385,6 +385,8 @@ export function mountBridgeSetup(ctx: { app: OrderflowApp; feedKind: () => strin
       list.append(el('span', { style: 'display:inline-flex;gap:2px' }, chip, x));
     }
     go.addEventListener('click', async () => {
+      const sv = saved.accounts.find((a) => a.login === fLogin.value.trim() && a.server === fServer.value.trim());
+      if (!fPass.value && !sv?.hasPassword && !confirm('No password entered and none saved for this account. MetaTrader 5 will open its own login window and ask for it (unless it already remembers it). Start anyway?')) return;
       go.disabled = true;
       msg.className = 'muted';
       msg.textContent = 'Starting MetaTrader 5…';

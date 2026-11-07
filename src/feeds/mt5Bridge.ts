@@ -291,11 +291,18 @@ export class Mt5BridgeFeed extends FeedBase {
         /* default heartbeat */
       }
       let info: Mt5Symbol | undefined;
+      let listed: Mt5Symbol[] = [];
       try {
-        info = (await client.symbols()).find((s) => s.symbol === this.symbol);
+        listed = await client.symbols();
+        info = listed.find((s) => s.symbol === this.symbol);
       } catch {
         /* the symbol list is optional: candles still say whether the symbol exists */
       }
+      if (gen !== this.loadGen || !this.running) return;
+      // Another terminal / account (e.g. ETHUSD from an Exness terminal, now on MetaQuotes-Demo): show the EA's own
+      // chart symbol instead of failing. A symbol outside Market Watch can still exist, so only an empty answer from
+      // the candle request below is final.
+      if (listed.length && !info && !(await this.symbolExists(client, gen))) return;
       if (gen !== this.loadGen || !this.running) return;
       this.bridge.handle({
         t: 'hello',
@@ -321,8 +328,35 @@ export class Mt5BridgeFeed extends FeedBase {
       if (gen !== this.loadGen || !this.running) return;
       // Close the history the hello opened, so live prints are not parked forever.
       this.bridge.handle({ t: 'history-end', ticks: 0, bars: 0 });
-      this.emitStatus('error', `MT5 ${this.symbol}: ${String((e as Error)?.message ?? e)}`);
+      const msg = String((e as Error)?.message ?? e);
+      if (/unknown symbol/i.test(msg)) return this.toChartSymbol(`${this.symbol} is not available in this MT5 terminal`);
+      this.emitStatus('error', `MT5 ${this.symbol}: ${msg}`);
     }
+  }
+
+  /** Asks the EA whether a symbol outside Market Watch exists (one candle); falls back to the chart symbol if not. */
+  private async symbolExists(client: NonNullable<ReturnType<typeof mt5Data>>, gen: number): Promise<boolean> {
+    try {
+      await client.rates(this.symbol, 60_000, { max: 1, idleMs: 20_000 });
+      return true;
+    } catch (e) {
+      if (gen !== this.loadGen || !this.running) return false;
+      if (!/unknown symbol/i.test(String((e as Error)?.message ?? e))) return true; // e.g. still downloading: try anyway
+      this.toChartSymbol(`${this.symbol} is not in this MT5 terminal's symbols`);
+      return false;
+    }
+  }
+
+  /**
+   * The symbol does not exist on this terminal / account: switch to the EA's own chart symbol. The EA's hello then
+   * names it and the app restarts the feed on that instrument (Bridge instrument … feed restarted).
+   */
+  private toChartSymbol(reason: string): void {
+    mt5Data()?.subscribe([this.symbol], false);
+    this.mode = 'chart';
+    this.emitStatus('connecting', `${reason} — switching to the EA's chart symbol (pick another one from the symbol list)`);
+    this.bridge.send({ t: 'resync' });
+    this.bridge.send({ t: 'accounts' });
   }
 
   stop(): void {

@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.2 — MT5: symbols the terminal does not have
+
+- A symbol the connected MT5 terminal / account does not offer (e.g. ETHUSD remembered from an Exness terminal, now
+  on MetaQuotes-Demo) no longer stops the feed with "unknown symbol": it switches to the EA's chart symbol and says
+  so; the symbol list refreshes from the connected terminal. Symbols outside Market Watch are still tried first.
+- MT5 account login: asks before starting without a password (MT5 then shows its own login window).
+
 ## v1.42.1 — MT5 backfill fix, MT5 account login
 
 - MT5 backfill: history is now candles at the chart's own timeframe first (≈ 1,500 chart bars from the data API),

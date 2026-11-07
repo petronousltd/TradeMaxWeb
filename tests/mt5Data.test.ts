@@ -31,7 +31,7 @@ function fakeEa(o: { chart?: string; v?: number; connected?: boolean; ratesError
           emit({ t: 'symbols-res', id, d: [['EURUSD', 'Euro vs US Dollar', 5, 0.00001, 0.00001, 1, 100000, true, 'EUR', 'USD', 'Forex\\EURUSD', 1.08]], done: false });
           emit({ t: 'symbols-res', id, d: [['XAUUSD', 'Gold', 2, 0.01, 0.01, 1, 100, true, 'XAU', 'USD', 'Metals\\XAUUSD', 2400]], done: true });
         } else if (m.t === 'rates') {
-          if (m.symbol === 'NOPE' || o.ratesError) return emit({ t: 'rates-res', id, error: `unknown symbol ${String(m.symbol)}`, done: true });
+          if (m.symbol === 'NOPE' || m.symbol === 'ETHUSD' || o.ratesError) return emit({ t: 'rates-res', id, error: `unknown symbol ${String(m.symbol)}`, done: true });
           const t0 = Math.floor((now - 3 * 60_000) / 60_000) * 60_000;
           emit({ t: 'rates-res', id, d: [[t0, 1.08, 1.081, 1.079, 1.0805, 12]], done: false });
           emit({ t: 'rates-res', id, tf: 60000, d: [[t0 + 60_000, 1.0805, 1.082, 1.08, 1.0815, 9]], done: true });
@@ -202,6 +202,29 @@ describe('Mt5BridgeFeed symbol mode', () => {
       }
       feed.stop();
     }
+  });
+
+  it('a symbol this terminal does not have (ETHUSD from another broker) switches to the EA chart symbol', async () => {
+    const ea = fakeEa({ chart: 'XAUUSD' });
+    g.window = { trademaxDesktop: ea.api };
+    const feed = new Mt5BridgeFeed('ETHUSD', 0.01, () => 300_000);
+    const hist: BridgeHistory[] = [];
+    const status: Array<[string, string]> = [];
+    feed.bridge.onHistory((h) => hist.push(h));
+    feed.onStatus((s, d) => status.push([s, d ?? '']));
+    feed.start();
+    for (let i = 0; i < 5; i++) await flush();
+    expect(feed.mode).toBe('chart');
+    expect(ea.sent.some((m) => m.t === 'resync')).toBe(true);
+    expect(ea.sent.find((m) => m.t === 'unsubscribe') ?? { symbols: 'ETHUSD' }).toMatchObject({ symbols: 'ETHUSD' });
+    expect(status.some(([s]) => s === 'error')).toBe(false);
+    expect(status.at(-1)?.[1]).toMatch(/not in this MT5 terminal.*switching to the EA's chart symbol/);
+    expect(hist).toHaveLength(0);
+    // The EA's hello then names XAUUSD (the app restarts the feed on it).
+    ea.emit(ea.hello);
+    await flush();
+    expect(feed.bridge.hello?.symbol).toBe('XAUUSD');
+    feed.stop();
   });
 
   it('an old (v2) EA on another symbol falls back to chart mode', async () => {
