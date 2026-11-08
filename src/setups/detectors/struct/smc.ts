@@ -6,8 +6,10 @@
  */
 import { Detector, Dir, Params, SetupSignal } from '../../types';
 import {
-  P_BUF, Prep, atrAt, bear, body, bull, confluence, days, define, fmtP, inWin, memo, mk, mgmt, nextSwing, num, pivots, structure, tzArr, volSma,
+  P_BUF, Prep, atrAt, bear, body, bool, bull, confluence, days, define, fmtP, inWin, memo, mk, mgmt, nextSwing, num, pivots, str, structure, tzArr, volSma,
 } from './core';
+import { DEFAULT_DRT, DEFAULT_DRT_CONT, DRT_CONT_LESSON, DRT_LESSON, DrtContParams, DrtParams, DrtRange, runDrt, runDrtContinuation } from '../../../indicators/drt';
+import drtStudy from '../../../indicators/drtStudy.json';
 
 const SMC = 'SMC / ICT';
 const NY = 'America/New_York';
@@ -364,6 +366,106 @@ function premiumDiscount(P: Prep, p: Params, id: string): Array<SetupSignal | nu
     invalidation: 'Range extreme broken.', management: mgmt(trend), expires: 10 })];
 }
 
+// ── DRT: Dealing Range Theory, Type 2 (src/indicators/drt.ts; tested by scripts/drtStudy.ts) ─────────────
+
+type DrtStat = { n: number; win: number | null; avgR: number | null };
+const DRT_TF: Record<number, string> = { 300_000: '5m', 900_000: '15m', 3_600_000: '1h', 14_400_000: '4h' };
+
+/** The study's out-of-sample line for this timeframe and entry (a `published` label of drtStudy.json). */
+export function drtTested(tfMs: number, label: string): string {
+  const tf = DRT_TF[tfMs];
+  const row = tf ? (drtStudy as unknown as { timeframes: Record<string, { published: Record<string, { test: DrtStat }> }> }).timeframes?.[tf] : undefined;
+  const s = row?.published?.[label]?.test;
+  if (!s || !s.n || s.avgR === null) return 'Tested: not tested on this timeframe — paper trade only';
+  const sign = s.avgR >= 0 ? '+' : '−';
+  return `Tested ${tf} (unseen data, after costs): ${sign}${Math.abs(s.avgR).toFixed(2)}R per trade over ${s.n} trades, ${Math.round((s.win ?? 0) * 100)} % wins — UNPROVEN, paper trade only`;
+}
+
+function drtType2(P: Prep, p: Params, id: string): Array<SetupSignal | null> {
+  const profile = str(p, 'profile', 'reversal') === 'continuation' ? 'continuation' : 'reversal';
+  const expiry = num(p, 'expiry', DEFAULT_DRT.expiry);
+  const htf = num(p, 'htf', 0);
+  const k = num(p, 'k', DEFAULT_DRT.k);
+  const peer = P.ctx.peer;
+  const L = P.L;
+  let ranges: DrtRange[];
+  let label: string;
+  let model: DrtParams['model'] = '25';
+  if (profile === 'continuation') {
+    const lv = str(p, 'contLevel', DEFAULT_DRT_CONT.level);
+    const cp: DrtContParams = { ...DEFAULT_DRT_CONT, k, expiry, htf, level: lv === '75' ? '75' : lv === '25' ? '25' : '50', sweep: bool(p, 'contSweep', DEFAULT_DRT_CONT.sweep), target: str(p, 'contTarget', 'end') === 'ext' ? 'ext' : 'end' };
+    ranges = memo(P, `drtc${JSON.stringify(cp)}`, () => runDrtContinuation(P.b, cp)).ranges;
+    label = DRT_CONT_LESSON[cp.level];
+  } else {
+    const m = str(p, 'model', DEFAULT_DRT.model);
+    const s2 = str(p, 'step2', DEFAULT_DRT.step2);
+    const dp: DrtParams = {
+      ...DEFAULT_DRT,
+      k,
+      model: m === '50' ? '50' : m === 'cid' ? 'cid' : '25',
+      stop50: str(p, 'stop50', DEFAULT_DRT.stop50) === '25' ? '25' : 'drl',
+      requireEqual: bool(p, 'requireEqual', DEFAULT_DRT.requireEqual),
+      eqTol: num(p, 'eqTol', DEFAULT_DRT.eqTol),
+      expiry,
+      smt: bool(p, 'smt', DEFAULT_DRT.smt),
+      step2: s2 === 'rebalance' ? 'rebalance' : s2 === 'either' ? 'either' : 'raid',
+      liqK: num(p, 'liqK', DEFAULT_DRT.liqK),
+      htf,
+    };
+    model = dp.model;
+    ranges = memo(P, `drt${JSON.stringify(dp)}${peer ? `:${peer.symbol}:${peer.bars.length}` : ''}`, () => runDrt(P.b, dp, peer?.bars)).ranges;
+    label = DRT_LESSON[dp.model];
+  }
+  const live = ranges.filter((r) => r.fillI === L || (r.fillI === undefined && !r.dead && L - r.defI < expiry && Number.isFinite(r.entry)));
+  const r = live[live.length - 1];
+  if (!r) return [];
+  const dir: Dir = r.dir === 1 ? 'long' : 'short';
+  const tested = drtTested(P.ctx.tfMs, label);
+  const htfLine = htf > 1 ? `HTF bias (×${htf} bars) points ${dir === 'long' ? 'up' : 'down'}` : '';
+
+  if (profile === 'continuation') {
+    const lvl = `${str(p, 'contLevel', DEFAULT_DRT_CONT.level)}DRT`;
+    const creasons = [
+      `Type 1 dealing range ${fmtP(P, r.lo)}–${fmtP(P, r.hi)}: ${Number.isFinite(r.raided) ? `the leg's origin took the previous swing ${fmtP(P, r.raided)}, then ` : ''}price closed through the opposite swing (structure break)`,
+      `Continuation ${dir}: retrace into the ${dir === 'short' ? 'premium' : 'discount'} — limit at the ${lvl}`,
+      `Target ${fmtP(P, r.target)}`,
+      ...(htfLine ? [htfLine] : []),
+      tested,
+    ];
+    const cbase = { dir, anchor: P.t[r.defI], stop: r.stop, targets: [r.target], rs: [] as number[],
+      invalidation: `A close beyond the DR${dir === 'short' ? 'H' : 'L'}, a structure break the other way, or ${expiry} bars pass. A new ${dir === 'short' ? 'low' : 'high'} moves the range end (the levels shift).`,
+      management: `Hold for ${fmtP(P, r.target)}; stop stays at ${fmtP(P, r.stop)}. Avoid entries around high-impact news.` };
+    if (r.fillI === L && r.fill !== undefined) return [mk(id, P, { ...cbase, state: 'triggered', score: 35, type: 'limit', entry: r.fill, reasons: [...creasons, `Filled at the ${lvl}`], how: `Limit at the ${lvl}.` })];
+    return [mk(id, P, { ...cbase, state: 'forming', score: 28, type: 'limit', entry: r.entry, reasons: creasons, waitingFor: [`a retrace to the ${lvl} ${fmtP(P, r.entry)}`], how: `Limit at the ${lvl}.`, expires: Math.max(1, expiry - (L - r.defI)) })];
+  }
+
+  const dp = { model, expiry };
+  const L25 = dir === 'long' ? '25DRT' : '75DRT';
+  const lvl = dp.model === 'cid' ? `close through the ${L25}` : dp.model === '25' ? L25 : '50DRT (equilibrium)';
+  const reasons = [
+    `1 · Type 2 dealing range ${fmtP(P, r.lo)}–${fmtP(P, r.hi)} (DR${dir === 'long' ? 'H' : 'L'} ${fmtP(P, dir === 'long' ? r.hi : r.lo)})`,
+    r.trigger === 'rebalance'
+      ? `2 · Rebalance: price traded into the ${dir === 'long' ? 'bullish' : 'bearish'} FVG at ${fmtP(P, r.raided)}, DR${dir === 'long' ? 'L' : 'H'} ${fmtP(P, dir === 'long' ? r.lo : r.hi)}`
+      : `2 · Raid on ${dir === 'long' ? 'sell-side' : 'buy-side'} liquidity: old swing ${fmtP(P, r.raided)} taken, DR${dir === 'long' ? 'L' : 'H'} ${fmtP(P, dir === 'long' ? r.lo : r.hi)}`,
+    r.smt === true ? `3 · SMT: ${peer?.symbol} did not take its matching ${dir === 'long' ? 'low' : 'high'}` :
+      r.smt === false ? `3 · No SMT: ${peer?.symbol} also took its ${dir === 'long' ? 'low' : 'high'} — weaker` : '3 · SMT not checked (no correlated market loaded)',
+    `4 · Candle closed ${dir === 'long' ? 'above' : 'below'} the ${L25} — CID confirmed`,
+    `5 · Target the DR${dir === 'long' ? 'H' : 'L'} ${fmtP(P, r.target)}`,
+    ...(htfLine ? [htfLine] : []),
+    tested,
+  ];
+  const base = { dir, anchor: P.t[r.defI], stop: r.stop, targets: [r.target], rs: [] as number[],
+    invalidation: `A close beyond the DR${dir === 'long' ? 'L' : 'H'}, the target reached before the fill, or ${dp.expiry} bars pass.`,
+    management: `Hold for the DR${dir === 'long' ? 'H' : 'L'} (${fmtP(P, r.target)}); stop stays at ${fmtP(P, r.stop)}. The high-impact news filter is not checked — avoid entries around red-folder news.` };
+  if (r.fillI === L && r.fill !== undefined) {
+    return [mk(id, P, { ...base, state: 'triggered', score: 35, type: dp.model === 'cid' ? 'market' : 'limit', entry: r.fill, reasons: [...reasons, `Filled at the ${lvl}`],
+      how: dp.model === 'cid' ? `Enter at the close of the candle that closed through the ${L25}.` : `Limit at the ${lvl}.` })];
+  }
+  const wait = dp.model === '50' && !r.armed ? `a close ${dir === 'long' ? 'above' : 'below'} the 50DRT, then a pullback to it` : `a pullback to the ${lvl} ${fmtP(P, r.entry)}`;
+  return [mk(id, P, { ...base, state: 'forming', score: 28, type: 'limit', entry: r.entry, reasons, waitingFor: [wait],
+    how: `Limit at the ${lvl}${dp.model === '50' ? ' once price has closed beyond it' : ''}.`, expires: Math.max(1, dp.expiry - (L - r.defI)) })];
+}
+
 // ── Power of 3 / AMD ─────────────────────────────────────────────────────────────────────────────────────
 
 function amd(P: Prep, p: Params, id: string): Array<SetupSignal | null> {
@@ -596,6 +698,23 @@ export const SMC_DETECTORS: Detector[] = [
     params: [P_BUF], run: sweepSession }),
   define({ id: 'smc_premium_discount', name: 'Premium / discount', family: SMC, summary: 'Longs only below the 50% of the swing dealing range in bullish structure (shorts above in bearish); trigger = turn bar.', style: ['day', 'swing'], minBars: 60,
     params: [P_BUF, NUMP('k', 'Swing strength', 5, 2, 10, 1)], run: premiumDiscount }),
+  define({ id: 'ict_drt_type2', name: 'DRT model (Ali Khan)', family: SMC, summary: 'Reversal (Type 2): the leg from relative equal highs (lows) raids an old swing or rebalances into an FVG; a close through the 25DRT (75DRT) confirms; limit at the 25DRT / 50DRT, target the equal highs (lows). Continuation (Type 1): sweep, then a structure break; limit at the 50DRT / 75DRT retrace, target the leg end. Optional SMT and HTF bias. Tested: UNPROVEN after costs.', style: ['day', 'swing'], minBars: 80,
+    params: [
+      { key: 'profile', label: 'Profile', type: 'select', default: 'reversal', options: ['reversal', 'continuation'] },
+      { key: 'model', label: 'Reversal entry', type: 'select', default: DEFAULT_DRT.model, options: ['25', '50', 'cid'] },
+      { key: 'stop50', label: 'Reversal 50DRT stop', type: 'select', default: DEFAULT_DRT.stop50, options: ['drl', '25'] },
+      { key: 'step2', label: 'Reversal step 2', type: 'select', default: DEFAULT_DRT.step2, options: ['raid', 'rebalance', 'either'] },
+      { key: 'requireEqual', label: 'Type 2: relative equal highs / lows at the origin', type: 'boolean', default: DEFAULT_DRT.requireEqual },
+      NUMP('eqTol', 'Relative equal tolerance (×ATR)', DEFAULT_DRT.eqTol, 0.05, 1, 0.05),
+      NUMP('liqK', 'Raided swing strength (0 = same as swings)', DEFAULT_DRT.liqK, 0, 20, 1),
+      { key: 'smt', label: 'Require SMT vs the correlated market (step 3)', type: 'boolean', default: DEFAULT_DRT.smt },
+      { key: 'contLevel', label: 'Continuation entry', type: 'select', default: DEFAULT_DRT_CONT.level, options: ['25', '50', '75'] },
+      { key: 'contSweep', label: 'Continuation: origin must sweep the previous swing', type: 'boolean', default: DEFAULT_DRT_CONT.sweep },
+      { key: 'contTarget', label: 'Continuation target', type: 'select', default: DEFAULT_DRT_CONT.target, options: ['end', 'ext'] },
+      NUMP('k', 'Swing strength', DEFAULT_DRT.k, 2, 10, 1),
+      NUMP('htf', 'HTF bias (× bars, 0 = off)', 0, 0, 24, 1),
+      NUMP('expiry', 'Entry valid for (bars)', DEFAULT_DRT.expiry, 6, 200, 1),
+    ], run: drtType2 }),
   define({ id: 'ict_killzone_fvg', name: 'ICT kill-zone FVG', family: SMC, summary: 'FVG formed inside the London (02–05) or New York (07–10) kill zone (New York time), with the prior-day bias; retest entry inside a kill zone.', style: ['scalp', 'day'], minBars: 60, maxTf: H,
     params: [P_BUF, NUMP('minAtr', 'Min gap (×ATR)', 0.3, 0.05, 3, 0.05)], run: killzoneFvg }),
   define({ id: 'ict_silver_bullet', name: 'ICT Silver Bullet', family: SMC, summary: 'Latest FVG inside 10:00–11:00 New York time; limit on its retest within the window.', style: ['scalp'], minBars: 30, maxTf: 15 * 60_000,
