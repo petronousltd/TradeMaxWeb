@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.3 — DRT model (Dealing Range Theory, Ali Khan)
+
+- Strategies → SMC / ICT → "DRT model (Ali Khan)" (src/indicators/drt.ts), built from the Market Maker Trading
+  lessons ("The DRT Model" and "DRT Foundation"), two profiles:
+  - Reversal (Type 2, 5 steps): range from relative equal highs/lows → raid on an old swing or rebalance into an FVG →
+    optional SMT vs the correlated market → a candle closes through the 25DRT / 75DRT → limit at the 25DRT or 50DRT
+    (or at that close); stop beyond the raid extreme, target the equal highs/lows.
+  - Continuation (Type 1): the origin sweeps the previous swing, then a close through the opposite swing; limit at the
+    25 / 50 / 75DRT retrace in the leg's direction, target the leg end (or half a range beyond).
+  - Options: raided swing strength (major swings), HTF bias (bars × N), equal-high tolerance, entry expiry. Each signal
+    lists the steps it met and the tested result for its timeframe. No look-ahead (tested on every prefix).
+- Tested honestly (scripts/drtStudy.ts, 286 markets, chosen on older 70 %, judged on newest 30 %, costs × 1.25):
+  5m – 1h lose after costs for every lesson setting and concept (about zero before costs). 4h: continuation 75DRT
+  +0.12R over 476 trades (best tuned version +0.12R, both halves positive, grade A); reversal Entry 1 with equal highs
+  +0.09R over 306. The equal-highs rule improved every timeframe; SMT, rebalance and major swings made little or
+  inconsistent difference. Graded UNPROVEN in the signal text — paper trade only.
+
 ## v1.42.2 — MT5: symbols the terminal does not have
 
 - A symbol the connected MT5 terminal / account does not offer (e.g. ETHUSD remembered from an Exness terminal, now
