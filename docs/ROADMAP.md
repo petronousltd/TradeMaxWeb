@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.4 — DRT on the chart, DRT scanner
+
+- Indicators & Strategies → DRT (src/ui/drtMount.ts):
+  - 📐 DRT on chart: the newest dealing range of the chart's closed bars — box from the leg's origin (premium red,
+    discount green), DRH / 75DRT / 50DRT / 25DRT / DRL with prices, the raid / FVG rebalance / sweep marker, ENTRY /
+    SL / TP from the confirmation, and the state (SETUP waiting, IN TRADE, hit TP / SL N bars ago, or the last range
+    dimmed). No repainting.
+  - 🔎 DRT scan: the same engine on every asset of the chart's market (timeframe, continuation 75 / 50 / 25DRT or
+    reversal Entry 1 / Entry 2 / CID close, optional HTF bias): in trade, setups waiting, recent results with entry,
+    SL, TP, R:R and the tested result for the timeframe; 📈 opens the chart with DRT drawn. Defaults: 4h continuation
+    75DRT (the best tested version).
+- Engine: each range records where its leg starts; drtStatus() gives the newest state for the chart and the scanner.
+
 ## v1.42.3 — DRT model (Dealing Range Theory, Ali Khan)
 
 - Strategies → SMC / ICT → "DRT model (Ali Khan)" (src/indicators/drt.ts), built from the Market Maker Trading

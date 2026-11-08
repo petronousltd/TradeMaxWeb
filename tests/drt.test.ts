@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_DRT, DEFAULT_DRT_CONT, DrtBar, drtHtfBias, runDrt, runDrtContinuation } from '../src/indicators/drt';
+import { DEFAULT_DRT, DEFAULT_DRT_CONT, DrtBar, drtHtfBias, drtStatus, runDrt, runDrtContinuation } from '../src/indicators/drt';
 import { SMC_DETECTORS } from '../src/setups/detectors/struct/smc';
 import type { SBar, SetupContext } from '../src/setups/types';
 
@@ -323,5 +323,31 @@ describe('DRT — concepts from the lessons', () => {
         for (const t of part.trades.filter((x) => x.how !== 'open')) expect(full.trades.find((x) => x.i === t.i)!.r).toBeCloseTo(t.r, 9);
       }
     }
+  });
+});
+
+describe('DRT status (chart layer + scanner)', () => {
+  const st = (n: number) => drtStatus(runDrt(bars.slice(0, n), P), n, P.expiry, 10);
+  it('setup after the close through the 25DRT, in trade after the fill, recent after the target', () => {
+    expect(st(31).kind).toBe('none'); // bar 30: not confirmed
+    const setup = st(32); // bar 31 closed through the 25DRT
+    expect(setup.kind).toBe('setup');
+    expect(setup.barsAgo).toBe(0);
+    expect(setup.range!.entry).toBeCloseTo(98, 9);
+    expect(setup.range!.originI).toBe(24); // the DRH bar: where the box starts
+    const trade = st(35); // filled on bar 33, target not yet reached
+    expect(trade.kind).toBe('trade');
+    expect(trade.barsAgo).toBe(1);
+    const recent = st(bars.length); // target on bar 36
+    expect(recent.kind).toBe('recent');
+    expect(recent.trade!.how).toBe('target');
+    expect(drtStatus(runDrt(bars, P), bars.length, P.expiry, 2).kind).toBe('none');
+  });
+  it('continuation: the leg origin is the sweeping high', () => {
+    const C = contChart();
+    const s = drtStatus(runDrtContinuation(C.slice(0, 34), { ...DEFAULT_DRT_CONT, k: 2 }), 34, DEFAULT_DRT_CONT.expiry);
+    expect(s.kind).toBe('setup');
+    expect(s.range!.originI).toBe(27);
+    expect(s.range!.entry).toBeCloseTo(101.5, 9);
   });
 });

@@ -71,8 +71,10 @@ export interface DrtRange {
   profile?: 'reversal' | 'continuation';
   /** Step 2 trigger of a reversal. */
   trigger?: 'raid' | 'rebalance';
-  /** Raid bar index (first bar through the old swing). */
+  /** Raid bar index (first bar through the old swing); for continuation, the leg's origin swing. */
   sweepI: number;
+  /** Bar index where the range's leg starts (the DRH of a long reversal, the origin swing of a continuation). */
+  originI?: number;
   /** Confirmation bar index (close through the 25DRT / 75DRT). */
   defI: number;
   /** Range low / high (DRL / DRH). */
@@ -237,7 +239,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
   let poolLows: Swing[] = [];
   let poolHighs: Swing[] = [];
   // A raid in progress per side (waiting for the close through the 25 / 75DRT).
-  type Raid = { dir: DrtDir; i: number; far: number; ext: number; raided: number; s: number; trigger: 'raid' | 'rebalance' };
+  type Raid = { dir: DrtDir; i: number; far: number; ext: number; raided: number; s: number; o: number; trigger: 'raid' | 'rebalance' };
   const raid: { [d: number]: Raid | null } = { 1: null, [-1]: null };
   let waiting: DrtRange[] = [];
   let pos: DrtTrade | null = null;
@@ -250,6 +252,16 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
   const minIn = (from: number, to: number) => {
     let m = Infinity;
     for (let x = from; x <= to; x++) m = Math.min(m, b[x].l);
+    return m;
+  };
+  const argMax = (from: number, to: number) => {
+    let m = from;
+    for (let x = from; x <= to; x++) if (b[x].h > b[m].h) m = x;
+    return m;
+  };
+  const argMin = (from: number, to: number) => {
+    let m = from;
+    for (let x = from; x <= to; x++) if (b[x].l < b[m].l) m = x;
     return m;
   };
   const equalAt = (side: Swing[], price: number, from: number, to: number, tol: number) =>
@@ -388,7 +400,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
       const stopFar = d === 1 ? lo - buf : hi + buf;
       const entry = p.model === 'cid' ? bar.c : p.model === '25' ? q(d === 1 ? 0.25 : 0.75) : q(0.5);
       const stop = p.model === '50' && p.stop50 === '25' ? q(d === 1 ? 0.25 : 0.75) : stopFar;
-      const r: DrtRange = { dir: d, profile: 'reversal', trigger: rd.trigger, sweepI: rd.i, defI: i, lo, hi, raided: rd.raided, entry, stop, target: d === 1 ? hi : lo, ...(smt !== undefined ? { smt } : {}) };
+      const r: DrtRange = { dir: d, profile: 'reversal', trigger: rd.trigger, sweepI: rd.i, originI: rd.o, defI: i, lo, hi, raided: rd.raided, entry, stop, target: d === 1 ? hi : lo, ...(smt !== undefined ? { smt } : {}) };
       ranges.push(r);
       if (p.model === 'cid') {
         if (pos) {
@@ -413,7 +425,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
       const far = maxIn(s.i, i);
       const ok = !p.requireEqual || equalAt(highs, far, s.i, i, p.eqTol * A);
       if (useRaid && ok && far > s.p) {
-        raid[1] = { dir: 1, i, far, ext: bar.l, raided: s.p, s: s.i, trigger: 'raid' };
+        raid[1] = { dir: 1, i, far, ext: bar.l, raided: s.p, s: s.i, o: argMax(s.i, i), trigger: 'raid' };
         startedL = true;
       }
     }
@@ -424,7 +436,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
       const far = minIn(s.i, i);
       const ok = !p.requireEqual || equalAt(lows, far, s.i, i, p.eqTol * A);
       if (useRaid && ok && far < s.p) {
-        raid[-1] = { dir: -1, i, far, ext: bar.h, raided: s.p, s: s.i, trigger: 'raid' };
+        raid[-1] = { dir: -1, i, far, ext: bar.h, raided: s.p, s: s.i, o: argMin(s.i, i), trigger: 'raid' };
         startedS = true;
       }
     }
@@ -437,7 +449,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
         const g = inBull.reduce((a, x) => (x.top > a.top ? x : a));
         const far = maxIn(g.i - 2, i);
         const ok = !p.requireEqual || equalAt(highs, far, g.i - 2, i, p.eqTol * A);
-        if (!startedL && ok && far > g.top) raid[1] = { dir: 1, i, far, ext: bar.l, raided: g.top, s: g.i - 1, trigger: 'rebalance' };
+        if (!startedL && ok && far > g.top) raid[1] = { dir: 1, i, far, ext: bar.l, raided: g.top, s: g.i - 1, o: argMax(g.i - 2, i), trigger: 'rebalance' };
       }
       const inBear = bearGaps.filter((g) => g.i < i && bar.h >= g.bot);
       if (inBear.length) {
@@ -445,7 +457,7 @@ export function runDrt(b: readonly DrtBar[], p: DrtParams = DEFAULT_DRT, peer?: 
         const g = inBear.reduce((a, x) => (x.bot < a.bot ? x : a));
         const far = minIn(g.i - 2, i);
         const ok = !p.requireEqual || equalAt(lows, far, g.i - 2, i, p.eqTol * A);
-        if (!startedS && ok && far < g.bot) raid[-1] = { dir: -1, i, far, ext: bar.h, raided: g.bot, s: g.i - 1, trigger: 'rebalance' };
+        if (!startedS && ok && far < g.bot) raid[-1] = { dir: -1, i, far, ext: bar.h, raided: g.bot, s: g.i - 1, o: argMin(g.i - 2, i), trigger: 'rebalance' };
       }
       // New gaps formed by this bar (3-bar imbalance ≥ 0.25 ATR); old ones expire after 200 bars.
       if (i >= 2) {
@@ -603,7 +615,7 @@ export function runDrtContinuation(b: readonly DrtBar[], c: DrtContParams = DEFA
           lo = Math.min(lo, b[x].l);
           hi = Math.max(hi, b[x].h);
         }
-        const r: DrtRange = { dir: -1, profile: 'continuation', sweepI: H.i, defI: i, lo, hi, raided: swept && c.sweep ? prevH[prevH.length - 1].p : NaN, entry: NaN, stop: NaN, target: NaN };
+        const r: DrtRange = { dir: -1, profile: 'continuation', sweepI: H.i, originI: H.i, defI: i, lo, hi, raided: swept && c.sweep ? prevH[prevH.length - 1].p : NaN, entry: NaN, stop: NaN, target: NaN };
         ranges.push(r);
         const up = leg[1];
         if (up) {
@@ -628,7 +640,7 @@ export function runDrtContinuation(b: readonly DrtBar[], c: DrtContParams = DEFA
           lo = Math.min(lo, b[x].l);
           hi = Math.max(hi, b[x].h);
         }
-        const r: DrtRange = { dir: 1, profile: 'continuation', sweepI: Lw.i, defI: i, lo, hi, raided: swept && c.sweep ? prevL[prevL.length - 1].p : NaN, entry: NaN, stop: NaN, target: NaN };
+        const r: DrtRange = { dir: 1, profile: 'continuation', sweepI: Lw.i, originI: Lw.i, defI: i, lo, hi, raided: swept && c.sweep ? prevL[prevL.length - 1].p : NaN, entry: NaN, stop: NaN, target: NaN };
         ranges.push(r);
         const dn = leg[-1];
         if (dn) {
@@ -642,4 +654,27 @@ export function runDrtContinuation(b: readonly DrtBar[], c: DrtContParams = DEFA
     }
   }
   return { ranges, trades };
+}
+
+// ── Status of the newest setup (chart layer + scanner) ──────────────────────────────────────────────────────
+
+export interface DrtStatus {
+  /** 'trade' = filled and still open; 'setup' = range confirmed, waiting for the entry; 'recent' = closed / ended within `recentBars`; 'none'. */
+  kind: 'trade' | 'setup' | 'recent' | 'none';
+  range?: DrtRange;
+  trade?: DrtTrade;
+  /** Bars since the fill (trade / recent) or since the confirmation (setup). */
+  barsAgo?: number;
+}
+
+/** The newest DRT state at the last bar: an open trade beats a waiting setup beats a recent one. */
+export function drtStatus(res: { ranges: DrtRange[]; trades: DrtTrade[] }, n: number, expiry: number, recentBars = 10): DrtStatus {
+  const L = n - 1;
+  const open = [...res.trades].reverse().find((t) => t.how === 'open');
+  if (open) return { kind: 'trade', range: open.range, trade: open, barsAgo: L - open.i };
+  const waiting = [...res.ranges].reverse().find((r) => r.fillI === undefined && !r.dead && L - r.defI < expiry && Number.isFinite(r.entry));
+  if (waiting) return { kind: 'setup', range: waiting, barsAgo: L - waiting.defI };
+  const last = res.trades[res.trades.length - 1];
+  if (last && L - last.i <= recentBars) return { kind: 'recent', range: last.range, trade: last, barsAgo: L - last.i };
+  return { kind: 'none' };
 }

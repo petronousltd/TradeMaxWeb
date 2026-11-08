@@ -915,6 +915,8 @@ import { mountLiquidityScan } from './ui/liquidityScanMount';
 mountLiquidityScan({ app });
 import { mountTmScanners } from './ui/tmScannerMount';
 mountTmScanners({ app, chart });
+import { mountDrt } from './ui/drtMount';
+mountDrt({ app, chart });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
