@@ -335,3 +335,59 @@ export function magnetSnap(q: TP, bars: BarLike[], barMs: number, pricePerPx: nu
   if (mode === 'weak' && bd / pricePerPx > radiusPx) return q;
   return { t: bar.start + barMs / 2, p: best };
 }
+
+export interface RangeZone {
+  /** Bar open time the zone starts at. */
+  t: number;
+  top: number;
+  bot: number;
+  /** +1 bullish (support), −1 bearish (resistance). */
+  dir: 1 | -1;
+  /** Bar open time the zone was filled (FVG: price traded through it) or broken (OB: a close through it); undefined = still open. */
+  doneT?: number;
+}
+
+/**
+ * Fair value gaps and order blocks formed by the bars that start inside [t0, t1] (order-insensitive) — for the DRT fib
+ * tool. FVG = a 3-bar imbalance (bar i's low above bar i−2's high, or the reverse) of at least `minFrac` × the average
+ * bar range in the span. Order block = the last opposite-colour candle within 5 bars before the displacement that made
+ * a FVG (bullish OB = the last down candle before an up gap). Later bars decide `doneT`: a FVG is filled when price
+ * trades through its far edge, an order block is broken when a candle closes through it.
+ */
+export function rangeFvgOb(bars: readonly BarLike[], t0: number, t1: number, minFrac = 0.25): { fvgs: RangeZone[]; obs: RangeZone[] } {
+  const a = Math.min(t0, t1);
+  const b = Math.max(t0, t1);
+  const fvgs: RangeZone[] = [];
+  const obs: RangeZone[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i < bars.length; i++) if (bars[i].start >= a && bars[i].start <= b) idx.push(i);
+  if (idx.length < 3) return { fvgs, obs };
+  const avg = idx.reduce((s, i) => s + (bars[i].high - bars[i].low), 0) / idx.length;
+  const min = minFrac * avg;
+  const seenOb = new Set<number>();
+  for (const i of idx) {
+    if (i < 2 || bars[i - 2].start < a) continue;
+    const bull = bars[i].low - bars[i - 2].high;
+    const bear = bars[i - 2].low - bars[i].high;
+    const dir: 1 | -1 | 0 = bull >= min && bull > 0 ? 1 : bear >= min && bear > 0 ? -1 : 0;
+    if (!dir) continue;
+    const z: RangeZone = dir === 1 ? { t: bars[i - 1].start, top: bars[i].low, bot: bars[i - 2].high, dir } : { t: bars[i - 1].start, top: bars[i - 2].low, bot: bars[i].high, dir };
+    for (let j = i + 1; j < bars.length; j++) if (dir === 1 ? bars[j].low <= z.bot : bars[j].high >= z.top) { z.doneT = bars[j].start; break; }
+    fvgs.push(z);
+    // Order block: the last opposite candle before the displacement bar (i − 1), up to 5 bars back, inside the span.
+    for (let k = i - 2; k >= Math.max(0, i - 6) && bars[k].start >= a; k--) {
+      const down = bars[k].close < bars[k].open;
+      const up = bars[k].close > bars[k].open;
+      if ((dir === 1 && down) || (dir === -1 && up)) {
+        if (!seenOb.has(k)) {
+          seenOb.add(k);
+          const ob: RangeZone = { t: bars[k].start, top: bars[k].high, bot: bars[k].low, dir };
+          for (let j = k + 1; j < bars.length; j++) if (dir === 1 ? bars[j].close < ob.bot : bars[j].close > ob.top) { ob.doneT = bars[j].start; break; }
+          obs.push(ob);
+        }
+        break;
+      }
+    }
+  }
+  return { fvgs, obs };
+}

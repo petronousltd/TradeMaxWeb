@@ -16,7 +16,9 @@ import {
   measure,
   pitchfork,
   positionStats,
+  rangeFvgOb,
   rangeProfile,
+  RangeZone,
   regressionChannel,
   sineAt,
 } from './geometry';
@@ -212,6 +214,47 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
         out.push({ k: 'seg', x0, y0: y, x1, y1: y });
         out.push(lbl(xL + 2, y - 2, `${lv.ratio}${s.showPrice !== false ? ` (${fmtP(lv.price)})` : ''}`, C, { base: 'bottom' }));
       }
+      break;
+    }
+    case 'drtfib': {
+      // Dealing range: premium half (above the 50) shaded red, discount half green; DRH / 75 / 50 / 25 / DRL in the
+      // lesson's colours. Which end is the DRH is decided by price, whichever way the drawing was made.
+      const a = tp(0), b = tp(1);
+      const hi = Math.max(a.p, b.p), lo = Math.min(a.p, b.p);
+      const xL = Math.min(pt(0).x, pt(1).x), xR = Math.max(pt(0).x, pt(1).x);
+      const x0 = s.extendLeft ? -far : xL, x1 = s.extendRight ? far : xR;
+      const yH = pr.pToY(hi), yM = pr.pToY((hi + lo) / 2), yL = pr.pToY(lo);
+      const shade = fa > 0 ? fa : 0.07;
+      out.push({ k: 'poly', pts: [x0, yH, x1, yH, x1, yM, x0, yM], closed: true, fill: '#ef5350', fillAlpha: shade, noStroke: true, hit: false });
+      out.push({ k: 'poly', pts: [x0, yM, x1, yM, x1, yL, x0, yL], closed: true, fill: '#26a69a', fillAlpha: shade, noStroke: true, hit: false });
+      seg(pt(0), pt(1), false, false, { dash: 'dash', alpha: 0.5 });
+      for (const f of d.levels ?? [1, 0.75, 0.5, 0.25, 0]) {
+        const price = lo + f * (hi - lo);
+        const y = pr.pToY(price);
+        const edge = f === 0 || f === 1;
+        const col = edge ? C : f === 0.5 ? '#ff4d4d' : '#ff9f43';
+        const name = f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${Math.round(f * 100)}DRT`;
+        out.push({ k: 'seg', x0, y0: y, x1, y1: y, c: col, ...(edge ? { w: 1.5 } : { dash: 'dash' as const }) });
+        out.push(lbl(xL + 2, y - 2, `${name}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}`, col, { base: 'bottom' }));
+      }
+      // Fair value gaps (filled boxes) and order blocks (outlined) formed inside the range, newest 8 of each; a filled
+      // FVG / broken OB stops at that bar and is faded.
+      const { fvgs, obs } = rangeFvgOb(ctx.bars, a.t, b.t);
+      const zone = (z: RangeZone, ob: boolean) => {
+        const zx0 = Math.max(x0, pr.tsToX(z.t));
+        const zx1 = z.doneT !== undefined ? Math.min(x1 === far ? W + 50 : x1, pr.tsToX(z.doneT)) : x1 === far ? W + 50 : Math.max(x1, zx0 + 40);
+        if (zx1 <= zx0) return;
+        const yt = pr.pToY(z.top), yb = pr.pToY(z.bot);
+        const col = z.dir === 1 ? '#26a69a' : '#ef5350';
+        const done = z.doneT !== undefined;
+        const box = [zx0, yt, zx1, yt, zx1, yb, zx0, yb];
+        if (ob) out.push({ k: 'poly', pts: box, closed: true, c: col, dash: 'dash', alpha: done ? 0.35 : 0.9, fill: col, fillAlpha: done ? 0.03 : 0.08, hit: false });
+        else out.push({ k: 'poly', pts: box, closed: true, fill: col, fillAlpha: done ? 0.07 : 0.2, noStroke: true, hit: false });
+        // Label at the box's right end (clear of the candles that formed it).
+        out.push({ ...lbl(Math.min(zx1, W) - 3, (yt + yb) / 2, `${ob ? (z.dir === 1 ? 'OB+' : 'OB−') : z.dir === 1 ? 'FVG+' : 'FVG−'} ${fmtP(z.bot)}–${fmtP(z.top)}`, col, { base: 'middle', align: 'right', bg: 'rgba(14,10,9,0.75)' }), alpha: done ? 0.45 : 1 });
+      };
+      for (const z of fvgs.slice(-8)) zone(z, false);
+      for (const z of obs.slice(-8)) zone(z, true);
       break;
     }
     case 'fibext': {

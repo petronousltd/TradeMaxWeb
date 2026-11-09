@@ -37,7 +37,7 @@ export type ToolKind =
   | 'channel' | 'regression' | 'flattop' | 'disjoint' | 'pitchfork' | 'schiff' | 'modschiff'
   | 'trendangle' | 'infoline' | 'pitchfan'
   // fib
-  | 'fib' | 'ote' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
+  | 'fib' | 'ote' | 'drtfib' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
   | 'fibwedge' | 'fibspiral' | 'fibtimetrend'
   // patterns
   | 'xabcd' | 'abcd' | 'hs' | 'tripattern' | 'elliott5' | 'elliott3' | 'cycles' | 'sine'
@@ -116,6 +116,7 @@ export const TOOLS: ToolDef[] = [
   { kind: 'pitchfan', label: 'Pitchfan', icon: '⋔', group: 'lines', n: 3 },
   { kind: 'fib', label: 'Fib retracement', icon: '𝐅', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'ote', label: 'OTE — Fib 62 / 70.5 / 79 % (ICT)', icon: '⌖', group: 'fib', n: 2, drag: true, alert: 'line' },
+  { kind: 'drtfib', label: 'DRT — dealing range 25 / 50 / 75 % (DRH → DRL)', icon: '▤', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'fibext', label: 'Trend-based fib extension', icon: '𝐄', group: 'fib', n: 3, alert: 'line' },
   { kind: 'fibchannel', label: 'Fib channel', icon: '⫽', group: 'fib', n: 3 },
   { kind: 'fibtime', label: 'Fib time zones', icon: '⦀', group: 'fib', n: 2, drag: true },
@@ -251,6 +252,13 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       style.color = '#ce93d8';
       style.fill = '#ce93d8';
       style.fillAlpha = 0.15;
+      style.showPrice = true;
+      break;
+    case 'drtfib':
+      // Dealing Range Theory: drawn from one end of the range to the other; 1 / 0 = the two ends (DRH / DRL by price).
+      out.levels = [1, 0.75, 0.5, 0.25, 0];
+      style.color = '#4f8cff';
+      style.fillAlpha = 0.07;
       style.showPrice = true;
       break;
     case 'fibext':

@@ -69,6 +69,10 @@ export function alertLines(d: DObj, ctx: GeoCtx): AlertLine[] {
       return fibRetracement(a, b, d.levels ?? []).map((l) => H(l.price, `fib ${l.ratio}`));
     case 'fibext':
       return fibExtension(a, b, c, d.levels ?? []).map((l) => H(l.price, `ext ${l.ratio}`));
+    case 'drtfib': {
+      const hi = Math.max(a.p, b.p), lo = Math.min(a.p, b.p);
+      return (d.levels ?? [1, 0.75, 0.5, 0.25, 0]).map((f) => H(lo + f * (hi - lo), f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${Math.round(f * 100)}DRT`));
+    }
     default:
       return [];
   }

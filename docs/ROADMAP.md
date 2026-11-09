@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.5 — DRT fib drawing tool
+
+- Drawing → Fib & Gann → "DRT — dealing range 25 / 50 / 75 % (DRH → DRL)" (under OTE): two clicks on the range's
+  ends (either order). DRH / 75DRT / 50DRT / 25DRT / DRL with prices in the lesson's colours, premium half shaded red,
+  discount half green, and price alerts on every level.
+- Inside the drawn range it marks the fair value gaps (filled boxes, FVG+ / FVG−) and order blocks (dashed boxes, the
+  last opposite candle before the gap's displacement, OB+ / OB−) with their price range; a filled FVG or a broken OB
+  (a close through it) stops at that bar and is faded (src/drawing/geometry.ts rangeFvgOb).
+
 ## v1.42.4 — DRT on the chart, DRT scanner
 
 - Indicators & Strategies → DRT (src/ui/drtMount.ts):
