@@ -170,7 +170,7 @@ function pivotAt(b: readonly DrtBar[], j: number, k: number): { h: boolean; l: b
  */
 export function drtHtfBias(b: readonly DrtBar[], mult: number): Int8Array {
   const out = new Int8Array(b.length);
-  if (mult <= 1 || b.length < 3) return out;
+  if (mult < 1 || b.length < 3) return out;
   const gaps = b.slice(1, 200).map((x, i) => x.t - b[i].t).filter((x) => x > 0).sort((x, y) => x - y);
   const step = (gaps[Math.floor(gaps.length / 2)] ?? 1) * mult;
   const H: DrtBar[] = [];

@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.6 — DRT fib: entry zone, SL / TP, model and 4h + 1D check
+
+- DRT fib (Drawing → Fib & Gann): a trade plan on the drawing (src/drawing/geometry.ts drtFibPlan). Direction from how
+  it was drawn (first click = where the leg started, second = where it ended); Settings → DRT model:
+  - Continuation (default, tested best on 4h): after a drop SELL — zone 50–75DRT, entry 75DRT; after a rally BUY —
+    zone 25–50DRT, entry 25DRT.
+  - Reversal: the opposite side (after a drop BUY the 25DRT, after a rally SELL the 75DRT).
+  - Shaded entry zone, ENTRY line, SL at the far end, TP at the other end, R:R (3.0); an alert level on the entry.
+- 4h + 1D check: the chart's bars grouped into 4h and daily candles, direction of the last close through a swing
+  (completed candles only) — "4h ↓ ✓ · 1D ↓ ✓ — aligned", or "against the higher timeframe: skip / wait" with the
+  entry zone faded.
+- The FVG / order-block boxes added in 1.42.5 are removed from the DRT fib.
+
 ## v1.42.5 — DRT fib drawing tool
 
 - Drawing → Fib & Gann → "DRT — dealing range 25 / 50 / 75 % (DRH → DRL)" (under OTE): two clicks on the range's

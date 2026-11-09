@@ -4,6 +4,7 @@
  */
 import type { TP } from '../analysis/drawings';
 import { maxOf, minOf } from '../core/arrayStats';
+import { drtHtfBias } from '../indicators/drt';
 
 export interface BarLike {
   start: number;
@@ -336,58 +337,50 @@ export function magnetSnap(q: TP, bars: BarLike[], barMs: number, pricePerPx: nu
   return { t: bar.start + barMs / 2, p: best };
 }
 
-export interface RangeZone {
-  /** Bar open time the zone starts at. */
-  t: number;
-  top: number;
-  bot: number;
-  /** +1 bullish (support), −1 bearish (resistance). */
+export interface DrtFibPlan {
+  /** +1 BUY, −1 SELL. */
   dir: 1 | -1;
-  /** Bar open time the zone was filled (FVG: price traded through it) or broken (OB: a close through it); undefined = still open. */
-  doneT?: number;
+  /** The leg as drawn: first click = its start, second = its end. */
+  legDown: boolean;
+  /** Entry zone (price low … high) and the entry line inside it. */
+  zoneLo: number;
+  zoneHi: number;
+  entry: number;
+  stop: number;
+  target: number;
+  rr: number;
 }
 
 /**
- * Fair value gaps and order blocks formed by the bars that start inside [t0, t1] (order-insensitive) — for the DRT fib
- * tool. FVG = a 3-bar imbalance (bar i's low above bar i−2's high, or the reverse) of at least `minFrac` × the average
- * bar range in the span. Order block = the last opposite-colour candle within 5 bars before the displacement that made
- * a FVG (bullish OB = the last down candle before an up gap). Later bars decide `doneT`: a FVG is filled when price
- * trades through its far edge, an order block is broken when a candle closes through it.
+ * The DRT fib's trade plan from the two clicks (a = where the leg started, b = where it ended):
+ *  - continuation (with the leg): after a drop SELL the premium retrace — zone 50–75DRT, entry 75DRT, stop the DRH,
+ *    target the DRL; after a rally BUY the discount — zone 25–50DRT, entry 25DRT, stop the DRL, target the DRH;
+ *  - reversal (against the leg): after a drop BUY — zone 25–50DRT, entry 25DRT (Entry 1), stop the DRL, target the
+ *    DRH; after a rally SELL — zone 50–75DRT, entry 75DRT, stop the DRH, target the DRL.
  */
-export function rangeFvgOb(bars: readonly BarLike[], t0: number, t1: number, minFrac = 0.25): { fvgs: RangeZone[]; obs: RangeZone[] } {
-  const a = Math.min(t0, t1);
-  const b = Math.max(t0, t1);
-  const fvgs: RangeZone[] = [];
-  const obs: RangeZone[] = [];
-  const idx: number[] = [];
-  for (let i = 0; i < bars.length; i++) if (bars[i].start >= a && bars[i].start <= b) idx.push(i);
-  if (idx.length < 3) return { fvgs, obs };
-  const avg = idx.reduce((s, i) => s + (bars[i].high - bars[i].low), 0) / idx.length;
-  const min = minFrac * avg;
-  const seenOb = new Set<number>();
-  for (const i of idx) {
-    if (i < 2 || bars[i - 2].start < a) continue;
-    const bull = bars[i].low - bars[i - 2].high;
-    const bear = bars[i - 2].low - bars[i].high;
-    const dir: 1 | -1 | 0 = bull >= min && bull > 0 ? 1 : bear >= min && bear > 0 ? -1 : 0;
-    if (!dir) continue;
-    const z: RangeZone = dir === 1 ? { t: bars[i - 1].start, top: bars[i].low, bot: bars[i - 2].high, dir } : { t: bars[i - 1].start, top: bars[i - 2].low, bot: bars[i].high, dir };
-    for (let j = i + 1; j < bars.length; j++) if (dir === 1 ? bars[j].low <= z.bot : bars[j].high >= z.top) { z.doneT = bars[j].start; break; }
-    fvgs.push(z);
-    // Order block: the last opposite candle before the displacement bar (i − 1), up to 5 bars back, inside the span.
-    for (let k = i - 2; k >= Math.max(0, i - 6) && bars[k].start >= a; k--) {
-      const down = bars[k].close < bars[k].open;
-      const up = bars[k].close > bars[k].open;
-      if ((dir === 1 && down) || (dir === -1 && up)) {
-        if (!seenOb.has(k)) {
-          seenOb.add(k);
-          const ob: RangeZone = { t: bars[k].start, top: bars[k].high, bot: bars[k].low, dir };
-          for (let j = k + 1; j < bars.length; j++) if (dir === 1 ? bars[j].close < ob.bot : bars[j].close > ob.top) { ob.doneT = bars[j].start; break; }
-          obs.push(ob);
-        }
-        break;
-      }
-    }
-  }
-  return { fvgs, obs };
+export function drtFibPlan(a: { p: number }, b: { p: number }, model: 'continuation' | 'reversal'): DrtFibPlan {
+  const hi = Math.max(a.p, b.p);
+  const lo = Math.min(a.p, b.p);
+  const lv = (f: number) => lo + f * (hi - lo);
+  const legDown = a.p > b.p;
+  const dir: 1 | -1 = model === 'continuation' ? (legDown ? -1 : 1) : legDown ? 1 : -1;
+  const plan =
+    dir === -1
+      ? { zoneLo: lv(0.5), zoneHi: lv(0.75), entry: lv(0.75), stop: hi, target: lo }
+      : { zoneLo: lv(0.25), zoneHi: lv(0.5), entry: lv(0.25), stop: lo, target: hi };
+  const risk = Math.abs(plan.entry - plan.stop);
+  return { dir, legDown, ...plan, rr: risk > 0 ? Math.abs(plan.target - plan.entry) / risk : NaN };
+}
+
+/**
+ * Structure direction of the chart's bars grouped into `htfMs` candles (4h, 1D …): the direction of the last close
+ * through a 2-fractal swing on those candles (+1 up, −1 down, 0 none / not enough bars). Uses completed candles only.
+ * Undefined when the chart's own bars are larger than `htfMs`.
+ */
+export function htfStructure(bars: readonly BarLike[], barMs: number, htfMs: number): 1 | -1 | 0 | undefined {
+  if (!(barMs > 0) || barMs > htfMs || bars.length < 10) return undefined;
+  const mult = Math.max(1, Math.round(htfMs / barMs));
+  const bias = drtHtfBias(bars.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close })), mult);
+  const v = bias[bias.length - 1];
+  return v === 1 || v === -1 ? v : 0;
 }

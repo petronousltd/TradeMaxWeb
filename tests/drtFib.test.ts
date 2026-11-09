@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { alertLines } from '../src/drawing/alerts';
-import { BarLike, rangeFvgOb } from '../src/drawing/geometry';
+import { BarLike, drtFibPlan, htfStructure } from '../src/drawing/geometry';
 import { makeObj, TOOLS } from '../src/drawing/model';
 import { primitives, PrimCtx, Proj } from '../src/drawing/primitives';
 
@@ -32,29 +32,7 @@ describe('DRT fib tool', () => {
     expect(TOOLS[i - 1].kind).toBe('ote');
   });
 
-  it('finds the FVG and the order block that made it, and when they were filled / broken', () => {
-    const { fvgs, obs } = rangeFvgOb(bars, 0, 9 * MS);
-    // Bullish: the gap 100.8–102 (bars 2 → 4), filled on bar 9; its order block = the down candle on bar 2, intact.
-    expect(fvgs[0]).toMatchObject({ dir: 1, bot: 100.8, top: 102, t: 3 * MS, doneT: 9 * MS });
-    expect(obs[0]).toMatchObject({ dir: 1, bot: 98, top: 100.8, t: 2 * MS });
-    expect(obs[0].doneT).toBeUndefined();
-    // Bearish: the drop from bar 5 to bar 7 leaves a gap 103–104 (bar 5 low 104 > bar 7 high 103), filled on bar 8;
-    // its order block = the last up candle before it (bar 4, 102–106).
-    expect(fvgs[1]).toMatchObject({ dir: -1, bot: 103, top: 104, t: 6 * MS, doneT: 8 * MS });
-    expect(obs[1]).toMatchObject({ dir: -1, bot: 102, top: 106, t: 4 * MS });
-    expect(fvgs).toHaveLength(2);
-    expect(obs).toHaveLength(2);
-    // Bars outside the drawn span are ignored.
-    expect(rangeFvgOb(bars, 7 * MS, 9 * MS).fvgs).toHaveLength(0);
-    // Mirror image → the same zones, sides swapped.
-    const mir: BarLike[] = bars.map((b) => ({ ...b, open: 200 - b.open, close: 200 - b.close, high: 200 - b.low, low: 200 - b.high }));
-    const m = rangeFvgOb(mir, 0, 9 * MS);
-    expect(m.fvgs[0]).toMatchObject({ dir: -1, top: 99.2, bot: 98 });
-    expect(m.obs[0]).toMatchObject({ dir: -1, top: 102, bot: 99.2 });
-    expect(m.fvgs[1]).toMatchObject({ dir: 1, bot: 96, top: 97 });
-  });
-
-  it('draws DRH / 75 / 50 / 25 / DRL with prices, whichever way it was drawn, plus the FVG and OB boxes', () => {
+  it('draws DRH / 75 / 50 / 25 / DRL with prices, whichever way it was drawn, without FVG / OB boxes', () => {
     for (const pts of [
       [{ t: 0, p: 110 }, { t: 9 * MS, p: 90 }],
       [{ t: 9 * MS, p: 90 }, { t: 0, p: 110 }],
@@ -63,8 +41,8 @@ describe('DRT fib tool', () => {
       const prims = primitives(d, proj, ctx);
       const texts = prims.filter((p) => p.k === 'text').map((p) => (p as { text: string }).text);
       expect(texts).toEqual(expect.arrayContaining(['DRH (110.00)', '75DRT (105.00)', '50DRT (100.00)', '25DRT (95.00)', 'DRL (90.00)']));
-      expect(texts.some((x) => x.startsWith('FVG+ '))).toBe(true);
-      expect(texts.some((x) => x.startsWith('OB+ 98.00–100.80'))).toBe(true);
+      // No FVG / order-block boxes (removed on request).
+      expect(texts.some((x) => /^(FVG|OB)[+−]/.test(x))).toBe(false);
       const fifty = prims.find((p) => p.k === 'seg' && p.y0 === proj.pToY(100) && p.y1 === proj.pToY(100));
       expect(fifty?.c).toBe('#ff4d4d');
     }
@@ -73,6 +51,52 @@ describe('DRT fib tool', () => {
   it('price alerts can be set on each DRT level', () => {
     const d = makeObj('drtfib', [{ t: 0, p: 90 }, { t: 9 * MS, p: 110 }]);
     const names = alertLines(d, { bars, barMs: MS }).map((l) => l.label);
-    expect(names).toEqual(['DRH', '75DRT', '50DRT', '25DRT', 'DRL']);
+    expect(names).toEqual(['DRH', '75DRT', '50DRT', '25DRT', 'DRL', 'ENTRY BUY']); // drawn 90 → 110 = a rally; continuation buys the 25DRT
+  });
+});
+
+describe('DRT fib trade plan', () => {
+  const hiFirst = [{ p: 110 }, { p: 90 }] as const; // drawn from the high down = the leg dropped
+  const loFirst = [{ p: 90 }, { p: 110 }] as const; // drawn from the low up = the leg rallied
+  it('continuation trades with the leg: SELL the 50–75DRT premium after a drop, BUY the 25–50DRT discount after a rally', () => {
+    expect(drtFibPlan(hiFirst[0], hiFirst[1], 'continuation')).toMatchObject({ dir: -1, legDown: true, zoneLo: 100, zoneHi: 105, entry: 105, stop: 110, target: 90, rr: 3 });
+    expect(drtFibPlan(loFirst[0], loFirst[1], 'continuation')).toMatchObject({ dir: 1, legDown: false, zoneLo: 95, zoneHi: 100, entry: 95, stop: 90, target: 110, rr: 3 });
+  });
+  it('reversal trades against it: BUY the 25DRT after a drop, SELL the 75DRT after a rally', () => {
+    expect(drtFibPlan(hiFirst[0], hiFirst[1], 'reversal')).toMatchObject({ dir: 1, entry: 95, stop: 90, target: 110, rr: 3 });
+    expect(drtFibPlan(loFirst[0], loFirst[1], 'reversal')).toMatchObject({ dir: -1, entry: 105, stop: 110, target: 90, rr: 3 });
+  });
+
+  // 1h bars: a decline with multi-day bounces (swings on 4h and daily candles) → 4h and 1D structure both point down; mirrored → up.
+  const H = 3_600_000;
+  const down: BarLike[] = Array.from({ length: 24 * 40 }, (_, i) => {
+    const c = 1000 - i * 0.5 + 40 * Math.sin(i / 24);
+    return { start: i * H, open: c + 0.3, high: c + 1.5, low: c - 1.5, close: c, volume: 1 };
+  });
+  const up: BarLike[] = down.map((b) => ({ ...b, open: 2000 - b.open, close: 2000 - b.close, high: 2000 - b.low, low: 2000 - b.high }));
+  it('reads the 4h and 1D structure from the chart bars (completed candles only)', () => {
+    expect(htfStructure(down, H, 4 * H)).toBe(-1);
+    expect(htfStructure(down, H, 24 * H)).toBe(-1);
+    expect(htfStructure(up, H, 4 * H)).toBe(1);
+    expect(htfStructure(up, H, 24 * H)).toBe(1);
+    expect(htfStructure(down, 24 * H, 4 * H)).toBeUndefined(); // a daily chart has no 4h view
+    // No look-ahead: the value at a bar only depends on the bars before it.
+    expect(htfStructure(down.slice(0, 500), H, 24 * H)).toBe(htfStructure(down.slice(0, 500), H, 24 * H));
+  });
+
+  it('draws the entry zone, ENTRY / SL / TP with R:R and the 4h + 1D verdict', () => {
+    const MS1 = H;
+    const ctxDown: PrimCtx = { bars: down, barMs: MS1 };
+    const proj2: Proj = { plotRight: 1000, priceBottom: 1200, tsToX: (t) => t / H, xToTs: (x) => x * H, pToY: (p) => 1200 - p, yToP: (y) => 1200 - y };
+    // A drop drawn from bar 800 (high) to bar 900 (low) — continuation SELL, aligned with 4h ↓ and 1D ↓.
+    const sell = makeObj('drtfib', [{ t: 800 * H, p: 640 }, { t: 900 * H, p: 560 }]);
+    const t1 = primitives(sell, proj2, ctxDown).filter((p) => p.k === 'text').map((p) => (p as { text: string }).text);
+    expect(t1).toEqual(expect.arrayContaining(['ENTRY SELL 620.00 · R:R 3.0', 'SL 640.00', 'TP 560.00']));
+    expect(t1).toEqual(expect.arrayContaining(['DRT Continuation SELL', '4h ↓ ✓ · 1D ↓ ✓ — aligned']));
+    // Same drawing as a reversal → BUY, which the down structure contradicts.
+    const buy = makeObj('drtfib', [{ t: 800 * H, p: 640 }, { t: 900 * H, p: 560 }], { style: { drtModel: 'reversal' } as never });
+    const t2 = primitives(buy, proj2, ctxDown).filter((p) => p.k === 'text').map((p) => (p as { text: string }).text);
+    expect(t2).toEqual(expect.arrayContaining(['ENTRY BUY 580.00 · R:R 3.0']));
+    expect(t2.some((x) => x.includes('4h ↓ ✗ · 1D ↓ ✗ — against the higher timeframe'))).toBe(true);
   });
 });

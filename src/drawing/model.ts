@@ -29,6 +29,8 @@ export interface DStyle {
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
+  /** DRT fib: which lesson model the entry zone follows (continuation = with the leg, reversal = against it). */
+  drtModel?: 'continuation' | 'reversal';
 }
 
 export type ToolKind =
@@ -260,6 +262,7 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       style.color = '#4f8cff';
       style.fillAlpha = 0.07;
       style.showPrice = true;
+      style.drtModel = 'continuation';
       break;
     case 'fibext':
       out.levels = [...FIB_EXT_LEVELS];
@@ -397,6 +400,7 @@ export function validateObj(x: unknown): DObj | undefined {
     ...(isNum(s.fontSize) ? { fontSize: s.fontSize } : {}),
     ...(s.bold === true ? { bold: true } : {}),
     ...(s.italic === true ? { italic: true } : {}),
+    ...(s.drtModel === 'continuation' || s.drtModel === 'reversal' ? { drtModel: s.drtModel } : {}),
   };
   const out: DObj = { id: d.id, kind: def.kind, pts: (d.pts as TP[]).map((p) => ({ t: p.t, p: p.p })), style };
   if (typeof d.text === 'string') out.text = d.text;

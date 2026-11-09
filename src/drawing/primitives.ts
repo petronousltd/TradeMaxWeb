@@ -16,9 +16,9 @@ import {
   measure,
   pitchfork,
   positionStats,
-  rangeFvgOb,
+  drtFibPlan,
+  htfStructure,
   rangeProfile,
-  RangeZone,
   regressionChannel,
   sineAt,
 } from './geometry';
@@ -237,24 +237,36 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
         out.push({ k: 'seg', x0, y0: y, x1, y1: y, c: col, ...(edge ? { w: 1.5 } : { dash: 'dash' as const }) });
         out.push(lbl(xL + 2, y - 2, `${name}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}`, col, { base: 'bottom' }));
       }
-      // Fair value gaps (filled boxes) and order blocks (outlined) formed inside the range, newest 8 of each; a filled
-      // FVG / broken OB stops at that bar and is faded.
-      const { fvgs, obs } = rangeFvgOb(ctx.bars, a.t, b.t);
-      const zone = (z: RangeZone, ob: boolean) => {
-        const zx0 = Math.max(x0, pr.tsToX(z.t));
-        const zx1 = z.doneT !== undefined ? Math.min(x1 === far ? W + 50 : x1, pr.tsToX(z.doneT)) : x1 === far ? W + 50 : Math.max(x1, zx0 + 40);
-        if (zx1 <= zx0) return;
-        const yt = pr.pToY(z.top), yb = pr.pToY(z.bot);
-        const col = z.dir === 1 ? '#26a69a' : '#ef5350';
-        const done = z.doneT !== undefined;
-        const box = [zx0, yt, zx1, yt, zx1, yb, zx0, yb];
-        if (ob) out.push({ k: 'poly', pts: box, closed: true, c: col, dash: 'dash', alpha: done ? 0.35 : 0.9, fill: col, fillAlpha: done ? 0.03 : 0.08, hit: false });
-        else out.push({ k: 'poly', pts: box, closed: true, fill: col, fillAlpha: done ? 0.07 : 0.2, noStroke: true, hit: false });
-        // Label at the box's right end (clear of the candles that formed it).
-        out.push({ ...lbl(Math.min(zx1, W) - 3, (yt + yb) / 2, `${ob ? (z.dir === 1 ? 'OB+' : 'OB−') : z.dir === 1 ? 'FVG+' : 'FVG−'} ${fmtP(z.bot)}–${fmtP(z.top)}`, col, { base: 'middle', align: 'right', bg: 'rgba(14,10,9,0.75)' }), alpha: done ? 0.45 : 1 });
+      // Trade plan (model from the settings, direction from how the leg was drawn): shaded entry zone, ENTRY / SL / TP
+      // from the leg's end to the right edge, and the 4h + 1D structure check (zone faded when they disagree).
+      const plan = drtFibPlan(a, b, s.drtModel ?? 'continuation');
+      const h4 = htfStructure(ctx.bars, ctx.barMs, 4 * 3_600_000);
+      const d1 = htfStructure(ctx.bars, ctx.barMs, 86_400_000);
+      const agree = [h4, d1].filter((v) => v !== undefined).every((v) => v === plan.dir);
+      const px0 = Math.max(pt(0).x, pt(1).x);
+      const px1 = Math.max(W, px0 + 80);
+      const side = plan.dir === 1 ? 'BUY' : 'SELL';
+      const tcol = plan.dir === 1 ? '#26a69a' : '#ef5350';
+      const yz0 = pr.pToY(plan.zoneHi), yz1 = pr.pToY(plan.zoneLo);
+      out.push({ k: 'poly', pts: [px0, yz0, px1, yz0, px1, yz1, px0, yz1], closed: true, fill: tcol, fillAlpha: agree ? 0.22 : 0.08, noStroke: true, hit: false });
+      const pl = (p: number, col: string, text: string, w: number, dash?: Dash) => {
+        const y = pr.pToY(p);
+        out.push({ k: 'seg', x0: px0, y0: y, x1: px1, y1: y, c: col, w, ...(dash ? { dash } : {}), hit: false });
+        out.push({ ...lbl(Math.min(px1, W) - 3, y - 2, text, col, { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.75)' }), alpha: agree ? 1 : 0.6 });
       };
-      for (const z of fvgs.slice(-8)) zone(z, false);
-      for (const z of obs.slice(-8)) zone(z, true);
+      pl(plan.stop, '#ef5350', `SL ${fmtP(plan.stop)}`, 1, 'dash');
+      pl(plan.target, '#26a69a', `TP ${fmtP(plan.target)}`, 1, 'dash');
+      pl(plan.entry, tcol, `ENTRY ${side} ${fmtP(plan.entry)} · R:R ${plan.rr.toFixed(1)}`, 2);
+      const arrow = (v: 1 | -1 | 0 | undefined) => (v === 1 ? '↑' : v === -1 ? '↓' : '–');
+      const mark = (v: 1 | -1 | 0 | undefined) => (v === undefined ? '' : v === plan.dir ? ' ✓' : ' ✗');
+      const tfPart = [h4 !== undefined ? `4h ${arrow(h4)}${mark(h4)}` : '', d1 !== undefined ? `1D ${arrow(d1)}${mark(d1)}` : ''].filter(Boolean).join(' · ');
+      const verdict = agree ? (tfPart ? ' — aligned' : '') : ' — against the higher timeframe: skip / wait';
+      const model = (s.drtModel ?? 'continuation') === 'continuation' ? 'Continuation' : 'Reversal';
+      // Two short lines, right-aligned at the plot edge so they never run off the chart.
+      const bx = Math.min(px1, W) - 3;
+      const by = Math.min(yz0, yz1) - 16;
+      out.push(lbl(bx, by - 13, `DRT ${model} ${side}`, agree ? tcol : '#a8957d', { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
+      out.push(lbl(bx, by, `${tfPart || 'HTF n/a'}${verdict}`, agree ? tcol : '#a8957d', { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
       break;
     }
     case 'fibext': {

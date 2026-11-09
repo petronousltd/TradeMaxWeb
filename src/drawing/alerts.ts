@@ -3,7 +3,7 @@
  * "price enters/exits this zone". Pure: feed it trades with onTrade(); it returns the messages that fired.
  */
 import type { TP } from '../analysis/drawings';
-import { BarLike, fibExtension, fibRetracement, lineAt, pitchfork, regressionChannel, segmentPriceAt } from './geometry';
+import { BarLike, drtFibPlan, fibExtension, fibRetracement, lineAt, pitchfork, regressionChannel, segmentPriceAt } from './geometry';
 import { DObj, KeyValueStore, TOOL_BY_KIND, displayName } from './model';
 
 export interface AlertLine {
@@ -71,7 +71,11 @@ export function alertLines(d: DObj, ctx: GeoCtx): AlertLine[] {
       return fibExtension(a, b, c, d.levels ?? []).map((l) => H(l.price, `ext ${l.ratio}`));
     case 'drtfib': {
       const hi = Math.max(a.p, b.p), lo = Math.min(a.p, b.p);
-      return (d.levels ?? [1, 0.75, 0.5, 0.25, 0]).map((f) => H(lo + f * (hi - lo), f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${Math.round(f * 100)}DRT`));
+      const plan = drtFibPlan(a, b, s.drtModel ?? 'continuation');
+      return [
+        ...(d.levels ?? [1, 0.75, 0.5, 0.25, 0]).map((f) => H(lo + f * (hi - lo), f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${Math.round(f * 100)}DRT`)),
+        H(plan.entry, `ENTRY ${plan.dir === 1 ? 'BUY' : 'SELL'}`),
+      ];
     }
     default:
       return [];

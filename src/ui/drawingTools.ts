@@ -950,6 +950,10 @@ export class DrawingTools {
           (hasFill ? row('Background', `<label class="dt-inl"><input data-f="fillOn" type="checkbox"${s.fill !== undefined ? ' checked' : ''}></label><input data-f="fill" type="color" value="${toHex(s.fill ?? s.color)}"><input data-f="fillAlpha" type="range" min="0" max="100" value="${Math.round((s.fillAlpha ?? 0.1) * 100)}" title="Opacity">`) : '') +
           (hasExt ? row('Extend', `<label class="dt-inl"><input data-f="extendLeft" type="checkbox"${s.extendLeft ? ' checked' : ''}> left</label><label class="dt-inl"><input data-f="extendRight" type="checkbox"${s.extendRight ? ' checked' : ''}> right</label>`) : '') +
           (hasPrice ? row('Price labels', `<input data-f="showPrice" type="checkbox"${s.showPrice ? ' checked' : ''}>`) : '') +
+          (k === 'drtfib'
+            ? row('DRT model', `<select data-f="drtModel"><option value="continuation"${(s.drtModel ?? 'continuation') === 'continuation' ? ' selected' : ''}>Continuation — with the leg (tested best, 4h)</option><option value="reversal"${s.drtModel === 'reversal' ? ' selected' : ''}>Reversal — against the leg</option></select>`) +
+              '<div class="dt-hint">Direction = how you drew it: first click where the leg started, second where it ended. The entry zone fades when the 4h or 1D structure points the other way.</div>'
+            : '') +
           levels +
           pos,
         text:
@@ -1040,6 +1044,9 @@ export class DrawingTools {
             break;
           case 'showPrice':
             d.style.showPrice = chk;
+            break;
+          case 'drtModel':
+            d.style.drtModel = v === 'reversal' ? 'reversal' : 'continuation';
             break;
           case 'account':
           case 'riskPct':
