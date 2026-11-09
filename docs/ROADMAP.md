@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.15 — Trade calc: $ loss / $ profit planning, open position, broker ticket, size vs balance
+
+- Risk as "$ loss at the stop"; targets by "$ profit" (the TP price is worked out per scale-out share, rounded so it
+  pays at least that much).
+- "Already open, same side": the risk and a single $ target cover the whole position (the open one + this order).
+- Broker ticket: side, lots / units, the amount to stake (order value), SL, TP(s), leverage.
+- Order value vs balance: says when the order is N× the balance (leverage: margin set aside, loss at the stop, cost
+  of a 1 % gap) and "Cap size at my balance" keeps the order value ≤ the balance.
+
 ## v1.42.14 — Prop calc: plan from your $ stop loss and $ take profit
 
 - Size by "$ loss I accept at SL": the whole position loses that much at the stop (fees, spread, slippage incl.).

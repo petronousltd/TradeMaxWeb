@@ -16,12 +16,22 @@ import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { autoQuoteToAccount, CalcInput, CalcResult, calcTrade, conversionProblem, InstrumentKind, presetFor, StopMode, TargetMode } from '../exec/tradeCalc';
 import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
+import { cashTargetPrice, existingLossAtStop, PositionLeg, positionPnlAt } from '../exec/propCalc';
 import { categoryOf } from '../setups/quantStudy';
 import { candleExpansion } from '../indicators/expansion';
 
 const KEY = 'trademax.tradeCalc.v1';
 
-interface State extends Omit<CalcInput, 'atr' | 'winRate'> {
+/** A target by R / price / ticks / pips / %, or by the $ it should make ('cash': the price is worked out). */
+type TcTarget = { mode: TargetMode | 'cash'; value: number; closePct: number };
+
+interface State extends Omit<CalcInput, 'atr' | 'winRate' | 'targets'> {
+  targets: TcTarget[];
+  /** A position already open in the same direction (lots, average price): counted in the risk, $ targets and ticket. */
+  posQty: number;
+  posEntry: number;
+  /** Never size above the balance (order value ≤ balance, i.e. no leverage). */
+  capBalance: boolean;
   accountCcy: string;
   winRatePct: number;
   kind: InstrumentKind;
@@ -70,6 +80,9 @@ const DEFAULTS: State = {
   financingPctPerDay: 0,
   holdDays: 0,
   winRatePct: 50,
+  posQty: 0,
+  posEntry: 0,
+  capBalance: false,
   maxDailyLossPct: 3,
   projectionTrades: 100,
 };
@@ -91,8 +104,9 @@ const STOP_MODES: Array<[StopMode, string]> = [
   ['pct', '%'],
   ['atr', '× ATR'],
 ];
-const TARGET_MODES: Array<[TargetMode, string]> = [
+const TARGET_MODES: Array<[TargetMode | 'cash', string]> = [
   ['r', 'R'],
+  ['cash', '$ profit'],
   ['price', 'Price'],
   ['ticks', 'Ticks'],
   ['pips', 'Pips'],
@@ -125,6 +139,8 @@ const pct = (x: number, d = 1) => (Number.isFinite(x) ? `${(x * 100).toFixed(d)}
 
 const CSS = `
 .tc{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));align-items:start;gap:10px;padding:8px;font-size:12px;height:100%;overflow:auto;box-sizing:border-box}
+.tc .tcTicket{border:1px dashed var(--accent);border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:13px}
+.tc .tcBal{margin-bottom:6px}
 .tc fieldset{border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:0 0 8px}
 .tc legend{color:var(--accent);font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:0 4px}
 .tc .g2{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
@@ -229,12 +245,15 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
 
   const input = (): CalcInput => ({
     ...s,
+    targets: s.targets.map((tg) => (tg.mode === 'cash' ? { ...tg, mode: 'r' as const, value: 1 } : { ...tg, mode: tg.mode as TargetMode })),
     quoteToAccount: s.auto ? (conversion() ?? s.quoteToAccount) : s.quoteToAccount,
     spread: s.liveSpread ? (bookSpread() ?? s.spread) : s.spread,
     atr: atr14(),
     winRate: s.winRatePct / 100,
   });
   let result: CalcResult | undefined;
+  /** The whole position (open + this order) at the stop / last target, when a position is already open. */
+  let whole: { qty: number; loss: number; profit: number; exLoss: number } | undefined;
   let open = false;
 
   // ── Levels on the chart (chained after every other overlay) ──
@@ -339,14 +358,15 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
     )
     .join('')}
   <div class="acts">${s.targets.length < 5 ? '<button data-act="addtp">+ Target</button>' : ''}<button data-act="tprr" data-v="1,2,3">1R / 2R / 3R</button><button data-act="tprr" data-v="1.5,3">1.5R / 3R</button><button data-act="tprr" data-v="2">2R</button></div>
-  <div class="note">By · value · % closed there. The last target takes whatever is left.</div>
+  <div class="note">By · value · % closed there. The last target takes whatever is left. "$ profit": the price where that share makes this much after costs (with one target and a position already open: the whole position).</div>
 </fieldset>
 <fieldset><legend>Account &amp; risk</legend><div class="g2">
   ${num('balance', 'Balance', s.balance)}<label>Account currency<input type="text" data-k="accountCcy" value="${ccy}"></label>
-  ${sel('riskMode', 'Risk as', s.riskMode, [['pct', '% of balance'], ['cash', 'Cash amount']])}${s.riskMode === 'pct' ? num('riskPct', 'Risk %', s.riskPct) : num('riskCash', `Risk (${ccy})`, s.riskCash)}
+  ${sel('riskMode', 'Risk as', s.riskMode, [['pct', '% of balance'], ['cash', '$ loss at the stop']])}${s.riskMode === 'pct' ? num('riskPct', 'Risk %', s.riskPct) : num('riskCash', `$ loss at SL (${ccy})`, s.riskCash, 'any', 'What the whole position loses if the stop is hit, costs included')}
+  ${num('posQty', 'Already open, same side (lots)', s.posQty, 'any', 'A position you already hold in this direction: counted in the risk, the $ targets and the ticket. 0 = a fresh trade.')}${num('posEntry', 'Its average price', s.posEntry)}
   ${num('winRatePct', 'Win rate % (stats)', s.winRatePct, '1', 'Your expected / historical win rate — for expectancy, Kelly and risk of ruin')}${num('maxDailyLossPct', 'Max daily loss %', s.maxDailyLossPct)}
   ${num('projectionTrades', 'Projection (trades)', s.projectionTrades, '1')}
-</div></fieldset>
+</div>${chk('capBalance', 'Cap size at my balance (order value ≤ balance, no leverage)', s.capBalance, 'With leverage the order value can be several times your balance; this keeps it at or below the balance (the risk at the stop may then be smaller than set).')}</fieldset>
 <fieldset><legend>Instrument</legend>
   ${chk('auto', 'Fill from the chart market', s.auto, 'Tick / pip, contract size, leverage, fees and the currency conversion follow the chart')}
   <div class="g2">
@@ -375,9 +395,20 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
     const card = (label: string, value: string, cls = '') => `<div class="card"><span>${label}</span><b class="${cls}">${value}</b></div>`;
     return `
 ${r.errors.map((x) => `<div class="msg err">✖ ${esc(x)}</div>`).join('')}
+${
+  r.qty > 0
+    ? `<div class="tcTicket"><b>Broker ticket</b> — ${s.side === 'long' ? 'Buy / Long' : 'Sell / Short'} <b>${n2(r.qty, 4)}</b> ${s.kind === 'futures' ? 'contracts' : 'lots'} (${n2(r.units, 4)} units) · <b>amount to stake ≈ ${money(r.notional, ccy)}</b> order value · SL <b>${px(r.stopPrice, tick)}</b>${r.targets.map((tg, i) => ` · TP${r.targets.length > 1 ? i + 1 : ''} <b>${px(tg.price, tick)}</b>${r.targets.length > 1 ? ` (${tg.closePct}%)` : ''}`).join('')} · leverage ${n2(s.leverage)}×
+       <div class="note">${whole ? `Adds to the ${n2(s.posQty, 4)} already open @ ${px(s.posEntry, tick)}: whole position ${n2(whole.qty, 4)} — at SL −${money(whole.loss, ccy)} · at TP +${money(whole.profit, ccy)}. Move the open position's TP / SL to these prices. ` : ''}Brokers that size in units take ${n2(r.units, 4)}; in USD, the order value.</div></div>
+       <div class="note tcBal">${
+         r.notional > s.balance * 1.0001
+           ? `Order value ${money(r.notional, ccy)} = ${n2(r.notional / Math.max(1e-9, s.balance))}× your ${money(s.balance, ccy)} balance — that is leverage, not money spent: ${money(r.margin, ccy)} margin is set aside and you lose ${money(whole ? whole.loss : r.risk, ccy)} at the stop. A gap of 1% through the stop would cost about ${money(r.notional * 0.01, ccy)} more. Tick "Cap size at my balance" to keep it ≤ ${money(s.balance, ccy)}.`
+           : `Order value ${money(r.notional, ccy)} is within your ${money(s.balance, ccy)} balance (${n2(r.notional / Math.max(1e-9, s.balance))}×).`
+       }</div>`
+    : ''
+}
 <div class="big">
   ${card('Position size', `${n2(r.qty, 4)} ${s.kind === 'futures' ? 'contracts' : `lots${s.contractSize !== 1 && s.kind !== 'forex' ? ` × ${n2(s.contractSize)} = ${n2(r.units, 2)} units` : ''}`}`)}
-  ${card('Risk incl. costs', money(r.risk, ccy), 'neg')}
+  ${card(whole ? 'Risk, whole position' : 'Risk incl. costs', money(whole ? whole.loss : r.risk, ccy), 'neg')}
   ${card('Risk % of balance', `${n2(r.riskPctOfBalance, 2)}%`)}
   ${card('Reward, all targets', money(r.totalProfit, ccy), 'pos')}
   ${card('Reward : risk', `${n2(r.rr)} R`, r.rr >= 1 ? 'pos' : 'neg')}
@@ -419,7 +450,50 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
     }
   };
   const recalc = () => {
-    result = calcTrade(input());
+    let inp = input();
+    let r = calcTrade(inp);
+    const pv = r.pointValuePerLot;
+    // Round-trip costs per lot (from the first pass): what each lot loses at the stop beyond the price move.
+    const costPerLot = r.qtyRaw > 0 ? Math.max(0, r.riskBudget / r.qtyRaw - r.stopDistance * pv) : 0;
+    // A position already open in this direction: the risk set above is for the WHOLE position.
+    const posLeg: PositionLeg | undefined = s.posQty > 0 && s.posEntry > 0 ? { qty: s.posQty, entry: s.posEntry, costPerLot: costPerLot / 2 } : undefined;
+    const exLoss = posLeg && pv > 0 && Number.isFinite(r.stopPrice) ? existingLossAtStop(s.side, posLeg, r.stopPrice, pv) : 0;
+    if (posLeg) {
+      inp = { ...inp, riskMode: 'cash', riskCash: Math.max(0, r.riskBudget - exLoss) };
+      r = calcTrade(inp);
+    }
+    // Cap at the balance: order value never above the account (no leverage).
+    if (s.capBalance && pv > 0 && s.entry > 0) {
+      const step = s.lotStep > 0 ? s.lotStep : 1e-8;
+      const cap = Math.floor((s.balance / (s.entry * pv)) / step + 1e-9) * step;
+      inp = { ...inp, maxQty: s.maxQty > 0 ? Math.min(s.maxQty, cap) : cap > 0 ? cap : 1e-12 };
+      r = calcTrade(inp);
+    }
+    // $ profit targets → prices (rounded outward to the tick so the target pays at least that much). With a single
+    // target and a position already open, the $ is for the whole position.
+    if (s.targets.some((tg) => tg.mode === 'cash') && r.qty > 0 && pv > 0) {
+      const single = s.targets.length === 1;
+      inp = {
+        ...inp,
+        targets: s.targets.map((tg, k) => {
+          if (tg.mode !== 'cash') return { ...tg, mode: tg.mode as TargetMode };
+          const share = r.targets[k]?.closePct ?? tg.closePct;
+          const legs: PositionLeg[] = [...(single && posLeg ? [posLeg] : []), { qty: (r.qty * share) / 100, entry: s.entry, costPerLot }];
+          const raw = cashTargetPrice(s.side, legs, Math.max(0, tg.value), pv);
+          const tk = s.tickSize > 0 ? s.tickSize : 0;
+          const price = raw === undefined ? NaN : tk ? Number(((s.side === 'long' ? Math.ceil(raw / tk - 1e-9) : Math.floor(raw / tk + 1e-9)) * tk).toPrecision(12)) : raw;
+          return { mode: 'price' as const, value: price, closePct: tg.closePct };
+        }),
+      };
+      r = calcTrade(inp);
+    }
+    result = r;
+    whole = undefined;
+    if (posLeg && r.qty > 0 && pv > 0) {
+      const legs = [posLeg, { qty: r.qty, entry: s.entry, costPerLot }];
+      const lastTp = r.targets[r.targets.length - 1]?.price;
+      whole = { qty: posLeg.qty + r.qty, loss: -positionPnlAt(s.side, legs, r.stopPrice, pv), profit: lastTp !== undefined ? positionPnlAt(s.side, legs, lastTp, pv) : NaN, exLoss };
+    } else if (posLeg && exLoss >= r.riskBudget) result.errors.unshift(`The position already open loses ${money(exLoss, s.accountCcy)} at this stop — no risk left for a new order. Move the stop or raise the risk.`);
     // No quote → account rate from the symbol and none entered: sizing with 1 would be silently wrong — block it.
     const conv = conversionProblem(app.feed?.symbol ?? '', s.entry, s.accountCcy, s.quoteToAccount);
     if (conv) {
@@ -464,7 +538,7 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
     const tick = s.tickSize;
     const ccy = s.accountCcy;
     return [
-      `${app.feed?.symbol ?? ''} ${s.side.toUpperCase()} ${n2(r.qty, 4)} lots (${n2(r.units, 4)} units)`,
+      `${app.feed?.symbol ?? ''} ${s.side.toUpperCase()} ${n2(r.qty, 4)} lots (${n2(r.units, 4)} units) · order value ${money(r.notional, ccy)} · margin ${money(r.margin, ccy)}`,
       `Entry ${px(s.entry, tick)} · Stop ${px(r.stopPrice, tick)} (risk ${money(r.risk, ccy)}, ${n2(r.riskPctOfBalance, 2)}%)`,
       ...r.targets.map((t, i) => `TP${i + 1} ${px(t.price, tick)} · close ${t.closePct}% · +${money(t.profit, ccy)} (${n2(t.r)}R)`),
       `R:R ${n2(r.rr)} · breakeven ${px(r.breakeven, tick)} · margin ${money(r.margin, ccy)}${r.liquidation !== undefined ? ` · liquidation ${px(r.liquidation, tick)}` : ''}`,
