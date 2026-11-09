@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.8 — Prop calc: firm rules in %, lot size with spread, SL / TP, dynamic plan
+
+- Prop firm rules in $ or in % of the account (max loss, daily loss, profit target), with the $ amounts shown.
+- Lot size for the chart's asset — forex lots, metal / index CFDs, futures, crypto, stocks (the Trade calculator's
+  sizing, src/exec/tradeCalc.ts; asset type auto or chosen): BUY / SELL, entry following the price, stop in points /
+  pips / ticks / price / ATR, spread live from the order book or typed, commission per lot. Shows lots, SL and TP
+  prices, cash at risk incl. spread and commission, profit at TP and the R:R after costs, pip value and margin.
+- Dynamic plan (src/exec/propCalc.ts propPlan), recomputed after every trade: trade / done for today / take a break
+  (3 losses in a row) / defensive (< 25 % room) / target reached — stop / breached; the WIN and LOSS branches (balance,
+  room, next risk), trades left today, wins to the target. "Log WIN / LOSS" buttons; today's P&L from the log.
+- Trade calc: the asset-type detection is shared (instrumentKindFor).
+
 ## v1.42.7 — Prop firm calc: drawdown ÷ 7
 
 - 🏦 Prop calc (Trade → Trade manager (paper), and Indicators → Trade manager; src/exec/propCalc.ts,

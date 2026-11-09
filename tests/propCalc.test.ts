@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lossLadder, propFloor, propSize, PropSizeInput, replayLog, simulate } from '../src/exec/propCalc';
+import { lossLadder, propFloor, propPlan, propSize, PropSizeInput, replayLog, rulesFromPct, simulate } from '../src/exec/propCalc';
 
 const ACC = { startBalance: 50_000, maxDD: 2_000, type: 'trailing-intraday' as const, lock: true, divisor: 7 };
 const base: PropSizeInput = { ...ACC, balance: 50_000, peak: 50_000, stopPoints: 18, pointValue: 2, commission: 1.24, dailyLimit: 0, todayPnl: 0, rewardR: 2 };
@@ -105,5 +105,37 @@ describe('simulation', () => {
     expect(r.fixed.ruin).toBeGreaterThan(0.5);
     // Deterministic for a seed.
     expect(simulate({ ...ACC, trades: 60, sims: 2000, winRate: 0.35, rewardR: 1.5, fixedRisk: 0, seed: 7 })).toEqual(r);
+  });
+});
+
+describe('rules in % of the account', () => {
+  it('converts the firm\'s % rules to $', () => {
+    expect(rulesFromPct(50_000, { maxLossPct: 4, dailyLossPct: 2, targetPct: 6 })).toEqual({ maxDD: 2_000, dailyLimit: 1_000, target: 3_000 });
+    expect(rulesFromPct(100_000, { maxLossPct: 10, dailyLossPct: 5, targetPct: 8 })).toEqual({ maxDD: 10_000, dailyLimit: 5_000, target: 8_000 });
+    expect(rulesFromPct(25_000, { maxLossPct: 6, dailyLossPct: 0, targetPct: 0 })).toEqual({ maxDD: 1_500, dailyLimit: 0, target: 0 });
+  });
+});
+
+describe('dynamic plan', () => {
+  const P = { ...ACC, balance: 50_000, peak: 50_000, target: 3_000, dailyLimit: 1_000, todayPnl: 0, risk: 280, winProfit: 560, recent: [] as number[] };
+  it('win and loss branches, daily room and the path to the target', () => {
+    const p = propPlan(P);
+    expect(p.status).toBe('trade');
+    expect(p.ifWin).toMatchObject({ balance: 50_560, floor: 48_560, remaining: 2_000 }); // the limit trails up
+    expect(p.ifWin.nextRisk).toBeCloseTo(285.71, 2);
+    expect(p.ifLoss).toMatchObject({ balance: 49_720, floor: 48_000, remaining: 1_720 });
+    expect(p.ifLoss.nextRisk).toBeCloseTo(245.71, 2);
+    expect(p.tradesLeftToday).toBe(3); // 1,000 / 280
+    expect(p.toTarget).toBe(3_000);
+    expect(p.winsToTarget).toBe(6); // 3,000 / 560 → 5.36 → 6
+    expect(p.steps.join(' ')).toMatch(/If it WINS.*If it LOSES.*Today.*Target/);
+  });
+  it('stops: done for today, take a break, defensive, target reached, breached', () => {
+    expect(propPlan({ ...P, todayPnl: -800 }).status).toBe('stop-today'); // 200 left < 280
+    expect(propPlan({ ...P, recent: [100, -250, -240, -210] })).toMatchObject({ status: 'break', lossStreak: 3 });
+    expect(propPlan({ ...P, balance: 48_400 }).status).toBe('defensive');
+    expect(propPlan({ ...P, balance: 53_000, peak: 53_000 }).status).toBe('target');
+    expect(propPlan({ ...P, balance: 48_000 }).status).toBe('breached');
+    expect(propPlan({ ...P, dailyLimit: 0 }).tradesLeftToday).toBe(Infinity);
   });
 });

@@ -226,3 +226,102 @@ export function simulate(x: SimInput): { divided: SimSide; fixed: SimSide; fixed
   const side = (r: typeof div): SimSide => ({ ruin: r.filter((z) => z.ruined).length / r.length, medianRemaining: med(r.map((z) => Math.max(0, z.remaining))), medianBalance: med(r.map((z) => z.bal)) });
   return { divided: side(div), fixed: side(fix), fixedRisk };
 }
+
+// ── Prop-firm rules as % of the account, and the dynamic plan ────────────────────────────────────────────────────
+
+export interface PropRulesPct {
+  /** % of the account size (e.g. max loss 4 %, daily loss 2 %, profit target 6 %); 0 = none. */
+  maxLossPct: number;
+  dailyLossPct: number;
+  targetPct: number;
+}
+
+/** $ amounts of %-of-account rules (rounded to cents). */
+export function rulesFromPct(account: number, r: PropRulesPct): { maxDD: number; dailyLimit: number; target: number } {
+  const c = (p: number) => Math.round(account * Math.max(0, p)) / 100;
+  return { maxDD: c(r.maxLossPct), dailyLimit: c(r.dailyLossPct), target: c(r.targetPct) };
+}
+
+export interface PlanInput extends PropAccount {
+  balance: number;
+  peak: number;
+  /** Profit target $ above the start balance (0 = none). */
+  target: number;
+  dailyLimit: number;
+  todayPnl: number;
+  /** Cash at risk on the next trade (after rounding to lots) and its profit at the target, both net of costs. */
+  risk: number;
+  winProfit: number;
+  /** Results of the trades so far (newest last), for the losing-streak check. */
+  recent: number[];
+}
+
+export interface PlanBranch {
+  balance: number;
+  floor: number;
+  remaining: number;
+  nextRisk: number;
+}
+
+export interface PropPlan {
+  status: 'breached' | 'target' | 'stop-today' | 'break' | 'defensive' | 'trade';
+  headline: string;
+  steps: string[];
+  ifWin: PlanBranch;
+  ifLoss: PlanBranch;
+  /** $ still needed to the profit target (0 when reached / no target). */
+  toTarget: number;
+  /** Wins of `winProfit` needed to reach the target (Infinity without a win size). */
+  winsToTarget: number;
+  /** Trades of `risk` the daily loss limit still allows today (Infinity without a daily limit). */
+  tradesLeftToday: number;
+  /** Losing streak at the end of `recent`. */
+  lossStreak: number;
+}
+
+/** What to do next — recomputed after every trade: the win / loss branches, the daily room, the path to the target. */
+export function propPlan(x: PlanInput): PropPlan {
+  const n = clampDivisor(x.divisor);
+  const branch = (bal: number): PlanBranch => {
+    const peak = x.type === 'static' ? x.peak : Math.max(x.peak, bal);
+    const floor = propFloor(x, peak);
+    const remaining = bal - floor;
+    return { balance: bal, floor, remaining, nextRisk: Math.max(0, remaining) / n };
+  };
+  const remaining = x.balance - propFloor(x, x.peak);
+  const ifWin = branch(x.balance + Math.max(0, x.winProfit));
+  const ifLoss = branch(x.balance - Math.max(0, x.risk));
+  const toTarget = x.target > 0 ? Math.max(0, x.startBalance + x.target - x.balance) : 0;
+  const winsToTarget = toTarget > 0 && x.winProfit > 0 ? Math.ceil(toTarget / x.winProfit) : toTarget > 0 ? Infinity : 0;
+  const dailyLeft = x.dailyLimit > 0 ? x.dailyLimit + Math.min(0, x.todayPnl) : Infinity;
+  const tradesLeftToday = x.dailyLimit > 0 ? (x.risk > 0 ? Math.max(0, Math.floor(dailyLeft / x.risk + 1e-9)) : 0) : Infinity;
+  let lossStreak = 0;
+  for (let i = x.recent.length - 1; i >= 0 && x.recent[i] < 0; i--) lossStreak++;
+  const usd = (v: number) => `$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const steps: string[] = [];
+  let status: PropPlan['status'] = 'trade';
+  let headline: string;
+  if (remaining <= 0) {
+    status = 'breached';
+    headline = 'Account breached — stop trading it.';
+  } else if (x.target > 0 && toTarget <= 0) {
+    status = 'target';
+    headline = `Profit target reached (${usd(x.target)}) — stop and request the payout / pass. More trades only add risk.`;
+  } else if (x.dailyLimit > 0 && tradesLeftToday < 1) {
+    status = 'stop-today';
+    headline = `Daily room ${usd(Math.max(0, dailyLeft))} is less than one trade's risk — done for today.`;
+  } else if (lossStreak >= 3) {
+    status = 'break';
+    headline = `${lossStreak} losses in a row — take a break before the next trade. The ÷${n} rule has already cut the risk to ${usd(remaining / n)}.`;
+  } else if (remaining < 0.25 * x.maxDD) {
+    status = 'defensive';
+    headline = `Under 25 % of the room left — only A-grade setups; the risk is down to ${usd(remaining / n)}.`;
+  } else headline = `Next trade: risk ${usd(x.risk)} for ${usd(x.winProfit)}.`;
+  if (status !== 'breached' && status !== 'target') {
+    steps.push(`If it WINS: balance ${usd(ifWin.balance)}, room ${usd(ifWin.remaining)} → next risk ${usd(ifWin.nextRisk)}.`);
+    steps.push(`If it LOSES: balance ${usd(ifLoss.balance)}, room ${usd(ifLoss.remaining)} → next risk ${usd(ifLoss.nextRisk)}.`);
+    if (x.dailyLimit > 0) steps.push(`Today: ${usd(Math.max(0, dailyLeft))} of the daily limit left = ${tradesLeftToday} more losing trade${tradesLeftToday === 1 ? '' : 's'} at this size.`);
+    if (x.target > 0) steps.push(Number.isFinite(winsToTarget) ? `Target: ${usd(toTarget)} to go ≈ ${winsToTarget} win${winsToTarget === 1 ? '' : 's'} at this size.` : `Target: ${usd(toTarget)} to go.`);
+  }
+  return { status, headline, steps, ifWin, ifLoss, toTarget, winsToTarget, tradesLeftToday, lossStreak };
+}

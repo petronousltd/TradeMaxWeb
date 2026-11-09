@@ -100,6 +100,18 @@ const TARGET_MODES: Array<[TargetMode, string]> = [
 ];
 const PERP_KINDS = /^(binance|bybit|okx|bitget|hyperliquid|energy|deribit|kraken|bitmex|phemex)$/;
 
+/** The instrument kind of a feed + symbol (futures, forex, crypto spot / perp, stock, CFD, synthetic) — shared with the Prop calc. */
+export function instrumentKindFor(feedKind: string, sym: string): InstrumentKind {
+  if (futuresTick(sym) !== undefined && !/USDT?$/.test(sym)) return 'futures';
+  const cat = categoryOf(feedKind, sym);
+  if (cat === 'forex') return 'forex';
+  if (cat === 'crypto') return PERP_KINDS.test(feedKind) || /:/.test(sym) ? 'crypto-perp' : 'crypto-spot';
+  if (cat === 'synthetic') return 'synthetic';
+  if (cat === 'stocks') return PERP_KINDS.test(feedKind) ? 'crypto-perp' : 'stock';
+  if (cat === 'gold' || cat === 'commodities' || cat === 'indices') return PERP_KINDS.test(feedKind) ? 'crypto-perp' : 'cfd';
+  return 'custom';
+}
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const money = (x: number, ccy: string) =>
   Number.isFinite(x) ? `${x < 0 ? '−' : ''}${ccy === 'USD' ? '$' : ''}${Math.abs(x).toLocaleString(undefined, { maximumFractionDigits: Math.abs(x) >= 100 ? 0 : 2 })}${ccy === 'USD' ? '' : ` ${ccy}`}` : '—';
@@ -195,18 +207,7 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
     return a !== undefined && bd !== undefined && a > bd ? a - bd : undefined;
   };
   const feedKind = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? '';
-  const kindForChart = (): InstrumentKind => {
-    const kind = feedKind();
-    const sym = app.feed?.symbol ?? '';
-    if (futuresTick(sym) !== undefined && !/USDT?$/.test(sym)) return 'futures';
-    const cat = categoryOf(kind, sym);
-    if (cat === 'forex') return 'forex';
-    if (cat === 'crypto') return PERP_KINDS.test(kind) || /:/.test(sym) ? 'crypto-perp' : 'crypto-spot';
-    if (cat === 'synthetic') return 'synthetic';
-    if (cat === 'stocks') return PERP_KINDS.test(kind) ? 'crypto-perp' : 'stock';
-    if (cat === 'gold' || cat === 'commodities' || cat === 'indices') return PERP_KINDS.test(kind) ? 'crypto-perp' : 'cfd';
-    return 'custom';
-  };
+  const kindForChart = (): InstrumentKind => instrumentKindFor(feedKind(), app.feed?.symbol ?? '');
   const applyPreset = (kind: InstrumentKind) => {
     const sym = app.feed?.symbol ?? '';
     const p = presetFor(kind, sym, app.grid?.rowSize ?? 0, { tick: futuresTick(sym), pointValue: futuresPointValue(sym) });
