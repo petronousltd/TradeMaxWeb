@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lossLadder, propFloor, propPlan, propSize, PropSizeInput, replayLog, rulesFromPct, simulate } from '../src/exec/propCalc';
+import { accountHealth, failPrices, liquidationPrices, lossLadder, openPnl, propFloor, propPlan, propSize, PropSizeInput, replayLog, rulesFromPct, simulate } from '../src/exec/propCalc';
 
 const ACC = { startBalance: 50_000, maxDD: 2_000, type: 'trailing-intraday' as const, lock: true, divisor: 7 };
 const base: PropSizeInput = { ...ACC, balance: 50_000, peak: 50_000, stopPoints: 18, pointValue: 2, commission: 1.24, dailyLimit: 0, todayPnl: 0, rewardR: 2 };
@@ -137,5 +137,28 @@ describe('dynamic plan', () => {
     expect(propPlan({ ...P, balance: 53_000, peak: 53_000 }).status).toBe('target');
     expect(propPlan({ ...P, balance: 48_000 }).status).toBe('breached');
     expect(propPlan({ ...P, dailyLimit: 0 }).tradesLeftToday).toBe(Infinity);
+  });
+});
+
+describe('order ticket numbers', () => {
+  it('fail price: the move that uses the room left, costs included', () => {
+    // 2 lots × $100 per 1.0 move = $200 per point; room $1,000, costs $40 → 4.8 points.
+    const f = failPrices({ entry: 2000, qty: 2, pointValuePerLot: 100, costs: 40, room: 1000 });
+    expect(f.long).toBeCloseTo(1995.2, 9);
+    expect(f.short).toBeCloseTo(2004.8, 9);
+    expect(failPrices({ entry: 2000, qty: 0, pointValuePerLot: 100, costs: 0, room: 1000 })).toEqual({});
+  });
+  it('liquidation: 25× with 0.5 % maintenance', () => {
+    const l = liquidationPrices(2000, 25, 0.5);
+    expect(l.long).toBeCloseTo(2000 * (1 - 0.035), 9);
+    expect(l.short).toBeCloseTo(2000 * (1 + 0.035), 9);
+    expect(liquidationPrices(2000, 1, 0.5)).toEqual({});
+  });
+  it('open P&L and account health', () => {
+    const o = { side: 'short' as const, symbol: 'X', entry: 100, qty: 3, stop: 101, target: 98, pointValuePerLot: 10, costs: 6, t: 0 };
+    expect(openPnl(o, 99)).toBeCloseTo(24, 9);
+    const h = accountHealth({ equity: 49_200, floor: 48_000, maxDD: 2_000 });
+    expect(h).toMatchObject({ room: 1200, pct: 0.6, level: 'good' });
+    expect(accountHealth({ equity: 48_300, floor: 48_000, maxDD: 2_000 }).level).toBe('danger');
   });
 });

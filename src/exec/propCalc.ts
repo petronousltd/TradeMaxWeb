@@ -325,3 +325,49 @@ export function propPlan(x: PlanInput): PropPlan {
   }
   return { status, headline, steps, ifWin, ifLoss, toTarget, winsToTarget, tradesLeftToday, lossStreak };
 }
+
+// ── Order-ticket numbers for the Prop calc (leverage, fail price, account health, open P&L) ──
+
+/** Prices where a position of `qty` lots, opened at `entry`, takes the account to the max-loss floor (costs incl.). */
+export function failPrices(x: { entry: number; qty: number; pointValuePerLot: number; costs: number; room: number }): { long?: number; short?: number } {
+  const perPrice = x.qty * x.pointValuePerLot;
+  if (!(perPrice > 0) || !(x.entry > 0)) return {};
+  const move = (x.room - x.costs) / perPrice;
+  if (!(move > 0)) return { long: x.entry, short: x.entry };
+  return { long: x.entry - move > 0 ? x.entry - move : undefined, short: x.entry + move };
+}
+
+/** Margin liquidation prices (isolated, linear) for both sides; none without leverage. */
+export function liquidationPrices(entry: number, leverage: number, maintMarginPct: number): { long?: number; short?: number } {
+  if (!(leverage > 1) || !(entry > 0)) return {};
+  const d = 1 / leverage - maintMarginPct / 100;
+  if (!(d > 0)) return { long: entry, short: entry };
+  return { long: entry * (1 - d), short: entry * (1 + d) };
+}
+
+export interface OpenPosition {
+  side: 'long' | 'short';
+  symbol: string;
+  entry: number;
+  qty: number;
+  stop: number;
+  target: number;
+  /** Account currency per 1.0 price move per lot. */
+  pointValuePerLot: number;
+  /** Round-trip costs of the position, account currency. */
+  costs: number;
+  t: number;
+}
+
+/** Unrealized P&L of an open paper position at `price`, round-trip costs deducted. */
+export function openPnl(o: OpenPosition, price: number): number {
+  const g = o.side === 'long' ? 1 : -1;
+  return Number.isFinite(price) ? g * (price - o.entry) * o.qty * o.pointValuePerLot - o.costs : -o.costs;
+}
+
+/** Account health: room above the max-loss floor (open P&L included) as a share of the max loss. */
+export function accountHealth(x: { equity: number; floor: number; maxDD: number }): { room: number; pct: number; level: 'good' | 'watch' | 'danger' } {
+  const room = x.equity - x.floor;
+  const pct = Math.max(0, Math.min(1, room / Math.max(1e-9, x.maxDD)));
+  return { room, pct, level: pct > 0.5 ? 'good' : pct > 0.25 ? 'watch' : 'danger' };
+}

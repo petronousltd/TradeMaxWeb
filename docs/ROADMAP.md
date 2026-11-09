@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.10 — Prop calc: leverage, trading power, % sizing, fail price, account health, live recalculation
+
+- Order section: leverage (1× / 5× / 10× / 25× / 50× / 100× or typed; empty = the asset default), size by the ÷N risk,
+  an order value in $ or a % of the trading power (balance × leverage; 25 / 50 / 75 / 100 % buttons) — with a warning
+  when that size risks more than the ÷N budget or the room left; estimated slippage (ticks / side), fee % per side.
+- Results: trading power, order value · margin · leverage of the balance, slippage $, fee $, fail price (where the
+  trade takes the account to the max-loss floor, costs and open P&L incl.) and margin liquidation — long and short.
+- Account health: 5-segment bar and %, account value, leverage used, unrealized P&L, room to the floor; "Open paper
+  trade" tracks the sized trade live, "Close & log" books its P&L into the trade log (src/exec/propCalc.ts
+  failPrices / liquidationPrices / openPnl / accountHealth).
+- Recalculates while typing (results side; the field keeps the caret). A daily loss limit alone is used as the
+  drawdown. New account size moves balance / peak when nothing is logged. New installs default to an ATR stop.
+
 ## v1.42.9 — NY 9AM FVG scalp (Casper SMC 1-minute strategy) on the chart and as a scanner
 
 - Rules (src/indicators/nyOrbFvg.ts, no look-ahead): the 9:00–9:05 New York candle's high / low; a break that leaves a
