@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.16 — DRT HH/LL: a structure dealing range with an HTF filter, on the chart and as a scanner
+
+- New model next to the DRT (drt.ts / drtMount.ts unchanged): src/indicators/drtHhLl.ts. Swings labelled HH / HL /
+  LH / LL; a new HH sets a long range from the HL that started the leg to the HH (buy the 25 / 50 / 75DRT pullback,
+  stop below the HL, target the HH or ½ range beyond); a new LL the mirror short. Ends on a close back through the
+  range start, the opposite structure, 30 bars without a pullback, or price already through it when confirmed.
+- Higher timeframe: 4h and / or 1D candles built from the chart's bars (completed only), trend up = HH + HL, down =
+  LH + LL; with the filter on, entries only in that direction ("HTF not aligned, no entry" otherwise).
+- DRT group: "DRT HH/LL" (chart layer: labels, range, entry / SL / TP, HTF chip) and "HH/LL scan" (every asset of
+  the market: in trade → aligned setups → HTF-blocked → recent, with HTF now). Not yet backtested.
+
 ## v1.42.15 — Trade calc: $ loss / $ profit planning, open position, broker ticket, size vs balance
 
 - Risk as "$ loss at the stop"; targets by "$ profit" (the TP price is worked out per scale-out share, rounded so it

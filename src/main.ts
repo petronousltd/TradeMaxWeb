@@ -925,6 +925,8 @@ import { mountTmScanners } from './ui/tmScannerMount';
 mountTmScanners({ app, chart });
 import { mountDrt } from './ui/drtMount';
 mountDrt({ app, chart });
+import { mountDrtHhLl } from './ui/drtHhLlMount';
+mountDrtHhLl({ app, chart });
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';
