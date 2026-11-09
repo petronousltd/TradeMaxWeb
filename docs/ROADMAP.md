@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.17 — DRT HH/LL: entry named by its chart line, exit on opposite structure, backtest results
+
+- Entry depth is named by the line it sits on: "Entry at the 50DRT", "Shallow: 75DRT for buys · 25DRT for sells",
+  "Deep: 25DRT for buys · 75DRT for sells"; the chart's entry line and the scanner show it (e.g. ENTRY BUY (75DRT)).
+- Option "Exit on opposite LL / HH" (off by default): a new LL closes an open long at that bar's close (a new HH a
+  short); shown as "closed on the new LL / HH".
+- Backtest (scripts/drtHhLlStudy.ts, 84 markets 5m–4h, chosen on the older 70 %, judged on the newest 30 %, costs
+  × 1.25): app default on 4h with the HTF filter +0.04R per trade (not significant), 1h −0.05R, 15m −0.30R, 5m
+  −0.31R; the exit option did not improve it (4h +0.01R). The scanner shows these numbers. Unproven.
+
 ## v1.42.16 — DRT HH/LL: a structure dealing range with an HTF filter, on the chart and as a scanner
 
 - New model next to the DRT (drt.ts / drtMount.ts unchanged): src/indicators/drtHhLl.ts. Swings labelled HH / HL /

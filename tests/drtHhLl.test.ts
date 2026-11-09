@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DrtBar } from '../src/indicators/drt';
-import { DEFAULT_HHLL, hhllHtfMults, htfHhLlTrend, runDrtHhLl } from '../src/indicators/drtHhLl';
+import { DEFAULT_HHLL, hhllEntryLine, hhllHtfMults, HhLlTrade, htfHhLlTrend, runDrtHhLl } from '../src/indicators/drtHhLl';
 
 const M = 60_000;
 /** Bars along straight legs between [barIndex, price] points (each bar ±0.1 around its open / close). */
@@ -75,6 +75,46 @@ describe('DRT HH / LL', () => {
       expect(part.ranges.map((r) => [r.dir, r.originI, r.defI])).toEqual(full.ranges.filter((r) => r.defI < n).map((r) => [r.dir, r.originI, r.defI]));
       expect(part.trades.map((t) => [t.i, t.entry])).toEqual(full.trades.filter((t) => t.i < n).map((t) => [t.i, t.entry]));
     }
+  });
+});
+
+describe('entry naming and exit on opposite structure', () => {
+  it('names the entry by the chart line it sits on', () => {
+    expect(hhllEntryLine(1, '50')).toBe('50DRT');
+    expect(hhllEntryLine(1, '25')).toBe('75DRT'); // a shallow buy pullback stops at the 75DRT
+    expect(hhllEntryLine(1, '75')).toBe('25DRT');
+    expect(hhllEntryLine(-1, '25')).toBe('25DRT');
+    expect(hhllEntryLine(-1, '75')).toBe('75DRT');
+    // …and the engine's entry really is on that line.
+    const r = runDrtHhLl(UP, { ...DEFAULT_HHLL, level: '25' }).ranges[0];
+    expect((r.entry - r.lo) / (r.hi - r.lo)).toBeCloseTo(0.75, 6);
+  });
+
+  // Long fills at the 50DRT (~110), price makes a lower high and then a NEW LL (106) above the stop, then rallies.
+  const FLIP = path([
+    [0, 100],
+    [10, 110],
+    [20, 104],
+    [30, 116],
+    [40, 109],
+    [46, 113],
+    [56, 106],
+    [75, 124],
+  ]);
+  it('off (default): the long rides through the LL to its target', () => {
+    const t = runDrtHhLl(FLIP).trades[0] as HhLlTrade;
+    expect(t).toMatchObject({ dir: 1, how: 'target' });
+    expect(t.exitWhy).toBeUndefined();
+  });
+  it('on: the long is closed at the close of the bar that confirms the new LL', () => {
+    const res = runDrtHhLl(FLIP, { ...DEFAULT_HHLL, exitOnFlip: true });
+    const t = res.trades[0] as HhLlTrade;
+    expect(t).toMatchObject({ dir: 1, how: 'time', exitWhy: 'structure' });
+    const ll = res.swings.find((s) => s.label === 'LL')!;
+    expect(t.exitI).toBe(ll.knownI);
+    expect(t.exit).toBeCloseTo(FLIP[ll.knownI].c, 9);
+    expect(t.r).toBeLessThan(0);
+    expect(t.r).toBeGreaterThan(-1); // out before the stop
   });
 });
 

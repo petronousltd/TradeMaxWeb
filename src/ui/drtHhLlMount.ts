@@ -16,7 +16,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DrtBar, DrtStatus, drtStatus } from '../indicators/drt';
-import { DEFAULT_HHLL, HhLlRange, HhLlResult, hhllHtfBlocked, hhllHtfMults, runDrtHhLl } from '../indicators/drtHhLl';
+import { DEFAULT_HHLL, hhllEntryLine, HhLlRange, HhLlResult, hhllHtfBlocked, hhllHtfMults, HhLlTrade, runDrtHhLl } from '../indicators/drtHhLl';
 import type { ChartView } from './chart';
 
 const KEY = 'trademax.drtHhLl.v1';
@@ -32,14 +32,17 @@ const HTF_LABEL: Record<HtfSel, string> = { off: 'No HTF filter', '4h': 'HTF 4h 
 
 export interface DrtHhLlSettings {
   enabled: boolean;
+  /** Pullback depth from the range's end: 25 = shallow, 50 = the 50DRT, 75 = deep. */
   level: '25' | '50' | '75';
+  /** Close the trade when the opposite structure prints (a new LL against a long, a new HH against a short). */
+  exitOnFlip: boolean;
   target: 'end' | 'ext';
   htf: HtfSel;
   tf: number;
   max: number;
   showAll: boolean;
 }
-export const DRT_HHLL_DEFAULTS: DrtHhLlSettings = { enabled: false, level: '50', target: 'end', htf: 'both', tf: 3_600_000, max: 80, showAll: false };
+export const DRT_HHLL_DEFAULTS: DrtHhLlSettings = { enabled: false, level: '50', exitOnFlip: false, target: 'end', htf: 'both', tf: 3_600_000, max: 80, showAll: false };
 
 const toDrt = (bs: readonly FootprintBar[]): DrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
 
@@ -50,8 +53,8 @@ function htfNamesFor(tfMs: number, sel: HtfSel): string[] {
 }
 
 /** Engine run for the settings at a chart timeframe (pure; used by the chart layer and the scanner). */
-export function drtHhLlRun(bars: readonly DrtBar[], s: Pick<DrtHhLlSettings, 'level' | 'target' | 'htf'>, tfMs: number): HhLlResult & { htfNames: string[] } {
-  const res = runDrtHhLl(bars, { ...DEFAULT_HHLL, level: s.level, target: s.target, htf: hhllHtfMults(tfMs, s.htf) });
+export function drtHhLlRun(bars: readonly DrtBar[], s: Pick<DrtHhLlSettings, 'level' | 'target' | 'htf' | 'exitOnFlip'>, tfMs: number): HhLlResult & { htfNames: string[] } {
+  const res = runDrtHhLl(bars, { ...DEFAULT_HHLL, level: s.level, target: s.target, exitOnFlip: !!s.exitOnFlip, htf: hhllHtfMults(tfMs, s.htf) });
   return { ...res, htfNames: htfNamesFor(tfMs, s.htf) };
 }
 
@@ -59,6 +62,14 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : Number(v.toPrecision(6)).toString());
 const rrOf = (r: HhLlRange) => (Number.isFinite(r.entry) && r.entry !== r.stop ? Math.abs(r.target - r.entry) / Math.abs(r.entry - r.stop) : NaN);
 const trendTxt = (v: number) => (v === 1 ? 'up (HH+HL)' : v === -1 ? 'down (LH+LL)' : 'mixed');
+/** Entry depth choices, named by the chart lines they sit on. */
+const DEPTHS: Array<['25' | '50' | '75', string]> = [
+  ['50', 'Entry at the 50DRT (equilibrium)'],
+  ['25', 'Shallow entry: 75DRT for buys · 25DRT for sells'],
+  ['75', 'Deep entry: 25DRT for buys · 75DRT for sells'],
+];
+/** How a closed trade ended. */
+const endTxt = (t: HhLlTrade | undefined, dir: number) => (t?.exitWhy === 'structure' ? `closed on the new ${dir === 1 ? 'LL' : 'HH'}` : t?.how === 'target' ? 'hit TP' : t?.how === 'stop' ? 'hit SL' : 'closed');
 const RANK: Record<DrtStatus['kind'], number> = { trade: 0, setup: 1, recent: 2, none: 3 };
 /** HTF agreement text for a range: e.g. "4h up (HH+HL) ✓ · 1D mixed ✗". */
 const htfAgree = (r: HhLlRange, names: string[]) =>
@@ -90,7 +101,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     if (closed.length < 60) return undefined;
     const last = closed[closed.length - 1];
     const tf = chartTf();
-    const key = `${S.level}|${S.target}|${S.htf}|${tf}|${closed.length}|${closed[0].start}|${last.start}|${last.close}`;
+    const key = `${S.level}|${S.exitOnFlip}|${S.target}|${S.htf}|${tf}|${closed.length}|${closed[0].start}|${last.start}|${last.close}`;
     if (cache?.key !== key) {
       const bars = toDrt(closed);
       const res = drtHhLlRun(bars, S, tf);
@@ -184,11 +195,11 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
           const entry = st.trade?.entry ?? r.entry;
           seg(r.stop, '#ef5350', `SL ${fmtP(r.stop)}`, 1, [2, 3]);
           seg(r.target, '#26a69a', `TP ${fmtP(r.target)}`, 1, [2, 3]);
-          seg(entry, r.dir === 1 ? '#26a69a' : '#ef5350', `ENTRY ${r.dir === 1 ? 'BUY' : 'SELL'} ${fmtP(entry)}`, 2);
+          seg(entry, r.dir === 1 ? '#26a69a' : '#ef5350', `ENTRY ${r.dir === 1 ? 'BUY' : 'SELL'} ${fmtP(entry)} (${hhllEntryLine(r.dir, S.level)})`, 2);
         }
         // State chip.
         const side = r.dir === 1 ? 'LONG' : 'SHORT';
-        const what = st.kind === 'trade' ? `IN TRADE ${side}` : st.kind === 'setup' ? (hhllHtfBlocked(r) ? `SETUP ${side} — HTF not aligned, no entry` : `SETUP ${side} — waiting for the ${S.level}DRT pullback`) : st.kind === 'recent' ? `${side} ${st.trade?.how === 'target' ? 'hit TP' : st.trade?.how === 'stop' ? 'hit SL' : 'closed'} ${st.barsAgo} bars ago` : 'last range';
+        const what = st.kind === 'trade' ? `IN TRADE ${side}` : st.kind === 'setup' ? (hhllHtfBlocked(r) ? `SETUP ${side} — HTF not aligned, no entry` : `SETUP ${side} — waiting for the ${hhllEntryLine(r.dir, S.level)} pullback`) : st.kind === 'recent' ? `${side} ${endTxt(st.trade as HhLlTrade | undefined, r.dir)} ${st.barsAgo} bars ago` : 'last range';
         const agree = htfAgree(r, res.htfNames);
         const chip = `DRT HH/LL · new ${r.hhll} · ${what}${agree ? ` · ${agree}` : ''}`;
         g.globalAlpha = 1;
@@ -211,6 +222,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
   // ── Scanner ──
   interface Row {
     info: SymbolInfo;
+    level?: DrtHhLlSettings['level'];
     st?: DrtStatus;
     htfNames?: string[];
     htfNow?: number[];
@@ -235,13 +247,14 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     const side = g.dir === 1 ? 'BUY' : 'SELL';
     const cls = g.dir === 1 ? 'dhl-buy' : 'dhl-sell';
     const rr = rrOf(g);
-    const lv = `entry ${fmtP(s.trade?.entry ?? g.entry)} · SL ${fmtP(g.stop)} · TP ${fmtP(g.target)}${Number.isFinite(rr) ? ` · ${rr.toFixed(1)}R` : ''}`;
+    const lv = `entry ${fmtP(s.trade?.entry ?? g.entry)} (${hhllEntryLine(g.dir, r.level ?? S.level)}) · SL ${fmtP(g.stop)} · TP ${fmtP(g.target)}${Number.isFinite(rr) ? ` · ${rr.toFixed(1)}R` : ''}`;
     const agree = htfAgree(g, r.htfNames ?? []);
     const how = `new ${g.hhll}${agree ? ` · ${agree}` : ''}`;
     if (s.kind === 'trade') return `<b class="${cls}">${side} in trade</b> · ${s.barsAgo} bars<div>${lv}</div><div class="dhl-muted">${esc(how)}</div>`;
     if (s.kind === 'setup' && hhllHtfBlocked(g)) return `<span class="dhl-muted"><b>${side} setup — HTF not aligned, no entry</b> · ${s.barsAgo} bars ago</span><div class="dhl-muted">${lv}</div><div class="dhl-muted">${esc(how)}</div>`;
     if (s.kind === 'setup') return `<b class="dhl-setup">${side} setup</b> · ${s.barsAgo} bars ago<div>${lv}</div><div class="dhl-muted">${esc(how)}</div>`;
-    const res = s.trade?.how === 'target' ? '<span class="dhl-buy">TP hit</span>' : s.trade?.how === 'stop' ? '<span class="dhl-sell">SL hit</span>' : 'closed';
+    const tr = s.trade as HhLlTrade | undefined;
+    const res = tr?.exitWhy === 'structure' ? `closed on the new ${g.dir === 1 ? 'LL' : 'HH'}` : tr?.how === 'target' ? '<span class="dhl-buy">TP hit</span>' : tr?.how === 'stop' ? '<span class="dhl-sell">SL hit</span>' : 'closed';
     return `${side} · ${s.barsAgo} bars ago · ${res} (${(s.trade?.r ?? 0).toFixed(2)}R)${now}`;
   };
 
@@ -257,7 +270,8 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
         <div class="dhl-bar">
           <b>${esc(kind || kindNow())}</b>
           <select data-dhl="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
-          <select data-dhl="level">${(['50', '75', '25'] as const).map((l) => `<option value="${l}"${l === S.level ? ' selected' : ''}>${l}DRT pullback entry</option>`).join('')}</select>
+          <select data-dhl="level">${DEPTHS.map(([l, txt]) => `<option value="${l}"${l === S.level ? ' selected' : ''}>${txt}</option>`).join('')}</select>
+          <label class="dhl-chk" title="Close the trade at the close of the bar where the opposite structure is confirmed (a new LL against a long, a new HH against a short)"><input type="checkbox" data-dhl="flip"${S.exitOnFlip ? ' checked' : ''}> Exit on opposite LL / HH</label>
           <select data-dhl="target"><option value="end"${S.target === 'end' ? ' selected' : ''}>TP at the HH / LL</option><option value="ext"${S.target === 'ext' ? ' selected' : ''}>TP ½ range beyond</option></select>
           <select data-dhl="htf">${(Object.keys(HTF_LABEL) as HtfSel[]).map((h) => `<option value="${h}"${h === S.htf ? ' selected' : ''}>${HTF_LABEL[h]}</option>`).join('')}</select>
           <select data-dhl="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === S.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
@@ -265,7 +279,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
           <label class="dhl-chk"><input type="checkbox" data-dhl="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="dhl-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
-        <div class="dhl-note">Range from the HL to a new HH (buy the discount) or from the LH to a new LL (sell the premium); HTF trend = HH+HL up / LH+LL down on completed 4h / 1D candles built from the scanned bars. Not yet backtested — paper trade it first.</div>
+        <div class="dhl-note">Range from the HL to a new HH (buy the discount) or from the LH to a new LL (sell the premium); HTF trend = HH+HL up / LH+LL down on completed 4h / 1D candles built from the scanned bars. Backtest (84 markets, newest 30 % unseen, after costs): 4h with the HTF filter ≈ +0.04R per trade (not significant), 1h −0.05R, 15m −0.30R, 5m −0.31R; exit on the opposite LL / HH did not improve it. Unproven — paper trade it first.</div>
         <table class="dhl-table"><thead><tr><th>Asset</th><th>Price</th><th>DRT HH/LL ${esc(tfLabel(S.tf))}</th><th></th></tr></thead><tbody>
         ${
           shown.length
@@ -307,6 +321,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
             const res = drtHhLlRun(bars, settings, settings.tf);
             r.st = drtStatus(res, bars.length, res.expiry, 10);
             r.htfNames = res.htfNames;
+            r.level = settings.level;
             r.htfNow = res.htfNow;
             r.price = fp[fp.length - 1]?.close;
           } catch (e) {
@@ -320,7 +335,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
         }
       };
       await Promise.all([worker(), worker(), worker()]);
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${settings.level}DRT · ${HTF_LABEL[settings.htf]}`;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${DEPTHS.find(([l]) => l === settings.level)?.[1] ?? ''}${settings.exitOnFlip ? ' · exit on opposite LL / HH' : ''} · ${HTF_LABEL[settings.htf]}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -364,6 +379,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
       else if (act === 'target') S.target = v === 'ext' ? 'ext' : 'end';
       else if (act === 'htf') S.htf = (['off', '4h', '1d', 'both'] as const).find((x) => x === v) ?? 'both';
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
+      else if (act === 'flip') S.exitOnFlip = (t as HTMLInputElement).checked;
       else return;
       if (act !== 'max' && act !== 'all' && act !== 'tf') rows = [];
       save();

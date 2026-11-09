@@ -45,9 +45,29 @@ export interface HhLlParams {
   maxHold: number;
   /** Higher timeframes as multiples of the chart's bar (e.g. [16] = 4h on 15m bars); every one must agree. [] = off. */
   htf: number[];
+  /**
+   * Exit on opposite structure: an open long is closed at the close of the bar where a new LL is confirmed (a short on
+   * a new HH); the new opposite range can then be traded (HTF filter permitting).
+   */
+  exitOnFlip: boolean;
 }
 
-export const DEFAULT_HHLL: HhLlParams = { k: 3, level: '50', target: 'end', buf: 0.1, expiry: 30, minAtr: 1.5, maxAtr: 25, maxHold: 120, htf: [] };
+export const DEFAULT_HHLL: HhLlParams = { k: 3, level: '50', target: 'end', buf: 0.1, expiry: 30, minAtr: 1.5, maxAtr: 25, maxHold: 120, htf: [], exitOnFlip: false };
+
+/** A DRT HH/LL trade; `exitWhy: 'structure'` = closed by the opposite structure (exitOnFlip). */
+export interface HhLlTrade extends DrtTrade {
+  exitWhy?: 'structure';
+}
+
+/**
+ * The chart line an entry sits on. `level` is the pullback depth from the range's end (25 = shallow, 75 = deep); the
+ * chart's DRT lines count up from the DRL, so a buy's shallow 25 % pullback is on the 75DRT and a sell's on the 25DRT.
+ */
+export function hhllEntryLine(dir: DrtDir, level: HhLlParams['level']): '25DRT' | '50DRT' | '75DRT' {
+  if (level === '50') return '50DRT';
+  const shallow = level === '25';
+  return dir === 1 ? (shallow ? '75DRT' : '25DRT') : shallow ? '25DRT' : '75DRT';
+}
 
 export interface HhLlRange extends DrtRange {
   /** The structure that made the range: a new HH (long) or a new LL (short). */
@@ -163,6 +183,13 @@ export function runDrtHhLl(b: readonly DrtBar[], p: HhLlParams = DEFAULT_HHLL): 
       htfAt: htfs.length ? htfs.map((x) => x[i]) : undefined,
     };
     if (active && active.r.fillI === undefined && !active.r.dead) active.r.dead = 'expired';
+    // Exit on opposite structure: close the open trade at this bar's close (the swing is known now, nothing ahead).
+    const open = pos as HhLlTrade | null;
+    if (p.exitOnFlip && open && open.dir !== dir && i > open.i) {
+      const risk = Math.abs(open.entry - open.stop);
+      Object.assign(open, { exitI: i, exit: b[i].c, r: ((b[i].c - open.entry) * open.dir) / risk, how: 'time', exitWhy: 'structure' });
+      pos = null;
+    }
     ranges.push(r);
     // Price already closed back beyond the range's origin by the time the swing is known: the structure failed.
     if (dir === 1 ? b[i].c < lo : b[i].c > hi) {
