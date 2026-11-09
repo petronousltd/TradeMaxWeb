@@ -6,6 +6,7 @@ import { isVendorKind, vendorPickerSymbols } from './vendors';
 import { TRADINGVIEW_POPULAR } from './tradingview';
 import { mt5Symbols } from './mt5Data';
 import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
+import { BREAKOUT_MARKETS } from './breakout';
 
 /**
  * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
@@ -304,6 +305,7 @@ export function fallbackSymbols(kind: string): SymbolInfo[] {
     return ['btcusd', 'ethusd', 'xrpusd', 'solusd', 'dogeusd', 'adausd', 'linkusd', 'ltcusd', 'avaxusd', 'usdcusd', 'btceur', 'etheur', 'btcgbp', 'eurusd', 'gbpusd'].map((s) => ({ symbol: s, base: s.slice(0, -3).toUpperCase(), quote: s.slice(-3).toUpperCase() }));
   if (kind === 'finnhub') return FINNHUB_POPULAR.slice();
   if (kind === 'energy') return ENERGY_MARKETS.map((m) => ({ ...m }));
+  if (kind === 'breakout') return breakoutList();
   if (kind === 'vest') return VEST_POPULAR.map(([symbol, base, name, market]) => ({ symbol, base, quote: 'USD', name: `${base} · ${name}`, market }));
   if (kind === 'alpaca') return ALPACA_POPULAR.slice();
   if (kind === 'tradingview') return TRADINGVIEW_POPULAR.map((x) => ({ ...x }));
@@ -354,6 +356,33 @@ const VEST_POPULAR: Array<[string, string, string, string]> = [
   ['TSLA-USD-PERP', 'TSLA', 'Tesla', 'stocks'],
   ['AAPL-USD-PERP', 'AAPL', 'Apple Inc', 'stocks'],
 ];
+
+/** Breakout Prop's markets with its limits in the name (price / volume filled from the Hyperliquid twin). */
+function breakoutList(): SymbolInfo[] {
+  return BREAKOUT_MARKETS.map(([symbol, coin, market, max, lev, fee]) => ({
+    symbol,
+    base: coin.replace(/^xyz:/, '').replace(/^k(?=[A-Z])/, ''),
+    quote: 'USD',
+    market,
+    name: `${lev}× · max $${max.toLocaleString('en-US')} · fee ${fee}% · priced from Hyperliquid ${coin}`,
+  }));
+}
+
+/** Breakout markets with live price and 24h volume from Hyperliquid (main perp dex + the xyz RWA dex). */
+async function fetchBreakoutSymbols(fetchFn: FetchLike): Promise<SymbolInfo[]> {
+  const info = (dex?: string) =>
+    getJson(fetchFn, 'https://api.hyperliquid.xyz/info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dex ? { type: 'metaAndAssetCtxs', dex } : { type: 'metaAndAssetCtxs' }),
+    }).then(parseHyperliquid);
+  const [main, xyz] = await Promise.all([info(), info('xyz').catch(() => [] as SymbolInfo[])]);
+  const live = new Map([...main, ...xyz].map((s) => [s.symbol, s]));
+  const coinOf = new Map(BREAKOUT_MARKETS.map((m) => [m[0], m[1]]));
+  return breakoutList()
+    .map((s) => ({ ...s, ...pick(live.get(coinOf.get(s.symbol) ?? '')) }))
+    .sort((a, b) => (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0));
+}
 
 /** Every Vest market: exchangeInfo (names, ticks, class) + 24h volume + mark price. */
 async function fetchVestSymbols(fetchFn: FetchLike): Promise<SymbolInfo[]> {
@@ -483,6 +512,9 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         break;
       case 'vest':
         symbols = await fetchVestSymbols(fetchFn);
+        break;
+      case 'breakout':
+        symbols = await fetchBreakoutSymbols(fetchFn);
         break;
       case 'bitstamp': {
         const pairs = (await getJson(fetchFn, 'https://www.bitstamp.net/api/v2/trading-pairs-info/')) as Json[];

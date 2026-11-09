@@ -81,6 +81,8 @@ const OTHER_DEFAULT_SYMBOL: Record<string, string> = {
   energy: DEFAULT_SYMBOL.energy,
   // Vest Markets: stocks, indices (NQ / ES / YM / RTY), ETFs, commodities, forex and crypto perps.
   vest: DEFAULT_SYMBOL.vest,
+  // Breakout Prop: 66 crypto pairs + XYZ100, S&P500, GOLD, SILVER, CL, BRENTOIL, NATGAS, COPPER (Hyperliquid prices).
+  breakout: DEFAULT_SYMBOL.breakout,
   tradingview: DEFAULT_SYMBOL.tradingview,
   apex: DEFAULT_SYMBOL.apex,
   // Institutional FX venues (LMAX / Cboe FX / both): a currency pair, or a venue instrument id.
@@ -475,6 +477,7 @@ const multi = new MultiChart($('charts'), {
     ...CCXT_VENUES.map((v): [string, string] => [v.kind, v.label]),
     ['energy', 'Oil & Gas'],
     ['vest', 'Vest Markets'],
+    ['breakout', 'Breakout Prop'],
     ['tradingview', 'TradingView sym'],
     ['deriv', 'Deriv (ticks)'],
     ['synthetic', 'Synthetic'],

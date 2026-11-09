@@ -9,6 +9,7 @@ import { CCXT_VENUES, CcxtFeed, ccxtFxRow, ccxtQuoteScale, isCcxtKind } from './
 import { DerivFeed, derivRowSize, normalizeDerivSymbol } from './deriv';
 import { BitgetFeed, CoinbaseFeed, DeribitFeed, EnergyFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
 import { VestFeed, vestSymbol } from './vest';
+import { BreakoutFeed, breakoutCoin, breakoutMarketOf } from './breakout';
 import { MarketFeed } from './feed';
 import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { FinnhubFeed } from './finnhub';
@@ -52,6 +53,7 @@ export const DEFAULT_SYMBOL: Record<string, string> = {
   oanda: OANDA_DEFAULT_SYMBOL,
   energy: 'xyz:CL',
   vest: 'GC-PERP',
+  breakout: 'BTCUSD',
   tradingview: 'NYMEX:CL1!',
   apex: 'NQ',
   'fx-lmax': VENUE_DEFAULT_SYMBOL,
@@ -87,6 +89,8 @@ export function normalizeSymbol(kind: string, raw: string): string {
   if (kind === 'bitfinex') return normalizeBitfinexPair(s);
   // Vest: Vest's own short names work too (NQ, ES, GC, QQQ, BTC, EUR).
   if (kind === 'vest') return vestSymbol(s);
+  // Breakout Prop: its symbol (BTCUSD, S&P500, GOLD …) → the Hyperliquid coin that prices it (BTC, xyz:SP500 …).
+  if (kind === 'breakout') return breakoutCoin(s);
   // Hyperliquid HIP-3 markets: lowercase dex prefix, uppercase asset ("xyz:CL").
   const dex = /^([a-z0-9]+):(.+)$/i.exec(s);
   if (dex && (kind === 'energy' || kind === 'hyperliquid')) return `${dex[1].toLowerCase()}:${dex[2].toUpperCase()}`;
@@ -137,6 +141,13 @@ export function autoRowSize(kind: string, symbol: string): number {
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
   if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
   // Vest: the market's own minimum tick from exchangeInfo (gold 0.1, stocks 0.01, FX 0.00001), else from the price.
+  if (kind === 'breakout') {
+    const name = breakoutMarketOf(symbol)?.[0];
+    const px = name ? cachedSymbol('breakout', name)?.last : undefined;
+    if (px) return rowSizeForPrice(px);
+    const rwa: Record<string, number> = { 'xyz:XYZ100': 2, 'xyz:SP500': 0.5, 'xyz:GOLD': 0.2, 'xyz:NATGAS': 0.001, 'xyz:COPPER': 0.0005 };
+    return /^xyz:/.test(symbol) ? (rwa[symbol] ?? 0.01) : fallbackCryptoRow(symbol.replace(/^k(?=[A-Z])/, ''));
+  }
   if (kind === 'vest') {
     const v = cachedSymbol('vest', symbol);
     // Price-based row (BTC 5, gold 0.2, EUR 0.00005) rounded up to a whole number of the market's ticks.
@@ -214,6 +225,8 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
       return new EnergyFeed(symbol, row);
     case 'vest':
       return new VestFeed(symbol, row);
+    case 'breakout':
+      return new BreakoutFeed(symbol, row);
     case 'bitstamp':
       return new BitstampFeed(symbol, row);
     case 'bitfinex':

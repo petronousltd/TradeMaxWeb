@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.12 — Breakout Prop feed (all 74 markets)
+
+- Breakout Prop (src/feeds/breakout.ts): every market on breakoutprop.com/symbols — 66 crypto pairs plus XYZ100,
+  S&P500, GOLD, SILVER, CL, BRENTOIL, NATGAS, COPPER — with Breakout's leverage, max total size and fee in the symbol
+  list (tabs Crypto · Commodities · Indices), live price and 24h volume.
+- Prices: the Breakout Terminal's feed is private, so each market streams from its Hyperliquid twin (main perp dex for
+  crypto, k-prefixed for BONK / FLOKI / PEPE / SHIB; HIP-3 xyz dex for the RWAs, S&P500 = xyz:SP500): real taker
+  trades, l2 book and candle history, no login. Close proxies, not Breakout's own quotes.
+- Breakout and common names both work: BTCUSD / btc, S&P500 / ES, XYZ100 / NQ, GOLD / XAUUSD, CL / WTI, PEPEUSD.
+
 ## v1.42.11 — Vest Markets feed (all markets), all Apex futures, category tabs in the symbol list
 
 - Vest Markets (src/feeds/vest.ts): every Vest perp — US stocks, indices (NQ / ES / YM / RTY), ETFs (QQQ, SPY, IWM,
