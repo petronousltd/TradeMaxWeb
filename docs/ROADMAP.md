@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.9 — NY 9AM FVG scalp (Casper SMC 1-minute strategy) on the chart and as a scanner
+
+- Rules (src/indicators/nyOrbFvg.ts, no look-ahead): the 9:00–9:05 New York candle's high / low; a break that leaves a
+  fair value gap fully outside the range; bounce rule (default) — tap of the FVG, then an engulfing candle, entry at
+  its close, stop beyond it; or basic — entry at the FVG candle's close, stop at the first close outside the range.
+  2R target, one trade a day, entries 9:05–11:00, flat at 16:00 NY.
+- Chart layer: range box and lines, FVG, ENTRY / SL / TP, state chip (waiting, FVG waiting for tap + engulfing,
+  IN TRADE, hit TP / SL with R, no trade; before 9:00 the time to the next range).
+- Scanner: every asset of the market on 1-minute bars, in trade → FVG waiting → done today; 📈 opens it on 1m.
+- Tested (scripts/casperStudy.ts, 120 days 1m BTC / ETH / SOL / PAXG): bounce rule +0.16R before costs (gold +0.35R),
+  basic −0.08R; crypto fees on 1-minute stops turn it negative — paper / low-cost markets only.
+
 ## v1.42.8 — Prop calc: firm rules in %, lot size with spread, SL / TP, dynamic plan
 
 - Prop firm rules in $ or in % of the account (max loss, daily loss, profit target), with the $ amounts shown.
