@@ -1,0 +1,228 @@
+/**
+ * Prop-firm "Drawdown ÷ 7" risk sizer (pure). The rule: before every trade, risk = remaining drawdown ÷ 7 (divisor
+ * 3–15). Losses shrink the next risk by (N−1)/N, so a losing streak cannot wipe the account quickly; when the trailing
+ * max-loss limit moves up after a win, the room — and the risk — grow back.
+ *
+ *  floor        trailing: min(peak − maxDD, start [if the lock is on]); static: start − maxDD
+ *  remaining    balance − floor
+ *  budget       remaining ÷ divisor (or min(that, daily remaining ÷ 2) with a daily loss limit)
+ *  per contract stop (points) × point value + round-turn commission
+ *  contracts    floor(budget ÷ per contract); 0 → "below 1 contract" (+ the micro contract when there is one)
+ *  losses to min ceil( ln(perContract·N / remaining) / ln((N−1)/N) ): straight losses until the budget < 1 contract
+ *
+ * The rule controls position size; it does not create an edge (see PROP_CALC_NOTE).
+ */
+
+export type DrawdownType = 'trailing-intraday' | 'trailing-eod' | 'static';
+
+export interface PropAccount {
+  startBalance: number;
+  maxDD: number;
+  type: DrawdownType;
+  /** The trailing floor stops at the starting balance (the usual prop rule). */
+  lock: boolean;
+  /** Divisor N (3–15); the video uses 7. */
+  divisor: number;
+}
+
+export interface PropSizeInput extends PropAccount {
+  balance: number;
+  /** Highest balance so far (the trailing floor follows it); ignored for a static drawdown. */
+  peak: number;
+  /** Stop distance in points (price units) and $ per point per contract. */
+  stopPoints: number;
+  pointValue: number;
+  /** Round-turn commission per contract, $. */
+  commission: number;
+  /** Optional daily loss limit $ (0 = off) and today's realised P&L. */
+  dailyLimit: number;
+  todayPnl: number;
+  /** Reward multiple for the target (R). */
+  rewardR: number;
+}
+
+export interface PropSizeResult {
+  floor: number;
+  remaining: number;
+  /** Remaining as a share of the max drawdown (0–1+). */
+  remainingPct: number;
+  budget: number;
+  /** True when the daily limit made the budget smaller. */
+  dailyCapped: boolean;
+  perContract: number;
+  contracts: number;
+  actualRisk: number;
+  targetProfit: number;
+  /** If the next trade loses the full budget: the remaining drawdown and the next budget. */
+  nextRemaining: number;
+  nextBudget: number;
+  /** Straight losses until the budget is smaller than one contract (0 = already). */
+  lossesToMin: number;
+  breached: boolean;
+  warnings: string[];
+}
+
+export const PROP_CALC_NOTE =
+  'This rule controls position size — it does not create an edge. It slows a drawdown down, but a strategy that loses on average still loses, only more slowly. Check your firm\'s current terms (intraday vs end-of-day trailing, the lock level, daily loss limits, consistency rules).';
+
+/** Micro contract for a full-size future (NQ → MNQ …). */
+export const MICRO_OF: Record<string, string> = { NQ: 'MNQ', ES: 'MES', YM: 'MYM', RTY: 'M2K', GC: 'MGC', CL: 'MCL', SI: 'SIL', HG: 'MHG', '6E': 'M6E', BTC: 'MBT', ETH: 'MET' };
+
+export const clampDivisor = (n: number) => Math.max(3, Math.min(15, Math.round(Number.isFinite(n) ? n : 7)));
+
+/** The liquidation floor: trailing = peak − maxDD (capped at the start balance when locked); static = start − maxDD. */
+export function propFloor(a: PropAccount, peak: number): number {
+  if (a.type === 'static') return a.startBalance - a.maxDD;
+  const trail = Math.max(peak, a.startBalance) - a.maxDD;
+  return a.lock ? Math.min(trail, a.startBalance) : trail;
+}
+
+export function propSize(x: PropSizeInput): PropSizeResult {
+  const n = clampDivisor(x.divisor);
+  const k = (n - 1) / n;
+  const floor = propFloor(x, x.peak);
+  const remaining = x.balance - floor;
+  const warnings: string[] = [];
+  const breached = remaining <= 0;
+  let budget = Math.max(0, remaining) / n;
+  let dailyCapped = false;
+  if (x.dailyLimit > 0) {
+    const dailyLeft = x.dailyLimit + Math.min(0, x.todayPnl);
+    const cap = Math.max(0, dailyLeft) / 2;
+    if (cap < budget) {
+      budget = cap;
+      dailyCapped = true;
+    }
+  }
+  const perContract = Math.max(0, x.stopPoints) * Math.max(0, x.pointValue) + Math.max(0, x.commission);
+  const contracts = perContract > 0 ? Math.floor(budget / perContract + 1e-9) : 0;
+  const actualRisk = contracts * perContract;
+  const targetProfit = contracts * Math.max(0, x.stopPoints) * Math.max(0, x.pointValue) * Math.max(0, x.rewardR) - contracts * Math.max(0, x.commission);
+  const nextRemaining = Math.max(0, remaining) - budget;
+  const nextBudget = nextRemaining / n;
+  let lossesToMin = 0;
+  if (perContract > 0 && remaining > 0 && remaining / n >= perContract) lossesToMin = Math.ceil(Math.log((perContract * n) / remaining) / Math.log(k));
+  if (breached) warnings.push('Max-loss limit reached — the account is breached. Stop trading it.');
+  else {
+    if (perContract <= 0) warnings.push('Enter a stop distance and a point value to size the trade.');
+    else if (contracts === 0) warnings.push('Risk budget below 1 contract — use the micro contract, tighten the stop, or stand aside.');
+    if (remaining < 0.25 * x.maxDD) warnings.push(`Remaining drawdown is under 25 % of the max (${Math.round((remaining / x.maxDD) * 100)} %).`);
+    if (dailyCapped) warnings.push('The daily loss limit is the tighter limit today (budget = daily room ÷ 2).');
+  }
+  return { floor, remaining, remainingPct: x.maxDD > 0 ? remaining / x.maxDD : 0, budget, dailyCapped, perContract, contracts, actualRisk, targetProfit, nextRemaining, nextBudget, lossesToMin, breached, warnings };
+}
+
+/** Remaining drawdown and next risk after 0, 1, 2 … straight losses of the full budget. */
+export function lossLadder(remaining: number, divisor: number, steps = 7): Array<{ losses: number; remaining: number; risk: number }> {
+  const n = clampDivisor(divisor);
+  const out: Array<{ losses: number; remaining: number; risk: number }> = [];
+  let r = Math.max(0, remaining);
+  for (let i = 0; i <= steps; i++) {
+    out.push({ losses: i, remaining: r, risk: r / n });
+    r -= r / n;
+  }
+  return out;
+}
+
+export interface LogTrade {
+  pnl: number;
+  /** Trade time, ms (optional; used for end-of-day trailing). */
+  t?: number;
+}
+
+export interface LogRow {
+  pnl: number;
+  balance: number;
+  peak: number;
+  floor: number;
+  remaining: number;
+  /** Risk for the NEXT trade after this one. */
+  nextRisk: number;
+  breached: boolean;
+}
+
+/**
+ * Replays a trade log: balance, high-water mark, floor, remaining drawdown and the next ÷N risk after each trade.
+ * Intraday trailing follows every closed trade's balance; end-of-day trailing only the last balance of each day
+ * (by `t`, UTC — trades without a time count as their own day). Stops changing once breached.
+ */
+export function replayLog(a: PropAccount, trades: readonly LogTrade[]): LogRow[] {
+  const n = clampDivisor(a.divisor);
+  const rows: LogRow[] = [];
+  let bal = a.startBalance;
+  let peak = a.startBalance;
+  let breached = false;
+  const day = (t?: number) => (t === undefined ? NaN : Math.floor(t / 86_400_000));
+  for (let i = 0; i < trades.length; i++) {
+    bal += breached ? 0 : trades[i].pnl;
+    const endOfDay = a.type !== 'trailing-eod' || i === trades.length - 1 || !(day(trades[i].t) === day(trades[i + 1].t));
+    if (a.type !== 'static' && endOfDay && !breached) peak = Math.max(peak, bal);
+    const floor = propFloor(a, peak);
+    const remaining = bal - floor;
+    if (remaining <= 0) breached = true;
+    rows.push({ pnl: trades[i].pnl, balance: bal, peak, floor, remaining, nextRisk: breached ? 0 : remaining / n, breached });
+  }
+  return rows;
+}
+
+export interface SimInput extends PropAccount {
+  trades: number;
+  sims: number;
+  /** 0–1 */
+  winRate: number;
+  /** Reward multiple of a win (a loss = −1R). */
+  rewardR: number;
+  /** Fixed $ risk per trade for the comparison (0 = the first ÷N budget). */
+  fixedRisk: number;
+  seed: number;
+}
+
+export interface SimSide {
+  /** Share of runs that hit the floor. */
+  ruin: number;
+  /** Median remaining drawdown at the end ($). */
+  medianRemaining: number;
+  /** Median ending balance ($). */
+  medianBalance: number;
+}
+
+/** Monte-Carlo: the same win / loss sequences sized ÷N vs a fixed $ risk, on the account's floor rules. */
+export function simulate(x: SimInput): { divided: SimSide; fixed: SimSide; fixedRisk: number } {
+  const n = clampDivisor(x.divisor);
+  const fixedRisk = x.fixedRisk > 0 ? x.fixedRisk : x.maxDD / n;
+  let s = (x.seed >>> 0) || 1;
+  const rnd = () => {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
+  };
+  const run = (sized: (remaining: number) => number, wins: boolean[]) => {
+    let bal = x.startBalance;
+    let peak = x.startBalance;
+    for (const w of wins) {
+      const remaining = bal - propFloor(x, peak);
+      if (remaining <= 1e-9) return { bal, remaining: 0, ruined: true };
+      const risk = Math.min(sized(remaining), remaining);
+      bal += w ? risk * x.rewardR : -risk;
+      if (x.type !== 'static') peak = Math.max(peak, bal);
+      if (bal - propFloor(x, peak) <= 1e-9) return { bal, remaining: 0, ruined: true };
+    }
+    return { bal, remaining: bal - propFloor(x, peak), ruined: false };
+  };
+  const div: Array<{ bal: number; remaining: number; ruined: boolean }> = [];
+  const fix: Array<{ bal: number; remaining: number; ruined: boolean }> = [];
+  for (let k = 0; k < Math.max(1, x.sims); k++) {
+    const wins = Array.from({ length: Math.max(1, x.trades) }, () => rnd() < x.winRate);
+    div.push(run((rem) => rem / n, wins));
+    fix.push(run(() => fixedRisk, wins));
+  }
+  const med = (v: number[]) => {
+    const a = [...v].sort((p, q) => p - q);
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  };
+  const side = (r: typeof div): SimSide => ({ ruin: r.filter((z) => z.ruined).length / r.length, medianRemaining: med(r.map((z) => Math.max(0, z.remaining))), medianBalance: med(r.map((z) => z.bal)) });
+  return { divided: side(div), fixed: side(fix), fixedRisk };
+}

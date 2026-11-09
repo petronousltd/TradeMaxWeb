@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.7 — Prop firm calc: drawdown ÷ 7
+
+- 🏦 Prop calc (Trade → Trade manager (paper), and Indicators → Trade manager; src/exec/propCalc.ts,
+  src/ui/propCalcMount.ts): risk on the next trade = remaining drawdown ÷ 7 (divisor 3–15), recalculated before every
+  trade. Account presets 25k / 50k / 100k / 150k, trailing intraday / end-of-day / static drawdown with the trailing
+  lock, balance from the trade log or typed in, optional daily loss limit (budget = daily room ÷ 2).
+- Sizing from the chart's instrument (futures point value / tick, commission), stop in points / ticks / price / ATR ×
+  k: contracts, actual risk, target at R, the next risk if this trade loses, straight losses until the budget is below
+  one contract; warnings (below 1 contract with the micro suggestion, < 25 % room, daily limit, breached).
+- Cash-stack bar, straight-loss ladder, trade log with CSV export, and a Monte-Carlo of ÷N vs a fixed $ risk on the
+  same sequences. Matches the lesson: $2,000 → $285.71; after a loss $1,714.29 → $244.90; MNQ 18-pt stop, $245 → 6.
+  Sizing only — it does not create an edge, and nothing is traded.
+
 ## v1.42.6 — DRT fib: entry zone, SL / TP, model and 4h + 1D check
 
 - DRT fib (Drawing → Fib & Gann): a trade plan on the drawing (src/drawing/geometry.ts drtFibPlan). Direction from how

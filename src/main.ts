@@ -901,6 +901,8 @@ mountFlowPack({ app, chart });
 // Indicators → Trade manager ▾ (and Trade → Trade manager): the professional trade calculator. Before the dropdowns fold the group.
 import { mountTradeCalc } from './ui/tradeCalcMount';
 mountTradeCalc({ app, chart });
+import { mountPropCalc } from './ui/propCalcMount';
+mountPropCalc({ app });
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
 const quantumFlow = mountQuantumFlow({ app, chart });
