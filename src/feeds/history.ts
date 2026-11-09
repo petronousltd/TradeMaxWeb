@@ -4,7 +4,7 @@ import { BinanceFuturesFeed } from './binance';
 import { BybitLinearFeed } from './bybit';
 import { ccxtCandles, CcxtFeed } from './ccxtFeed';
 import { BitgetFeed, CoinbaseFeed, DeribitFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
-import { fetchVestTrades, vestCandles, VestFeed } from './vest';
+import { fetchVestKlines, fetchVestTrades, vestCandles, VestFeed, VEST_KLINE_INTERVALS } from './vest';
 import { BitstampFeed } from './bitstamp';
 import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
 import { TradingViewPresetFeed } from './tradingview';
@@ -142,8 +142,21 @@ function sourceFor(feed: MarketFeed): Source | undefined {
   if (feed instanceof TradingViewPresetFeed) return sourceFor(feed.inner);
   // CCXT venues: candles through the desktop main process (it aggregates when a venue lacks the timeframe).
   if (feed instanceof CcxtFeed) return { intervals: [M, 3 * M, 5 * M, 15 * M, 30 * M, H, 2 * H, 4 * H, 6 * H, 12 * H, D], max: 1000, fetch: (ms, n, s) => ccxtCandles(feed, ms, n, s) };
-  // Vest Markets: no candle endpoint — 1-minute candles built from the last 1000 trades (then resampled).
-  if (feed instanceof VestFeed) return { intervals: [M], max: 100_000, fetch: async (ms, _n, s) => vestCandles(await fetchVestTrades(feed.symbol, s), ms) };
+  // Vest Markets: its chart's candles (≈500 bars per interval, 1m … 1d; the recent bars are then rebuilt exactly from
+  // the last 1000 trades by the trade backfill). Falls back to candles built from those trades if the chart API fails.
+  if (feed instanceof VestFeed)
+    return {
+      intervals: Object.keys(VEST_KLINE_INTERVALS).map(Number),
+      max: 500,
+      fetch: async (ms, _n, s) => {
+        try {
+          return await fetchVestKlines(feed.symbol, ms, s);
+        } catch (e) {
+          if (s.aborted) throw e;
+          return vestCandles(await fetchVestTrades(feed.symbol, s), ms);
+        }
+      },
+    };
   const sym = encodeURIComponent(feed.symbol);
   if (feed instanceof BinanceFuturesFeed) {
     const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1d' };

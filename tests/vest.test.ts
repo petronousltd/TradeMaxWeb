@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseVestExchangeInfo, parseVestTickers, parseVestTrades, vestCandles, VestFeed, vestGroup, vestSymbol } from '../src/feeds/vest';
+import { parseVestExchangeInfo, parseVestKlines, parseVestTickers, parseVestTrades, vestCandles, VestFeed, vestGroup, vestSymbol } from '../src/feeds/vest';
+import { PriceGrid } from '../src/core/types';
 import { autoRowSize, createFeed, normalizeSymbol } from '../src/feeds/registry';
 import { fallbackSymbols } from '../src/feeds/symbols';
-import { hasHistory } from '../src/feeds/history';
+import { fetchHistoryBars, hasHistory } from '../src/feeds/history';
 import { hasTradeHistory } from '../src/feeds/tradeHistory';
 
 // Shapes recorded from api-gateway.hz.vestmarkets.com / ws.hz.vestmarkets.com on 2026-11-09.
@@ -96,6 +97,43 @@ describe('Vest Markets parsers', () => {
       { t: 5 * m, o: 10, h: 12, l: 9, c: 9, v: 4, buy: 2, trades: 3 },
       { t: 6 * m, o: 11, h: 11, l: 11, c: 11, v: 4, buy: 4, trades: 1 },
     ]);
+  });
+});
+
+describe('Vest candle history (the chart API)', () => {
+  // GET /v2/klines?symbol=GC-PERP&interval=5m — newest first, [openTime, o, h, l, c, volume, closeTime, 0, 0].
+  const BODY = {
+    data: [
+      [1794223800000, 4114.1, 4116.5, 4114.1, 4115.8, 223.8653, 1794224099999, 0, 0],
+      [1794223500000, 4111.2, 4115.8, 4110.6, 4114.1, 482.4259, 1794223799999, 0, 0],
+      [1794223200000, 'x', 4117.1, 4110.6, 4111.2, 1, 0, 0, 0],
+    ],
+  };
+
+  it('parses candles oldest first and drops bad rows', () => {
+    expect(parseVestKlines(BODY)).toEqual([
+      { t: 1794223500000, o: 4111.2, h: 4115.8, l: 4110.6, c: 4114.1, v: 482.4259 },
+      { t: 1794223800000, o: 4114.1, h: 4116.5, l: 4114.1, c: 4115.8, v: 223.8653 },
+    ]);
+  });
+
+  it('history bars come from the chart API at the chart timeframe', async () => {
+    const urls: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: RequestInfo | URL) => {
+      urls.push(String(u));
+      return new Response(JSON.stringify(BODY), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const bars = await fetchHistoryBars(new VestFeed('GC-PERP', 0.1), 300_000, new PriceGrid(0.1), 400);
+      expect(urls).toEqual(['https://api-gateway.hz.vestmarkets.com/v2/klines?symbol=GC-PERP&interval=5m']);
+      expect(bars.map((b) => [b.start, b.close])).toEqual([
+        [1794223500000, 4114.1],
+        [1794223800000, 4115.8],
+      ]);
+    } finally {
+      globalThis.fetch = real;
+    }
   });
 });
 

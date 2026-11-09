@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.13 — Vest: full chart history
+
+- Vest charts load Vest's own candle history (GET /v2/klines, the endpoint its web chart uses): ≈500 bars at 1m, 3m,
+  5m, 15m, 30m, 1h, 2h, 4h and 1d for every Vest market (GC-PERP 5m: 500 bars ≈ 3½ days, was 28 bars from the last
+  1000 trades). The most recent bars are still rebuilt exactly from the last 1000 real trades; candles built from
+  trades remain the fallback. Vest serves no older pages, and some markets (EUR, NVDA) report 0 candle volume.
+
 ## v1.42.12 — Breakout Prop feed (all 74 markets)
 
 - Breakout Prop (src/feeds/breakout.ts): every market on breakoutprop.com/symbols — 66 crypto pairs plus XYZ100,

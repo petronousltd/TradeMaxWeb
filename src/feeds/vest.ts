@@ -130,7 +130,38 @@ export function vestCandles(trades: readonly Trade[], intervalMs: number): Array
   return out;
 }
 
-/** The last ≤ 1000 prints of a market (REST; Vest has no older trade or candle history). */
+/** Candle intervals Vest's chart API serves (≈500 bars each, newest first; no paging further back). */
+export const VEST_KLINE_INTERVALS: Record<number, string> = {
+  60_000: '1m',
+  180_000: '3m',
+  300_000: '5m',
+  900_000: '15m',
+  1_800_000: '30m',
+  3_600_000: '1h',
+  7_200_000: '2h',
+  14_400_000: '4h',
+  86_400_000: '1d',
+};
+
+/** /v2/klines rows [openTime, o, h, l, c, volume, closeTime, …] → candles, oldest first (bad rows dropped). */
+export function parseVestKlines(body: unknown): Array<{ t: number; o: number; h: number; l: number; c: number; v: number }> {
+  const rows = ((body as Json)?.data as unknown[][] | undefined) ?? [];
+  return rows
+    .map((k) => ({ t: n(k[0]), o: n(k[1]), h: n(k[2]), l: n(k[3]), c: n(k[4]), v: Math.max(0, n(k[5]) || 0) }))
+    .filter((k) => Number.isFinite(k.t) && Number.isFinite(k.o) && Number.isFinite(k.c) && k.h >= k.l)
+    .sort((a, b) => a.t - b.t);
+}
+
+/** Vest's own chart candles (the history its web chart shows): ≈500 bars of `intervalMs`. */
+export async function fetchVestKlines(symbol: string, intervalMs: number, signal?: AbortSignal, fetchFn: typeof fetch = (...a) => fetch(...a)) {
+  const iv = VEST_KLINE_INTERVALS[intervalMs];
+  if (!iv) throw new Error(`Vest has no ${intervalMs / 60_000}-minute candles`);
+  const r = await fetchFn(`${VEST_REST}/v2/klines?symbol=${encodeURIComponent(symbol)}&interval=${iv}`, { signal });
+  if (!r.ok) throw new Error(`Vest candles HTTP ${r.status}`);
+  return parseVestKlines(await r.json());
+}
+
+/** The last ≤ 1000 prints of a market (REST; no older trade history — older bars come from fetchVestKlines). */
 export async function fetchVestTrades(symbol: string, signal?: AbortSignal, fetchFn: typeof fetch = (...a) => fetch(...a)): Promise<VestTrade[]> {
   const r = await fetchFn(`${VEST_REST}/v3/trades?symbol=${encodeURIComponent(symbol)}&limit=${VEST_TRADES_MAX}`, { signal });
   if (!r.ok) throw new Error(`Vest trades HTTP ${r.status}`);
