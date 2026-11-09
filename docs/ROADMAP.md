@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.14 — Prop calc: plan from your $ stop loss and $ take profit
+
+- Size by "$ loss I accept at SL": the whole position loses that much at the stop (fees, spread, slippage incl.).
+- Take profit by R, by "$ profit I want" (the TP price is worked out and rounded to the tick so it pays at least that)
+  or at a price (shows the R it is worth).
+- "Already open (same side)": a position you hold is counted in the $ loss, the $ profit and the TP price — e.g. adding
+  to a short moves the TP / SL for the whole position; a "Whole position" row shows its loss at SL / profit at TP.
+- Broker ticket box: side, amount (units and ≈ $), TP, SL and leverage to type into the broker (Vest, etc.).
+- Warnings when the $ loss is above the ÷N budget or the room left, when the open position alone uses the $ loss, and
+  when a TP price is on the wrong side. Math in src/exec/propCalc.ts (cashTargetPrice, existingLossAtStop,
+  positionPnlAt).
+
 ## v1.42.13 — Vest: full chart history
 
 - Vest charts load Vest's own candle history (GET /v2/klines, the endpoint its web chart uses): ≈500 bars at 1m, 3m,

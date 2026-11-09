@@ -371,3 +371,36 @@ export function accountHealth(x: { equity: number; floor: number; maxDD: number 
   const pct = Math.max(0, Math.min(1, room / Math.max(1e-9, x.maxDD)));
   return { room, pct, level: pct > 0.5 ? 'good' : pct > 0.25 ? 'watch' : 'danger' };
 }
+
+// ── Planning by cash: "I want to lose $X at my stop and make $Y at my target" ──
+
+export interface PositionLeg {
+  qty: number;
+  entry: number;
+  /** Costs still to pay on this leg (account currency per lot): round trip for a new order, exit only for one already open. */
+  costPerLot: number;
+}
+
+/** P&L of legs on one side at `price` (account currency), their remaining costs deducted. */
+export function positionPnlAt(side: 'long' | 'short', legs: readonly PositionLeg[], price: number, pointValuePerLot: number): number {
+  const g = side === 'long' ? 1 : -1;
+  return legs.reduce((a, l) => a + l.qty * (g * (price - l.entry) * pointValuePerLot - l.costPerLot), 0);
+}
+
+/** Loss of a position already open (same side) if the stop is hit: positive = a loss, negative = a locked-in profit. */
+export function existingLossAtStop(side: 'long' | 'short', leg: PositionLeg, stop: number, pointValuePerLot: number): number {
+  return leg.qty > 0 ? -positionPnlAt(side, [leg], stop, pointValuePerLot) : 0;
+}
+
+/**
+ * Target price at which the whole position (the new order + any same-side position already open) makes `wantProfit`
+ * after its remaining costs. Undefined when there is no size.
+ */
+export function cashTargetPrice(side: 'long' | 'short', legs: readonly PositionLeg[], wantProfit: number, pointValuePerLot: number): number | undefined {
+  const q = legs.reduce((a, l) => a + l.qty, 0);
+  if (!(q > 0) || !(pointValuePerLot > 0)) return undefined;
+  const g = side === 'long' ? 1 : -1;
+  const avg = legs.reduce((a, l) => a + l.qty * l.entry, 0) / q;
+  const costs = legs.reduce((a, l) => a + l.qty * l.costPerLot, 0);
+  return avg + (g * (wantProfit + costs)) / (pointValuePerLot * q);
+}

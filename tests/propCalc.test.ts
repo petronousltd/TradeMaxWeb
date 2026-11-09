@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountHealth, failPrices, liquidationPrices, lossLadder, openPnl, propFloor, propPlan, propSize, PropSizeInput, replayLog, rulesFromPct, simulate } from '../src/exec/propCalc';
+import { accountHealth, cashTargetPrice, existingLossAtStop, positionPnlAt, failPrices, liquidationPrices, lossLadder, openPnl, propFloor, propPlan, propSize, PropSizeInput, replayLog, rulesFromPct, simulate } from '../src/exec/propCalc';
 
 const ACC = { startBalance: 50_000, maxDD: 2_000, type: 'trailing-intraday' as const, lock: true, divisor: 7 };
 const base: PropSizeInput = { ...ACC, balance: 50_000, peak: 50_000, stopPoints: 18, pointValue: 2, commission: 1.24, dailyLimit: 0, todayPnl: 0, rewardR: 2 };
@@ -160,5 +160,28 @@ describe('order ticket numbers', () => {
     const h = accountHealth({ equity: 49_200, floor: 48_000, maxDD: 2_000 });
     expect(h).toMatchObject({ room: 1200, pct: 0.6, level: 'good' });
     expect(accountHealth({ equity: 48_300, floor: 48_000, maxDD: 2_000 }).level).toBe('danger');
+  });
+});
+
+describe('planning by cash ($ loss at SL, $ profit at TP)', () => {
+  // The SPCX example: short 1.2525 already open @ 137.02, add a short @ 136.39, stop 140, 0.167 / unit costs.
+  const open = { qty: 1.2525, entry: 137.02, costPerLot: 0.0835 };
+  it('budget for the new order = wanted loss − what the open position loses at the stop', () => {
+    const ex = existingLossAtStop('short', open, 140, 1);
+    expect(ex).toBeCloseTo(1.2525 * (140 - 137.02 + 0.0835), 9);
+    const perUnit = 140 - 136.39 + 0.167;
+    const qty = (200 - ex) / perUnit;
+    expect(qty).toBeCloseTo(51.94, 1);
+    const legs = [open, { qty, entry: 136.39, costPerLot: 0.167 }];
+    expect(-positionPnlAt('short', legs, 140, 1)).toBeCloseTo(200, 6);
+    const tp = cashTargetPrice('short', legs, 1000, 1)!;
+    expect(tp).toBeCloseTo(117.44, 1);
+    expect(positionPnlAt('short', legs, tp, 1)).toBeCloseTo(1000, 6);
+  });
+  it('long, no open position: TP above the entry by (profit + costs) / size', () => {
+    const legs = [{ qty: 35.79, entry: 136.53, costPerLot: 0.167 }];
+    const tp = cashTargetPrice('long', legs, 1000, 1)!;
+    expect(tp).toBeCloseTo(136.53 + (1000 + 35.79 * 0.167) / 35.79, 9);
+    expect(cashTargetPrice('long', [], 1000, 1)).toBeUndefined();
   });
 });

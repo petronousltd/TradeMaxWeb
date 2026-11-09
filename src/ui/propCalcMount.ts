@@ -18,7 +18,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { futuresPointValue, futuresRoot, futuresTick } from '../feeds/futuresSpecs';
-import { accountHealth, DrawdownType, failPrices, liquidationPrices, LogTrade, lossLadder, MICRO_OF, OpenPosition, openPnl, PROP_CALC_NOTE, propPlan, propSize, replayLog, rulesFromPct, simulate } from '../exec/propCalc';
+import { accountHealth, cashTargetPrice, DrawdownType, existingLossAtStop, failPrices, positionPnlAt, liquidationPrices, LogTrade, lossLadder, MICRO_OF, OpenPosition, openPnl, PROP_CALC_NOTE, propPlan, propSize, replayLog, rulesFromPct, simulate } from '../exec/propCalc';
 import { autoQuoteToAccount, CalcInput, calcTrade, InstrumentKind, presetFor, StopMode as CalcStopMode } from '../exec/tradeCalc';
 import { instrumentKindFor } from './tradeCalcMount';
 
@@ -57,7 +57,16 @@ interface State {
   /** Leverage ×; null = the asset's default. */
   leverage: number | null;
   /** Size by the drawdown risk, by an order value in $, or by a % of the trading power (balance × leverage). */
-  sizeBy: 'risk' | 'amount' | 'pct';
+  sizeBy: 'risk' | 'amount' | 'pct' | 'loss';
+  /** Size by: the $ the WHOLE position loses at the stop (sizeBy 'loss'). */
+  wantLoss: number;
+  /** Take profit by R multiple, by the $ the whole position makes, or at a price. */
+  tpMode: 'r' | 'cash' | 'price';
+  tpCash: number;
+  tpPrice: number;
+  /** A position already open in the same direction (counted in the $ loss / $ profit and the TP price). */
+  posQty: number;
+  posEntry: number;
   amount: number;
   amountPct: number;
   /** Estimated slippage, ticks per side. */
@@ -104,6 +113,12 @@ const DEFAULTS: State = {
   rewardR: 2,
   leverage: null,
   sizeBy: 'risk',
+  wantLoss: 200,
+  tpMode: 'r',
+  tpCash: 1000,
+  tpPrice: 0,
+  posQty: 0,
+  posEntry: 0,
   amount: 10_000,
   amountPct: 25,
   slippageTicks: 0,
@@ -144,7 +159,8 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
       if (typeof st.commission !== 'number') st.commission = null;
       if (typeof st.leverage !== 'number' || !(st.leverage >= 1)) st.leverage = null;
       if (typeof st.feePct !== 'number') st.feePct = null;
-      if (!['risk', 'amount', 'pct'].includes(st.sizeBy)) st.sizeBy = 'risk';
+      if (!['risk', 'amount', 'pct', 'loss'].includes(st.sizeBy)) st.sizeBy = 'risk';
+      if (!['r', 'cash', 'price'].includes(st.tpMode)) st.tpMode = 'r';
       if (!st.open || !Number.isFinite(st.open.entry) || !(st.open.qty > 0)) st.open = null;
       return st;
     } catch {
@@ -239,12 +255,37 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     const power = balance * Math.max(1, lev);
     const wantValue = s.sizeBy === 'amount' ? Math.max(0, s.amount) : s.sizeBy === 'pct' ? (power * Math.max(0, Math.min(100, s.amountPct))) / 100 : 0;
     let c = cRisk;
-    if (s.sizeBy !== 'risk' && cRisk && cRisk.qtyRaw > 0 && entry > 0 && cRisk.pointValuePerLot > 0) {
-      const lossPerLot = budget / cRisk.qtyRaw;
-      const lots = wantValue / (entry * cRisk.pointValuePerLot);
-      c = calcTrade({ ...inp, riskCash: lots * lossPerLot * (1 + 1e-9) });
+    // Per-lot loss at the stop and round-trip costs (from the first pass), for every other sizing mode.
+    const pv = cRisk?.pointValuePerLot ?? 0;
+    const lossPerLot = cRisk && cRisk.qtyRaw > 0 ? budget / cRisk.qtyRaw : NaN;
+    const costPerLot = Number.isFinite(lossPerLot) && cRisk ? Math.max(0, lossPerLot - cRisk.stopDistance * pv) : 0;
+    // A position already open in the same direction: what it loses at this stop (exit costs only still to pay).
+    const posLeg = s.posQty > 0 && s.posEntry > 0 ? { qty: s.posQty, entry: s.posEntry, costPerLot: costPerLot / 2 } : undefined;
+    const exLoss = posLeg && cRisk && pv > 0 ? existingLossAtStop(s.side, posLeg, cRisk.stopPrice, pv) : 0;
+    let riskCash = budget;
+    if (Number.isFinite(lossPerLot) && entry > 0 && pv > 0) {
+      if (s.sizeBy === 'amount' || s.sizeBy === 'pct') riskCash = (wantValue / (entry * pv)) * lossPerLot;
+      else if (s.sizeBy === 'loss') riskCash = Math.max(0, s.wantLoss - exLoss);
+      if (s.sizeBy !== 'risk') c = calcTrade({ ...inp, riskCash: riskCash * (1 + 1e-9) });
     }
-    return { kind, preset, entry, spread, liveSpread: live !== undefined, c, minRisk, lev, feePct, power, wantValue, unit: kind === 'forex' || kind === 'cfd' ? 'lots' : kind === 'futures' ? 'contracts' : 'units' };
+    // Take profit: R multiple (default), the $ the whole position makes, or a price.
+    let tpCashPrice: number | undefined;
+    if (c && c.qty > 0 && pv > 0 && s.tpMode !== 'r') {
+      const legs = [...(posLeg ? [posLeg] : []), { qty: c.qty, entry, costPerLot }];
+      if (s.tpMode === 'cash') {
+        const raw = cashTargetPrice(s.side, legs, Math.max(0, s.tpCash), pv);
+        // Rounded outward to the tick so the target pays at least the $ asked for.
+        const t = preset.tickSize > 0 ? preset.tickSize : 0;
+        tpCashPrice = raw === undefined ? undefined : t ? Number(((s.side === 'long' ? Math.ceil(raw / t - 1e-9) : Math.floor(raw / t + 1e-9)) * t).toPrecision(12)) : raw;
+      }
+      const tp = s.tpMode === 'cash' ? tpCashPrice : s.tpPrice;
+      if (tp !== undefined && tp > 0) c = calcTrade({ ...inp, riskCash: (s.sizeBy === 'risk' ? budget : riskCash) * (1 + 1e-9), targets: [{ mode: 'price', value: tp, closePct: 100 }] });
+    }
+    // Whole position (new order + the one already open) at the stop and at the target.
+    const legsAll = c && c.qty > 0 ? [...(posLeg ? [posLeg] : []), { qty: c.qty, entry, costPerLot }] : [];
+    const tpPx = c?.targets[0]?.price;
+    const whole = legsAll.length && pv > 0 && c ? { qty: legsAll.reduce((a, l) => a + l.qty, 0), loss: -positionPnlAt(s.side, legsAll, c.stopPrice, pv), profit: tpPx !== undefined ? positionPnlAt(s.side, legsAll, tpPx, pv) : NaN } : undefined;
+    return { kind, preset, entry, spread, liveSpread: live !== undefined, c, minRisk, lev, feePct, power, wantValue, exLoss, posLeg, whole, unit: kind === 'forex' || kind === 'cfd' ? 'lots' : kind === 'futures' ? 'contracts' : 'units' };
   };
 
   // ── Render ──
@@ -267,8 +308,10 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     const z = sizeFor(base.budget, balance);
     const c = z.c;
     const ok = !!c && c.ok && c.qty > 0;
-    const risk = ok ? c.risk : 0;
-    const win = ok ? c.totalProfit : 0;
+    // With a position already open, the plan works on the whole position (its loss at the stop / profit at the target).
+    const wholeOn = ok && !!z.posLeg && !!z.whole;
+    const risk = ok ? (wholeOn ? z.whole!.loss : c.risk) : 0;
+    const win = ok ? (wholeOn && Number.isFinite(z.whole!.profit) ? z.whole!.profit : c.totalProfit) : 0;
     // Losses to the minimum size and the warnings, with the minimum size's cash risk as the unit.
     const minR = Number.isFinite(z.minRisk) ? z.minRisk : 0;
     const sized = propSize({ ...acc, balance, peak, stopPoints: minR, pointValue: 1, commission: 0, dailyLimit: R.dailyLimit, todayPnl, rewardR: s.rewardR });
@@ -286,9 +329,11 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     if (!(R.maxDD > 0)) warnings.unshift('Enter the max loss (overall) or the daily loss limit to size the trade.');
     // Sizing by order value / % of trading power: say what that size risks against the ÷N plan.
     if (s.sizeBy !== 'risk' && ok) {
-      if (c.risk > base.remaining) warnings.unshift(`A stop-out at this size (${usd(c.risk)}) is more than the room left (${usd(Math.max(0, base.remaining))}) — it breaches the max loss.`);
-      else if (c.risk > base.budget * 1.0001) warnings.unshift(`This size risks ${usd(c.risk)} = ${(c.risk / Math.max(1e-9, base.budget)).toFixed(1)}× the ÷${n} budget (${usd(base.budget)}).`);
+      if (risk > base.remaining) warnings.unshift(`A stop-out at this size (${usd(risk)}) is more than the room left (${usd(Math.max(0, base.remaining))}) — it breaches the max loss.`);
+      else if (risk > base.budget * 1.0001) warnings.unshift(`This size risks ${usd(risk)} = ${(risk / Math.max(1e-9, base.budget)).toFixed(1)}× the ÷${n} budget (${usd(base.budget)}).`);
     }
+    if (s.sizeBy === 'loss' && z.posLeg && z.exLoss >= s.wantLoss) warnings.unshift(`The position already open loses ${usd(z.exLoss)} at this stop — no room left for a $${s.wantLoss} loss. Move the stop or raise the $ loss.`);
+    if (s.tpMode === 'price' && ok && c.targets[0] && c.targets[0].r <= 0) warnings.unshift(`The take-profit price is on the wrong side for a ${s.side === 'long' ? 'BUY (it must be above the entry)' : 'SELL (it must be below the entry)'}.`);
     // Open paper position → unrealized P&L, account value, leverage used and health (room above the floor).
     const price = lastPrice() ?? NaN;
     const op = s.open;
@@ -338,11 +383,19 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
           ${field('Spread from the order book', `<input data-k="liveSpread" type="checkbox"${s.liveSpread ? ' checked' : ''}>`)}
           ${s.liveSpread && z.liveSpread ? `<div class="pc-muted">Spread ${px(z.spread)} (live)</div>` : field(`Spread (price)${s.liveSpread ? ' — no book, typed' : ''}`, inp('spread', s.spread))}
           ${field('Commission / lot (round turn)', inp('commission', s.commission, '0.01', ` placeholder="${z.preset.commissionPerLot}"`), 'Empty = the asset default')}
-          ${field('Target (R)', inp('rewardR', s.rewardR, '0.5'))}
+          ${field(
+            'Take profit',
+            `${sel('tpMode', s.tpMode, [['r', 'R multiple'], ['cash', '$ profit I want'], ['price', 'at a price']])}${
+              s.tpMode === 'cash' ? inp('tpCash', s.tpCash, '50') : s.tpMode === 'price' ? inp('tpPrice', s.tpPrice) : inp('rewardR', s.rewardR, '0.5')
+            }`,
+            'R multiple of the stop distance, the $ the whole position should make at the target (the TP price is worked out), or a TP price.',
+          )}
           <div class="pc-h">Order</div>
           ${field('Leverage ×', inp('leverage', s.leverage, '1', ` min="1" placeholder="${z.preset.leverage}"`), `Empty = the asset default (${z.preset.leverage}×). Trading power = balance × leverage.`)}
           <div class="pc-row pc-chips">${[1, 5, 10, 25, 50, 100].map((v) => `<button data-a="lev" data-v="${v}" class="${z.lev === v ? 'pc-on' : ''}">${v}×</button>`).join('')}<button data-a="lev" data-v="" title="The asset's default leverage">default</button></div>
-          ${field('Size by', sel('sizeBy', s.sizeBy, [['risk', `Risk (drawdown ÷ ${n})`], ['amount', 'Order value $'], ['pct', '% of trading power']]))}
+          ${field('Size by', sel('sizeBy', s.sizeBy, [['risk', `Risk (drawdown ÷ ${n})`], ['loss', '$ loss I accept at SL'], ['amount', 'Order value $'], ['pct', '% of trading power']]))}
+          ${s.sizeBy === 'loss' ? field('$ loss at the stop loss', inp('wantLoss', s.wantLoss, '10'), 'The whole position (incl. one already open below) loses this much at the stop, costs included.') : ''}
+          ${field('Already open (same side)', `${inp('posQty', s.posQty || null, 'any', ' placeholder="qty"')}${inp('posEntry', s.posEntry || null, 'any', ' placeholder="avg price"')}`, 'A position you already hold in this direction: it is counted in the $ loss at the stop, the $ profit and the TP price. Leave empty for a fresh trade.')}
           ${s.sizeBy === 'amount' ? field('Order value $', inp('amount', s.amount, '100')) : s.sizeBy === 'pct' ? field('% of trading power', inp('amountPct', s.amountPct, '1', ' min="0" max="100"'), `= ${usd(z.wantValue)} of ${usd(z.power)}`) : ''}
           <div class="pc-row pc-chips">${[25, 50, 75, 100].map((v) => `<button data-a="pct" data-v="${v}" class="${s.sizeBy === 'pct' && s.amountPct === v ? 'pc-on' : ''}">${v}%</button>`).join('')}${s.sizeBy !== 'risk' ? `<button data-a="byRisk">÷${n} risk</button>` : ''}</div>
           ${field('Est. slippage (ticks / side)', inp('slippageTicks', s.slippageTicks, '1', ' min="0"'))}
@@ -357,9 +410,17 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
           </div>
           <div class="pc-big">${usd(Math.max(0, base.remaining))} ÷ ${n} = <b>${usd(base.budget)}</b><div class="pc-muted">risk on the next trade${base.dailyCapped ? ' (capped by the daily limit)' : ''}</div></div>
           ${c && c.qty > 0 ? `<div class="pc-trade ${s.side === 'long' ? 'pc-g' : 'pc-r'}">${s.side === 'long' ? 'BUY' : 'SELL'} <b>${px(c.qty)} ${z.unit}</b> ${esc(sym)} @ ${px(z.entry)}</div>` : ''}
+          ${
+            ok
+              ? `<div class="pc-ticket"><b>Broker ticket</b> — ${s.side === 'long' ? 'Buy / Long' : 'Sell / Short'} · amount <b>${px(c.qty)}</b> ${z.unit} (≈ ${usd(c.notional)}) · TP <b>${c.targets[0] ? px(c.targets[0].price) : '—'}</b> · SL <b>${px(c.stopPrice)}</b> · leverage ${px(z.lev)}×<div class="pc-muted">${
+                  wholeOn ? `Adds to the ${px(s.posQty)} already open: the TP / SL move to these prices for the whole position. ` : ''
+                }Loss at SL ${usd(risk)} · profit at TP ${sgn(win)} (fees, spread and slippage included). Round prices to the market's tick; re-check if the price moved.</div></div>`
+              : ''
+          }
           <table class="pc-t">
             <tr><td>Stop loss</td><td class="pc-r">${c ? `${px(c.stopPrice)} (${px(c.stopDistance)}${z.kind === 'forex' ? ` · ${+c.stopPips.toFixed(1)} pips` : ''})` : '—'}</td></tr>
-            <tr><td>Take profit ${s.rewardR}R</td><td class="pc-g">${c?.targets[0] ? px(c.targets[0].price) : '—'}</td></tr>
+            ${wholeOn ? `<tr><td>Whole position (${px(z.whole!.qty)} ${z.unit}, incl. ${px(s.posQty)} open @ ${px(s.posEntry)})</td><td>at SL <span class="pc-r">−${usd(z.whole!.loss)}</span> · at TP <span class="pc-g">${Number.isFinite(z.whole!.profit) ? sgn(z.whole!.profit) : '—'}</span></td></tr>` : ''}
+            <tr><td>Take profit ${s.tpMode === 'r' ? `${s.rewardR}R` : s.tpMode === 'cash' ? `for ${usd(s.tpCash)}` : 'price'}${ok && c.targets[0] && s.tpMode !== 'r' ? ` (${c.targets[0].r.toFixed(2)}R)` : ''}</td><td class="pc-g">${c?.targets[0] ? px(c.targets[0].price) : '—'}</td></tr>
             <tr><td>Cash at risk</td><td>${ok ? `${usd(c.risk)} incl. ${usd(c.costs.total)} costs (spread ${usd(c.costs.spread)})` : '—'}</td></tr>
             <tr><td>Profit at TP</td><td class="${ok && c.totalProfit < 0 ? 'pc-r' : 'pc-g'}">${ok ? `${sgn(c.totalProfit)} · R:R ${c.rr.toFixed(2)}` : '—'}</td></tr>
             <tr><td>Value</td><td>${c ? `${usd(c.pipValuePerLot)} per ${z.kind === 'forex' ? 'pip' : 'tick'} per lot · margin ${usd(c.margin)}` : '—'}</td></tr>
@@ -447,7 +508,9 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     else if (k === 'commission') s.commission = v.trim() === '' ? null : num(v, 0);
     else if (k === 'leverage') s.leverage = v.trim() === '' ? null : Math.max(1, num(v, 1));
     else if (k === 'feePct') s.feePct = v.trim() === '' ? null : Math.max(0, num(v, 0));
-    else if (k === 'sizeBy') s.sizeBy = v === 'amount' || v === 'pct' ? v : 'risk';
+    else if (k === 'sizeBy') s.sizeBy = v === 'amount' || v === 'pct' || v === 'loss' ? v : 'risk';
+    else if (k === 'tpMode') s.tpMode = v === 'cash' || v === 'price' ? v : 'r';
+    else if (k === 'posQty' || k === 'posEntry') s[k] = v.trim() === '' ? 0 : Math.max(0, num(v, 0));
     else if (k === 'lock' || k === 'useLog' || k === 'follow' || k === 'liveSpread') {
       s[k] = chk;
       if (k === 'follow' && !chk) s.entry = lastPrice() ?? s.entry;
@@ -554,6 +617,8 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
 .pc-d summary{cursor:pointer;color:var(--accent,#f2b705)}
 .pc-chips button{padding:2px 8px;border-radius:4px;border:1px solid #3a2a20;background:transparent;color:inherit;cursor:pointer}
 .pc-chips .pc-on{border-color:var(--accent,#f2b705);color:var(--accent,#f2b705)}
+.pc-ticket{border:1px dashed var(--accent,#f2b705);border-radius:6px;padding:6px 8px;font-size:13px}
+.pc-f input[data-k="posQty"],.pc-f input[data-k="posEntry"]{width:58px}
 .pc-health{border:1px solid #2c1d14;border-radius:6px;padding:6px 8px;display:flex;flex-direction:column;gap:5px}
 .pc-hh{display:flex;justify-content:space-between;font-size:14px}
 .pc-segs{display:flex;gap:4px}.pc-segs i{flex:1;height:7px;border-radius:2px}
