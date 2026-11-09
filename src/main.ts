@@ -79,6 +79,8 @@ const OTHER_DEFAULT_SYMBOL: Record<string, string> = {
   alpaca: DEFAULT_SYMBOL.alpaca,
   oanda: DEFAULT_SYMBOL.oanda,
   energy: DEFAULT_SYMBOL.energy,
+  // Vest Markets: stocks, indices (NQ / ES / YM / RTY), ETFs, commodities, forex and crypto perps.
+  vest: DEFAULT_SYMBOL.vest,
   tradingview: DEFAULT_SYMBOL.tradingview,
   apex: DEFAULT_SYMBOL.apex,
   // Institutional FX venues (LMAX / Cboe FX / both): a currency pair, or a venue instrument id.
@@ -472,6 +474,7 @@ const multi = new MultiChart($('charts'), {
     ['whitebit', 'WhiteBIT'],
     ...CCXT_VENUES.map((v): [string, string] => [v.kind, v.label]),
     ['energy', 'Oil & Gas'],
+    ['vest', 'Vest Markets'],
     ['tradingview', 'TradingView sym'],
     ['deriv', 'Deriv (ticks)'],
     ['synthetic', 'Synthetic'],

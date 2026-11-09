@@ -56,7 +56,59 @@ export class NinjaTraderBridgeFeed extends WebSocketFeed {
 }
 
 /** Apex Trader Funding default instruments (CME futures traded on Apex evaluation/PA accounts). */
-export const APEX_SYMBOLS = ['NQ', 'ES', 'MNQ', 'MES', 'CL', 'GC', 'YM', 'RTY', 'MCL', 'MGC'];
+/**
+ * Every futures product Apex Trader Funding lists (third-party list dated 2026-08-17; Apex's own help center is
+ * geo-blocked here). Your account's approved list in RTrader → View Risk Parameters is what counts: orders for a
+ * product that is not on it are rejected. Metals have been suspended at times; ICE products were removed in 2024;
+ * only the MICRO crypto contracts are allowed. [root, name, picker group]
+ */
+export const APEX_PRODUCTS: ReadonlyArray<readonly [string, string, string]> = [
+  ['ES', 'E-mini S&P 500', 'indices'],
+  ['NQ', 'E-mini NASDAQ 100', 'indices'],
+  ['YM', 'E-mini Dow', 'indices'],
+  ['RTY', 'E-mini Russell 2000', 'indices'],
+  ['EMD', 'E-mini S&P MidCap 400', 'indices'],
+  ['NKD', 'Nikkei 225 (USD)', 'indices'],
+  ['MES', 'Micro E-mini S&P 500', 'micros'],
+  ['MNQ', 'Micro E-mini NASDAQ 100', 'micros'],
+  ['MYM', 'Micro E-mini Dow', 'micros'],
+  ['M2K', 'Micro E-mini Russell 2000', 'micros'],
+  ['MCL', 'Micro WTI Crude Oil', 'micros'],
+  ['MGC', 'Micro Gold', 'micros'],
+  ['SIL', 'Micro Silver', 'micros'],
+  ['M6E', 'Micro EUR/USD', 'micros'],
+  ['M6A', 'Micro AUD/USD', 'micros'],
+  ['6E', 'Euro FX', 'currencies'],
+  ['6B', 'British Pound', 'currencies'],
+  ['6J', 'Japanese Yen', 'currencies'],
+  ['6A', 'Australian Dollar', 'currencies'],
+  ['6C', 'Canadian Dollar', 'currencies'],
+  ['6S', 'Swiss Franc', 'currencies'],
+  ['6N', 'New Zealand Dollar', 'currencies'],
+  ['CL', 'WTI Crude Oil', 'energy'],
+  ['QM', 'E-mini Crude Oil', 'energy'],
+  ['NG', 'Natural Gas', 'energy'],
+  ['QG', 'E-mini Natural Gas', 'energy'],
+  ['HO', 'NY Harbor ULSD (Heating Oil)', 'energy'],
+  ['RB', 'RBOB Gasoline', 'energy'],
+  ['GC', 'Gold', 'metals'],
+  ['SI', 'Silver', 'metals'],
+  ['HG', 'Copper', 'metals'],
+  ['PL', 'Platinum', 'metals'],
+  ['PA', 'Palladium', 'metals'],
+  ['ZC', 'Corn', 'grains'],
+  ['ZW', 'Wheat', 'grains'],
+  ['ZS', 'Soybeans', 'grains'],
+  ['ZM', 'Soybean Meal', 'grains'],
+  ['ZL', 'Soybean Oil', 'grains'],
+  ['LE', 'Live Cattle', 'meats'],
+  ['GF', 'Feeder Cattle', 'meats'],
+  ['HE', 'Lean Hogs', 'meats'],
+  ['MBT', 'Micro Bitcoin', 'crypto'],
+  ['MET', 'Micro Ether', 'crypto'],
+];
+
+export const APEX_SYMBOLS = APEX_PRODUCTS.map(([s]) => s);
 
 export const APEX_LABEL = 'Apex (via NinjaTrader bridge — Rithmic/Tradovate data from your NT8)';
 

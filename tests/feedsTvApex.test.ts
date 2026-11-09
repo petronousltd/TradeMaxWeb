@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { FeedStatus } from '../src/feeds/feed';
 import { EnergyFeed, HyperliquidFeed, OkxFeed } from '../src/feeds/exchanges';
-import { futuresRoot, futuresTick } from '../src/feeds/futuresSpecs';
+import { futuresPointValue, futuresRoot, futuresTick } from '../src/feeds/futuresSpecs';
 import { hasHistory } from '../src/feeds/history';
 import { ApexBridgeFeed, APEX_SYMBOLS } from '../src/feeds/ninjaBridge';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, normalizeSymbol } from '../src/feeds/registry';
@@ -247,8 +247,16 @@ describe('TradingView webhook payloads', () => {
 
 describe('Apex preset', () => {
   it('is a NinjaTrader bridge preset with CME tick row sizes and feedKind apex', () => {
-    expect(APEX_SYMBOLS.slice(0, 6)).toEqual(['NQ', 'ES', 'MNQ', 'MES', 'CL', 'GC']);
-    expect(fallbackSymbols('apex').map((s) => s.symbol)).toContain('MNQ');
+    // Every Apex product, each with a known CME tick (so the row size is the contract's own tick) and a point value.
+    expect(APEX_SYMBOLS.length).toBeGreaterThanOrEqual(40);
+    for (const s of ['ES', 'NQ', 'YM', 'RTY', 'EMD', 'NKD', 'MNQ', 'M6A', '6E', '6J', '6N', 'CL', 'QG', 'RB', 'GC', 'PA', 'ZC', 'ZL', 'LE', 'HE', 'MBT', 'MET']) {
+      expect(APEX_SYMBOLS, s).toContain(s);
+      expect(futuresTick(s), s).toBeGreaterThan(0);
+      expect(futuresPointValue(s), s).toBeGreaterThan(0);
+    }
+    const groups = new Set(fallbackSymbols('apex').map((s) => s.market));
+    expect([...groups]).toEqual(['indices', 'micros', 'currencies', 'energy', 'metals', 'grains', 'meats', 'crypto']);
+    expect(fallbackSymbols('apex').find((s) => s.symbol === 'LE')?.name).toBe('LE · Live Cattle');
     const rows: Record<string, number> = { NQ: 0.25, ES: 0.25, MNQ: 0.25, MES: 0.25, CL: 0.01, GC: 0.1, YM: 1, RTY: 0.1, MCL: 0.01, MGC: 0.1 };
     for (const [s, r] of Object.entries(rows)) expect(autoRowSize('apex', s), s).toBe(r);
     expect(autoRowSize('apex', 'NQZ6')).toBe(0.25);

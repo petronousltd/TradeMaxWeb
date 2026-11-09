@@ -8,6 +8,7 @@ import { BybitLinearFeed } from './bybit';
 import { CCXT_VENUES, CcxtFeed, ccxtFxRow, ccxtQuoteScale, isCcxtKind } from './ccxtFeed';
 import { DerivFeed, derivRowSize, normalizeDerivSymbol } from './deriv';
 import { BitgetFeed, CoinbaseFeed, DeribitFeed, EnergyFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
+import { VestFeed, vestSymbol } from './vest';
 import { MarketFeed } from './feed';
 import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { FinnhubFeed } from './finnhub';
@@ -50,6 +51,7 @@ export const DEFAULT_SYMBOL: Record<string, string> = {
   alpaca: 'SPY',
   oanda: OANDA_DEFAULT_SYMBOL,
   energy: 'xyz:CL',
+  vest: 'GC-PERP',
   tradingview: 'NYMEX:CL1!',
   apex: 'NQ',
   'fx-lmax': VENUE_DEFAULT_SYMBOL,
@@ -83,6 +85,8 @@ export function normalizeSymbol(kind: string, raw: string): string {
   if (kind === 'oanda') return oandaInstrument(s);
   if (kind === 'bitstamp') return normalizeBitstampPair(s);
   if (kind === 'bitfinex') return normalizeBitfinexPair(s);
+  // Vest: Vest's own short names work too (NQ, ES, GC, QQQ, BTC, EUR).
+  if (kind === 'vest') return vestSymbol(s);
   // Hyperliquid HIP-3 markets: lowercase dex prefix, uppercase asset ("xyz:CL").
   const dex = /^([a-z0-9]+):(.+)$/i.exec(s);
   if (dex && (kind === 'energy' || kind === 'hyperliquid')) return `${dex[1].toLowerCase()}:${dex[2].toUpperCase()}`;
@@ -132,6 +136,16 @@ export function autoRowSize(kind: string, symbol: string): number {
   // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
   if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
+  // Vest: the market's own minimum tick from exchangeInfo (gold 0.1, stocks 0.01, FX 0.00001), else from the price.
+  if (kind === 'vest') {
+    const v = cachedSymbol('vest', symbol);
+    // Price-based row (BTC 5, gold 0.2, EUR 0.00005) rounded up to a whole number of the market's ticks.
+    if (v?.last && v.pip) return Number((Math.max(1, Math.round(rowSizeForPrice(v.last) / v.pip)) * v.pip).toPrecision(8));
+    if (v?.pip) return v.pip;
+    if (v?.last) return rowSizeForPrice(v.last);
+    if (/^[A-Z0-9]+-PERP$/.test(symbol) && !/^(GC|CL|BZ|SI|HG|NG)-PERP$/.test(symbol)) return fallbackCryptoRow(symbol); // BTC 5, ETH 0.5
+    return symbol === 'GC-PERP' ? 0.1 : /-USD-PERP$/.test(symbol) && /^(EUR|GBP|AUD|NZD|CAD|CHF|JPY)-/.test(symbol) ? 0.00001 : 0.01;
+  }
   // MT5: the symbol's tick size from your Market Watch list (the bridge hello's tick size wins when it streams).
   if (kind === 'mt5') return cachedSymbol('mt5', symbol)?.pip ?? 0.25;
   // Institutional FX venues: 0.1 pip (third decimal for JPY pairs).
@@ -198,6 +212,8 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
       return new HyperliquidFeed(symbol, row);
     case 'energy':
       return new EnergyFeed(symbol, row);
+    case 'vest':
+      return new VestFeed(symbol, row);
     case 'bitstamp':
       return new BitstampFeed(symbol, row);
     case 'bitfinex':

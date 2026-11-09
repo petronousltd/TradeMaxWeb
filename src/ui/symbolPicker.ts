@@ -10,6 +10,9 @@ export class SymbolPicker {
   private active = 0;
   private kind = '';
   private loading?: Promise<void>;
+  /** Category tab (the list's `market`, e.g. Vest: stocks / forex / crypto / commodities / indices / etfs); '' = all. */
+  private cat = '';
+  private lastAll = false;
 
   constructor(
     private readonly input: HTMLInputElement,
@@ -35,6 +38,11 @@ export class SymbolPicker {
     panel.addEventListener('mousedown', (e) => {
       e.preventDefault();
       const t = e.target as HTMLElement;
+      if (t.dataset.cat !== undefined) {
+        this.cat = t.dataset.cat;
+        void this.open(this.lastAll);
+        return;
+      }
       if (t.dataset.act === 'refresh') {
         clearSymbolCache(this.kind);
         this.list = undefined;
@@ -52,6 +60,7 @@ export class SymbolPicker {
     if (kind === this.kind) return;
     this.kind = kind;
     this.list = undefined;
+    this.cat = '';
     this.close();
     this.loading = this.load();
   }
@@ -72,7 +81,9 @@ export class SymbolPicker {
       this.loading = undefined;
       if (!this.list) return;
     }
-    this.shown = searchSymbols(this.list.symbols, all ? '' : this.input.value, 120);
+    this.lastAll = all;
+    const pool = this.cat ? this.list.symbols.filter((s) => s.market === this.cat) : this.list.symbols;
+    this.shown = searchSymbols(pool, all ? '' : this.input.value, 120);
     this.active = 0;
     this.render();
   }
@@ -82,13 +93,24 @@ export class SymbolPicker {
     const note = l.fallback
       ? `<div class="symNote warn">Live list unavailable (${esc(l.error ?? '')}) — showing popular symbols. <a data-act="refresh">retry</a></div>`
       : `<div class="symNote">${l.symbols.length.toLocaleString()} live symbols · sorted by 24h volume · <a data-act="refresh">refresh</a></div>`;
+    // Category tabs when the venue tags its markets (Vest: Stocks · Forex · Crypto · Commodities · Indices · ETFs).
+    // Fixed tab order: Vest-style (Stocks · Forex · Crypto …) or futures (Indices · Micros · Currencies … · Crypto).
+    const seen = [...new Set(l.symbols.map((s) => s.market).filter((m): m is string => !!m))];
+    const order = seen.includes('micros') ? FUT_ORDER : CAT_ORDER;
+    const rank = (c: string) => order.indexOf(c) + 1 || 99;
+    const cats = seen.sort((a, b) => rank(a) - rank(b));
+    const tabs =
+      cats.length >= 2 && cats.length <= 10
+        ? `<div class="symCats"><a data-cat=""${this.cat ? '' : ' class="on"'}>All</a>${cats.map((c) => `<a data-cat="${esc(c)}"${c === this.cat ? ' class="on"' : ''}>${esc(catLabel(c))}</a>`).join('')}</div>`
+        : '';
     this.panel.innerHTML =
       note +
+      tabs +
       (this.shown.length
         ? this.shown
             .map(
               (s, i) => `<div class="symRow${i === this.active ? ' active' : ''}" data-i="${i}">
-                <b>${esc(s.symbol)}</b><span>${s.last !== undefined ? fmtPrice(s.last) : ''}</span><span class="muted">${s.quoteVolume !== undefined ? '$' + compact(s.quoteVolume) : ''}</span></div>`,
+                <b>${esc(s.symbol)}${s.name ? `<small>${esc(s.name)}</small>` : ''}</b><span>${s.last !== undefined ? fmtPrice(s.last) : ''}</span><span class="muted">${s.quoteVolume !== undefined ? '$' + compact(s.quoteVolume) : ''}</span></div>`,
             )
             .join('')
         : '<div class="symNote">No match — press Enter to use the typed symbol.</div>');
@@ -138,6 +160,14 @@ export class SymbolPicker {
 
 function esc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
+const CAT_ORDER = ['stocks', 'forex', 'crypto', 'cryptocurrency', 'commodities', 'indices', 'etfs'];
+const FUT_ORDER = ['indices', 'micros', 'currencies', 'energy', 'metals', 'grains', 'meats', 'crypto'];
+function catLabel(c: string): string {
+  if (c === 'etfs') return 'ETFs';
+  if (c === 'crypto' || c === 'cryptocurrency') return 'Crypto';
+  return c.replace(/_/g, ' ').replace(/^./, (x) => x.toUpperCase());
 }
 
 function compact(v: number): string {

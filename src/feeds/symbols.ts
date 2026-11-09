@@ -1,10 +1,11 @@
 import { ccxtSymbols, ccxtVenue, isCcxtKind } from './ccxtFeed';
 import { DERIV_PUBLIC_WS } from './deriv';
 import { publicFetch } from './publicRest';
-import { APEX_SYMBOLS } from './ninjaBridge';
+import { APEX_PRODUCTS } from './ninjaBridge';
 import { isVendorKind, vendorPickerSymbols } from './vendors';
 import { TRADINGVIEW_POPULAR } from './tradingview';
 import { mt5Symbols } from './mt5Data';
+import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
 
 /**
  * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
@@ -303,9 +304,10 @@ export function fallbackSymbols(kind: string): SymbolInfo[] {
     return ['btcusd', 'ethusd', 'xrpusd', 'solusd', 'dogeusd', 'adausd', 'linkusd', 'ltcusd', 'avaxusd', 'usdcusd', 'btceur', 'etheur', 'btcgbp', 'eurusd', 'gbpusd'].map((s) => ({ symbol: s, base: s.slice(0, -3).toUpperCase(), quote: s.slice(-3).toUpperCase() }));
   if (kind === 'finnhub') return FINNHUB_POPULAR.slice();
   if (kind === 'energy') return ENERGY_MARKETS.map((m) => ({ ...m }));
+  if (kind === 'vest') return VEST_POPULAR.map(([symbol, base, name, market]) => ({ symbol, base, quote: 'USD', name: `${base} · ${name}`, market }));
   if (kind === 'alpaca') return ALPACA_POPULAR.slice();
   if (kind === 'tradingview') return TRADINGVIEW_POPULAR.map((x) => ({ ...x }));
-  if (kind === 'apex') return APEX_SYMBOLS.map((s) => ({ symbol: s, base: s, quote: 'USD', market: 'futures' }));
+  if (kind === 'apex') return APEX_PRODUCTS.map(([s, name, market]) => ({ symbol: s, base: s, quote: 'USD', name: `${s} · ${name}`, market }));
   // Brokers & data vendors: CME roots (front month resolved at connect) + vendor-format examples; any symbol can be typed.
   if (isVendorKind(kind)) return vendorPickerSymbols(kind).map((x) => ({ symbol: x.symbol, base: x.symbol, quote: 'USD', name: x.name, market: 'futures' }));
   const f = fmt[kind];
@@ -319,6 +321,60 @@ async function getJson(fetchFn: FetchLike, url: string, init?: RequestInit): Pro
   const r = await fetchFn(url, init);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
+}
+
+/** Vest Markets static fallback (the live list has every market: ~50 stocks, gold / oil, 7 FX pairs, 5 coins). */
+const VEST_POPULAR: Array<[string, string, string, string]> = [
+  ['NDX-USD-PERP', 'NQ', 'NASDAQ 100 E-mini', 'indices'],
+  ['SPX-USD-PERP', 'ES', 'S&P 500 E-mini', 'indices'],
+  ['YM-USD-PERP', 'YM', 'E-mini Dow', 'indices'],
+  ['RTY-USD-PERP', 'RTY', 'E-mini Russell 2000', 'indices'],
+  ['GC-PERP', 'GC', 'Gold Futures', 'commodities'],
+  ['CL-PERP', 'CL', 'WTI Crude Oil', 'commodities'],
+  ['SI-PERP', 'SI', 'Silver', 'commodities'],
+  ['NG-PERP', 'NG', 'Natural Gas', 'commodities'],
+  ['PL-PERP', 'PL', 'Platinum', 'commodities'],
+  ['HG-PERP', 'HG', 'Copper', 'commodities'],
+  ['BZ-PERP', 'BZ', 'Brent Crude Oil', 'commodities'],
+  ['QQQ-USD-PERP', 'QQQ', 'Invesco QQQ', 'etfs'],
+  ['SPY-USD-PERP', 'SPY', 'SPDR S&P 500 ETF', 'etfs'],
+  ['IWM-USD-PERP', 'IWM', 'iShares Russell 2000 ETF', 'etfs'],
+  ['SMH-USD-PERP', 'SMH', 'VanEck Semiconductor ETF', 'etfs'],
+  ['GLD-USD-PERP', 'GLD', 'SPDR Gold Shares', 'etfs'],
+  ['SLV-USD-PERP', 'SLV', 'iShares Silver Trust', 'etfs'],
+  ['GDX-USD-PERP', 'GDX', 'VanEck Gold Miners ETF', 'etfs'],
+  ['EWY-USD-PERP', 'EWY', 'iShares MSCI South Korea ETF', 'etfs'],
+  ['EUR-USD-PERP', 'EUR', 'EUR / USD', 'forex'],
+  ['GBP-USD-PERP', 'GBP', 'GBP / USD', 'forex'],
+  ['JPY-USD-PERP', 'JPY', 'JPY / USD', 'forex'],
+  ['BTC-PERP', 'BTC', 'Bitcoin', 'crypto'],
+  ['ETH-PERP', 'ETH', 'Ethereum', 'crypto'],
+  ['SOL-PERP', 'SOL', 'Solana', 'crypto'],
+  ['NVDA-USD-PERP', 'NVDA', 'NVIDIA', 'stocks'],
+  ['TSLA-USD-PERP', 'TSLA', 'Tesla', 'stocks'],
+  ['AAPL-USD-PERP', 'AAPL', 'Apple Inc', 'stocks'],
+];
+
+/** Every Vest market: exchangeInfo (names, ticks, class) + 24h volume + mark price. */
+async function fetchVestSymbols(fetchFn: FetchLike): Promise<SymbolInfo[]> {
+  const info = parseVestExchangeInfo(await getJson(fetchFn, `${VEST_REST}/v3/exchangeInfo`));
+  const [vol, latest] = await Promise.all([
+    getJson(fetchFn, `${VEST_REST}/v3/ticker/24hr`).then(parseVestTickers).catch(() => new Map<string, { quoteVolume?: number }>()),
+    getJson(fetchFn, `${VEST_REST}/v3/ticker/latest`).then(parseVestTickers).catch(() => new Map<string, { mark?: number }>()),
+  ]);
+  return info
+    .filter((m) => m.trading)
+    .map((m) => ({
+      symbol: m.symbol,
+      base: m.display,
+      quote: 'USD',
+      name: `${m.display} · ${m.name}`,
+      market: vestGroup(m),
+      pip: Number.isFinite(m.tick) && m.tick > 0 ? m.tick : undefined,
+      last: (latest.get(m.symbol) as { mark?: number } | undefined)?.mark,
+      quoteVolume: (vol.get(m.symbol) as { quoteVolume?: number } | undefined)?.quoteVolume,
+    }))
+    .sort((a, b) => (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0));
 }
 
 const cache = new Map<string, SymbolList>();
@@ -424,6 +480,9 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         break;
       case 'deriv':
         symbols = parseDerivActiveSymbols(await fetchDerivActiveSymbols());
+        break;
+      case 'vest':
+        symbols = await fetchVestSymbols(fetchFn);
         break;
       case 'bitstamp': {
         const pairs = (await getJson(fetchFn, 'https://www.bitstamp.net/api/v2/trading-pairs-info/')) as Json[];

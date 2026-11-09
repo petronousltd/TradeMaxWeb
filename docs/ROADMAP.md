@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.11 — Vest Markets feed (all markets), all Apex futures, category tabs in the symbol list
+
+- Vest Markets (src/feeds/vest.ts): every Vest perp — US stocks, indices (NQ / ES / YM / RTY), ETFs (QQQ, SPY, IWM,
+  SMH, GLD, SLV, GDX, EWY), commodities (GC, CL, SI, NG, PL, HG, BZ), forex and crypto — 64 markets, no login. Live
+  trades (taker side) + top-20 book over wss://ws.hz.vestmarkets.com; history = the last 1000 trades (exact recent
+  footprints and 1-minute candles; Vest has no candle endpoint). Vest's short names work (NQ → NDX-USD-PERP).
+  Undocumented public API, market data only.
+- Apex: all 43 Apex futures (indices, micros, currencies, energy, metals, grains, meats, micro crypto) with names,
+  CME ticks and point values (EMD, 6N, M6A, LE, GF, HE ticks; 23 point values added). Data still comes through the
+  NinjaTrader bridge from your own Apex (Rithmic / Tradovate) connection.
+- Symbol list: category tabs when a venue tags its markets (Vest: Stocks · Forex · Crypto · Commodities · Indices ·
+  ETFs; Apex: Indices · Micros · Currencies · Energy · Metals · Grains · Meats · Crypto) and each market's name.
+
 ## v1.42.10 — Prop calc: leverage, trading power, % sizing, fail price, account health, live recalculation
 
 - Order section: leverage (1× / 5× / 10× / 25× / 50× / 100× or typed; empty = the asset default), size by the ÷N risk,

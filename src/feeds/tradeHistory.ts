@@ -11,6 +11,7 @@ import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, BitmexFeed, parseBitfinexTrade, parseBitmexTrade, parsePhemexTrade, parseWhitebitTrade, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { publicFetch } from './publicRest';
 import { wsRequest } from './history';
+import { fetchVestTrades, VestFeed } from './vest';
 
 /**
  * Trade-level history backfill. Candle backfill (history.ts) gives approximate footprints only; this
@@ -34,6 +35,7 @@ import { wsRequest } from './history';
  *                   30 req/min unauthenticated) · `side` = taker, homeNotional = base · publicFetch (no CORS)
  *  - Phemex         the `trade_p` subscription snapshot (last 1000 prints; REST /md/v2/trade gives only 100) · side = taker
  *  - WhiteBIT       `trades_request` over the public socket (newest ≤ 1000 prints; it pages only forward) · type = taker
+ *  - Vest Markets   GET /v3/trades?symbol=&limit=1000 (the last 1000 prints only, no paging) · `side` = taker
  *  - Hyperliquid (and Energy / TradingView presets resolving to it): `recentTrades` returns only the last
  *    ~10 prints and there is no public trade-history endpoint, so it has NO trade history (bars stay approx).
  *
@@ -306,7 +308,7 @@ export function planReplay(candles: readonly FootprintBar[], trades: readonly Tr
 
 // ───────────────────────────────────── Venue routing ─────────────────────────────────────
 
-type Kind = 'binance' | 'okx' | 'coinbase' | 'bitstamp' | 'bybit' | 'kraken' | 'deribit' | 'deriv' | 'bitfinex' | 'bitmex' | 'phemex' | 'whitebit' | 'bitget' | 'ccxt';
+type Kind = 'binance' | 'okx' | 'coinbase' | 'bitstamp' | 'bybit' | 'kraken' | 'deribit' | 'deriv' | 'bitfinex' | 'bitmex' | 'phemex' | 'whitebit' | 'bitget' | 'ccxt' | 'vest';
 
 function unwrap(feed: MarketFeed): MarketFeed {
   return feed instanceof TradingViewPresetFeed ? unwrap(feed.inner) : feed;
@@ -328,6 +330,7 @@ function kindOf(feed: MarketFeed): Kind | undefined {
   if (f instanceof PhemexFeed) return 'phemex';
   if (f instanceof WhitebitFeed) return 'whitebit';
   if (f instanceof BitgetFeed) return 'bitget';
+  if (f instanceof VestFeed) return 'vest';
   // CCXT venues: recent trades through the desktop main process.
   if (f instanceof CcxtFeed && ccxtHasTrades()) return 'ccxt';
   return undefined;
@@ -705,6 +708,12 @@ async function bybit(c: Ctx, symbol: string): Promise<HTrade[]> {
   return t;
 }
 
+async function vest(c: Ctx, symbol: string): Promise<HTrade[]> {
+  const t = (await fetchVestTrades(symbol, c.signal, c.fetch as typeof fetch)).map((x, i) => ({ ...x, seq: i }));
+  c.progress(t.length, minTs(t));
+  return t;
+}
+
 async function kraken(c: Ctx, symbol: string): Promise<HTrade[]> {
   const out: HTrade[] = [];
   let token: string | undefined;
@@ -956,6 +965,9 @@ export async function fetchTradeHistory(feed: MarketFeed, sinceMs: number, until
         break;
       case 'bitget':
         raw = await bitget(c, f.symbol);
+        break;
+      case 'vest':
+        raw = await vest(c, f.symbol);
         break;
       case 'ccxt':
         raw = await ccxtHistory(c, f as CcxtFeed, deadline);
