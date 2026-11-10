@@ -399,7 +399,16 @@ class Pacer {
 async function getJson<T>(c: Ctx, url: string, init?: RequestInit): Promise<{ json: T; headers: Headers }> {
   for (let attempt = 0; ; attempt++) {
     if (c.signal.aborted) throw new Error('aborted');
-    const r = await c.fetch(url, { ...init, signal: c.signal });
+    let r: Response;
+    try {
+      r = await c.fetch(url, { ...init, signal: c.signal });
+    } catch (e) {
+      // "Failed to fetch": a dropped connection, or a rate-limit reply sent without CORS headers (Bitstamp under
+      // quick repeat requests) — the browser cannot tell them apart. Two short back-off retries, then give up.
+      if (c.signal.aborted || attempt >= 2) throw e;
+      await sleep(1200 * (attempt + 1), c.signal);
+      continue;
+    }
     if (r.status === 418 || r.status === 403 || r.status === 451) throw new FatalHttp(`HTTP ${r.status}`); // banned / blocked: never hammer
     let retry = r.status === 429 || r.status >= 500;
     let json: unknown;
@@ -714,7 +723,9 @@ async function vest(c: Ctx, symbol: string): Promise<HTrade[]> {
   return t;
 }
 
-async function kraken(c: Ctx, symbol: string): Promise<HTrade[]> {
+async function kraken(c0: Ctx, symbol: string): Promise<HTrade[]> {
+  // No CORS header on the history API (empty Access-Control-Allow-Origin): through the desktop / dev proxy.
+  const c: Ctx = { ...c0, fetch: c0.pub };
   const out: HTrade[] = [];
   let token: string | undefined;
   const pacer = new Pacer(250);

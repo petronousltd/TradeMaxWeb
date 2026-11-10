@@ -14,6 +14,8 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'www.bitmex.com': 'bitmex',
   'api.phemex.com': 'phemex',
   'whitebit.com': 'whitebit',
+  // Kraken Futures charts / history REST answer with an empty Access-Control-Allow-Origin (verified 2026-11-10).
+  'futures.kraken.com': 'krakenfut',
 };
 
 interface DesktopRest {

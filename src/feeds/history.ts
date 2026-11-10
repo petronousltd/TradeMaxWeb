@@ -44,8 +44,13 @@ interface Source {
   /** Max candles per request. */
   max: number;
   fetch(intervalMs: number, count: number, signal: AbortSignal): Promise<Candle[]>;
+  /** Older pages: up to `count` candles that open before `beforeTs` (venues capping one request below the bars wanted). */
+  older?(intervalMs: number, count: number, beforeTs: number, signal: AbortSignal): Promise<Candle[]>;
+  /** Most candles one `older` page returns, when below `max`. */
+  olderMax?: number;
 }
 
+const S = 1000;
 const M = 60_000;
 const H = 60 * M;
 const D = 24 * H;
@@ -170,18 +175,23 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof BybitLinearFeed) {
-    const map: Record<number, string> = { [M]: '1', [3 * M]: '3', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [4 * H]: '240', [6 * H]: '360', [12 * H]: '720', [D]: 'D' };
+    // '1s' = 1-second candles (≥ 12 h back, verified 2026-11-10): the seconds charts (1s … 30s) are built from them.
+    const map: Record<number, string> = { [S]: '1s', [M]: '1', [3 * M]: '3', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [4 * H]: '240', [6 * H]: '360', [12 * H]: '720', [D]: 'D' };
+    const rows = async (url: string, s: AbortSignal) =>
+      (await getJson<{ result: { list: string[][] } }>(url, s)).result.list.map((k) => ({
+        t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
+      }));
+    const base = (ms: number, n: number) => `https://api.bybit.com/v5/market/kline?category=linear&symbol=${sym}&interval=${code(map, ms)}&limit=${Math.min(1000, n)}`;
     return {
       intervals: Object.keys(map).map(Number),
       max: 1000,
-      fetch: async (ms, n, s) =>
-        (await getJson<{ result: { list: string[][] } }>(`https://api.bybit.com/v5/market/kline?category=linear&symbol=${sym}&interval=${code(map, ms)}&limit=${n}`, s)).result.list.map((k) => ({
-          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
-        })),
+      fetch: (ms, n, s) => rows(base(ms, n), s),
+      older: (ms, n, before, s) => rows(`${base(ms, n)}&end=${before - 1}`, s),
     };
   }
   if (feed instanceof OkxFeed) {
-    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [2 * H]: '2H', [4 * H]: '4H', [D]: '1Dutc' };
+    // '1s' = 1-second candles (≥ 12 h back via history-candles, verified 2026-11-10) for the seconds charts.
+    const map: Record<number, string> = { [S]: '1s', [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [2 * H]: '2H', [4 * H]: '4H', [D]: '1Dutc' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 300,
@@ -190,6 +200,12 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         (await getJson<{ data: string[][] }>(`https://www.okx.com/api/v5/market/candles?instId=${sym}&bar=${code(map, ms)}&limit=${n}`, s)).data.map((k) => ({
           t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[6]),
         })),
+      // `after` = candles older than that open time; /history-candles covers recent and old candles, 100 a page.
+      older: async (ms, n, before, s) =>
+        (await getJson<{ data: string[][] }>(`https://www.okx.com/api/v5/market/history-candles?instId=${sym}&bar=${code(map, ms)}&limit=${Math.min(100, n)}&after=${before}`, s)).data.map((k) => ({
+          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[6]),
+        })),
+      olderMax: 100,
     };
   }
   if (feed instanceof BitgetFeed) {
@@ -213,6 +229,14 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         (await getJson<number[][]>(`https://api.exchange.coinbase.com/products/${sym}/candles?granularity=${ms / 1000}`, s)).map((k) => ({
           t: k[0] * 1000, l: k[1], h: k[2], o: k[3], c: k[4], v: k[5],
         })),
+      // start / end window (≤ 300 candles), ending just before the oldest candle held.
+      older: async (ms, n, before, s) => {
+        const end = new Date(before - 1).toISOString();
+        const start = new Date(before - Math.min(300, n) * ms).toISOString();
+        return (await getJson<number[][]>(`https://api.exchange.coinbase.com/products/${sym}/candles?granularity=${ms / 1000}&start=${start}&end=${end}`, s)).map((k) => ({
+          t: k[0] * 1000, l: k[1], h: k[2], o: k[3], c: k[4], v: k[5],
+        }));
+      },
     };
   }
   if (feed instanceof KrakenFuturesFeed) {
@@ -223,7 +247,8 @@ function sourceFor(feed: MarketFeed): Source | undefined {
       fetch: async (ms, n, s) => {
         const to = Math.floor(Date.now() / 1000);
         const from = to - Math.floor((ms / 1000) * n);
-        const r = await getJson<{ candles: Array<Record<string, string | number>> }>(`https://futures.kraken.com/api/charts/v1/trade/${sym}/${code(map, ms)}?from=${from}&to=${to}`, s);
+        // No CORS header on the charts API: publicFetch → desktop / dev proxy.
+        const r = await getJson<{ candles: Array<Record<string, string | number>> }>(`https://futures.kraken.com/api/charts/v1/trade/${sym}/${code(map, ms)}?from=${from}&to=${to}`, s, undefined, publicFetch);
         return r.candles.map((k) => ({ t: num(k.time), o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume) }));
       },
     };
@@ -348,21 +373,23 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof WhitebitFeed) {
-    const secs = [60, 180, 300, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
+    // 1 = 1-second candles (≥ 10 h back, verified 2026-11-10) for the seconds charts.
+    const secs = [1, 60, 180, 300, 900, 1800, 3600, 7200, 14400, 21600, 43200, 86400];
+    // REST lacks CORS; the public socket answers the same query (≤ ~1000 candles per request).
+    const req = async (ms: number, n: number, end: number, s: AbortSignal) => {
+      const rows = await wsRequest<unknown[][]>(
+        'wss://api.whitebit.com/ws',
+        { id: 7, method: 'candles_request', params: [feed.symbol, end - (ms / 1000) * Math.min(1000, n), end, ms / 1000] },
+        (m) => ((m as { id?: number; result?: unknown }).id === 7 ? ((m as { result?: unknown[][] }).result ?? []) : undefined),
+        s,
+      );
+      return parseWhitebitCandles(rows);
+    };
     return {
       intervals: secs.map((x) => x * 1000),
       max: 1000,
-      // REST lacks CORS; the public socket answers the same query (≤ ~1000 candles per request).
-      fetch: async (ms, n, s) => {
-        const end = Math.floor(Date.now() / 1000);
-        const rows = await wsRequest<unknown[][]>(
-          'wss://api.whitebit.com/ws',
-          { id: 7, method: 'candles_request', params: [feed.symbol, end - (ms / 1000) * n, end, ms / 1000] },
-          (m) => ((m as { id?: number; result?: unknown }).id === 7 ? ((m as { result?: unknown[][] }).result ?? []) : undefined),
-          s,
-        );
-        return parseWhitebitCandles(rows);
-      },
+      fetch: (ms, n, s) => req(ms, n, Math.floor(Date.now() / 1000), s),
+      older: (ms, n, before, s) => req(ms, n, Math.floor(before / 1000) - 1, s),
     };
   }
   if (feed instanceof AlpacaIexFeed) {
@@ -542,17 +569,97 @@ export function hasHistory(feed: MarketFeed): boolean {
  * Uses the largest native interval that divides the timeframe, resampling when needed.
  * Returns [] when the feed has no history source or the timeframe cannot be built from the venue's intervals.
  */
-export async function fetchHistoryBars(feed: MarketFeed, tfMs: number, grid: PriceGrid, bars = 400, signal = new AbortController().signal): Promise<FootprintBar[]> {
+export async function fetchHistoryBars(
+  feed: MarketFeed,
+  tfMs: number,
+  grid: PriceGrid,
+  bars = 400,
+  signal = new AbortController().signal,
+  /** Stop paging older candles after this long and return what is in (the chart waits for this call). */
+  pageBudgetMs = 8000,
+): Promise<FootprintBar[]> {
   const src = sourceFor(feed);
   if (!src) return [];
-  const native = [...src.intervals].sort((a, b) => b - a).find((iv) => iv <= tfMs && tfMs % iv === 0);
+  const native = nativeFor(src, tfMs);
   if (!native) return [];
-  const count = Math.max(1, Math.min(src.max, Math.ceil((bars * tfMs) / native)));
-  const raw = (await withRetry(() => src.fetch(native, count, signal), signal)).filter((k) => Number.isFinite(k.t) && Number.isFinite(k.c) && k.h >= k.l && k.v >= 0);
+  const want = Math.max(1, Math.ceil((bars * tfMs) / native));
+  const count = Math.min(src.max, want);
+  const raw = (await withRetry(() => src.fetch(native, count, signal), signal)).filter(okCandle);
   raw.sort((a, b) => a.t - b.t);
+  if (raw.length) raw.unshift(...(await pageOlder(src, native, raw[0].t, want - raw.length, signal, Date.now() + pageBudgetMs)));
+  return toBars(raw, native, tfMs, grid);
+}
+
+/**
+ * About `bars` candles of `tfMs` that open before `beforeTs` (aligned to tfMs), oldest first — used to extend a
+ * chart backwards in the background (seconds charts from 1-second candles: OKX pages 100 at a time). [] when the
+ * venue has no older pages for this timeframe.
+ */
+export async function fetchHistoryBarsBefore(feed: MarketFeed, tfMs: number, grid: PriceGrid, beforeTs: number, bars: number, signal: AbortSignal, budgetMs = 30_000): Promise<FootprintBar[]> {
+  const src = sourceFor(feed);
+  const native = src && nativeFor(src, tfMs);
+  if (!src || !native || !src.older) return [];
+  const raw = await pageOlder(src, native, beforeTs, Math.ceil((bars * tfMs) / native), signal, Date.now() + budgetMs);
+  const out = toBars(raw, native, tfMs, grid).filter((b) => b.start < beforeTs);
+  // Resampled: the oldest bucket may hold only part of its candles — drop it rather than show a cut bar.
+  return native !== tfMs && out.length > 1 ? out.slice(1) : out;
+}
+
+const okCandle = (k: Candle) => Number.isFinite(k.t) && Number.isFinite(k.c) && k.h >= k.l && k.v >= 0;
+
+function nativeFor(src: Source, tfMs: number): number | undefined {
+  return [...src.intervals].sort((a, b) => b - a).find((iv) => iv <= tfMs && tfMs % iv === 0);
+}
+
+function toBars(raw: Candle[], native: number, tfMs: number, grid: PriceGrid): FootprintBar[] {
   const candles = native === tfMs ? raw : resample(raw, tfMs);
   return candles.map((k) => candleToBar(k, grid));
 }
+
+/**
+ * Venues capping one request below the bars wanted: up to `want` candles older than `before`, oldest first
+ * (seconds charts built from 1-second candles need up to 36 000 of them for 1200 × 30 s), until `deadline`.
+ */
+async function pageOlder(src: Source, native: number, before: number, want: number, signal: AbortSignal, deadline: number): Promise<Candle[]> {
+  const older = src.older;
+  if (!older || !(want > 0)) return [];
+  const byT = new Map<number, Candle>();
+  // Each page = the `per` candles older than its top, so PAGE_PARALLEL pages with tops one page-span apart are
+  // independent and together cover a contiguous span (a sparse venue page simply reaches further back).
+  const per = Math.min(src.olderMax ?? src.max, want);
+  const span = per * native;
+  let top = before;
+  for (let batch = 0; byT.size < want && batch < 100 && Date.now() < deadline && !signal.aborted; batch++) {
+    const n = Math.min(PAGE_PARALLEL, Math.ceil((want - byT.size) / per));
+    const pages = await Promise.all(
+      Array.from({ length: n }, (_, i) => {
+        const t = top - i * span;
+        return withRetry(() => older(native, per, t, signal), signal).then((r) => r.filter((k) => okCandle(k) && k.t < t));
+      }),
+    );
+    // Keep pages only while they join up: a page that returned fewer candles than asked (OKX history pages hold
+    // 100, not 300) leaves a hole before the next page's top — drop the later pages and go on from where it ends.
+    let next = top;
+    let ended = false;
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      if (!p.length) {
+        ended = true; // the venue has nothing older
+        break;
+      }
+      const low = p.reduce((m, k) => Math.min(m, k.t), Infinity);
+      if (i > 0 && p.reduce((m, k) => Math.max(m, k.t), -Infinity) < next - native) break; // not joined to the page above
+      for (const k of p) byT.set(k.t, k);
+      next = low;
+    }
+    if (ended || next >= top) break;
+    top = next;
+  }
+  return [...byT.values()].sort((a, b) => a.t - b.t).slice(-want);
+}
+
+/** Older candle pages requested at once (OKX allows 20 history requests / 2 s). */
+const PAGE_PARALLEL = 4;
 
 /** Up to 3 attempts with a short back-off (venues occasionally drop a request or rate-limit a burst). */
 async function withRetry<T>(f: () => Promise<T>, signal: AbortSignal, attempts = 3): Promise<T> {

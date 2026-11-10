@@ -66,8 +66,55 @@ export class FootprintAggregator {
     this.size = spec?.size ?? 0;
   }
 
+  /**
+   * Time bars only: empty time slots up to this long (from the end of one bar to the start of the next) are filled
+   * with flat zero-volume bars at the previous close, so a quiet minute shows as a flat candle instead of a hole.
+   * 0 = leave gaps (backtests, scanners). Longer gaps (sessions closed, weekends) always stay gaps.
+   */
+  fillGapMs = 0;
+
   get last(): FootprintBar | undefined {
     return this.bars[this.bars.length - 1];
+  }
+
+  private push(bar: FootprintBar): void {
+    this.bars.push(bar);
+    if (this.bars.length > this.maxBars) this.bars.shift();
+  }
+
+  /** Flat bars for the empty slots between the last bar and `start` (exclusive), when the gap is short enough. */
+  private padTo(start: number): void {
+    const tf = this.timeframeMs;
+    const last = this.last;
+    if (this.spec || !(this.fillGapMs > 0) || !last || start - last.start - tf > this.fillGapMs) return;
+    // Seconds bars: never more placeholders than the bars kept (a quiet hour at 1s = 3600 slots).
+    const from = Math.max(last.start + tf, start - this.maxBars * tf);
+    for (let s = from; s < start; s += tf) this.push(emptyBar(s, last.close));
+  }
+
+  /**
+   * The clock reached `now` with no print yet: open the bar(s) up to now as flat bars at the last close, so the new
+   * candle appears on time in a quiet market (the first print then sets its open / high / low). `closed` = the bar
+   * that just completed when it had trades (its close fires on time, not at the next print).
+   */
+  rollTo(now: number): { rolled: boolean; closed?: FootprintBar } {
+    const tf = this.timeframeMs;
+    const last = this.last;
+    if (this.spec || !(this.fillGapMs > 0) || !last) return { rolled: false };
+    const start = Math.floor(now / tf) * tf;
+    if (start <= last.start || start - last.start - tf > this.fillGapMs) return { rolled: false };
+    this.padTo(start);
+    this.push(emptyBar(start, this.last!.close));
+    return { rolled: true, closed: isEmptyBar(last) ? undefined : last };
+  }
+
+  /** Fills the short gaps already in `bars` (history), keeping at most `maxBars`. */
+  fillGaps(): void {
+    if (this.spec || !(this.fillGapMs > 0) || this.bars.length < 2) return;
+    const filled = fillBarGaps(this.bars, this.timeframeMs, this.fillGapMs, this.maxBars);
+    if (filled.length === this.bars.length && filled[0] === this.bars[0]) return;
+    this.bars.length = 0;
+    this.bars.push(...filled);
   }
 
   /** Current non-time threshold (0 while the automatic size is still being measured). */
@@ -83,10 +130,11 @@ export class FootprintAggregator {
     let closed: FootprintBar | undefined;
 
     if (!bar || start > bar.start) {
-      closed = bar;
+      // A flat placeholder (quiet slot / clock roll) never reports a close: the real bar before it already did.
+      closed = bar && !isEmptyBar(bar) ? bar : undefined;
+      this.padTo(start);
       bar = newBar(start, t.price);
-      this.bars.push(bar);
-      if (this.bars.length > this.maxBars) this.bars.shift();
+      this.push(bar);
       isNewBar = true;
     } else if (start < bar.start) {
       // Late print for an older bar: credit it to that bar if we still hold it.
@@ -147,6 +195,34 @@ export class FootprintAggregator {
   }
 }
 
+/** A bar with no prints yet (a fresh bar, or a flat placeholder for a quiet slot). */
+export function isEmptyBar(bar: FootprintBar): boolean {
+  return bar.trades === 0 && bar.volume === 0 && bar.levels.size === 0;
+}
+
+/** Flat zero-volume placeholder at `price` for a time slot with no prints. */
+export function emptyBar(start: number, price: number): FootprintBar {
+  return newBar(start, price);
+}
+
+/**
+ * Time bars with the short gaps filled: every missing `tfMs` slot whose gap (end of one bar → start of the next)
+ * is ≤ `maxGapMs` gets a flat zero-volume bar at the previous close. Longer gaps (closed sessions) are kept.
+ */
+export function fillBarGaps(bars: readonly FootprintBar[], tfMs: number, maxGapMs: number, maxOut = Infinity): FootprintBar[] {
+  if (!(tfMs > 0) || !(maxGapMs > 0) || bars.length < 2) return bars.slice(-maxOut);
+  // Newest first, stopping at `maxOut` bars (seconds bars: a long quiet spell must not build thousands of
+  // placeholders that are dropped right after).
+  const rev: FootprintBar[] = [bars[bars.length - 1]];
+  for (let i = bars.length - 2; i >= 0 && rev.length < maxOut; i--) {
+    const b = bars[i];
+    const next = rev[rev.length - 1];
+    if (next.start - b.start - tfMs <= maxGapMs) for (let s = next.start - tfMs; s > b.start && rev.length < maxOut; s -= tfMs) rev.push(emptyBar(s, b.close));
+    if (rev.length < maxOut) rev.push(b);
+  }
+  return rev.reverse();
+}
+
 export function newBar(start: number, price: number): FootprintBar {
   return {
     start,
@@ -170,6 +246,8 @@ export function newBar(start: number, price: number): FootprintBar {
 const lastPrintTs = new WeakMap<FootprintBar, number>();
 
 export function applyTrade(bar: FootprintBar, t: Trade, grid: PriceGrid): void {
+  // First print of a flat placeholder: the bar opens at this print, like any new bar.
+  if (isEmptyBar(bar)) bar.open = bar.high = bar.low = bar.close = t.price;
   const row = grid.row(t.price);
   let lvl = bar.levels.get(row);
   if (!lvl) {

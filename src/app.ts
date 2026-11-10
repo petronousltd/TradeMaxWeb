@@ -18,7 +18,8 @@ import { AuctionVista, DepthSalesTracker, LiquidityTracker, TapeAggregator } fro
 import { PluginHost } from './plugins/host';
 import { PythonBridgeClient } from './plugins/pythonBridge';
 import { FeedStatus, MarketFeed } from './feeds/feed';
-import { fetchHistoryBars, hasHistory } from './feeds/history';
+import { fetchHistoryBars, fetchHistoryBarsBefore, hasHistory } from './feeds/history';
+import { followsWallClock, gapFillMs } from './feeds/gapPolicy';
 import { fetchTradeHistory, hasTradeHistory, liveFilter, planReplay, TRADE_HISTORY_DEFAULTS, tradeTimeResolutionMs } from './feeds/tradeHistory';
 import { localTime } from './core/session';
 import { CreamerConfig, CreamerEngine, StrategyEvent } from './strategy/creamer';
@@ -77,6 +78,14 @@ const REPLAY_BUDGET_MS = 30;
 /** Historical prints fed to the T&S tape (it only keeps the latest parent prints). */
 const TAPE_TAIL = 20_000;
 const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
+/** Bars of venue history the chart asks for on connect (sources that serve fewer per request are paged). */
+export const CHART_HISTORY_BARS = 1200;
+/** Live bar clock period: a quiet market's next candle opens within this of the bar boundary. */
+const BAR_CLOCK_MS = 250;
+/** The bar clock only runs when trade timestamps track the wall clock (not for replays / sped-up demos). */
+const MAX_CLOCK_SKEW_MS = 120_000;
+/** Seconds charts: background trade pages that extend the history once the chart is live (no venue has sub-minute candles). */
+const SECONDS_DEEPEN = { rounds: 8, deadlineMs: 30_000, tradeDeadlineMs: 90_000, maxTrades: 400_000 };
 
 interface Backfill {
   feed: MarketFeed;
@@ -174,6 +183,10 @@ export class OrderflowApp {
   tradeHistory = { enabled: true, windowMs: TRADE_HISTORY_DEFAULTS.windowMs, maxTrades: TRADE_HISTORY_DEFAULTS.maxTrades, deadlineMs: TRADE_HISTORY_DEFAULTS.deadlineMs };
   private readonly eventCbs: Array<(e: StrategyEvent) => void> = [];
 
+  /** Venue time − local time of live prints (smoothed): the bar clock rolls on the venue's clock. */
+  private tsSkew?: number;
+  private barClock?: ReturnType<typeof setInterval>;
+
   constructor(public cfg: AppConfig) {
     this.plugins.onAlert((a) => this.pushEvent({ ts: this.lastTrade?.ts ?? Date.now(), level: a.level, text: `[${a.source}] ${a.text}` }));
   }
@@ -197,7 +210,9 @@ export class OrderflowApp {
     this.cfg = cfg;
     this.feed = feed;
     this.grid = new PriceGrid(row);
-    this.fp = new FootprintAggregator(this.grid, cfg.timeframeMs, 3000, cfg.bars);
+    this.fp = this.newFp(this.grid, cfg.timeframeMs);
+    this.tsSkew = undefined;
+    this.startBarClock();
     this.heatmap = new LiquidityHeatmap(this.grid, 500, 3000);
     this.heatHi = new HiResHeatmap(this.grid);
     this.dom = new DomState(this.grid);
@@ -330,12 +345,13 @@ export class OrderflowApp {
     const { windowMs, maxTrades, deadlineMs } = this.tradeHistory;
     let candleError: string | undefined;
     const candles = hasHistory(feed) && !this.cfg.bars
-      ? fetchHistoryBars(feed, tf, grid, 400, ac.signal)
+      ? fetchHistoryBars(feed, tf, grid, CHART_HISTORY_BARS, ac.signal)
           .then((bars) => {
             if (current() && bars.length) {
               // Show the approximate history right away; live prints stay parked until the replay.
-              const fp = new FootprintAggregator(grid, tf, 3000, this.cfg.bars);
+              const fp = this.newFp(grid, tf);
               fp.bars.push(...bars.slice(-3000));
+              fp.fillGaps();
               this.fp = fp;
               this.derivedCache = undefined;
               this.dirty = true;
@@ -360,6 +376,9 @@ export class OrderflowApp {
     void Promise.all([candles, trades]).then(async ([bars, hist]) => {
       if (!current()) return;
       const summary = await this.finishBackfill(bars, hist, { fetchMs: Date.now() - until, signal: ac.signal });
+      // Seconds bars come from trades only: keep paging older trades in the background until the chart holds
+      // CHART_HISTORY_BARS (the connect itself stays fast - the live chart is already running).
+      if (summary && tf < 60_000 && !this.cfg.bars) void this.deepenSecondsHistory(feed, ac.signal);
       // Candles failed but trades arrived: the chart would only hold the real-trade window. Try the candles
       // once more now (loadHistory fills everything older than the first bar and reports its own failure).
       if (summary && !bars.length && hasHistory(feed) && this.feed === feed) {
@@ -402,7 +421,7 @@ export class OrderflowApp {
       plan.exactFrom !== undefined ? plan.approx : plan.approx.filter((b) => firstLive === undefined || b.start < firstLive || (b.start === firstLive && !b.approx));
     const exactStart = plan.exactFrom ?? firstLive;
     const exactBars = exactStart !== undefined ? Math.ceil((Date.now() - exactStart) / tf) + 1 : 1;
-    const fp = new FootprintAggregator(this.grid, tf, 3000, this.cfg.bars);
+    const fp = this.newFp(this.grid, tf);
     fp.bars.push(...approx.slice(-Math.max(0, 3000 - exactBars)));
     // Replay into a private aggregator; app.fp keeps the candle bars until the swap below, so pollers (chart,
     // derived worker, setups monitor, marketplace suite) see ONE identity change to the finished bar set.
@@ -466,6 +485,8 @@ export class OrderflowApp {
           bar.low = Math.min(bar.low, same.low);
         }
       }
+      // Quiet slots between the candles and the replayed prints (and between thin-market prints) -> flat bars.
+      fp.fillGaps();
       this.fp = fp;
       this.replayFp = undefined;
       this.derivedCache = undefined;
@@ -536,7 +557,7 @@ export class OrderflowApp {
     const ac = new AbortController();
     this.historyAbort = ac;
     const tf = this.cfg.timeframeMs;
-    fetchHistoryBars(feed, tf, this.grid, 400, ac.signal)
+    fetchHistoryBars(feed, tf, this.grid, CHART_HISTORY_BARS, ac.signal)
       .then((hist) => {
         if (ac.signal.aborted || this.feed !== feed || !hist.length) return;
         const live = this.fp.bars;
@@ -552,13 +573,15 @@ export class OrderflowApp {
         }
         const older = hist.filter((b) => !first || b.start < first.start);
         if (!older.length) return;
-        const fp = new FootprintAggregator(this.grid, tf, 3000, this.cfg.bars);
+        const fp = this.newFp(this.grid, tf);
         fp.bars.push(...older.slice(-Math.max(0, 3000 - live.length)), ...live);
+        fp.fillGaps();
         this.fp = fp;
         this.derivedCache = undefined;
         this.dirty = true;
         this.pushEvent({ ts: Date.now(), level: 'info', text: `History: ${older.length} bars` });
         this.warmupStrategy();
+        if (tf < 60_000) void this.deepenSecondsHistory(feed, ac.signal);
       })
       .catch((e: unknown) => {
         if (ac.signal.aborted || this.feed !== feed) return;
@@ -566,7 +589,88 @@ export class OrderflowApp {
       });
   }
 
+  /**
+   * Seconds charts: older history in front of the chart, round after round, until it holds CHART_HISTORY_BARS or the
+   * venue has nothing older. Each round: the venue's 1-second candles when it pages them (OKX / Bybit / WhiteBIT,
+   * approximate bars), else older trade pages (exact bars; Bybit / Vest only publish their latest prints).
+   * Returns the bars added.
+   */
+  async deepenSecondsHistory(feed: MarketFeed, signal: AbortSignal, opts: Partial<typeof SECONDS_DEEPEN> = {}): Promise<number> {
+    const o = { ...SECONDS_DEEPEN, ...opts };
+    const tf = this.cfg.timeframeMs;
+    let added = 0;
+    for (let round = 0; round < o.rounds; round++) {
+      const live = () => !signal.aborted && this.feed === feed && this.cfg.timeframeMs === tf && !this.cfg.bars;
+      if (!live()) break;
+      const first = this.fp.bars[0];
+      if (!first || this.fp.bars.length >= CHART_HISTORY_BARS) break;
+      const before = first.start;
+      const want = CHART_HISTORY_BARS - this.fp.bars.length;
+      let older = await fetchHistoryBarsBefore(feed, tf, this.grid, before, want, signal, o.deadlineMs).catch(() => [] as FootprintBar[]);
+      if (!live()) break;
+      let last = false;
+      if (!older.length) {
+        // Trades: most venues page back from their NEWEST print whatever the end time asked (Binance / Coinbase /
+        // Bitget by id), so one long pass from now back replaces short rounds that would re-read the same pages.
+        last = true;
+        const trades = (await fetchTradeHistory(feed, before - (want + 2) * tf, Date.now(), { maxTrades: o.maxTrades, deadlineMs: o.tradeDeadlineMs, signal }).catch(() => [] as Trade[]))
+          .filter((t) => t.ts < before)
+          .sort((a, b) => a.ts - b.ts);
+        if (!live() || !trades.length) break;
+        const agg = new FootprintAggregator(this.grid, tf, 3000);
+        for (const t of trades) agg.add(t);
+        // The oldest bar may hold only part of its prints (the pass stopped inside it): drop it.
+        older = agg.bars.filter((b) => b.start < before).slice(1);
+      }
+      // The chart was rebuilt meanwhile (reconnect / candle retry): stop; a new connect starts its own pass.
+      if (!older.length || this.fp.bars[0]?.start !== before) break;
+      const fp = this.newFp(this.grid, tf);
+      fp.bars.push(...older, ...this.fp.bars);
+      if (fp.bars.length > 3000) fp.bars.splice(0, fp.bars.length - 3000);
+      fp.fillGaps();
+      this.fp = fp;
+      this.derivedCache = undefined;
+      this.dirty = true;
+      added += older.length;
+      if (last) break;
+    }
+    if (added) this.pushEvent({ ts: Date.now(), level: 'info', text: `History: ${added} older ${tf / 1000}s bars (${this.fp.bars.length} bars)` });
+    return added;
+  }
+
+  /** A chart aggregator for the current feed: quiet slots fill with flat bars (gapPolicy). */
+  private newFp(grid: PriceGrid, tf: number): FootprintAggregator {
+    const fp = new FootprintAggregator(grid, tf, 3000, this.cfg.bars);
+    fp.fillGapMs = gapFillMs(this.feed);
+    return fp;
+  }
+
+  /**
+   * The live bar clock: at each bar boundary a quiet market gets its new (flat) candle on time instead of when
+   * the next print arrives, and the bar that just ended closes on time (strategy / plugins see it immediately).
+   */
+  private startBarClock(): void {
+    if (this.barClock !== undefined || typeof setInterval !== 'function' || typeof window === 'undefined') return;
+    this.barClock = setInterval(() => this.tickBarClock(), BAR_CLOCK_MS);
+  }
+
+  /** One clock step (public for tests): rolls app.fp to the venue's `now` when the feed is live. */
+  tickBarClock(now = Date.now()): boolean {
+    // Before the first live print: a real-time feed's venue clock ≈ ours (replays / the demo wait for prints).
+    const skew = this.tsSkew ?? (followsWallClock(this.feed) ? 0 : undefined);
+    if (!this.feed || this.backfill || this.replaying || this.status.state !== 'live' || skew === undefined || Math.abs(skew) > MAX_CLOCK_SKEW_MS) return false;
+    // Roll on our clock (a venue ahead of it moves the boundary earlier): delivery delay must not hold the new
+    // candle back, and a late print for the previous minute is still credited to that bar.
+    const r = this.fp.rollTo(now + Math.max(0, skew));
+    if (!r.rolled) return false;
+    if (r.closed) this.onBarClosed(r.closed, false);
+    this.dirty = true;
+    return true;
+  }
+
   disconnect(): void {
+    if (this.barClock !== undefined) clearInterval(this.barClock);
+    this.barClock = undefined;
     if (this.live.armed) this.live.disarm('feed stopped');
     this.historyAbort?.abort();
     this.historyAbort = undefined;
@@ -585,6 +689,9 @@ export class OrderflowApp {
       this.backfill.buffer.push(t);
       return;
     }
+    // Venue clock vs ours, smoothed (delivery delay included): tells a real-time feed from a replay / sped-up clock.
+    const sk = t.ts - Date.now();
+    if (Number.isFinite(sk)) this.tsSkew = this.tsSkew === undefined || Math.abs(sk - this.tsSkew) > MAX_CLOCK_SKEW_MS ? sk : this.tsSkew * 0.9 + sk * 0.1;
     this.ingest(t, false);
   }
 
@@ -595,20 +702,23 @@ export class OrderflowApp {
    * bridge are skipped, as are detectors that pair a trade with the CURRENT book (book absorption, icebergs,
    * depth & sales / liquidity tracker, hi-res heatmap trade dots).
    */
+  /** A bar completed (on its next print, or on time by the bar clock). */
+  private onBarClosed(bar: FootprintBar, replay: boolean): void {
+    const abs = footprintAbsorption(bar, this.grid, this.cfg.strategy.absorption);
+    if (abs) this.absorptions.push({ ...abs, barStart: bar.start });
+    if (!replay) {
+      this.strategy.onBarClose(bar);
+      this.ruleRun?.engine.onBarClose(bar);
+    }
+    this.plugins.onBar(bar);
+    if (!replay) this.python?.onBar(bar, (r) => this.grid.price(r));
+  }
+
   private ingest(t: Trade, replay: boolean, tape = true): void {
     if (!replay) this.tradeCount++;
     this.lastTrade = t;
     const u = this.tradeFp.add(t);
-    if (u.closed) {
-      const abs = footprintAbsorption(u.closed, this.grid, this.cfg.strategy.absorption);
-      if (abs) this.absorptions.push({ ...abs, barStart: u.closed.start });
-      if (!replay) {
-        this.strategy.onBarClose(u.closed);
-        this.ruleRun?.engine.onBarClose(u.closed);
-      }
-      this.plugins.onBar(u.closed);
-      if (!replay) this.python?.onBar(u.closed, (r) => this.grid.price(r));
-    }
+    if (u.closed) this.onBarClosed(u.closed, replay);
     this.plugins.onTrade(t);
     if (!replay) this.python?.onTrade(t);
     this.runDetectors(t, replay);

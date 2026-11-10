@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.21 — Seamless low-timeframe candles, 1000+ bars of history
+
+- No skipped candles: a time slot with no trades is now a flat zero-volume bar at the last close (FootprintAggregator
+  fillGapMs, src/feeds/gapPolicy.ts). 24/7 venues (crypto exchanges, Vest, Hyperliquid, Deriv synthetics / crypto)
+  fill quiet spells up to 24 h; other markets fill gaps under an hour, so closed sessions (CME break, overnight,
+  weekends) stay gaps. Thin markets such as Vest SPCX-USD-PERP no longer show holes.
+- No delay: a 250 ms bar clock opens the next candle at the bar boundary (measured ~0.2 s) instead of at the next
+  print, and the bar that ended closes on time for the strategy / plugins.
+- 1200 bars of history on connect (was 400). OKX and Coinbase page their 300-candle requests; Kraken Futures candles
+  and trade history go through the public REST proxy (their API sends an empty CORS header). Vest stays at its API's
+  ~500 candles.
+- Seconds charts (1s … 30s): built from the venue's 1-second candles where it has them (Bybit, OKX, WhiteBIT —
+  1200+ bars on every seconds timeframe), else from trades, extended in the background once the chart is live.
+  Venue limits: Binance / Bitget / Coinbase / Kraken / Bitstamp / Phemex 15s-30s depth depends on their trade APIs;
+  Hyperliquid has no trade history. Trade-history fetches retry a dropped request (Bitstamp under quick repeats).
+- Tests: tests/gapFill.test.ts, tests/secondsHistory.test.ts.
+
 ## v1.42.20 — DRT Predictor fib, LONG / SHORT buttons in the Prop calc
 
 - Fib menu → "DRT Predictor — zones, deviations, program" (under the DRT fib): two clicks, leg start → leg end. Draws

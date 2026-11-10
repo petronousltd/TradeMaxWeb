@@ -1,10 +1,11 @@
-// Public market-data REST for venues whose APIs send no CORS headers (Bitfinex, BitMEX, Phemex, WhiteBIT).
+// Public market-data REST for venues whose APIs send no CORS headers (Bitfinex, BitMEX, Phemex, WhiteBIT,
+// Kraken Futures charts / history).
 // The renderer asks for a URL; only GET requests to the allow-listed hosts are made, with no cookies or
 // credentials. electron's net.fetch uses Chromium's resolver, so the app's Secure DNS setting applies.
 // Keep the host list in sync with src/feeds/publicRest.ts.
 const { net } = require('electron');
 
-const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com']);
+const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com', 'futures.kraken.com']);
 const MAX_BYTES = 16 * 1024 * 1024;
 
 function allowed(url) {

@@ -8,6 +8,8 @@
  */
 import type { OrderflowApp } from '../app';
 import { Candle, fetchHistoryBars, resample } from '../feeds/history';
+import { fillBarGaps } from '../core/footprint';
+import { gapFillMs } from '../feeds/gapPolicy';
 
 export interface MiniLine {
   /** 'entry' | 'stop' | 'tp0' … — handed back to onDrag. */
@@ -177,7 +179,7 @@ export function createCalcMiniChart(o: { app: OrderflowApp; storeKey: string; on
     if (!force && key === fetchedKey && Date.now() - fetchedAt < 60_000) return;
     loading = true;
     try {
-      const bars = await fetchHistoryBars(app.feed, tf, app.grid, 150);
+      const bars = fillBarGaps(await fetchHistoryBars(app.feed, tf, app.grid, 150), tf, gapFillMs(app.feed));
       if (key !== keyNow()) return;
       fetched = bars.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
       note = fetched.length ? '' : 'No history for this timeframe — built from the chart bars.';
