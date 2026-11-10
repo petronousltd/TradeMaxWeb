@@ -404,3 +404,26 @@ export function cashTargetPrice(side: 'long' | 'short', legs: readonly PositionL
   const costs = legs.reduce((a, l) => a + l.qty * l.costPerLot, 0);
   return avg + (g * (wantProfit + costs)) / (pointValuePerLot * q);
 }
+
+/**
+ * Size of a new order (lots, unrounded) so that the whole position makes `wantProfit` at the take-profit price(s):
+ * the inverse of cashTargetPrice, for when the TP price is fixed (dragged on the mini chart) and the size gives.
+ * `targets` are the TP prices with the share of the new order closed at each (shares sum to 1). A position already
+ * open (`existing`) is counted at the last target. Undefined when a target is not beyond the entry after costs.
+ */
+export function qtyForProfit(
+  side: 'long' | 'short',
+  entry: number,
+  targets: ReadonlyArray<{ price: number; share: number }>,
+  costPerLot: number,
+  wantProfit: number,
+  pointValuePerLot: number,
+  existing?: PositionLeg,
+): number | undefined {
+  if (!targets.length || !(pointValuePerLot > 0) || !Number.isFinite(entry)) return undefined;
+  const g = side === 'long' ? 1 : -1;
+  const perLot = targets.reduce((a, t) => a + t.share * g * (t.price - entry) * pointValuePerLot, 0) - costPerLot;
+  if (!(perLot > 0) || !Number.isFinite(perLot)) return undefined;
+  const ex = existing && existing.qty > 0 ? positionPnlAt(side, [existing], targets[targets.length - 1].price, pointValuePerLot) : 0;
+  return Math.max(0, (wantProfit - ex) / perLot);
+}

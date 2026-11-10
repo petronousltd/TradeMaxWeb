@@ -16,7 +16,8 @@ import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { autoQuoteToAccount, CalcInput, CalcResult, calcTrade, conversionProblem, InstrumentKind, presetFor, StopMode, TargetMode } from '../exec/tradeCalc';
 import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
-import { cashTargetPrice, existingLossAtStop, PositionLeg, positionPnlAt } from '../exec/propCalc';
+import { cashTargetPrice, existingLossAtStop, PositionLeg, positionPnlAt, qtyForProfit } from '../exec/propCalc';
+import { atrOf, CalcMiniChart, createCalcMiniChart, MiniLine } from './calcMiniChart';
 import { categoryOf } from '../setups/quantStudy';
 import { candleExpansion } from '../indicators/expansion';
 
@@ -25,7 +26,11 @@ const KEY = 'trademax.tradeCalc.v1';
 /** A target by R / price / ticks / pips / %, or by the $ it should make ('cash': the price is worked out). */
 type TcTarget = { mode: TargetMode | 'cash'; value: number; closePct: number };
 
-interface State extends Omit<CalcInput, 'atr' | 'winRate' | 'targets'> {
+interface State extends Omit<CalcInput, 'atr' | 'winRate' | 'targets' | 'riskMode'> {
+  /** Risk as a % of the balance, as the $ lost at the stop, or 'profit': size so the targets make wantProfit (the
+   *  mini chart's draggable lines move the prices, the size follows). */
+  riskMode: 'pct' | 'cash' | 'profit';
+  wantProfit: number;
   targets: TcTarget[];
   /** A position already open in the same direction (lots, average price): counted in the risk, $ targets and ticket. */
   posQty: number;
@@ -51,6 +56,7 @@ const DEFAULTS: State = {
   riskMode: 'pct',
   riskPct: 1,
   riskCash: 100,
+  wantProfit: 500,
   side: 'long',
   entry: 0,
   stop: { mode: 'atr', value: 1.5 },
@@ -201,7 +207,15 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
   // ── Live market data ──
   const last = () => app.lastTrade?.price ?? app.fp?.last?.close;
   const closedBars = () => (app.fp?.bars ?? []).slice(0, -1);
+  /** Mini charts (one per open window), keyed by the window body. */
+  const charts = new Map<HTMLElement, CalcMiniChart>();
   const atr14 = (): number | undefined => {
+    // The mini chart's timeframe sets the ATR (e.g. a 4h ATR stop while the main chart shows 5m).
+    const mc = charts.values().next().value as CalcMiniChart | undefined;
+    if (mc && mc.tfMs()) {
+      const a = atrOf(mc.candles());
+      if (a !== undefined) return a;
+    }
     const b = closedBars().slice(-15);
     if (b.length < 15) return undefined;
     let sum = 0;
@@ -245,6 +259,9 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
 
   const input = (): CalcInput => ({
     ...s,
+    // Sizing by the $ profit: a first pass with a nominal $100 risk gives the per-lot loss and costs (recalc re-sizes).
+    riskMode: s.riskMode === 'profit' ? 'cash' : s.riskMode,
+    riskCash: s.riskMode === 'profit' ? 100 : s.riskCash,
     targets: s.targets.map((tg) => (tg.mode === 'cash' ? { ...tg, mode: 'r' as const, value: 1 } : { ...tg, mode: tg.mode as TargetMode })),
     quoteToAccount: s.auto ? (conversion() ?? s.quoteToAccount) : s.quoteToAccount,
     spread: s.liveSpread ? (bookSpread() ?? s.spread) : s.spread,
@@ -255,6 +272,7 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
   /** The whole position (open + this order) at the stop / last target, when a position is already open. */
   let whole: { qty: number; loss: number; profit: number; exLoss: number } | undefined;
   let open = false;
+  let profitIssue: string | undefined;
 
   // ── Levels on the chart (chained after every other overlay) ──
   // Destroy marks the layer dead instead of restoring the old chain head: a layer chained after this one
@@ -341,7 +359,7 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
 <fieldset><legend>Trade${app.feed ? ` · ${esc(app.feed.symbol)}` : ''}</legend>
   <div class="row">${num('entry', 'Entry', s.entry)}<button data-act="last" title="Last traded price">Last</button><button data-act="pick" data-v="entry" title="Click a price on the chart">Pick</button></div>
   ${chk('follow', 'Entry follows the live price', s.follow)}
-  <div class="row">${sel('stop.mode', 'Stop by', s.stop.mode, STOP_MODES)}${num('stop.value', s.stop.mode === 'atr' ? `× ATR(14)${atr !== undefined ? ` = ${px(atr, tick)}` : ' (no bars yet)'}` : 'Stop value', s.stop.value)}</div>
+  <div class="row">${sel('stop.mode', 'Stop by', s.stop.mode, STOP_MODES)}${num('stop.value', s.stop.mode === 'atr' ? `× ATR(14, ${esc((charts.values().next().value as CalcMiniChart | undefined)?.tfLabel() ?? 'Chart')})${atr !== undefined ? ` = ${px(atr, tick)}` : ' (no bars yet)'}` : 'Stop value', s.stop.value)}</div>
   ${(() => {
     const ex = expansion();
     return ex
@@ -362,7 +380,7 @@ export function mountTradeCalc(ctx: { app: OrderflowApp; chart: ChartView }): { 
 </fieldset>
 <fieldset><legend>Account &amp; risk</legend><div class="g2">
   ${num('balance', 'Balance', s.balance)}<label>Account currency<input type="text" data-k="accountCcy" value="${ccy}"></label>
-  ${sel('riskMode', 'Risk as', s.riskMode, [['pct', '% of balance'], ['cash', '$ loss at the stop']])}${s.riskMode === 'pct' ? num('riskPct', 'Risk %', s.riskPct) : num('riskCash', `$ loss at SL (${ccy})`, s.riskCash, 'any', 'What the whole position loses if the stop is hit, costs included')}
+  ${sel('riskMode', 'Size by', s.riskMode, [['pct', 'Risk % of balance'], ['cash', '$ loss at the stop'], ['profit', '$ profit at the targets (size follows)']])}${s.riskMode === 'pct' ? num('riskPct', 'Risk %', s.riskPct) : s.riskMode === 'profit' ? num('wantProfit', `$ profit target (${ccy})`, s.wantProfit, 'any', 'What the whole position makes across the targets, costs included. Drag Entry / SL / TP on the mini chart: the size changes, this stays.') : num('riskCash', `$ loss at SL (${ccy})`, s.riskCash, 'any', 'What the whole position loses if the stop is hit, costs included')}
   ${num('posQty', 'Already open, same side (lots)', s.posQty, 'any', 'A position you already hold in this direction: counted in the risk, the $ targets and the ticket. 0 = a fresh trade.')}${num('posEntry', 'Its average price', s.posEntry)}
   ${num('winRatePct', 'Win rate % (stats)', s.winRatePct, '1', 'Your expected / historical win rate — for expectancy, Kelly and risk of ruin')}${num('maxDailyLossPct', 'Max daily loss %', s.maxDailyLossPct)}
   ${num('projectionTrades', 'Projection (trades)', s.projectionTrades, '1')}
@@ -458,9 +476,24 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
     // A position already open in this direction: the risk set above is for the WHOLE position.
     const posLeg: PositionLeg | undefined = s.posQty > 0 && s.posEntry > 0 ? { qty: s.posQty, entry: s.posEntry, costPerLot: costPerLot / 2 } : undefined;
     const exLoss = posLeg && pv > 0 && Number.isFinite(r.stopPrice) ? existingLossAtStop(s.side, posLeg, r.stopPrice, pv) : 0;
-    if (posLeg) {
+    if (posLeg && s.riskMode !== 'profit') {
       inp = { ...inp, riskMode: 'cash', riskCash: Math.max(0, r.riskBudget - exLoss) };
       r = calcTrade(inp);
+    }
+    // Size by the $ profit at the targets: the prices stay where they are (dragged on the mini chart), the size gives —
+    // rounded UP to the lot step so the targets pay at least the $ asked for.
+    profitIssue = undefined;
+    if (s.riskMode === 'profit' && r.qtyRaw > 0 && pv > 0) {
+      const lossPerLot = r.riskBudget / r.qtyRaw;
+      const tg = r.targets.map((x) => ({ price: x.price, share: x.closePct / 100 }));
+      const q = qtyForProfit(s.side, s.entry, tg, costPerLot, Math.max(0, s.wantProfit), pv, posLeg);
+      if (q === undefined) profitIssue = `The targets must be ${s.side === 'long' ? 'above' : 'below'} the entry by more than the costs — move the TP.`;
+      else {
+        const step = s.lotStep > 0 ? s.lotStep : 1e-8;
+        inp = { ...inp, riskMode: 'cash', riskCash: Math.ceil(q / step - 1e-9) * step * lossPerLot * (1 + 1e-9) };
+        r = calcTrade(inp);
+      }
+      if (s.targets.some((x) => x.mode === 'cash')) profitIssue = (profitIssue ? `${profitIssue} ` : '') + 'With "Size by $ profit" a "$ profit" target counts as 1R — set the targets by price, R, ticks or pips.';
     }
     // Cap at the balance: order value never above the account (no leverage).
     if (s.capBalance && pv > 0 && s.entry > 0) {
@@ -471,7 +504,7 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
     }
     // $ profit targets → prices (rounded outward to the tick so the target pays at least that much). With a single
     // target and a position already open, the $ is for the whole position.
-    if (s.targets.some((tg) => tg.mode === 'cash') && r.qty > 0 && pv > 0) {
+    if (s.riskMode !== 'profit' && s.targets.some((tg) => tg.mode === 'cash') && r.qty > 0 && pv > 0) {
       const single = s.targets.length === 1;
       inp = {
         ...inp,
@@ -500,11 +533,55 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
       result.errors.unshift(conv);
       result.ok = false;
     }
+    if (profitIssue) result.errors.unshift(profitIssue);
+    else if (s.riskMode === 'profit' && r.qty > 0) {
+      const got = whole && Number.isFinite(whole.profit) ? whole.profit : r.totalProfit;
+      if (got < s.wantProfit - 0.5) result.warnings.unshift(`The size is capped (${r.cappedBy ?? 'margin / max size'}${s.capBalance ? ' / at the balance' : ''}), so the targets make ${money(got, s.accountCcy)}, not the ${money(s.wantProfit, s.accountCcy)} target — raise the leverage or move the TP further away.`);
+    }
     for (const b of bodies) {
       const r = b.querySelector<HTMLElement>('.tcRes');
       if (r) r.innerHTML = resultHtml();
     }
+    // Mini chart lines: entry, SL and every TP draggable; breakeven after costs dashed.
+    const rr = result;
+    const ccy = s.accountCcy;
+    const has = rr.qty > 0;
+    const ml: MiniLine[] = [];
+    if (s.entry > 0) ml.push({ id: 'entry', price: s.entry, color: '#f2b705', label: `ENTRY ${s.side === 'long' ? 'BUY' : 'SELL'}${has ? ` ${n2(rr.qty, 4)} ${s.kind === 'futures' ? 'contracts' : 'lots'}` : ''}`, drag: true });
+    if (Number.isFinite(rr.stopPrice)) ml.push({ id: 'stop', price: rr.stopPrice, color: '#ef5350', label: `SL${has ? ` −${money(whole ? whole.loss : rr.risk, ccy)}` : ''}`, drag: true });
+    if (has && Number.isFinite(rr.breakeven)) ml.push({ id: 'be', price: rr.breakeven, color: '#9e9e9e', label: 'BE', drag: false, dashed: true });
+    rr.targets.forEach((x, k) => ml.push({ id: `tp${k}`, price: x.price, color: '#26a69a', label: `TP${rr.targets.length > 1 ? k + 1 : ''}${has ? ` +${money(x.profit, ccy)}${rr.targets.length > 1 ? ` (${x.closePct}%)` : ''}` : ''}`, drag: true }));
+    for (const mc of charts.values()) mc.setLines(ml);
     app.dirty = true;
+  };
+
+  /** Switch to "size by the $ profit": the target starts from the plan shown now; $-targets become their prices. */
+  const toProfitMode = () => {
+    const r = result;
+    if (r && r.qty > 0) s.wantProfit = Math.round(whole && Number.isFinite(whole.profit) ? whole.profit : r.totalProfit);
+    s.targets = s.targets.map((x, k) => (x.mode === 'cash' && r?.targets[k] ? { ...x, mode: 'price' as const, value: r.targets[k].price } : x));
+    s.riskMode = 'profit';
+  };
+  /** A line dragged on the mini chart: move that price; the size follows so the $ profit target holds. */
+  const onDrag = (id: string, price: number, done: boolean) => {
+    if (!(price > 0)) return;
+    if (s.riskMode !== 'profit') {
+      toProfitMode();
+      renderForm();
+    }
+    if (id === 'entry') {
+      s.entry = price;
+      s.follow = false;
+    } else if (id === 'stop') s.stop = { mode: 'price', value: price };
+    else if (id.startsWith('tp')) {
+      const k = Number(id.slice(2));
+      if (s.targets[k]) s.targets[k] = { ...s.targets[k], mode: 'price', value: price };
+    }
+    if (done) {
+      save();
+      renderForm();
+    }
+    recalc();
   };
 
   const setPath = (k: string, el: HTMLInputElement | HTMLSelectElement) => {
@@ -608,6 +685,9 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
           open = true;
           syncInstrument(!instKey);
           body.innerHTML = '<div class="tc"><div class="tcForm"></div><div class="res tcRes"></div></div>';
+          const mc = createCalcMiniChart({ app, storeKey: 'trademax.tradeCalc.chart.v1', onDrag, onTf: () => { renderForm(); recalc(); }, tick: () => s.tickSize });
+          body.querySelector('.tc')!.prepend(mc.el);
+          charts.set(body, mc);
           renderForm();
           recalc();
           body.addEventListener('input', onInput);
@@ -615,6 +695,8 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
           body.addEventListener('click', onClick);
           return () => {
             bodies.delete(body);
+            charts.get(body)?.destroy();
+            charts.delete(body);
             open = bodies.size > 0;
             app.dirty = true;
             body.removeEventListener('input', onInput);

@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.19 — Mini chart with draggable Entry / SL / TP in the Prop calc and Trade calc
+
+- Both calculators open with a mini chart of the chart's market (src/ui/calcMiniChart.ts) on a picked timeframe
+  (Chart / 1m / 5m / 15m / 1h / 4h / 1D, venue history, else built from the chart bars, live last candle). Its candles
+  set the ATR stop, so a 4h ATR stop works while the main chart shows 5m.
+- Entry, SL and TP lines (every TP in the Trade calc) are draggable and snap to the tick. A drag switches sizing to
+  "$ profit at the TP (size follows)": the price moves, the lot size / amount is re-solved so the whole position still
+  makes the $ profit target after costs (qtyForProfit in src/exec/propCalc.ts — scale-out shares and a position already
+  open included, rounded up to the lot step). A closer TP gives a bigger size; a closer SL gives a smaller loss.
+- Warnings when the size is capped (margin / max / cap at balance) and the target cannot be reached, and when the
+  loss at the stop exceeds the ÷N budget or the room left. Tests: tests/calcMiniChart.test.ts.
+
 ## v1.42.18 — DRT Predictor (Pack 9), ROC Signals + ROC scan
 
 - DRT Predictor (src/indicators/drtPredictor.ts; Ali Khan's lesson, Pack 9): dealing range from the last major swings
