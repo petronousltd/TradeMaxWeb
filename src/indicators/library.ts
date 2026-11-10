@@ -271,6 +271,101 @@ export function roc(src: number[], len: number): number[] {
   return src.map((x, i) => (i >= len ? (100 * (x - src[i - len])) / src[i - len] : NaN));
 }
 
+/**
+ * ROC with its trading reads: zero-line crosses (buy above 0, sell below), overbought / oversold beyond a band
+ * (adaptive: mean ± k·σ of ROC over `bandLen` bars; or a fixed ±% level; or off), and divergences between price and
+ * ROC at `divLen` swing pivots — marked on the bar that CONFIRMS the second pivot (`divLen` bars after it), so nothing
+ * is drawn before it is known. `signal`: +1 = cross up, −1 = cross down, 0 = none.
+ */
+export function rocSignals(
+  src: number[],
+  high: number[],
+  low: number[],
+  len: number,
+  o: { obos: 'Adaptive ±σ' | 'Fixed %' | 'Off'; bandLen: number; bandK: number; fixed: number; divLen: number },
+): { roc: number[]; upper: number[]; lower: number[]; buy: number[]; sell: number[]; bullDiv: number[]; bearDiv: number[]; signal: number[] } {
+  const n = src.length;
+  const r = roc(src, len);
+  const upper = NaNs(n);
+  const lower = NaNs(n);
+  if (o.obos === 'Fixed %') {
+    upper.fill(Math.abs(o.fixed));
+    lower.fill(-Math.abs(o.fixed));
+  } else if (o.obos === 'Adaptive ±σ') {
+    const m = sma(r, o.bandLen);
+    const s = stdev(r, o.bandLen);
+    for (let i = 0; i < n; i++)
+      if (ok(m[i]) && ok(s[i])) {
+        upper[i] = m[i] + o.bandK * s[i];
+        lower[i] = m[i] - o.bandK * s[i];
+      }
+  }
+  const buy = NaNs(n);
+  const sell = NaNs(n);
+  const signal = new Array<number>(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    if (!ok(r[i]) || !ok(r[i - 1])) continue;
+    if (r[i - 1] <= 0 && r[i] > 0) {
+      buy[i] = r[i];
+      signal[i] = 1;
+    } else if (r[i - 1] >= 0 && r[i] < 0) {
+      sell[i] = r[i];
+      signal[i] = -1;
+    }
+  }
+  // Divergences at confirmed price pivots (strict on the left, ≥ on the right, like the other pivot detectors).
+  const bullDiv = NaNs(n);
+  const bearDiv = NaNs(n);
+  const k = Math.max(1, Math.round(o.divLen));
+  let lastHi = -1;
+  let lastLo = -1;
+  for (let i = 2 * k; i < n; i++) {
+    const j = i - k;
+    let ph = true;
+    let pl = true;
+    for (let d = 1; d <= k; d++) {
+      if (!(high[j] > high[j - d] && high[j] >= high[j + d])) ph = false;
+      if (!(low[j] < low[j - d] && low[j] <= low[j + d])) pl = false;
+    }
+    if (ph && ok(r[j])) {
+      if (lastHi >= 0 && high[j] > high[lastHi] && r[j] < r[lastHi]) bearDiv[i] = r[i];
+      lastHi = j;
+    }
+    if (pl && ok(r[j])) {
+      if (lastLo >= 0 && low[j] < low[lastLo] && r[j] > r[lastLo]) bullDiv[i] = r[i];
+      lastLo = j;
+    }
+  }
+  return { roc: r, upper, lower, buy, sell, bullDiv, bearDiv, signal };
+}
+
+export interface RocScanStatus {
+  roc: number;
+  /** ROC higher than on the bar before. */
+  rising: boolean;
+  zone: 'overbought' | 'oversold' | 'normal';
+  /** The newest zero-line cross and divergence with their age in bars (0 = the last closed bar). */
+  cross?: { dir: 1 | -1; barsAgo: number };
+  div?: { dir: 1 | -1; barsAgo: number };
+  /** A cross or divergence within `recent` bars, or price in an overbought / oversold zone. */
+  hot: boolean;
+}
+
+/** The ROC Signals state at the last bar, for the scanner. */
+export function rocScanStatus(s: ReturnType<typeof rocSignals>, recent: number): RocScanStatus {
+  const L = s.roc.length - 1;
+  const r = s.roc[L];
+  const zone = ok(s.upper[L]) && r >= s.upper[L] ? 'overbought' : ok(s.lower[L]) && r <= s.lower[L] ? 'oversold' : 'normal';
+  let cross: RocScanStatus['cross'];
+  let div: RocScanStatus['div'];
+  for (let i = L; i >= 0 && (!cross || !div); i--) {
+    if (!cross && s.signal[i]) cross = { dir: s.signal[i] > 0 ? 1 : -1, barsAgo: L - i };
+    if (!div && (ok(s.bullDiv[i]) || ok(s.bearDiv[i]))) div = { dir: ok(s.bullDiv[i]) ? 1 : -1, barsAgo: L - i };
+  }
+  const hot = (cross !== undefined && cross.barsAgo <= recent) || (div !== undefined && div.barsAgo <= recent) || zone !== 'normal';
+  return { roc: r, rising: L > 0 && r > s.roc[L - 1], zone, cross, div, hot };
+}
+
 export function cum(src: number[]): number[] {
   let s = 0;
   return src.map((x) => (s += nz(x)));
@@ -1204,6 +1299,46 @@ export const INDICATORS: IndicatorDef[] = [
     outputs: [line('roc', 'ROC', BLUE)],
     levels: [lvl(0, '#787B8680')],
     compute: (d, p) => ({ roc: roc(sourceOf(d, p.source), N(p, 'length')) }),
+  },
+  {
+    id: 'rocSignals',
+    name: 'Rate of Change — Signals',
+    short: 'ROC±',
+    category: 'Momentum',
+    placement: 'pane',
+    doc:
+      'ROC = 100·(src − src[len])/src[len]: above 0 = bullish momentum, below 0 = bearish; rising / falling = the trend gaining strength. ' +
+      'Green dot = ROC crosses above 0 (buy), red dot = crosses below 0 (sell). Overbought / oversold: ROC beyond the band — adaptive (mean ± k·σ of ROC over the lookback) or a fixed ±% level. ' +
+      'Divergence (dot on the bar that confirms the pivot): price higher high + ROC lower high = bearish (orange); price lower low + ROC higher low = bullish (aqua). ' +
+      'Length 9 = more sensitive, 25 = more stable (12 / 14 in between). Whipsaws in ranging markets — use it with trend / structure tools.',
+    inputs: [
+      int('length', 'Length (9 · 12 · 14 · 25)', 12),
+      srcIn(),
+      sel('obos', 'Overbought / oversold', ['Adaptive ±σ', 'Fixed %', 'Off']),
+      int('bandLen', 'Adaptive: σ lookback', 100, 10, 1000),
+      flt('bandK', 'Adaptive: σ multiplier', 2, 0.5, 5, 0.1),
+      flt('fixed', 'Fixed level ± %', 5, 0.01, 100, 0.05),
+      int('divLen', 'Divergence pivot length', 5, 2, 50),
+    ],
+    outputs: [
+      line('roc', 'ROC', BLUE, 2),
+      line('upper', 'Overbought', RED, 1),
+      line('lower', 'Oversold', GREEN, 1),
+      { id: 'buy', title: 'Cross above 0 (buy)', kind: 'dots', color: GREEN, width: 3 },
+      { id: 'sell', title: 'Cross below 0 (sell)', kind: 'dots', color: RED, width: 3 },
+      { id: 'bullDiv', title: 'Bullish divergence', kind: 'dots', color: '#00BCD4', width: 4 },
+      { id: 'bearDiv', title: 'Bearish divergence', kind: 'dots', color: ORANGE, width: 4 },
+      { id: 'signal', title: 'Signal (+1 / −1)', kind: 'line', color: GREY, hidden: true },
+    ],
+    levels: [lvl(0, '#787B86B0')],
+    compute: (d, p) =>
+      rocSignals(sourceOf(d, p.source), d.high, d.low, N(p, 'length'), {
+        obos: (String(p.obos) as 'Adaptive ±σ' | 'Fixed %' | 'Off') ?? 'Adaptive ±σ',
+        bandLen: N(p, 'bandLen'),
+        bandK: N(p, 'bandK'),
+        fixed: N(p, 'fixed'),
+        divLen: N(p, 'divLen'),
+      }),
   },
   {
     id: 'mom',
