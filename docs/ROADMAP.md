@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.22 — DRT on the chart's H / L labels
+
+- Indicators & Strategies → DRT → "📍 On chart H / L": DRT on chart, DRT HH/LL and DRT Predictor plot on the chart's
+  H / L labels (highest high and lowest low on screen, in time order: H first = a drop → SELL program, L first = a
+  rally → BUY program) instead of their own swing range — the DRT fib plan (DRT on chart: its continuation / reversal
+  model; HH/LL: continuation, drawn once if both match) and the DRT Predictor fib (zones, consolidation + deviations,
+  program, its target). The anchors follow scrolling and zooming; nothing is saved as a drawing. The scans keep their
+  own ranges. src/ui/drtAnchor.ts; tests/drtAnchor.test.ts.
+
 ## v1.42.21 — Seamless low-timeframe candles, 1000+ bars of history
 
 - No skipped candles: a time slot with no trades is now a flat zero-volume bar at the last close (FootprintAggregator

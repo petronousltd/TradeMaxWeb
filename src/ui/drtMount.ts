@@ -21,6 +21,7 @@ import {
 } from '../indicators/drt';
 import { drtTested } from '../setups/detectors/struct/smc';
 import type { ChartView } from './chart';
+import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 
 const KEY = 'trademax.drt.v1';
 const TFS: Array<[number, string]> = [
@@ -102,6 +103,8 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
     if (!S.enabled || tr.priceBased) return;
+    // 📍 On chart H / L: the DRT fib plan on the chart's H / L labels instead of this tool's own swing range.
+    if (drtAnchorOn() && drawDrtOnHiLo(g, tr, app, { kind: 'drtfib', model: S.profile })) return;
     const cs = chartStatus();
     const r = cs?.st.range;
     if (!cs || !r || !Number.isFinite(r.lo) || !Number.isFinite(r.hi)) return;

@@ -18,6 +18,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DrtBar, DrtStatus, drtStatus } from '../indicators/drt';
 import { DEFAULT_HHLL, hhllEntryLine, HhLlRange, HhLlResult, hhllHtfBlocked, hhllHtfMults, HhLlTrade, runDrtHhLl } from '../indicators/drtHhLl';
 import type { ChartView } from './chart';
+import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 
 const KEY = 'trademax.drtHhLl.v1';
 const TFS: Array<[number, string]> = [
@@ -116,6 +117,8 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
     if (!S.enabled || tr.priceBased) return;
+    // 📍 On chart H / L: HH/LL trades with the structure — the continuation DRT fib plan on the chart's H / L labels.
+    if (drtAnchorOn() && drawDrtOnHiLo(g, tr, app, { kind: 'drtfib', model: 'continuation' })) return;
     const cs = chartState();
     if (!cs) return;
     const { st, res, bars } = cs;

@@ -19,6 +19,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { DrtBar } from '../indicators/drt';
 import { DEFAULT_PRED, PredParams, PredResult, PredStatus, predictorStatus, runDrtPredictor } from '../indicators/drtPredictor';
 import type { ChartView } from './chart';
+import { drawDrtOnHiLo, drtAnchorOn, mountDrtAnchorButton } from './drtAnchor';
 
 const KEY = 'trademax.drtPredictor.v1';
 const TFS: Array<[number, string]> = [
@@ -105,6 +106,8 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
     if (!S.enabled || tr.priceBased) return;
+    // 📍 On chart H / L: the DRT Predictor fib (zones, consolidation + deviations, program) on the chart's H / L labels.
+    if (drtAnchorOn() && drawDrtOnHiLo(g, tr, app, { kind: 'drtpredfib', target: S.target })) return;
     const cs = state();
     if (!cs?.res.range || !cs.res.levels) return;
     const { res, bars } = cs;
@@ -585,4 +588,6 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
     host.querySelector('#drtPredScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-pred-scan' } })));
   }
   setEnabled(S.enabled);
+  // The 📍 On chart H / L toggle (DRT on chart, HH/LL and Predictor plot on the chart's H / L labels).
+  mountDrtAnchorButton(app);
 }
