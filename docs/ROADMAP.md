@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.18 — DRT Predictor (Pack 9), ROC Signals + ROC scan
+
+- DRT Predictor (src/indicators/drtPredictor.ts; Ali Khan's lesson, Pack 9): dealing range from the last major swings
+  with equal-lows / highs stop-run anchoring; 25 / 50 / 75 DRT (eighths optional); extreme premium / premium /
+  discount / extreme discount zones; the initial consolidation and its −1…−n / +1…+n deviations with ★ confluence
+  (DRT levels, prior day / week high and low); DRT order blocks with mean threshold, respected / failed, ★ at an FVG's
+  CE; FVGs with consequent encroachment; internal $ liquidity, EQH / EQL, BSL / SSL; 9:00 a.m. New York lines and the
+  9 AM turn; SELL / BUY programs (extreme zone → OB → MT touched, no body through it → confirmation close). Matches
+  the lesson's numbers (1.16688 / 1.16188 → 1.15688 / 1.15188 / 1.14688 = 50 / 25 DRT / DR low). DRT group: "DRT
+  Predictor" (chart, layers switchable) and "Predictor scan".
+- Backtest (scripts/drtPredictorStudy.ts, 84 markets, newest 30 % unseen, costs × 1.25): programs 4h −0.02R per trade
+  (best version +0.06R, not significant), 1h −0.15R, 15m −0.41R, 5m −0.67R; forex loses everywhere, 9 AM filter no
+  help. With ROC Signals as a filter (scripts/drtPredictorRocStudy.ts): 4h win rate 44 % → 51 % (fresh ROC 9 zero
+  cross) but about breakeven (+0.03R); no combination is a proven edge.
+- ROC Signals (library "Rate of Change — Signals"): ROC with zero line, buy / sell zero-cross dots, adaptive (±2σ) or
+  fixed overbought / oversold band, bullish / bearish divergence dots on the confirming bar; lengths 9 / 12 / 14 / 25.
+  DRT group: "ROC Signals" (adds the pane) and "ROC scan" (every asset: fresh crosses, divergences, overbought /
+  oversold, ROC rising / falling; 📈 opens the chart with the pane).
+
 ## v1.42.17 — DRT HH/LL: entry named by its chart line, exit on opposite structure, backtest results
 
 - Entry depth is named by the line it sits on: "Entry at the 50DRT", "Shallow: 75DRT for buys · 25DRT for sells",
