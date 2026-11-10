@@ -17,6 +17,7 @@ import {
   pitchfork,
   positionStats,
   drtFibPlan,
+  drtPredFibPlan,
   htfStructure,
   rangeProfile,
   regressionChannel,
@@ -267,6 +268,72 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       const by = Math.min(yz0, yz1) - 16;
       out.push(lbl(bx, by - 13, `DRT ${model} ${side}`, agree ? tcol : '#a8957d', { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
       out.push(lbl(bx, by, `${tfPart || 'HTF n/a'}${verdict}`, agree ? tcol : '#a8957d', { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
+      break;
+    }
+    case 'drtpredfib': {
+      // DRT Predictor (Pack 9): the four zones shaded (extreme premium / premium / discount / extreme discount), DRH /
+      // 87.5 … 12.5 / DRL, the consolidation at the leg's origin with its deviations (★ = on a DRT level), and the
+      // program from the leg's end to the right edge: zone, ENTRY (zone edge), SL beyond the extreme, TP 50 / 25-75 / end.
+      const a = tp(0), b = tp(1);
+      const plan = drtPredFibPlan(a, b, ctx.bars, ctx.barMs, s.drtTarget ?? '50');
+      const lv = plan.levels;
+      const xL = Math.min(pt(0).x, pt(1).x), xR = Math.max(pt(0).x, pt(1).x);
+      const x0 = s.extendLeft ? -far : xL, x1 = s.extendRight ? far : xR;
+      const band = (pTop: number, pBot: number, col: string, alpha: number, name: string) => {
+        const y0 = pr.pToY(pTop), y1 = pr.pToY(pBot);
+        out.push({ k: 'poly', pts: [x0, y0, x1, y0, x1, y1, x0, y1], closed: true, fill: col, fillAlpha: alpha, noStroke: true, hit: false });
+        out.push({ ...lbl(xR - 3, (y0 + y1) / 2, name, col, { base: 'middle', align: 'right' }), alpha: 0.75 });
+      };
+      const sh = fa > 0 ? fa : 0.07;
+      band(lv.hi, lv.l75, '#ef5350', sh * 2.2, 'Extreme premium');
+      band(lv.l75, lv.l50, '#ef5350', sh, 'Premium');
+      band(lv.l50, lv.l25, '#26a69a', sh, 'Discount');
+      band(lv.l25, lv.lo, '#26a69a', sh * 2.2, 'Extreme discount');
+      seg(pt(0), pt(1), false, false, { dash: 'dash', alpha: 0.5 });
+      for (const f of d.levels ?? [1, 0.75, 0.5, 0.25, 0]) {
+        const price = lv.lo + f * (lv.hi - lv.lo);
+        const y = pr.pToY(price);
+        const edge = f === 0 || f === 1;
+        const quarter = f === 0.25 || f === 0.5 || f === 0.75;
+        const col = edge ? C : f === 0.5 ? '#ff4d4d' : quarter ? '#ff9f43' : '#8a7a68';
+        const name = f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${+(f * 100).toFixed(1)}DRT`;
+        out.push({ k: 'seg', x0, y0: y, x1, y1: y, c: col, ...(edge ? { w: 1.5 } : quarter ? { dash: 'dash' as const } : { dash: 'dot' as const, alpha: 0.7 }) });
+        out.push(lbl(xL + 2, y - 2, `${name}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}`, col, { base: 'bottom' }));
+      }
+      // Consolidation at the origin + deviations, to the right edge.
+      const cn = plan.cons;
+      if (cn) {
+        const cx0 = pr.tsToX(cn.t0), cx1 = pr.tsToX(cn.t1);
+        const cy0 = pr.pToY(cn.hi), cy1 = pr.pToY(cn.lo);
+        out.push({ k: 'poly', pts: [cx0, cy0, cx1, cy0, cx1, cy1, cx0, cy1], closed: true, fill: '#f2b705', fillAlpha: 0.12, c: '#f2b705', dash: 'dash', hit: false });
+        out.push(lbl(cx0 + 2, cy0 - 3, 'Consolidation', '#f2b705', { base: 'bottom' }));
+        for (const dv of cn.devs) {
+          const y = pr.pToY(dv.p);
+          out.push({ k: 'seg', x0: cx1, y0: y, x1: Math.max(W, cx1 + 60), y1: y, c: '#f2b705', dash: 'dot', alpha: dv.conf ? 1 : 0.6, hit: false });
+          out.push(lbl(cx1 + 3, y - 2, `${plan.dir === -1 ? '−' : '+'}${dv.n} dev (${fmtP(dv.p)})${dv.conf ? ` ★ ${dv.conf}` : ''}`, '#f2b705', { base: 'bottom' }));
+        }
+      }
+      // The program.
+      const px0 = xR;
+      const px1 = Math.max(W, px0 + 80);
+      const side = plan.dir === 1 ? 'BUY' : 'SELL';
+      const tcol = plan.dir === 1 ? '#26a69a' : '#ef5350';
+      const yz0 = pr.pToY(plan.zoneHi), yz1 = pr.pToY(plan.zoneLo);
+      out.push({ k: 'poly', pts: [px0, yz0, px1, yz0, px1, yz1, px0, yz1], closed: true, fill: tcol, fillAlpha: 0.2, noStroke: true, hit: false });
+      const pl = (p: number, col: string, text: string, w: number, dash?: Dash) => {
+        const y = pr.pToY(p);
+        out.push({ k: 'seg', x0: px0, y0: y, x1: px1, y1: y, c: col, w, ...(dash ? { dash } : {}), hit: false });
+        out.push(lbl(Math.min(px1, W) - 3, y - 2, text, col, { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.75)' }));
+      };
+      pl(plan.stop, '#ef5350', `SL ${fmtP(plan.stop)}`, 1, 'dash');
+      const tName = plan.dir === -1 ? ['TP 50DRT', 'TP 25DRT', 'TP DRL'] : ['TP 50DRT', 'TP 75DRT', 'TP DRH'];
+      plan.targets.forEach((p, k) => pl(p, '#26a69a', `${tName[k]} ${fmtP(p)}${p === plan.target ? ' ◀ target' : ''}`, p === plan.target ? 1.5 : 1, p === plan.target ? undefined : 'dot'));
+      pl(plan.entry, tcol, `${side} zone from ${fmtP(plan.entry)} · R:R ${plan.rr.toFixed(1)}`, 2);
+      const bx = Math.min(px1, W) - 3;
+      const by = Math.min(yz0, yz1) - 16;
+      const now = plan.now ? `Price ${fmtP(plan.now.price)}: ${plan.now.zone}${Number.isFinite(plan.now.pct) ? ` (${Math.round(plan.now.pct)} %)` : ''}` : '';
+      out.push(lbl(bx, by - 13, `Predictor ${side} program — ${plan.dir === -1 ? 'sell the extreme premium' : 'buy the extreme discount'}`, tcol, { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
+      out.push(lbl(bx, by, `Wait for an OB mean-threshold touch + confirmation close${now ? ` · ${now}` : ''}`, '#a8957d', { base: 'bottom', align: 'right', bg: 'rgba(14,10,9,0.8)' }));
       break;
     }
     case 'fibext': {

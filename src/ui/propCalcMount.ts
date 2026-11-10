@@ -386,6 +386,7 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     const logRows = rows.slice(-12);
     const planCls = plan.status === 'trade' ? 'pc-plan-ok' : plan.status === 'defensive' ? 'pc-plan-warn' : 'pc-plan-stop';
     const html = `<div class="pc">
+      <div class="pc-side"><button data-a="side" data-v="long" class="long${s.side === 'long' ? ' on' : ''}">▲ LONG</button><button data-a="side" data-v="short" class="short${s.side === 'short' ? ' on' : ''}">▼ SHORT</button></div>
       <div class="pc-cols">
         <div class="pc-form">
           <div class="pc-h">Prop firm rules</div>
@@ -404,7 +405,6 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
           <div class="pc-h">Trade</div>
           ${field('Asset', sel('kindSel', s.kindSel, KINDS as Array<[string, string]>))}
           <div class="pc-muted">${esc(sym || '—')} · ${z.kind}${z.kind === 'forex' ? ` · pip ${z.preset.pipSize}` : ''} · min ${px(z.preset.minQty)} ${z.unit}</div>
-          ${field('Direction', sel('side', s.side, [['long', 'BUY (long)'], ['short', 'SELL (short)']]))}
           ${field('Entry follows the price', `<input data-k="follow" type="checkbox"${s.follow ? ' checked' : ''}>`)}
           ${s.follow ? `<div class="pc-muted">Entry ${px(z.entry)}</div>` : field('Entry price', inp('entry', s.entry))}
           ${field('Stop', `${sel('stopMode', s.stopMode, [['points', 'points'], ['pips', 'pips'], ['ticks', 'ticks'], ['price', 'price level'], ['atr', 'ATR(14) × k']])}${s.stopMode === 'atr' ? inp('atrK', s.atrK, '0.1') : inp('stop', s.stop)}`)}
@@ -603,6 +603,7 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
       s.sizeBy = 'pct';
       s.amountPct = Number((e.target as HTMLElement).closest<HTMLElement>('[data-v]')?.dataset.v ?? 25);
     } else if (a === 'byRisk') s.sizeBy = 'risk';
+    else if (a === 'side') s.side = (e.target as HTMLElement).closest<HTMLElement>('[data-v]')?.dataset.v === 'short' ? 'short' : 'long';
     else if (a === 'open') {
       if (!lastOrder) return;
       s.open = { ...lastOrder, t: Date.now() };
@@ -684,7 +685,11 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
 .pc-hh{display:flex;justify-content:space-between;font-size:14px}
 .pc-segs{display:flex;gap:4px}.pc-segs i{flex:1;height:7px;border-radius:2px}
 .pc-open{font-weight:600;display:flex;flex-direction:column;gap:4px}
-.pc-note{color:var(--muted,#a8957d);font-size:11px;border-top:1px solid #2c1d14;padding-top:5px}`;
+.pc-note{color:var(--muted,#a8957d);font-size:11px;border-top:1px solid #2c1d14;padding-top:5px}
+.pc-side{display:flex;flex-direction:column;gap:4px}
+.pc-side button{padding:6px;font-weight:700;font-size:12px;border-radius:4px;border:1px solid #3a2a20;background:transparent;color:inherit;cursor:pointer}
+.pc-side .on.long{background:#1b5e20;color:#fff;border-color:#26a69a}
+.pc-side .on.short{background:#7f1d1d;color:#fff;border-color:#ef5350}`;
     document.head.append(st);
   }
 

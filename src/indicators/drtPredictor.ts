@@ -578,3 +578,14 @@ export function predictorStatus(res: PredResult, n: number, recentBars = 10): Pr
   if (ob) return { kind: 'watch', ob };
   return { kind: 'none' };
 }
+
+/**
+ * The consolidation at the origin of a hand-drawn leg (the DRT Predictor fib): the same search as the Predictor's
+ * (a base holding the leg's origin extreme, else the nearest base on the leg), looking only at bars up to the leg's end.
+ * hiI / loI = bar indices of the leg's high and low; legDir −1 = the high came first.
+ */
+export function consolidationForLeg(b: readonly DrtBar[], hiI: number, loI: number, legDir: 1 | -1, p: PredParams = DEFAULT_PRED): { i0: number; i1: number; hi: number; lo: number } | undefined {
+  if (hiI < 0 || loI < 0 || hiI >= b.length || loI >= b.length) return undefined;
+  const r: PredRange = { hi: b[hiI].h, lo: b[loI].l, hiI, loI, startI: Math.min(hiI, loI), legDir };
+  return consolidationAt(b, r, drtAtr(b), p, Math.max(hiI, loI));
+}

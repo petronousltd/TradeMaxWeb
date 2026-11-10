@@ -954,6 +954,10 @@ export class DrawingTools {
             ? row('DRT model', `<select data-f="drtModel"><option value="continuation"${(s.drtModel ?? 'continuation') === 'continuation' ? ' selected' : ''}>Continuation — with the leg (tested best, 4h)</option><option value="reversal"${s.drtModel === 'reversal' ? ' selected' : ''}>Reversal — against the leg</option></select>`) +
               '<div class="dt-hint">Direction = how you drew it: first click where the leg started, second where it ended. The entry zone fades when the 4h or 1D structure points the other way.</div>'
             : '') +
+          (k === 'drtpredfib'
+            ? row('Program target', `<select data-f="drtTarget"><option value="50"${(s.drtTarget ?? '50') === '50' ? ' selected' : ''}>50 DRT (Predictor default)</option><option value="25"${s.drtTarget === '25' ? ' selected' : ''}>25 DRT (sell) / 75 DRT (buy)</option><option value="range"${s.drtTarget === 'range' ? ' selected' : ''}>The range's other end</option></select>`) +
+              '<div class="dt-hint">First click where the leg started, second where it ended: a drop gives the SELL program (extreme premium), a rally the BUY program (extreme discount). The consolidation and its deviations are found from the chart bars at the leg\'s origin. Backtest: the programs are about breakeven on 4h and lose on lower timeframes — use it as a map, not a signal.</div>'
+            : '') +
           levels +
           pos,
         text:
@@ -1047,6 +1051,9 @@ export class DrawingTools {
             break;
           case 'drtModel':
             d.style.drtModel = v === 'reversal' ? 'reversal' : 'continuation';
+            break;
+          case 'drtTarget':
+            d.style.drtTarget = v === '25' || v === 'range' ? v : '50';
             break;
           case 'account':
           case 'riskPct':

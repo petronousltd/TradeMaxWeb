@@ -3,7 +3,7 @@
  * "price enters/exits this zone". Pure: feed it trades with onTrade(); it returns the messages that fired.
  */
 import type { TP } from '../analysis/drawings';
-import { BarLike, drtFibPlan, fibExtension, fibRetracement, lineAt, pitchfork, regressionChannel, segmentPriceAt } from './geometry';
+import { BarLike, drtFibPlan, drtPredFibPlan, fibExtension, fibRetracement, lineAt, pitchfork, regressionChannel, segmentPriceAt } from './geometry';
 import { DObj, KeyValueStore, TOOL_BY_KIND, displayName } from './model';
 
 export interface AlertLine {
@@ -75,6 +75,15 @@ export function alertLines(d: DObj, ctx: GeoCtx): AlertLine[] {
       return [
         ...(d.levels ?? [1, 0.75, 0.5, 0.25, 0]).map((f) => H(lo + f * (hi - lo), f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${Math.round(f * 100)}DRT`)),
         H(plan.entry, `ENTRY ${plan.dir === 1 ? 'BUY' : 'SELL'}`),
+      ];
+    }
+    case 'drtpredfib': {
+      const plan = drtPredFibPlan(a, b, ctx.bars, ctx.barMs, s.drtTarget ?? '50');
+      const lv = plan.levels;
+      const name = (f: number) => (f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${+(f * 100).toFixed(1)}DRT`);
+      return [
+        ...(d.levels ?? [1, 0.75, 0.5, 0.25, 0]).map((f) => H(lv.lo + f * (lv.hi - lv.lo), name(f))),
+        ...(plan.cons?.devs ?? []).map((dv) => H(dv.p, `${plan.dir === -1 ? '−' : '+'}${dv.n} dev`)),
       ];
     }
     default:

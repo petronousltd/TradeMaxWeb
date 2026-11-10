@@ -4,7 +4,8 @@
  */
 import type { TP } from '../analysis/drawings';
 import { maxOf, minOf } from '../core/arrayStats';
-import { drtHtfBias } from '../indicators/drt';
+import { drtAtr, drtHtfBias } from '../indicators/drt';
+import { consolidationDeviations, consolidationForLeg, DEFAULT_PRED, drtLevels, DrtLevels, drtZone, PredZone } from '../indicators/drtPredictor';
 
 export interface BarLike {
   start: number;
@@ -383,4 +384,78 @@ export function htfStructure(bars: readonly BarLike[], barMs: number, htfMs: num
   const bias = drtHtfBias(bars.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close })), mult);
   const v = bias[bias.length - 1];
   return v === 1 || v === -1 ? v : 0;
+}
+
+export type DrtPredTarget = '50' | '25' | 'range';
+export interface DrtPredFibPlan {
+  /** −1 SELL program (the leg dropped: sell its extreme premium), +1 BUY program (the leg rallied). */
+  dir: 1 | -1;
+  levels: DrtLevels;
+  /** The program's zone: extreme premium 75–100 % (sell) or extreme discount 0–25 % (buy). */
+  zoneLo: number;
+  zoneHi: number;
+  /** First touch of the extreme zone (75 / 25 DRT). The Predictor enters on an OB mean-threshold touch + a
+   *  confirmation close inside the zone — this line is where that zone starts. */
+  entry: number;
+  /** Beyond the range extreme by 0.1 ATR (chart bars) — the program's invalidation. */
+  stop: number;
+  /** 50 DRT, then 25 / 75 DRT, then the range's other end. */
+  targets: [number, number, number];
+  target: number;
+  rr: number;
+  /** Consolidation at the leg's origin (from the chart bars) and its deviations, with ★ confluence. */
+  cons?: { t0: number; t1: number; hi: number; lo: number; devs: Array<{ n: number; p: number; conf?: string }> };
+  /** Where the last chart close sits in the range. */
+  now?: { price: number; pct: number; zone: PredZone };
+}
+
+/**
+ * The DRT Predictor fib (Pack 9) from two clicks — a = where the leg started, b = where it ended:
+ * dealing range 0 / 12.5 / 25 / … / 100 %, extreme premium / premium / discount / extreme discount zones, the
+ * consolidation at the leg's origin with its −1…−4 (+1…+4) deviations, and the program: after a drop SELL the extreme
+ * premium, after a rally BUY the extreme discount; stop beyond the range extreme, target 50 DRT (or 25 / 75, or the
+ * range's other end).
+ */
+export function drtPredFibPlan(a: { t: number; p: number }, b: { t: number; p: number }, bars: readonly BarLike[] = [], barMs = 0, target: DrtPredTarget = '50'): DrtPredFibPlan {
+  const hi = Math.max(a.p, b.p);
+  const lo = Math.min(a.p, b.p);
+  const lv = drtLevels(hi, lo);
+  const dir: 1 | -1 = a.p > b.p ? -1 : 1;
+  // Bars: the index of the bar holding a time; ATR at the leg's end for the stop buffer and confluence tolerance.
+  const idx = (t: number) => {
+    if (!bars.length || !(barMs > 0) || t < bars[0].start || t >= bars[bars.length - 1].start + barMs) return -1;
+    let k = 0;
+    for (let x = 0; x < bars.length && bars[x].start <= t; x++) k = x;
+    return k;
+  };
+  const db = bars.map((x) => ({ t: x.start, o: x.open, h: x.high, l: x.low, c: x.close }));
+  const ia = idx(a.t);
+  const ib = idx(b.t);
+  const atrs = db.length ? drtAtr(db) : [];
+  const atrEnd = ib >= 0 ? atrs[ib] : NaN;
+  const A = Number.isFinite(atrEnd) ? atrEnd : 0;
+  const buf = DEFAULT_PRED.slBufAtr * A;
+  const targets: [number, number, number] = dir === -1 ? [lv.l50, lv.l25, lv.lo] : [lv.l50, lv.l75, lv.hi];
+  const tgt = target === '50' ? targets[0] : target === '25' ? targets[1] : targets[2];
+  const entry = dir === -1 ? lv.l75 : lv.l25;
+  const stop = dir === -1 ? hi + buf : lo - buf;
+  const risk = Math.abs(entry - stop);
+  const out: DrtPredFibPlan = { dir, levels: lv, zoneLo: dir === -1 ? lv.l75 : lo, zoneHi: dir === -1 ? hi : lv.l25, entry, stop, targets, target: tgt, rr: risk > 0 ? Math.abs(tgt - entry) / risk : NaN };
+  if (ia >= 0 && ib >= 0 && ia !== ib) {
+    const c = consolidationForLeg(db, dir === -1 ? ia : ib, dir === -1 ? ib : ia, dir);
+    if (c) {
+      const tol = DEFAULT_PRED.confTolAtr * A;
+      const refs: Array<[string, number]> = [['25 DRT', lv.l25], ['50 DRT', lv.l50], ['75 DRT', lv.l75], ['DR low', lv.lo], ['DR high', lv.hi]];
+      out.cons = {
+        t0: bars[c.i0].start,
+        t1: bars[c.i1].start + barMs,
+        hi: c.hi,
+        lo: c.lo,
+        devs: consolidationDeviations(c.hi, c.lo, dir, DEFAULT_PRED.devs).map((p, k) => ({ n: k + 1, p, conf: refs.find(([, v]) => Math.abs(v - p) <= tol)?.[0] })),
+      };
+    }
+  }
+  const last = bars[bars.length - 1];
+  if (last && hi > lo) out.now = { price: last.close, ...drtZone(last.close, hi, lo) };
+  return out;
 }

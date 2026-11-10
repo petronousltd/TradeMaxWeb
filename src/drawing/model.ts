@@ -31,6 +31,8 @@ export interface DStyle {
   italic?: boolean;
   /** DRT fib: which lesson model the entry zone follows (continuation = with the leg, reversal = against it). */
   drtModel?: 'continuation' | 'reversal';
+  /** DRT Predictor fib: the program's target (50 DRT, 25 / 75 DRT, or the range's other end). */
+  drtTarget?: '50' | '25' | 'range';
 }
 
 export type ToolKind =
@@ -39,7 +41,7 @@ export type ToolKind =
   | 'channel' | 'regression' | 'flattop' | 'disjoint' | 'pitchfork' | 'schiff' | 'modschiff'
   | 'trendangle' | 'infoline' | 'pitchfan'
   // fib
-  | 'fib' | 'ote' | 'drtfib' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
+  | 'fib' | 'ote' | 'drtfib' | 'drtpredfib' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
   | 'fibwedge' | 'fibspiral' | 'fibtimetrend'
   // patterns
   | 'xabcd' | 'abcd' | 'hs' | 'tripattern' | 'elliott5' | 'elliott3' | 'cycles' | 'sine'
@@ -119,6 +121,7 @@ export const TOOLS: ToolDef[] = [
   { kind: 'fib', label: 'Fib retracement', icon: '𝐅', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'ote', label: 'OTE — Fib 62 / 70.5 / 79 % (ICT)', icon: '⌖', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'drtfib', label: 'DRT — dealing range 25 / 50 / 75 % (DRH → DRL)', icon: '▤', group: 'fib', n: 2, drag: true, alert: 'line' },
+  { kind: 'drtpredfib', label: 'DRT Predictor — zones, deviations, program (leg start → end)', icon: '🔮', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'fibext', label: 'Trend-based fib extension', icon: '𝐄', group: 'fib', n: 3, alert: 'line' },
   { kind: 'fibchannel', label: 'Fib channel', icon: '⫽', group: 'fib', n: 3 },
   { kind: 'fibtime', label: 'Fib time zones', icon: '⦀', group: 'fib', n: 2, drag: true },
@@ -263,6 +266,14 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       style.fillAlpha = 0.07;
       style.showPrice = true;
       style.drtModel = 'continuation';
+      break;
+    case 'drtpredfib':
+      // DRT Predictor (Pack 9): 1 / 0 = the range ends; eighths dotted.
+      out.levels = [1, 0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.125, 0];
+      style.color = '#b388ff';
+      style.fillAlpha = 0.07;
+      style.showPrice = true;
+      style.drtTarget = '50';
       break;
     case 'fibext':
       out.levels = [...FIB_EXT_LEVELS];

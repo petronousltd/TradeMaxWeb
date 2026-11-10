@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.20 — DRT Predictor fib, LONG / SHORT buttons in the Prop calc
+
+- Fib menu → "DRT Predictor — zones, deviations, program" (under the DRT fib): two clicks, leg start → leg end. Draws
+  the extreme premium / premium / discount / extreme discount zones, DRH / 87.5 … 12.5 / DRL, the consolidation at the
+  leg's origin (found from the chart bars, the Predictor's own search) with its −1…−4 / +1…+4 deviations and ★ when one
+  lands on a DRT level, and the program: after a drop SELL the extreme premium, after a rally BUY the extreme discount,
+  stop 0.1 ATR beyond the range end, TP 50 DRT (default) / 25-75 DRT / the other end, R:R, and where price is now.
+  Price alerts on every level and deviation. drtPredFibPlan in src/drawing/geometry.ts; tests/drtPredFib.test.ts.
+- Prop calc: big LONG / SHORT buttons under the mini chart (as in the Trade calc) replace the Direction dropdown.
+
 ## v1.42.19 — Mini chart with draggable Entry / SL / TP in the Prop calc and Trade calc
 
 - Both calculators open with a mini chart of the chart's market (src/ui/calcMiniChart.ts) on a picked timeframe
