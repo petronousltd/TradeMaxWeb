@@ -931,6 +931,8 @@ import { mountDrtPredictor } from './ui/drtPredictorMount';
 mountDrtPredictor({ app, chart });
 import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
+import { mountCdx } from './ui/cdxMount';
+mountCdx({ app, chart });
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';

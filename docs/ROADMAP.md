@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.23 — CDX V3 Pro (rebuild) on the chart and as a scanner
+
+- Indicators & Strategies → CDX: a native port of the user's Pine v6 "CDX V3 Pro (Rebuild)" script
+  (src/indicators/cdx.ts, src/ui/cdxMount.ts). HA Supertrend / Supertrend / ATR Trail engine on Heikin Ashi or regular
+  candles; chop guard, 15:00–18:30 ET block, HTF structure alignment (previous completed HTF bar); entry modes Signals
+  only / Signals + Confluences (6 checks) / Signals + OTE; liquidity-pool targets, stop mirroring TP1 capped at
+  Max Stop × ATR; position boxes with live R (10 readout styles), Entry / SL / TP1 / TP2 lines, pending OTE lines, risk
+  manager size; order blocks (★ / ✔ / ✖), New York / London / Asia boxes; HTF bias dashboard (each timeframe's own
+  candles) and performance panel; alerts to the Signals & Trades log. All 83 inputs in the script's 12 groups.
+  R and win rate follow the script: R = best excursion ÷ risk, win = best R ≥ Target R even if later stopped.
+- CDX scan: the same settings on every asset of the market (5m … 1D): fresh signals / entries, OTE limits within
+  1 ATR, open trades with their R and levels; 📈 opens the chart with CDX on. tests/cdx.test.ts.
+
 ## v1.42.22 — DRT on the chart's H / L labels
 
 - Indicators & Strategies → DRT → "📍 On chart H / L": DRT on chart, DRT HH/LL and DRT Predictor plot on the chart's
