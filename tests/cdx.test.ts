@@ -68,7 +68,7 @@ describe('CDX engine', () => {
     }
   });
 
-  it("trades: stop beyond entry, R = best excursion ÷ risk, win / loss / void by the script's rule", () => {
+  it("trades: stop beyond entry, R = best excursion ÷ risk, win / loss by the script's rule", () => {
     const p = { ...CDX_DEFAULTS, mode: 'Signals only' as const, targetR: 0.9 };
     const r = runCdx(bars, p);
     expect(r.trades.length).toBe(r.markers.length);
@@ -76,8 +76,11 @@ describe('CDX engine', () => {
       expect(t.risk).toBeGreaterThan(0);
       expect((t.entry - t.stop) * t.dir).toBeGreaterThan(0);
       expect((t.t1 - t.entry) * t.dir).toBeGreaterThan(0);
-      expect(t.r).toBeCloseTo(((t.best - t.entry) * t.dir) / t.risk, 9);
-      if (t.res !== undefined) expect(t.res).toBe(t.r >= p.targetR ? 1 : t.stopped ? -1 : 0);
+      expect(t.r).toBeCloseTo(Math.max(0, ((t.best - t.entry) * t.dir) / t.risk), 9);
+      if (t.res !== undefined) {
+        expect(t.res).toBe(t.r >= p.targetR ? 1 : -1);
+        expect(t.exit).toBe(t.stopped ? 'stop' : t.exit === 'replaced' ? 'replaced' : t.r >= p.runR ? 'runner' : 'stall');
+      }
     }
     // Every trade but the last is closed; trends of 40 bars reach the 0.9R target most of the time.
     expect(r.trades.slice(0, -1).every((t) => t.res !== undefined)).toBe(true);
@@ -90,7 +93,7 @@ describe('CDX engine', () => {
   it('OTE: entry at the OTE level of the leg, stop at the leg origin, TP1 at the leg end', () => {
     const lvl = 0.2;
     const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', oteLvl: lvl });
-    const fills = r.trades;
+    const fills = r.trades.filter((t) => !t.rally && t.exit !== 'void');
     expect(fills.length).toBeGreaterThan(0);
     for (const t of fills) {
       // Entry between the stop (leg origin) and TP1 (leg end), at the OTE level of the leg or a better open.
@@ -128,6 +131,85 @@ describe('CDX engine', () => {
     expect(free.markers.length).toBeGreaterThan(guarded.markers.length);
     expect(runCdx(bars, CDX_DEFAULTS, { tfMs: M }).sessions.length).toBeGreaterThan(0);
     expect(runCdx(bars, CDX_DEFAULTS, { tfMs: 86_400_000 }).sessions.length).toBe(0);
+  });
+});
+
+describe('CDX rebuild: channel engine, rally entries, stall / runner exits, voids', () => {
+  const bars = waves(8, 80);
+
+  it('CDX Channel (the default) follows the trend: long through the rising stairs, short through the falling ones', () => {
+    expect(CDX_DEFAULTS.engine).toBe('CDX Channel');
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
+    for (let g = 1; g < 8; g++) expect(r.dir[g * 80 + 75]).toBe(g % 2 === 0 ? 1 : -1);
+    // Rally catcher off = slower trend (EMA 55): never more flips than with EMA 30.
+    const slow = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only', rally: false });
+    expect(slow.markers.length).toBeLessThanOrEqual(r.markers.length);
+  });
+
+  it('rally entries: market entry at the close of each flip with an ATR 14 stop (OTE mode only)', () => {
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE' });
+    const rally = r.trades.filter((t) => t.rally);
+    expect(rally.length).toBeGreaterThan(0);
+    for (const t of rally) {
+      expect(t.entry).toBe(bars[t.i].c);
+      expect(r.dir[t.i]).toBe(t.dir);
+      expect(r.dir[t.i - 1]).toBe(-t.dir);
+      expect((t.entry - t.stop) * t.dir).toBeGreaterThan(0);
+    }
+    expect(runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', rallyEnt: false }).trades.some((t) => t.rally)).toBe(false);
+    expect(runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' }).trades.some((t) => t.rally)).toBe(false);
+  });
+
+  it('stall exits come after N bars without a new best; runner exits only past the runner R', () => {
+    const p = { ...CDX_DEFAULTS, mode: 'Signals only' as const, runR: 1 };
+    const r = runCdx(bars, p);
+    const stalls = r.trades.filter((t) => t.exit === 'stall');
+    const runners = r.trades.filter((t) => t.exit === 'runner');
+    expect(stalls.length + runners.length).toBeGreaterThan(0);
+    for (const t of [...stalls, ...runners]) {
+      const n = t.exit === 'stall' ? p.stallN : p.runN;
+      expect(t.exitI! - t.i).toBeGreaterThanOrEqual(n);
+      if (t.exit === 'stall') {
+        // No new best in the stall window.
+        for (let k = t.exitI! - p.stallN + 1; k <= t.exitI!; k++) expect(t.dir === 1 ? bars[k].h <= t.best : bars[k].l >= t.best).toBe(true);
+        expect(t.r).toBeLessThan(p.runR);
+      } else expect(t.r).toBeGreaterThanOrEqual(p.runR);
+    }
+  });
+
+  it('a fill candle through its stop is a void: −1R, never opened, out of the win rate; AVG RUNNER averages the wins', () => {
+    // A seeded random walk: pullbacks reach the leg origin, so OTE 1 (= the origin, the stop) fills through its stop.
+    let seed = 11;
+    let px = 100;
+    const walk: CdxBar[] = Array.from({ length: 1500 }, (_, i) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const o = px;
+      px += (seed / 2147483648 - 0.5) * 2;
+      return { t: T0 + i * M, o, h: Math.max(o, px) + 0.3, l: Math.min(o, px) - 0.3, c: px };
+    });
+    const bars = walk;
+    let voids = 0;
+    for (const oteLvl of [0.88, 1]) {
+      const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', oteLvl });
+      for (const t of r.trades.filter((x) => x.exit === 'void')) {
+        voids++;
+        expect(t.r).toBe(-1);
+        expect(t.res).toBe(0);
+        expect(t.exitI).toBe(t.i);
+        // Below OTE 1 the fill candle traded through the stop (at OTE 1 the risk is 0 and the stop is reset to 1 ATR).
+        if (oteLvl < 1) expect(t.dir === 1 ? bars[t.i].l <= t.stop : bars[t.i].h >= t.stop).toBe(true);
+      }
+      // At OTE 1 the entry IS the stop: every OTE fill is a void, only rally entries open.
+      if (oteLvl === 1) expect(r.trades.every((t) => t.rally || t.exit === 'void')).toBe(true);
+      const st = cdxStats(r.trades, bars);
+      const closed = r.trades.filter((t) => t.res !== undefined);
+      const wins = closed.filter((t) => t.res === 1);
+      expect(st.trades).toBe(closed.length);
+      expect(st.voids).toBe(closed.filter((t) => t.res === 0).length);
+      expect(st.avgR).toBeCloseTo(wins.length ? wins.reduce((s, t) => s + t.r, 0) / wins.length : 0, 9);
+      expect(st.winRate).toBeCloseTo(st.wins + st.losses ? (st.wins * 100) / (st.wins + st.losses) : 0, 9);
+    }
+    expect(voids).toBeGreaterThan(0);
   });
 });
 

@@ -1,13 +1,13 @@
 /**
  * CDX V3 Pro (rebuild) on the chart — Indicators & Strategies → CDX: "CDX on chart" (toggle) and "CDX settings" (all
  * the script's inputs, in its groups). Draws src/indicators/cdx.ts on the chart's closed bars:
- *  - CDX LONG / CDX SHORT markers (5 marker styles, confluence score under the marker when the checklist is on),
+ *  - CDX LONG / CDX SHORT markers (5 marker styles; hover one for the confluence checklist, ✔ / ✖ of 6),
  *  - per trade: risk box (entry ↔ stop) and profit box (entry ↔ best price), live R readout (10 styles), SL / entry /
  *    TP1 / TP2 lines with price tags, and the position size label (risk manager),
  *  - the pending OTE setup (OTE entry, 0 and SL anchor lines with prices),
  *  - order blocks (OB+ / OB−, ★ high probability, ✔ respected, ✖ disrespected), New York / London / Asia boxes,
  *  - the HTF dashboard (volatility, RSI, 1m … 1D bias from each timeframe's own candles) and the performance panel
- *    (win rate, average runner R, trades / wins / losses / voids for the trades entered on screen).
+ *    (win rate, average runner R of the wins, trades / wins / losses / voids over the whole history).
  * Alerts (signals, entries, OB respected / disrespected) go to the Signals & Trades log when a live bar closes.
  *
  * Usage (main.ts): mountCdx({ app, chart });
@@ -22,7 +22,9 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, CdxResult, cdxStats, CdxStatus, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
 import type { ChartTransform, ChartView } from './chart';
 
-const KEY = 'trademax.cdx.v1';
+/** v2 = the CDX Channel rebuild: v1 settings carry over except the engine (its default changed to CDX Channel). */
+const KEY = 'trademax.cdx.v2';
+const KEY_V1 = 'trademax.cdx.v1';
 type Size = 'Small' | 'Normal' | 'Large' | 'Huge';
 type Pos = 'Top Left' | 'Top Center' | 'Top Right' | 'Middle Left' | 'Middle Right' | 'Bottom Left' | 'Bottom Center' | 'Bottom Right';
 type LStyle = 'Solid' | 'Dashed' | 'Dotted';
@@ -34,6 +36,16 @@ export interface CdxSettings {
   atrMult: number;
   srcType: CdxParams['srcType'];
   engine: CdxEngine;
+  orgLen: number;
+  rally: boolean;
+  grace: number;
+  stallN: number;
+  runR: number;
+  runLen: number;
+  runN: number;
+  rallyEnt: boolean;
+  rallyAtr: number;
+  rallyEma: boolean;
   multScale: number;
   atrLenOv: number;
   legLen: number;
@@ -132,7 +144,17 @@ export const CDX_UI_DEFAULTS: CdxSettings = {
   sensitive: true,
   atrMult: 3,
   srcType: 'Heikin Ashi',
-  engine: 'HA Supertrend',
+  engine: 'CDX Channel',
+  orgLen: 49,
+  rally: true,
+  grace: 2,
+  stallN: 5,
+  runR: 5,
+  runLen: 50,
+  runN: 5,
+  rallyEnt: true,
+  rallyAtr: 1,
+  rallyEma: false,
   multScale: 1.4,
   atrLenOv: 4,
   legLen: 30,
@@ -221,6 +243,16 @@ export function cdxParamsOf(s: CdxSettings): CdxParams {
     atrMult: s.atrMult,
     srcType: s.srcType,
     engine: s.engine,
+    orgLen: s.orgLen,
+    rally: s.rally,
+    grace: s.grace,
+    stallN: s.stallN,
+    runR: s.runR,
+    runLen: s.runLen,
+    runN: s.runN,
+    rallyEnt: s.rallyEnt,
+    rallyAtr: s.rallyAtr,
+    rallyEma: s.rallyEma,
     multScale: s.multScale,
     atrLenOv: s.atrLenOv,
     legLen: s.legLen,
@@ -272,7 +304,19 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'sensitive', label: 'Moderate Sensitive Mode (ATR 10, else 14)', t: 'bool' },
     { k: 'atrMult', label: 'ATR Multiplier (signal sensitivity)', t: 'num', min: 0.5, step: 0.1 },
     { k: 'srcType', label: 'Signal Candle Source', t: 'sel', opts: ['Heikin Ashi', 'Regular Candles'] },
-    { k: 'engine', label: 'Engine', t: 'sel', opts: ['HA Supertrend', 'Supertrend', 'ATR Trail'] },
+  ]],
+  ['Tuning (rebuild only)', [
+    { k: 'engine', label: 'Engine', t: 'sel', opts: ['CDX Channel', 'HA Supertrend', 'Supertrend', 'ATR Trail'] },
+    { k: 'orgLen', label: 'OTE leg origin lookback (bars)', t: 'num', min: 5, step: 1 },
+    { k: 'rally', label: 'Rally catcher (CDX Channel trend 30, else 55 · late OTE fills)', t: 'bool' },
+    { k: 'grace', label: 'Late-fill window (bars)', t: 'num', min: 0, max: 10, step: 1 },
+    { k: 'stallN', label: 'Exit: closes against 3-bar HA average', t: 'num', min: 1, step: 1 },
+    { k: 'runR', label: 'Runner mode from (R)', t: 'num', min: 0.5, step: 0.5 },
+    { k: 'runLen', label: 'Runner trail EMA length', t: 'num', min: 2, step: 1 },
+    { k: 'runN', label: 'Runner exit: closes beyond trail EMA', t: 'num', min: 1, step: 1 },
+    { k: 'rallyEnt', label: 'Rally entries (OTE mode: enter on every CDX flip)', t: 'bool' },
+    { k: 'rallyAtr', label: 'Rally entry stop (× ATR 14)', t: 'num', min: 0.2, step: 0.1 },
+    { k: 'rallyEma', label: 'Rally entries only with the 100 EMA trend', t: 'bool' },
     { k: 'multScale', label: 'Multiplier scale (HA Supertrend)', t: 'num', min: 0.1, step: 0.05 },
     { k: 'atrLenOv', label: 'ATR Length override (0 = auto)', t: 'num', min: 0, step: 1 },
     { k: 'legLen', label: 'Leg origin lookback (bars)', t: 'num', min: 3, step: 1 },
@@ -306,7 +350,7 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'confReq', label: 'Confluences Required to Enter (of 6)', t: 'num', min: 1, max: 6, step: 1 },
     { k: 'maxStop', label: 'Max Stop Distance (× ATR)', t: 'num', min: 0.5, step: 0.5 },
     { k: 'showLvls', label: 'Show Entry / SL / TP Lines & Price Tags', t: 'bool' },
-    { k: 'tooltip', label: 'Confluence score under the signal', t: 'bool' },
+    { k: 'tooltip', label: 'Confluence Checklist Tooltip (hover the signal)', t: 'bool' },
   ]],
   ['Signal filters', [
     { k: 'chop', label: 'Chop Guard (blocks signals in flip storms)', t: 'bool' },
@@ -387,6 +431,20 @@ const rgba = (hex: string, alpha: number) => {
   return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${Math.max(0, Math.min(1, alpha))})`;
 };
 
+/** The script's f_tip: side, confluence score and the six checks, ✔ / ✖. */
+export function cdxTipText(dir: 1 | -1, k: CdxResult['markers'][number]['checks']): string {
+  const ck = (b: boolean) => (b ? '✔ ' : '✖ ');
+  return [
+    `${dir === 1 ? 'CDX LONG' : 'CDX SHORT'}  |  Confluence ${k.score}/6`,
+    `${ck(k.zone)}Zone (discount / premium)`,
+    `${ck(k.noChase)}No chase`,
+    `${ck(k.sweep)}Liquidity sweep`,
+    `${ck(k.ifvg)}Inverted FVG`,
+    `${ck(k.regime)}Clean regime`,
+    `${ck(k.clear)}Clear of consolidation`,
+  ].join('\n');
+}
+
 const HTF_TFS: Array<[number, string, keyof CdxSettings]> = [
   [60_000, '1m', 'use1m'],
   [300_000, '5m', 'use5m'],
@@ -400,7 +458,10 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
   const S: CdxSettings = (() => {
     try {
-      return { ...CDX_UI_DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<CdxSettings>) };
+      const v2 = localStorage.getItem(KEY);
+      if (v2) return { ...CDX_UI_DEFAULTS, ...(JSON.parse(v2) as Partial<CdxSettings>) };
+      const { engine: _oldEngine, ...v1 } = JSON.parse(localStorage.getItem(KEY_V1) ?? '{}') as Partial<CdxSettings>;
+      return { ...CDX_UI_DEFAULTS, ...v1 };
     } catch {
       return { ...CDX_UI_DEFAULTS };
     }
@@ -497,6 +558,8 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (a.cfS) say(`CDX SHORT confluence entry on ${sym} @ ${px}`);
     if (a.otL) say(`CDX LONG OTE fill on ${sym}`);
     if (a.otS) say(`CDX SHORT OTE fill on ${sym}`);
+    if (a.rlyL) say(`CDX LONG rally entry on ${sym} @ ${px}`);
+    if (a.rlyS) say(`CDX SHORT rally entry on ${sym} @ ${px}`);
     if (S.showOB) {
       if (a.obRespBull) say(`Bullish order block respected on ${sym} @ ${px}`);
       if (a.obRespBear) say(`Bearish order block respected on ${sym} @ ${px}`);
@@ -522,6 +585,34 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
         return chartPv;
     }
   };
+
+  // ── Confluence checklist tooltip (the script's marker tooltip): hover a CDX LONG / SHORT marker ──
+  const markerHits: Array<{ x0: number; x1: number; y0: number; y1: number; m: CdxResult['markers'][number] }> = [];
+  const tip = document.createElement('div');
+  tip.style.cssText =
+    'position:fixed;z-index:60;pointer-events:none;background:#1e222d;border-radius:4px;color:#fff;font:12px system-ui,sans-serif;line-height:1.45;padding:6px 10px;white-space:pre;box-shadow:0 4px 14px #000a';
+  tip.hidden = true;
+  document.body.append(tip);
+  const canvas = chart.element;
+  canvas.addEventListener('mousemove', (e) => {
+    if (!S.enabled || !S.tooltip || !markerHits.length) {
+      tip.hidden = true;
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    const h = markerHits.find((q) => x >= q.x0 - 2 && x <= q.x1 + 2 && y >= q.y0 - 2 && y <= q.y1 + 2);
+    if (!h) {
+      tip.hidden = true;
+      return;
+    }
+    tip.textContent = cdxTipText(h.m.dir, h.m.checks);
+    tip.style.left = `${e.clientX + 14}px`;
+    tip.style.top = `${e.clientY + 12}px`;
+    tip.hidden = false;
+  });
+  canvas.addEventListener('mouseleave', () => (tip.hidden = true));
 
   // ── Chart layer ──
   const prevO = chart.overlay;
@@ -555,7 +646,6 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const yOf = (p: number) => tr.pToY(p);
     const fmt = (p: number) => (tr.fmtPrice ? tr.fmtPrice(p) : fmtP(p));
     const firstVis = Math.max(0, tr.first - 2);
-    const visT = bars[Math.min(lastI, Math.max(0, tr.first))]?.t ?? 0;
     g.save();
     g.beginPath();
     g.rect(0, top, xR, tr.priceBottom - top);
@@ -631,7 +721,8 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     for (const t of res.trades) {
       const end = t.exitI ?? lastI;
       if (end < firstVis) continue;
-      const x0 = xL(t.i + 1), x1 = xL(end + 1);
+      // The script's boxes span at least 3 bars (a void: bars +1 … +3 after its fill candle).
+      const x0 = xL(t.i + 1), x1 = xL(Math.max(end, t.i + 3) + 1);
       const alpha = 1 - S.boxTransp / 100;
       if (S.posBox) {
         const yE = yOf(t.entry), yS = yOf(t.stop), yB = yOf(t.best);
@@ -712,7 +803,8 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       }
     }
 
-    // Signal markers.
+    // Signal markers (hit boxes kept for the confluence checklist tooltip).
+    markerHits.length = 0;
     const mPx = fontPx(S.sigSize);
     for (const m of res.markers) {
       if (m.i < firstVis) continue;
@@ -751,16 +843,12 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
           fg = '#ffffff';
         }
         const h = mPx + 6;
-        chip(x, L ? y + h / 2 : y - h / 2, tx, bg, fg, mPx, 'center', S.marker === 'CDX Official' ? rgba(C.accent, 0.6) : undefined);
+        const w = chip(x, L ? y + h / 2 : y - h / 2, tx, bg, fg, mPx, 'center', S.marker === 'CDX Official' ? rgba(C.accent, 0.6) : undefined);
+        markerHits.push({ x0: x - w / 2, x1: x + w / 2, y0: L ? y : y - h, y1: L ? y + h : y, m });
+        continue;
       }
-      if (S.tooltip) {
-        const k = m.checks;
-        const off = S.marker === 'CDX Pointer' ? mPx * 1.4 + 8 : mPx + 14;
-        g.font = '9px system-ui, sans-serif';
-        g.fillStyle = k.score >= S.confReq ? C.bull : C.muted;
-        g.textAlign = 'center';
-        g.fillText(`${k.score}/6`, x, L ? y + off : y - off);
-      }
+      const s = mPx * 0.7;
+      markerHits.push({ x0: x - s, x1: x + s, y0: L ? y : y - s * 1.4, y1: L ? y + s * 1.4 : y, m });
     }
     g.restore();
 
@@ -827,7 +915,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       );
     }
     if (S.showStats) {
-      const st = cdxStats(res.trades, bars, visT);
+      const st = cdxStats(res.trades, bars); // the script's panel: whole history
       const px = fontPx(S.statsSize);
       table(
         S.statsPos,
@@ -874,7 +962,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const html =
       `<div class="cdx-win"><div class="cdx-top"><button data-cdx-act="toggle" class="${S.enabled ? 'cdx-on' : ''}">${S.enabled ? '● CDX on chart' : '○ CDX off'}</button>` +
       '<button data-cdx-act="reset">Reset to defaults</button></div>' +
-      "<div class=\"cdx-note\">R = best move in your favour ÷ risk (the script's live R). A trade ends at its stop or at the next entry: win = best R ≥ Target, loss = stopped below it, void = replaced below it. Closed bars only; nothing is traded.</div>" +
+      "<div class=\"cdx-note\">R = best move in your favour ÷ risk (the script's live R). A trade ends at its stop, when it stalls (closes against the 3-bar HA average), on the runner trail once it reaches the runner R, or at the next entry: win = best R ≥ Target, loss = closed below it, void = the fill candle traded through the stop (−1R, not in the win rate). Stats cover the whole history. Closed bars only; nothing is traded.</div>" +
       FORM.map(([grp, fs]) => `<details class="cdx-grp"${grp === 'Engine' || grp === 'Entry mode / OTE' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
