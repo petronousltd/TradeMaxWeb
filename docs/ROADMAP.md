@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.24 — CDX updated to the new rebuild script (CDX Channel, rally entries, stall / runner exits)
+
+- CDX follows the user's updated "CDX V3 Pro (Rebuild)" Pine script: new default engine CDX Channel (9-bar OHLC4
+  average vs a 30 / 55 EMA of HLC3 ± ATR 7 band); OTE leg origin = 49-bar low / high, leg end = the signal bar;
+  rally catcher (late OTE fills up to 2 bars after the next flip); rally entries at each flip with a 1 × ATR 14 stop
+  (OTE mode, optional 100 EMA filter); exits on stop, stall (5 closes against the 3-bar HA average without a new best),
+  runner trail from 5R (5 closes beyond the 50 EMA) or the next entry; void = fill candle through its stop (−1R, not
+  opened, out of the win rate); performance panel over the whole history, AVG RUNNER = mean R of the wins.
+- Hover a CDX LONG / SHORT marker for the confluence checklist (✔ / ✖ of 6), as in the script's tooltip.
+- New "Tuning (rebuild only)" settings group; settings move to trademax.cdx.v2 (v1 carried over except the engine).
+  Rally-entry alerts. tests/cdx.test.ts (14).
+
 ## v1.42.23 — CDX V3 Pro (rebuild) on the chart and as a scanner
 
 - Indicators & Strategies → CDX: a native port of the user's Pine v6 "CDX V3 Pro (Rebuild)" script
