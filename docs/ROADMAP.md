@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.30 — CRT scan
+
+- Indicators & Strategies → CRT → 🔎 CRT scan (src/ui/crtScanMount.ts): CRT Pro on every asset of the chart's market
+  with the user's CRT settings — CRT timeframe 30m / 1H / 4H / 1D, entries on 5m / 15m / 1H (CRT candles from the venue,
+  else resampled). Lists live setups (Unconfirmed, Confirmed, Entry hit, TP1 / TP2; All: every asset) with CRL / CRH,
+  TP1–TP3, SL, the entry zones still waiting and their distance from price in ATR, and the asset's own TP rates; 📈
+  opens the chart with CRT on. Checked live on 30 Deriv markets.
+
 ## v1.42.29 — CRT Pro: multi-timeframe Candle Range Theory with 4 entry models
 
 - Indicators & Strategies → CRT (src/indicators/crt.ts, src/ui/crtMount.ts): a clean-room build from the user's Pack 10
