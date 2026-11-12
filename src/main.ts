@@ -933,6 +933,8 @@ import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
+import { mountDrtCdxScan } from './ui/drtCdxScanMount';
+mountDrtCdxScan({ app });
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';

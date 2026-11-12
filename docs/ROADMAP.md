@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.25 — DRT × CDX scan: where the DRT Predictor and CDX agree
+
+- Indicators & Strategies → DRT × CDX → 🤝 DRT × CDX scan (src/indicators/drtCdx.ts, src/ui/drtCdxScanMount.ts): every
+  asset of the market, both models run on the same closed candles with the user's saved settings, listed only where
+  they point the same way. ★★★ both firing (DRT program / OB in the extreme zone + CDX fresh signal / open trade / OTE
+  within 1 ATR), ★★ setup + bias (one firing, the other agreeing by DRT range half / CDX trend), ★ bias only.
+  Plan = CDX entry / stop with the DRT 50 / 75 / 25 grades and the range extreme as targets; 📈 opens the chart with
+  both models drawn.
+- Performance panel: the CDX trades whose entry had the DRT Predictor agreeing (DRT read on the bars up to the entry
+  only), summed over the scanned assets, next to CDX alone — win rate, AVG RUNNER, trades / wins / losses / voids.
+  tests/drtCdx.test.ts (7).
+
 ## v1.42.24 — CDX updated to the new rebuild script (CDX Channel, rally entries, stall / runner exits)
 
 - CDX follows the user's updated "CDX V3 Pro (Rebuild)" Pine script: new default engine CDX Channel (9-bar OHLC4
