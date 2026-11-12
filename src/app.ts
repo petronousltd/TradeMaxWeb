@@ -1,7 +1,7 @@
 import { AbsorptionSignal, BookAbsorptionDetector, BookAbsorptionOptions, footprintAbsorption } from './core/absorption';
 import { cumulativeDelta, DeltaCandle, deltaDivergences, Divergence } from './core/delta';
 import { DomState } from './core/dom';
-import { BarSpec, FootprintAggregator } from './core/footprint';
+import { BarSpec, FootprintAggregator, isEmptyBar, reconcileBars } from './core/footprint';
 import { WallPullDetector } from './core/wallPull';
 import { LiquidityHeatmap } from './core/heatmap';
 import { HiResHeatmap } from './core/heatmapHiRes';
@@ -84,6 +84,9 @@ export const CHART_HISTORY_BARS = 1200;
 const BAR_CLOCK_MS = 250;
 /** The bar clock only runs when trade timestamps track the wall clock (not for replays / sped-up demos). */
 const MAX_CLOCK_SKEW_MS = 120_000;
+/** Quiet market (print-less bars in the last QUIET_BARS, or no print for a whole bar): re-read the venue's candles this often. */
+const CANDLE_SYNC_MS = 20_000;
+const QUIET_BARS = 30;
 /** Seconds charts: background trade pages that extend the history once the chart is live (no venue has sub-minute candles). */
 const SECONDS_DEEPEN = { rounds: 8, deadlineMs: 30_000, tradeDeadlineMs: 90_000, maxTrades: 400_000 };
 
@@ -487,6 +490,20 @@ export class OrderflowApp {
       }
       // Quiet slots between the candles and the replayed prints (and between thin-market prints) -> flat bars.
       fp.fillGaps();
+      // The venue's candles kept moving between the prints: print-less slots take the candle. In a thin market (the
+      // rebuilt bars hold print-less slots) bars with prints also take its open / close and wider range, so the
+      // chart has no jumps; a liquid market keeps its exact trade-built bars. The newest candle may still be forming.
+      if (candles.length) {
+        const from = plan.exactFrom ?? firstLive ?? Infinity;
+        const thin = fp.bars.some((b) => b.start >= from && isEmptyBar(b));
+        reconcileBars(fp.bars, candles, candles[candles.length - 1].start, thin);
+        // A thin market's prints reach further back than the venue's candles (Vest 1m: ≈8 h of candles, a day of
+        // prints): those older trade-built bars would be a flat run with jumps, so the chart starts at the candles.
+        if (thin && from < candles[0].start) {
+          const k = fp.bars.findIndex((b) => b.start >= candles[0].start);
+          if (k > 0) fp.bars.splice(0, k);
+        }
+      }
       this.fp = fp;
       this.replayFp = undefined;
       this.derivedCache = undefined;
@@ -651,7 +668,50 @@ export class OrderflowApp {
    */
   private startBarClock(): void {
     if (this.barClock !== undefined || typeof setInterval !== 'function' || typeof window === 'undefined') return;
-    this.barClock = setInterval(() => this.tickBarClock(), BAR_CLOCK_MS);
+    this.barClock = setInterval(() => {
+      this.tickBarClock();
+      void this.syncQuietCandles();
+    }, BAR_CLOCK_MS);
+  }
+
+  private candleSyncAt = 0;
+  private candleSyncing = false;
+
+  /**
+   * Quiet markets (FX / stock perps with a few prints an hour): live bars come from prints, so without prints the chart
+   * shows flat bars while the venue's own candles keep moving, then jumps at the next print. Every CANDLE_SYNC_MS,
+   * while the recent bars hold print-less slots or no print came for a whole bar, the venue's latest candles repair
+   * the recent bars (reconcileBars; the forming candle only fills a print-less bar). Liquid markets never trigger it.
+   * Public for tests; resolves with the number of bars changed.
+   */
+  async syncQuietCandles(now = Date.now(), fetchBars: typeof fetchHistoryBars = fetchHistoryBars): Promise<number> {
+    const feed = this.feed;
+    const tf = this.cfg.timeframeMs;
+    if (!feed || this.backfill || this.replaying || this.cfg.bars || tf < 60_000 || this.status.state !== 'live' || !hasHistory(feed)) return 0;
+    if (this.candleSyncing || now - this.candleSyncAt < CANDLE_SYNC_MS) return 0;
+    const fp = this.fp;
+    const recent = fp.bars.slice(-QUIET_BARS);
+    const quiet = recent.some(isEmptyBar) || !this.lastTrade || now - this.lastTrade.ts > tf;
+    if (!quiet || !recent.length) return 0;
+    this.candleSyncAt = now;
+    this.candleSyncing = true;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15_000);
+    try {
+      const candles = await fetchBars(feed, tf, this.grid, QUIET_BARS * 2, ac.signal);
+      if (this.feed !== feed || this.fp !== fp || this.backfill || this.cfg.timeframeMs !== tf || !candles.length) return 0;
+      const changed = reconcileBars(fp.bars, candles, Math.floor(now / tf) * tf);
+      if (changed) {
+        this.derivedCache = undefined;
+        this.dirty = true;
+      }
+      return changed;
+    } catch {
+      return 0; // the next window retries
+    } finally {
+      clearTimeout(timer);
+      this.candleSyncing = false;
+    }
   }
 
   /** One clock step (public for tests): rolls app.fp to the venue's `now` when the feed is live. */

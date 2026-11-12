@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.26 — No more flat runs and jumps on thin markets (bars repaired from the venue's candles)
+
+- Thin markets (Vest FX / stock perps, quiet alts: a few prints an hour) showed long flat runs and jumps: bars were
+  rebuilt from prints only while the venue's own candles kept moving. reconcileBars (src/core/footprint.ts): a
+  print-less bar takes the venue candle; in a thin market a bar with prints takes its open / close and the wider range
+  (prints stay inside); a forming candle gives its open and extremes, not its close. Liquid markets keep their exact
+  trade-built bars.
+- History (finishBackfill): bars reconciled after the trade replay; a thin market's trade-only bars older than the
+  venue's first candle are dropped (Vest 1m: ≈8 h of candles, a day of prints). Live (syncQuietCandles): while the
+  recent bars hold print-less slots or no print came for a whole bar, the venue's latest candles repair them every
+  20 s; the first print in a candle-filled bar extends it instead of resetting it. Liquid markets never fetch.
+- Real Vest data (the app's pipeline): NZD-USD 5m 0 jumps; NZD-USD 1m 850 flat bars / 24 jumps → 6 / 0; EUR-USD 5m and
+  BTC 1m 1 → 0 jumps. tests/candleSync.test.ts (6).
+
 ## v1.42.25 — DRT × CDX scan: where the DRT Predictor and CDX agree
 
 - Indicators & Strategies → DRT × CDX → 🤝 DRT × CDX scan (src/indicators/drtCdx.ts, src/ui/drtCdxScanMount.ts): every

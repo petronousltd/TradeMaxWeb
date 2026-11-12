@@ -245,9 +245,57 @@ export function newBar(start: number, price: number): FootprintBar {
  */
 const lastPrintTs = new WeakMap<FootprintBar, number>();
 
+/** OHLC of the venue's own candle for one time slot. */
+export interface CandleOhlc {
+  start: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+/**
+ * Trade-built bars checked against the venue's own candles (thin markets: a few prints a day leave flat placeholder
+ * bars and jumps while the venue's candles keep moving). Per matching slot:
+ *  - a bar with no prints takes the candle's open / high / low / close (it stays print-less: volume 0);
+ *  - a bar with prints takes the candle's open and close and the wider high / low (the prints stay inside it).
+ * Candles starting at or after `formingFrom` are still forming: a bar with prints takes only their open and extremes
+ * (its close stays the latest print). `printBars` false =
+ * bars with prints are left exactly as their prints built them (a liquid market: only print-less slots are filled).
+ * Returns the number of bars changed.
+ */
+export function reconcileBars(bars: FootprintBar[], candles: readonly CandleOhlc[], formingFrom = Infinity, printBars = true): number {
+  if (!bars.length || !candles.length) return 0;
+  const byStart = new Map<number, CandleOhlc>();
+  for (const c of candles)
+    if ([c.open, c.high, c.low, c.close].every(Number.isFinite) && c.high >= c.low && c.high > 0) byStart.set(c.start, c);
+  let changed = 0;
+  for (const b of bars) {
+    const c = byStart.get(b.start);
+    if (!c) continue;
+    const before = `${b.open}|${b.high}|${b.low}|${b.close}`;
+    if (isEmptyBar(b)) {
+      b.open = c.open;
+      b.high = c.high;
+      b.low = c.low;
+      b.close = c.close;
+    } else if (printBars) {
+      // A forming candle's open and extremes so far are final; its close is not (the bar's latest print stays).
+      const forming = c.start >= formingFrom;
+      b.open = c.open;
+      if (!forming) b.close = c.close;
+      b.high = Math.max(b.high, c.high, c.open, b.close);
+      b.low = Math.min(b.low, c.low, c.open, b.close);
+    }
+    if (`${b.open}|${b.high}|${b.low}|${b.close}` !== before) changed++;
+  }
+  return changed;
+}
+
 export function applyTrade(bar: FootprintBar, t: Trade, grid: PriceGrid): void {
-  // First print of a flat placeholder: the bar opens at this print, like any new bar.
-  if (isEmptyBar(bar)) bar.open = bar.high = bar.low = bar.close = t.price;
+  // First print of a FLAT placeholder: the bar opens at this print, like any new bar. A print-less bar that already
+  // holds the venue's candle (reconcileBars) keeps its open and range: the print only extends it.
+  if (isEmptyBar(bar) && bar.high === bar.low) bar.open = bar.high = bar.low = bar.close = t.price;
   const row = grid.row(t.price);
   let lvl = bar.levels.get(row);
   if (!lvl) {
