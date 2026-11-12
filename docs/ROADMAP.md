@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.29 — CRT Pro: multi-timeframe Candle Range Theory with 4 entry models
+
+- Indicators & Strategies → CRT (src/indicators/crt.ts, src/ui/crtMount.ts): a clean-room build from the user's Pack 10
+  spec of a commercial CRT indicator (no vendor code or name). Three timeframes (default 30m / 1H / 4H, only above the
+  chart's): mother candle C1 (CRH / CRL), sweep candle C2 closing back inside = confirmed CRT; the forming candle =
+  unconfirmed (shown, never counted); optional quality filter. TP1 = 50 %, TP2 = 90 % (input), TP3 = the opposite end
+  of C1; SL beyond the sweep. Entry models on the chart's candles: CRT Fibo zone, iFVG, Demand / Supply, Golden Zone
+  (follows the swing, locks on touch); 50 % at TP1 and the stop to break-even, the rest at TP2. HTF candles drawn next
+  to price, live status per TF, "% of past CRT setups that reached each TP" (confirmed only, last 100), order results,
+  alerts.
+- After-cost, out-of-sample check (scripts/crtStudy.ts; app defaults, each market's cost × 1.25, newest 30 % held out):
+  every model loses on every pair — all models 5m·30m −1.07R, 5m·1H −0.74R, 15m·1H −0.82R, 1H·4H −0.47R per trade; the
+  closest to break-even is Demand on 1H·4H (−0.03R). tests/crt.test.ts (7).
+
 ## v1.42.28 — CDX back to the v1.42.24 engine
 
 - Reverts v1.42.27 at the user's request: CDX Channel with the stall / runner exits and no loss filters again (the

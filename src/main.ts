@@ -935,6 +935,8 @@ import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';
 mountDrtCdxScan({ app });
+import { mountCrt } from './ui/crtMount';
+mountCrt({ app, chart });
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';
