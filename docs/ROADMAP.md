@@ -645,6 +645,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.28 — CDX back to the v1.42.24 engine
+
+- Reverts v1.42.27 at the user's request: CDX Channel with the stall / runner exits and no loss filters again (the
+  "Original exit" and "Loss filters" settings are gone; saved values for them are ignored). scripts/drtCdxStudy.ts
+  stays.
+
 ## v1.42.27 — CDX: the original exit and loss filters (the user's updated rebuild script)
 
 - Original exit (default, Tuning → "Original exit"): a trade stays open until its stop or the next entry, no stall /

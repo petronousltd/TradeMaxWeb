@@ -80,7 +80,7 @@ describe('performance (the CDX trades the DRT Predictor agreed with at entry)', 
       bars.push({ t: T0 + bars.length * M, o, h: Math.max(o, c) + 0.3, l: Math.min(o, c) - 0.3, c });
       p = c;
     }
-  const cdx = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only', qTrend: false, qSess: false });
+  const cdx = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
 
   it('agreed trades are a subset of the CDX trades, each agreeing with the DRT read on the bars up to its entry', () => {
     const perf = drtCdxPerformance(bars, cdx, DEFAULT_PRED, { recent: 3, minTier: 2 });

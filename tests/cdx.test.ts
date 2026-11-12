@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CDX_DEFAULTS, CdxBar, cdxBias, cdxStats, cdxStatus, ema, htfBiasAt, inSession, nyMinutes, rma, runCdx } from '../src/indicators/cdx';
+import { CDX_DEFAULTS, CdxBar, cdxBias, cdxStats, cdxStatus, htfBiasAt, inSession, nyMinutes, rma, runCdx } from '../src/indicators/cdx';
 
 const M = 60_000;
-/** Engine mechanics: the loss filters off (the fixtures start at 00:00 UTC, outside the default 07:00–21:00 hours). */
-const P = { ...CDX_DEFAULTS, qTrend: false, qSess: false };
 const T0 = Date.UTC(2026, 10, 9, 0, 0); // a Monday, 00:00 UTC
 
 /**
@@ -59,7 +57,7 @@ describe('CDX engine', () => {
   const bars = waves(8, 60);
 
   it('signals alternate LONG / SHORT (one per direction until the other fires), on engine flips', () => {
-    const r = runCdx(bars, { ...P, mode: 'Signals only' });
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
     expect(r.markers.length).toBeGreaterThanOrEqual(6);
     for (let k = 1; k < r.markers.length; k++) expect(r.markers[k].dir).toBe(-r.markers[k - 1].dir);
     for (const m of r.markers) {
@@ -71,7 +69,7 @@ describe('CDX engine', () => {
   });
 
   it("trades: stop beyond entry, R = best excursion ÷ risk, win / loss by the script's rule", () => {
-    const p = { ...P, mode: 'Signals only' as const, targetR: 0.9 };
+    const p = { ...CDX_DEFAULTS, mode: 'Signals only' as const, targetR: 0.9 };
     const r = runCdx(bars, p);
     expect(r.trades.length).toBe(r.markers.length);
     for (const t of r.trades) {
@@ -94,7 +92,7 @@ describe('CDX engine', () => {
 
   it('OTE: entry at the OTE level of the leg, stop at the leg origin, TP1 at the leg end', () => {
     const lvl = 0.2;
-    const r = runCdx(bars, { ...P, mode: 'Signals + OTE', oteLvl: lvl });
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', oteLvl: lvl });
     const fills = r.trades.filter((t) => !t.rally && t.exit !== 'void');
     expect(fills.length).toBeGreaterThan(0);
     for (const t of fills) {
@@ -109,7 +107,7 @@ describe('CDX engine', () => {
   });
 
   it('order blocks form on a body close through a body swing and turn ✖ when closed back through', () => {
-    const r = runCdx(bars, { ...P, obKeep: true });
+    const r = runCdx(bars, { ...CDX_DEFAULTS, obKeep: true });
     expect(r.obs.length).toBeGreaterThan(0);
     for (const ob of r.obs) {
       expect(ob.born).toBeGreaterThan(ob.i0);
@@ -128,11 +126,11 @@ describe('CDX engine', () => {
       const c = 100 + (i % 2 ? 3 : -3);
       return { t: T0 + i * M, o: 100, h: Math.max(100, c) + 0.2, l: Math.min(100, c) - 0.2, c };
     });
-    const free = runCdx(choppy, { ...P, mode: 'Signals only', engine: 'ATR Trail', atrMult: 0.5, srcType: 'Regular Candles' });
-    const guarded = runCdx(choppy, { ...P, mode: 'Signals only', engine: 'ATR Trail', atrMult: 0.5, srcType: 'Regular Candles', chop: true });
+    const free = runCdx(choppy, { ...CDX_DEFAULTS, mode: 'Signals only', engine: 'ATR Trail', atrMult: 0.5, srcType: 'Regular Candles' });
+    const guarded = runCdx(choppy, { ...CDX_DEFAULTS, mode: 'Signals only', engine: 'ATR Trail', atrMult: 0.5, srcType: 'Regular Candles', chop: true });
     expect(free.markers.length).toBeGreaterThan(guarded.markers.length);
-    expect(runCdx(bars, P, { tfMs: M }).sessions.length).toBeGreaterThan(0);
-    expect(runCdx(bars, P, { tfMs: 86_400_000 }).sessions.length).toBe(0);
+    expect(runCdx(bars, CDX_DEFAULTS, { tfMs: M }).sessions.length).toBeGreaterThan(0);
+    expect(runCdx(bars, CDX_DEFAULTS, { tfMs: 86_400_000 }).sessions.length).toBe(0);
   });
 });
 
@@ -141,15 +139,15 @@ describe('CDX rebuild: channel engine, rally entries, stall / runner exits, void
 
   it('CDX Channel (the default) follows the trend: long through the rising stairs, short through the falling ones', () => {
     expect(CDX_DEFAULTS.engine).toBe('CDX Channel');
-    const r = runCdx(bars, { ...P, mode: 'Signals only' });
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
     for (let g = 1; g < 8; g++) expect(r.dir[g * 80 + 75]).toBe(g % 2 === 0 ? 1 : -1);
     // Rally catcher off = slower trend (EMA 55): never more flips than with EMA 30.
-    const slow = runCdx(bars, { ...P, mode: 'Signals only', rally: false });
+    const slow = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only', rally: false });
     expect(slow.markers.length).toBeLessThanOrEqual(r.markers.length);
   });
 
   it('rally entries: market entry at the close of each flip with an ATR 14 stop (OTE mode only)', () => {
-    const r = runCdx(bars, { ...P, mode: 'Signals + OTE' });
+    const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE' });
     const rally = r.trades.filter((t) => t.rally);
     expect(rally.length).toBeGreaterThan(0);
     for (const t of rally) {
@@ -158,12 +156,12 @@ describe('CDX rebuild: channel engine, rally entries, stall / runner exits, void
       expect(r.dir[t.i - 1]).toBe(-t.dir);
       expect((t.entry - t.stop) * t.dir).toBeGreaterThan(0);
     }
-    expect(runCdx(bars, { ...P, mode: 'Signals + OTE', rallyEnt: false }).trades.some((t) => t.rally)).toBe(false);
-    expect(runCdx(bars, { ...P, mode: 'Signals only' }).trades.some((t) => t.rally)).toBe(false);
+    expect(runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', rallyEnt: false }).trades.some((t) => t.rally)).toBe(false);
+    expect(runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' }).trades.some((t) => t.rally)).toBe(false);
   });
 
   it('stall exits come after N bars without a new best; runner exits only past the runner R', () => {
-    const p = { ...P, mode: 'Signals only' as const, runR: 1, holdExit: false };
+    const p = { ...CDX_DEFAULTS, mode: 'Signals only' as const, runR: 1 };
     const r = runCdx(bars, p);
     const stalls = r.trades.filter((t) => t.exit === 'stall');
     const runners = r.trades.filter((t) => t.exit === 'runner');
@@ -192,7 +190,7 @@ describe('CDX rebuild: channel engine, rally entries, stall / runner exits, void
     const bars = walk;
     let voids = 0;
     for (const oteLvl of [0.88, 1]) {
-      const r = runCdx(bars, { ...P, mode: 'Signals + OTE', oteLvl });
+      const r = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals + OTE', oteLvl });
       for (const t of r.trades.filter((x) => x.exit === 'void')) {
         voids++;
         expect(t.r).toBe(-1);
@@ -218,7 +216,7 @@ describe('CDX rebuild: channel engine, rally entries, stall / runner exits, void
 describe('CDX scan status', () => {
   it('reports the last signal, the open trade and a pending OTE, and ranks fresh setups first', () => {
     const bars = waves(8, 60);
-    const res = runCdx(bars, { ...P, mode: 'Signals only' });
+    const res = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
     const st = cdxStatus(res, bars, 3);
     const lastI = bars.length - 1;
     const m = res.markers[res.markers.length - 1];
@@ -228,7 +226,7 @@ describe('CDX scan status', () => {
     expect(st.trend).toBe(res.dir[lastI]);
     // Cut the series right after a signal: fresh, hot, ranked ahead of an old one.
     const cut = bars.slice(0, m.i + 2);
-    const fresh = cdxStatus(runCdx(cut, { ...P, mode: 'Signals only' }), cut, 3);
+    const fresh = cdxStatus(runCdx(cut, { ...CDX_DEFAULTS, mode: 'Signals only' }), cut, 3);
     expect(fresh.hot).toBe(true);
     expect(fresh.last?.barsAgo).toBe(1);
     expect(fresh.rank).toBeLessThan(st.hot ? Infinity : st.rank);
@@ -238,7 +236,7 @@ describe('CDX scan status', () => {
     const bars = waves(8, 60);
     for (let n = 200; n <= bars.length; n += 7) {
       const b = bars.slice(0, n);
-      const res = runCdx(b, { ...P, mode: 'Signals + OTE' });
+      const res = runCdx(b, { ...CDX_DEFAULTS, mode: 'Signals + OTE' });
       if (!res.ote) continue;
       const st = cdxStatus(res, b, 3);
       expect(st.ote?.level).toBe(res.ote.level);
@@ -246,44 +244,5 @@ describe('CDX scan status', () => {
       return;
     }
     throw new Error('no pending OTE found in the fixture');
-  });
-});
-
-describe('CDX original exit and loss filters', () => {
-  it('original exit (default): trades end only at their stop or the next entry; the stop bar does not count toward the best', () => {
-    const bars = waves(8, 80);
-    const r = runCdx(bars, { ...P, mode: 'Signals only' });
-    const closed = r.trades.filter((t) => t.res !== undefined);
-    expect(closed.length).toBeGreaterThan(3);
-    for (const t of closed) {
-      expect(['stop', 'replaced', 'void']).toContain(t.exit);
-      if (t.exit === 'stop') {
-        // Best = the most favourable price from the bar after entry up to the bar before the stop bar.
-        let best = t.entry;
-        for (let k = t.i + 1; k < t.exitI!; k++) best = t.dir === 1 ? Math.max(best, bars[k].h) : Math.min(best, bars[k].l);
-        expect(t.best).toBeCloseTo(best, 12);
-      }
-      if (t.bestI !== undefined && t.bestI > t.i) expect(t.dir === 1 ? bars[t.bestI].h : bars[t.bestI].l).toBe(t.best);
-    }
-    // Off: the stall / runner exit comes back.
-    expect(runCdx(bars, { ...P, mode: 'Signals only', holdExit: false }).trades.some((t) => t.exit === 'stall' || t.exit === 'runner')).toBe(true);
-  });
-
-  it('loss filters (default on): every entry is with the 100 EMA trend and inside 07:00–21:00 UTC', () => {
-    // 5-minute bars over 40 hours: the trading-hours window opens and closes twice.
-    const bars = waves(8, 60).map((b, i) => ({ ...b, t: T0 + i * 300_000 }));
-    const e100 = ema(bars.map((b) => b.c), 100);
-    for (const mode of ['Signals only', 'Signals + OTE'] as const) {
-      const on = runCdx(bars, { ...CDX_DEFAULTS, mode });
-      for (const t of on.trades) {
-        const h = new Date(bars[t.i].t).getUTCHours();
-        expect(h >= 7 && h < 21).toBe(true);
-        expect(t.dir === 1 ? bars[t.i].c > e100[t.i] : bars[t.i].c < e100[t.i]).toBe(true);
-      }
-      expect(runCdx(bars, { ...CDX_DEFAULTS, mode, qTrend: false, qSess: false }).trades.length).toBeGreaterThan(on.trades.length);
-    }
-    // Signals only: the marker still shows on every raw signal, filtered or not.
-    const so = runCdx(bars, { ...CDX_DEFAULTS, mode: 'Signals only' });
-    expect(so.markers.length).toBe(runCdx(bars, { ...P, mode: 'Signals only' }).markers.length);
   });
 });

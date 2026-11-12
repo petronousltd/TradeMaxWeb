@@ -46,11 +46,6 @@ export interface CdxSettings {
   rallyEnt: boolean;
   rallyAtr: number;
   rallyEma: boolean;
-  holdExit: boolean;
-  qTrend: boolean;
-  qSess: boolean;
-  qSessWin: string;
-  qVol: boolean;
   multScale: number;
   atrLenOv: number;
   legLen: number;
@@ -160,11 +155,6 @@ export const CDX_UI_DEFAULTS: CdxSettings = {
   rallyEnt: true,
   rallyAtr: 1,
   rallyEma: false,
-  holdExit: true,
-  qTrend: true,
-  qSess: true,
-  qSessWin: '0700-2100',
-  qVol: false,
   multScale: 1.4,
   atrLenOv: 4,
   legLen: 30,
@@ -263,11 +253,6 @@ export function cdxParamsOf(s: CdxSettings): CdxParams {
     rallyEnt: s.rallyEnt,
     rallyAtr: s.rallyAtr,
     rallyEma: s.rallyEma,
-    holdExit: s.holdExit,
-    qTrend: s.qTrend,
-    qSess: s.qSess,
-    qSessWin: s.qSessWin,
-    qVol: s.qVol,
     multScale: s.multScale,
     atrLenOv: s.atrLenOv,
     legLen: s.legLen,
@@ -332,17 +317,10 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'rallyEnt', label: 'Rally entries (OTE mode: enter on every CDX flip)', t: 'bool' },
     { k: 'rallyAtr', label: 'Rally entry stop (× ATR 14)', t: 'num', min: 0.2, step: 0.1 },
     { k: 'rallyEma', label: 'Rally entries only with the 100 EMA trend', t: 'bool' },
-    { k: 'holdExit', label: 'Original exit (hold until stop or next entry; off = stall / runner exit)', t: 'bool' },
     { k: 'multScale', label: 'Multiplier scale (HA Supertrend)', t: 'num', min: 0.1, step: 0.05 },
     { k: 'atrLenOv', label: 'ATR Length override (0 = auto)', t: 'num', min: 0, step: 1 },
     { k: 'legLen', label: 'Leg origin lookback (bars)', t: 'num', min: 3, step: 1 },
     { k: 'liqLen', label: 'Liquidity pivot length', t: 'num', min: 2, step: 1 },
-  ]],
-  ['Loss filters (rebuild only)', [
-    { k: 'qTrend', label: 'Only trade with the 100 EMA trend', t: 'bool' },
-    { k: 'qSess', label: 'Only trade London + New York hours', t: 'bool' },
-    { k: 'qSessWin', label: 'Trading hours (UTC, HHMM-HHMM)', t: 'text' },
-    { k: 'qVol', label: 'Only trade when ATR is above its 100-bar average', t: 'bool' },
   ]],
   ['CDX visual system', [
     { k: 'theme', label: 'Theme', t: 'sel', opts: ['Dark (CDX)', 'Light'] },
@@ -744,9 +722,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const end = t.exitI ?? lastI;
       if (end < firstVis) continue;
       // The script's boxes span at least 3 bars (a void: bars +1 … +3 after its fill candle).
-      // Original exit: the box ends 5 bars after the best price (re-extends on a new best); else at the exit.
-      const right = S.holdExit && t.bestI !== undefined && t.exit !== 'void' ? Math.min(end, t.bestI + 5) : end;
-      const x0 = xL(t.i + 1), x1 = xL(Math.max(right, t.i + 3) + 1);
+      const x0 = xL(t.i + 1), x1 = xL(Math.max(end, t.i + 3) + 1);
       const alpha = 1 - S.boxTransp / 100;
       if (S.posBox) {
         const yE = yOf(t.entry), yS = yOf(t.stop), yB = yOf(t.best);
