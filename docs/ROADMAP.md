@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.27 — CDX: the original exit and loss filters (the user's updated rebuild script)
+
+- Original exit (default, Tuning → "Original exit"): a trade stays open until its stop or the next entry, no stall /
+  runner exits; the stop bar's extreme does not count toward the best; the position box ends 5 bars after the best
+  price. Off = the stall / runner exit of v1.42.24.
+- Loss filters (new group, default on except ATR) on every entry, rally entries too: with the 100 EMA trend, inside
+  the trading hours (07:00–21:00 UTC, editable), optionally ATR 14 above its 100-bar mean. Signals only keeps the raw
+  marker; OTE-fill alerts fire only when the filters pass.
+- After-cost, out-of-sample check (scripts/drtCdxStudy.ts; 84 markets, newest 30 % held out, realised exits): still
+  negative on every timeframe — Signals only 5m −0.92R, 15m −0.42R, 1h −0.07R (t −0.5), 4h −0.42R per trade; OTE
+  −1.07 / −0.76 / −0.20 / −0.63R. The DRT × CDX agreement filters do not turn it positive either. tests/cdx.test.ts (23
+  with drtCdx).
+
 ## v1.42.26 — No more flat runs and jumps on thin markets (bars repaired from the venue's candles)
 
 - Thin markets (Vest FX / stock perps, quiet alts: a few prints an hour) showed long flat runs and jumps: bars were

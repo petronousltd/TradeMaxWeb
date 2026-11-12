@@ -8,8 +8,11 @@
  *  - OTE leg: origin = lowest low / highest high of the last `orgLen` bars, end = the signal bar's extreme (extends
  *    while pending); the rally catcher keeps the previous setup fillable `grace` bars after the next flip;
  *  - rally entries (OTE mode): a market entry at each flip with an ATR 14 stop;
- *  - exits: stop, stall (N closes against the 3-bar HA average without a new best), runner (from `runR`: N closes
- *    beyond the trail EMA), or the next entry; a fill candle that trades through its stop is a void (−1R, not opened);
+ *  - exits: the original's (default, `holdExit`): the stop or the next entry, the stop bar's extreme not counted in
+ *    the best; or stall (N closes against the 3-bar HA average without a new best) / runner (from `runR`: N closes
+ *    beyond the trail EMA); a fill candle that trades through its stop is a void (−1R, not opened);
+ *  - loss filters on every entry (rally entries too): with the 100 EMA trend, inside the trading hours (UTC, default
+ *    07:00–21:00), optionally ATR 14 above its 100-bar mean;
  *  - filters: chop guard (≥ 4 flips in 30 bars), 15:00–18:30 New York no-trade hours, structure alignment with a
  *    higher timeframe's swing-break bias (the previous completed HTF bar — no look-ahead);
  *  - entry modes: Signals only · Signals + Confluences (zone, no chase, liquidity sweep, inverted FVG, ADX regime,
@@ -56,6 +59,14 @@ export interface CdxParams {
   rallyAtr: number;
   /** Rally entries only with the 100 EMA trend. */
   rallyEma: boolean;
+  /** Original exit: a trade stays open until its stop or the next entry (no stall / runner exits); the stop bar's
+   *  extreme does not count toward the best. */
+  holdExit: boolean;
+  /** Loss filters on every entry: with the 100 EMA trend; inside `qSessWin` (UTC); ATR 14 above its 100-bar mean. */
+  qTrend: boolean;
+  qSess: boolean;
+  qSessWin: string;
+  qVol: boolean;
   multScale: number;
   /** 0 = auto (10 when sensitive, else 14). */
   atrLenOv: number;
@@ -91,6 +102,11 @@ export const CDX_DEFAULTS: CdxParams = {
   rallyEnt: true,
   rallyAtr: 1.0,
   rallyEma: false,
+  holdExit: true,
+  qTrend: true,
+  qSess: true,
+  qSessWin: '0700-2100',
+  qVol: false,
   multScale: 1.4,
   atrLenOv: 4,
   legLen: 30,
@@ -153,6 +169,8 @@ export interface CdxTrade {
   stopped?: boolean;
   /** Opened by a rally entry (OTE mode: market entry at the close of a CDX flip, ATR stop). */
   rally?: boolean;
+  /** Bar of the best price so far (the original's box ends 5 bars after it). */
+  bestI?: number;
 }
 
 export interface CdxOte {
@@ -506,6 +524,12 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
   const runE = ema(c_, p.runLen);
   const rlyAtr = rma(tr, 14);
   const rlyEma = ema(c_, 100);
+  // Loss filters: the 100 EMA (= rlyEma), ATR 14 (= rlyAtr) vs its 100-bar mean, trading hours in UTC.
+  const qAtrA = sma(rlyAtr, 100);
+  const qOk = (d: number, i: number) =>
+    (!p.qTrend || (d === 1 ? c_[i] > rlyEma[i] : c_[i] < rlyEma[i])) &&
+    (!p.qSess || inSession(b[i].t, p.qSessWin, 0)) &&
+    (!p.qVol || rlyAtr[i] >= qAtrA[i]);
 
   // Running state.
   let lastSig = 0;
@@ -704,15 +728,19 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
     }
 
     // Selected mode.
-    const selL = p.mode === 'Signals only' ? buySig : p.mode === 'Signals + Confluences' ? cfL : otL;
-    const selS = p.mode === 'Signals only' ? sellSig : p.mode === 'Signals + Confluences' ? cfS : otS;
+    // Loss filters on the entry (a filtered OTE fill still uses up its setup; Signals only keeps the raw marker).
+    const selL = (p.mode === 'Signals only' ? buySig : p.mode === 'Signals + Confluences' ? cfL : otL) && qOk(1, i);
+    const selS = (p.mode === 'Signals only' ? sellSig : p.mode === 'Signals + Confluences' ? cfS : otS) && qOk(-1, i);
     const selPx = isOTE ? otPx : c_[i];
 
     // Trade tracking: best excursion, stall counter, runner counter.
     if (cur && i > cur.i) {
+      const hitS = cur.dir === 1 ? l_[i] <= cur.stop : h_[i] >= cur.stop;
       const ext = cur.dir === 1 ? h_[i] : l_[i];
-      if (cur.dir === 1 ? ext > cur.best : ext < cur.best) {
+      // Original model: the stop bar's extreme does not count toward the best.
+      if (!(p.holdExit && hitS) && (cur.dir === 1 ? ext > cur.best : ext < cur.best)) {
         cur.best = ext;
+        cur.bestI = i;
         tCnt = 0;
       } else tCnt = (cur.dir === 1 ? c_[i] < haS3[i] : c_[i] > haS3[i]) ? tCnt + 1 : 0;
       if (((cur.best - cur.entry) * cur.dir) / cur.risk >= p.runR) tC2 = (cur.dir === 1 ? c_[i] < runE[i] : c_[i] > runE[i]) ? tC2 + 1 : 0;
@@ -720,12 +748,13 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
     if (cur) cur.r = Math.max(((cur.best - cur.entry) * cur.dir) / cur.risk, 0);
     const stopped = !!cur && i > cur.i && (cur.dir === 1 ? l_[i] <= cur.stop : h_[i] >= cur.stop);
     const isRunner = !!cur && ((cur.best - cur.entry) * cur.dir) / cur.risk >= p.runR;
-    const stalled = !!cur && i > cur.i && (isRunner ? tC2 >= p.runN : tCnt >= p.stallN);
+    const stalled = !p.holdExit && !!cur && i > cur.i && (isRunner ? tC2 >= p.runN : tCnt >= p.stallN);
     // Rally entry: a market entry on the flip itself (skipped only while a same-direction OTE trade is open).
     const rlyD: 1 | -1 = buySig ? 1 : -1;
     const rlyGo =
       isOTE && p.rallyEnt && (buySig || sellSig) && !Number.isNaN(rlyAtr[i]) &&
       (!p.rallyEma || (buySig ? c_[i] > rlyEma[i] : c_[i] < rlyEma[i])) &&
+      qOk(rlyD, i) &&
       (!cur || cur.dir !== rlyD || !!cur.rally);
     if (cur && (stopped || stalled || selL || selS || rlyGo)) {
       const r = nz(cur.r);
@@ -756,7 +785,7 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
       }
       if (isVoid) trades.push({ dir: d, i, entry, stop, t1, t2, risk, best: entry, r: -1, res: 0, exit: 'void', exitI: i });
       else {
-        cur = { dir: d, i, entry, stop, t1, t2, risk, best: entry, r: 0, ...(rlyGo ? { rally: true } : {}) };
+        cur = { dir: d, i, entry, stop, t1, t2, risk, best: entry, bestI: i, r: 0, ...(rlyGo ? { rally: true } : {}) };
         trades.push(cur);
         tCnt = 0;
         tC2 = 0;
@@ -816,7 +845,7 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
     }
     while (active.length > p.obMax) active.shift()!.state = 'retired'; // the script stops tracking it; its line stays
 
-    if (last) Object.assign(alerts, { buy: buySig, sell: sellSig, cfL, cfS, otL, otS, rlyL: rlyGo && rlyD === 1, rlyS: rlyGo && rlyD === -1, obRespBull, obRespBear, obDisBull, obDisBear });
+    if (last) Object.assign(alerts, { buy: buySig, sell: sellSig, cfL, cfS, otL: otL && qOk(1, i), otS: otS && qOk(-1, i), rlyL: rlyGo && rlyD === 1, rlyS: rlyGo && rlyD === -1, obRespBull, obRespBear, obDisBull, obDisBear });
   }
 
   // Sessions (intraday charts).
