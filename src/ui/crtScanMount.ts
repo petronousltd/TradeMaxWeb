@@ -35,13 +35,24 @@ const MODEL_TXT: Record<CrtEntry['model'], string> = { fibo: 'CRT Fibo', ifvg: '
 /** Lower = more actionable. */
 const RANK: Record<CrtState, number> = { Unconfirmed: 0, Confirmed: 1, 'Entry hit': 2, TP1: 3, TP2: 4, TP3: 6, SL: 7, Waiting: 9 };
 
+/** Confirmation filter: which live setups are listed. */
+type Filter = 'live' | 'confirmed' | 'fresh' | 'near' | 'unconfirmed';
+const FILTERS: Array<[Filter, string]> = [
+  ['live', 'All live setups'],
+  ['confirmed', 'Confirmed CRTs only'],
+  ['fresh', 'New confirmations only (last candle)'],
+  ['near', 'Confirmed, entry zone within 1 ATR'],
+  ['unconfirmed', 'Unconfirmed only'],
+];
+
 interface ScanSettings {
   tf: number;
   entryTf: number;
   max: number;
   showAll: boolean;
+  filter: Filter;
 }
-const DEFAULTS: ScanSettings = { tf: H, entryTf: 15 * M, max: 80, showAll: false };
+const DEFAULTS: ScanSettings = { tf: H, entryTf: 15 * M, max: 80, showAll: false, filter: 'live' };
 
 interface Row {
   info: SymbolInfo;
@@ -52,6 +63,8 @@ interface Row {
   zones?: Array<{ e: CrtEntry; distAtr: number }>;
   rates?: { n: number; tp1: number; tp2: number; tp3: number };
   barsAgo?: number;
+  /** CRT candles since the confirmation close (0 = confirmed on the last closed candle). */
+  confAgo?: number;
   err?: string;
 }
 
@@ -109,7 +122,12 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     const s = r.setup;
     if (!s) return `<span class="crs-muted">${esc(r.state)}</span>`;
     const side = s.dir === 1 ? '<b class="crs-buy">BULL</b>' : '<b class="crs-sell">BEAR</b>';
-    const age = r.barsAgo !== undefined ? ` · ${r.barsAgo === 0 ? 'this candle' : `${r.barsAgo} ${tfLabel(S.tf)} candle${r.barsAgo === 1 ? '' : 's'} ago`}` : '';
+    const age =
+      r.confAgo !== undefined
+        ? ` · confirmed ${r.confAgo === 0 ? `on the last ${tfLabel(S.tf)} close` : `${r.confAgo} ${tfLabel(S.tf)} candle${r.confAgo === 1 ? '' : 's'} ago`}`
+        : r.barsAgo === 0
+          ? ' · this candle'
+          : '';
     const st = r.state === 'SL' ? `<b class="crs-sell">SL ✖</b>` : r.state === 'TP3' ? `<b class="crs-buy">TP3 ✔</b>` : `<b>${esc(r.state)}</b>`;
     return `${side} ${st}${age}<div class="crs-muted">CRL ${fmtP(s.crl)} · CRH ${fmtP(s.crh)} · sweep ${fmtP(s.sweep)}</div>`;
   };
@@ -140,7 +158,22 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
   const render = () => {
     const done = rows.filter((r) => r.state);
     const sorted = [...done].sort((a, b) => RANK[a.state!] - RANK[b.state!] || (a.zones?.[0]?.distAtr ?? 99) - (b.zones?.[0]?.distAtr ?? 99) || (a.barsAgo ?? 99) - (b.barsAgo ?? 99));
-    const shown = S.showAll ? [...sorted, ...rows.filter((r) => r.err)] : sorted.filter(live);
+    const confirmed = (r: Row) => live(r) && r.state !== 'Unconfirmed';
+    const pass = (r: Row): boolean => {
+      switch (S.filter) {
+        case 'confirmed':
+          return confirmed(r);
+        case 'fresh':
+          return confirmed(r) && r.confAgo === 0;
+        case 'near':
+          return confirmed(r) && (r.zones?.[0]?.distAtr ?? Infinity) <= 1;
+        case 'unconfirmed':
+          return r.state === 'Unconfirmed';
+        default:
+          return live(r);
+      }
+    };
+    const shown = S.showAll ? [...sorted, ...rows.filter((r) => r.err)] : sorted.filter(pass);
     const n: Partial<Record<CrtState, number>> = {};
     for (const r of done) n[r.state!] = (n[r.state!] ?? 0) + 1;
     const html = `<div class="crs-win">
@@ -148,11 +181,12 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
         <b>${esc(scanKind || kindNow())}</b>
         <label>CRT <select data-crs="tf">${CRT_TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>entries on <select data-crs="entryTf">${ENTRY_TFS.map(([v, l]) => `<option value="${v}"${v === S.entryTf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Signal <select data-crs="filter" title="Which setups to list (All overrides it)">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <select data-crs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-crs="stop">■ Stop</button>' : '<button data-crs="scan" class="crs-go">Scan</button>'}
         <label class="crs-chk"><input type="checkbox" data-crs="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="crs-sum">${esc(progress)}${done.length && !running ? ` · ${n.Unconfirmed ?? 0} unconfirmed · ${n.Confirmed ?? 0} confirmed · ${n['Entry hit'] ?? 0} entry hit · ${(n.TP1 ?? 0) + (n.TP2 ?? 0)} at TP1 / TP2` : ''}</div>
+      <div class="crs-sum">${esc(progress)}${done.length && !running ? ` · ${n.Unconfirmed ?? 0} unconfirmed · ${done.filter(confirmed).length} confirmed (${done.filter((r) => confirmed(r) && r.confAgo === 0).length} new: ${n.Confirmed ?? 0} waiting for an entry, ${n['Entry hit'] ?? 0} entry hit, ${(n.TP1 ?? 0) + (n.TP2 ?? 0)} at TP1 / TP2) · ${shown.length} shown` : ''}</div>
       ${S.entryTf >= S.tf ? '<div class="crs-warn">Entries must be on a lower timeframe than the CRT: pick a smaller "entries on".</div>' : ''}
       <div class="crs-note">Your CRT settings (quality filter ${crtSettings().quality ? 'on' : 'off'}, TP2 at ${(crtSettings().tp2Lvl * 100).toFixed(0)} %). Unconfirmed = the forming ${esc(tfLabel(S.tf))} candle swept the last one and is back inside (not confirmed until it closes). Entry zones = limit orders still waiting, nearest first; TP rates = this asset's own confirmed CRTs that reached TP1 / TP2 / TP3 before the SL. Tested after costs, every CRT entry model lost on 84 markets — paper trade it. Closed candles only; nothing is traded.</div>
       <table class="crs-table"><thead><tr><th>Asset</th><th>Price</th><th>CRT ${esc(tfLabel(S.tf))}</th><th>Levels</th><th>Entry zones (${esc(tfLabel(S.entryTf))})</th><th>TP1 / TP2 / TP3</th><th></th></tr></thead><tbody>
@@ -161,7 +195,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="crs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${crtCell(r)}</td><td>${levelsCell(r)}</td><td>${zonesCell(r)}</td><td>${ratesCell(r)}</td><td><button data-crs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CRT on">📈</button></td></tr>`)
               .join('')
-          : `<tr><td colspan="7" class="crs-muted">${rows.length ? (running ? 'Scanning…' : 'No live CRT — tick All to see every asset.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="7" class="crs-muted">${rows.length ? (running ? 'Scanning…' : S.filter === 'live' ? 'No live CRT — tick All to see every asset.' : `Nothing matches "${esc(FILTERS.find(([v]) => v === S.filter)?.[1] ?? '')}" — pick another signal filter or tick All.`) : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -214,6 +248,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
             r.state = st.state;
             r.setup = st.setup;
             r.barsAgo = st.setup ? Math.max(0, Math.floor((formingT - st.setup.t2) / tf)) : undefined;
+            r.confAgo = st.setup?.confirmed ? Math.max(0, Math.floor((formingT - st.setup.tConf) / tf)) : undefined;
             r.price = fp[fp.length - 1]?.close;
             r.rates = crtTpRates(res, cs.lookback);
             const atr = lastAtr(bars);
@@ -275,6 +310,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       if (act === 'tf') S.tf = v;
       else if (act === 'entryTf') S.entryTf = v;
       else if (act === 'max') S.max = v;
+      else if (act === 'filter') S.filter = (t as HTMLSelectElement).value as Filter;
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
       if (act === 'tf' || act === 'entryTf') {

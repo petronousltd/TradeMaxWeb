@@ -645,6 +645,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.31 — CRT scan: confirmation filter
+
+- Signal filter in the CRT scan: all live setups · confirmed CRTs only · new confirmations only (last CRT candle) ·
+  confirmed with an entry zone within 1 ATR · unconfirmed only; re-filters the results without a new scan. Rows say
+  when the CRT confirmed; the summary counts confirmed and new ones. Checked live on 30 Vest markets.
+
 ## v1.42.30 — CRT scan
 
 - Indicators & Strategies → CRT → 🔎 CRT scan (src/ui/crtScanMount.ts): CRT Pro on every asset of the chart's market
