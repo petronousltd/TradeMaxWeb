@@ -943,6 +943,8 @@ import { mountMsnr } from './ui/msnrMount';
 mountMsnr({ app, chart });
 import { mountMsnrScan } from './ui/msnrScanMount';
 mountMsnrScan({ app });
+import { mountFlipCalc } from './ui/flipCalcMount';
+mountFlipCalc({ app, chart });
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';

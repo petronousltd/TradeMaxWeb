@@ -52,8 +52,11 @@ export interface MsnrParams {
   /** A / V: how many earlier swings to look back at for the matching peak. */
   avLookback: number;
   qmlMssClose: boolean;
+  /** RBS / SBR flip: a close beyond the swing body level by more than this (× ATR; the guide: any close = 0). */
+  flipTol: number;
   oclTol: number;
-  oclMode: 'impulse' | 'turn' | 'none';
+  /** OCL filter: colour change AND impulse ('both', the guide's default), either one, impulse only, colour change only, none. */
+  oclMode: 'both' | 'either' | 'impulse' | 'turn' | 'none';
   oclImpulse: number;
   ceMinWick: number;
   /** Rejection: the candle body ≥ this share of its range. */
@@ -67,13 +70,14 @@ export const MSNR_DEFAULTS: MsnrParams = {
   pivot: 5,
   bodyMode: 'junction',
   eqTol: 0.25,
-  touchTol: 0.1,
+  touchTol: 0.05,
   breakTol: 0.1,
   avLookback: 8,
   qmlMssClose: true,
+  flipTol: 0,
   oclTol: 0.02,
-  oclMode: 'impulse',
-  oclImpulse: 1.5,
+  oclMode: 'both',
+  oclImpulse: 1.0,
   ceMinWick: 1.5,
   rejectBody: 0.4,
   lookback: 500,
@@ -95,6 +99,12 @@ export interface MsnrSignal {
   dir: 1 | -1;
   kind: 'reject' | 'touch3' | 'break' | 'retest';
   price: number;
+  /** On the level's first touch (the level was still fresh). */
+  fresh?: boolean;
+  /** Other level TYPES active at the same price on that bar (confluence). */
+  conf?: MsnrType[];
+  /** Trendline 3rd touch landing on another MSNR level: ★ "strong setup". */
+  strong?: boolean;
 }
 
 export interface MsnrLevel {
@@ -118,6 +128,8 @@ export interface MsnrLevel {
   anchors?: Array<{ i: number; p: number }>;
   /** HTF source label (CE on 1H / 4H). */
   tfLabel?: string;
+  /** RBS / SBR: bar of the first retest ("now support" / "now resistance" appears there). */
+  retestI?: number;
 }
 
 export interface MsnrResult {
@@ -223,8 +235,34 @@ function lifecycle(L: MsnrLevel, b: readonly MsnrBar[], atr: readonly number[], 
       }
       continue;
     }
-    if (back && bodyOk) L.signals.push({ i, dir: L.side, kind: (L.type === 'RBS' || L.type === 'SBR') && L.signals.length === 0 ? 'retest' : 'reject', price: lv });
+    if (back && bodyOk) {
+      const first = (L.type === 'RBS' || L.type === 'SBR') && L.signals.length === 0;
+      if (first) L.retestI = i;
+      L.signals.push({ i, dir: L.side, kind: first ? 'retest' : 'reject', price: lv, fresh: events === 1 });
+    }
   }
+}
+
+/** Is level L in force at bar i (active and not yet broken)? */
+const liveAt = (L: MsnrLevel, i: number) => L.iAct < i && (L.iBroken === undefined || L.iBroken > i);
+
+/**
+ * Confluence at each signal: the other level TYPES active at the signal's price on its bar (within eqTol × ATR). A
+ * trendline 3rd touch that lands on another level is a ★ "strong setup".
+ */
+function markConfluence(levels: readonly MsnrLevel[], atr: readonly number[], p: MsnrParams): void {
+  for (const L of levels)
+    for (const s of L.signals) {
+      if (s.kind === 'break') continue;
+      const tol = p.eqTol * nz(atr[s.i], 0);
+      const types = new Set<MsnrType>();
+      for (const M of levels) {
+        if (M === L || M.type === L.type || !liveAt(M, s.i)) continue;
+        if (Math.abs(msnrPriceAt(M, s.i) - s.price) <= tol) types.add(M.type);
+      }
+      s.conf = [...types];
+      if (s.kind === 'touch3') s.strong = s.conf.length > 0;
+    }
 }
 
 /** All 8 MSNR level types on `b` (closed candles). */
@@ -303,7 +341,7 @@ export function runMsnr(b: readonly MsnrBar[], p: MsnrParams = MSNR_DEFAULTS): M
   // 4–5. RBS / SBR: a close through a swing body level flips it.
   if (p.types.RBS)
     for (const s of H) {
-      const brk = p.breakTol * nz(atr[s.i], 0);
+      const brk = p.flipTol * nz(atr[s.i], 0);
       for (let i = s.conf; i < n; i++)
         if (b[i].c > s.body + brk) {
           levels.push(mk('RBS', 1, s.body, s.i, i));
@@ -312,7 +350,7 @@ export function runMsnr(b: readonly MsnrBar[], p: MsnrParams = MSNR_DEFAULTS): M
     }
   if (p.types.SBR)
     for (const s of Lw) {
-      const brk = p.breakTol * nz(atr[s.i], 0);
+      const brk = p.flipTol * nz(atr[s.i], 0);
       for (let i = s.conf; i < n; i++)
         if (b[i].c < s.body - brk) {
           levels.push(mk('SBR', -1, s.body, s.i, i));
@@ -327,7 +365,9 @@ export function runMsnr(b: readonly MsnrBar[], p: MsnrParams = MSNR_DEFAULTS): M
       if (!(a > 0) || Math.abs(b[i].o - b[i - 1].c) > p.oclTol * a) continue;
       const body = Math.abs(b[i].c - b[i].o);
       const turn = (bull(b[i - 1]) && bear(b[i])) || (bear(b[i - 1]) && bull(b[i]));
-      const ok = p.oclMode === 'none' ? body > 0 : p.oclMode === 'turn' ? turn && body >= 0.75 * a : body >= p.oclImpulse * a;
+      const impulse = body >= p.oclImpulse * a;
+      const ok =
+        p.oclMode === 'none' ? body > 0 : p.oclMode === 'both' ? turn && impulse : p.oclMode === 'either' ? (turn && body > 0) || impulse : p.oclMode === 'turn' ? turn && body >= 0.75 * a : impulse;
       if (!ok) continue;
       levels.push(mk('OCL', bull(b[i]) ? 1 : -1, b[i - 1].c, i - 1, i));
     }
@@ -367,7 +407,121 @@ export function runMsnr(b: readonly MsnrBar[], p: MsnrParams = MSNR_DEFAULTS): M
   const kept = levels.filter((L) => L.iAct >= from && L.iAct < n);
   for (const L of kept) lifecycle(L, b, atr, p);
   kept.sort((x, y) => x.iAct - y.iAct);
+  markConfluence(kept, atr, p);
   return { swings: sw, levels: kept, atr };
+}
+
+// ───────────────────────────── The guide's A+ checklist, trade plan and exits ─────────────────────────────
+
+/**
+ * Higher-timeframe direction at bar i (the guide's step 1): the most recent structure event — a QML (its side), an
+ * RBS (up) or an SBR (down) — confirmed at or before bar i. 0 = none yet.
+ */
+export function msnrDirection(res: MsnrResult, i: number): -1 | 0 | 1 {
+  let best: MsnrLevel | undefined;
+  for (const L of res.levels) if ((L.type === 'QML' || L.type === 'RBS' || L.type === 'SBR') && L.iAct <= i && (!best || L.iAct > best.iAct)) best = L;
+  return best ? best.side : 0;
+}
+
+/** The same direction read at time `t` from higher-timeframe bars (only HTF candles closed by `t`). */
+export function msnrDirectionAt(res: MsnrResult, htfBars: readonly MsnrBar[], htfMs: number, t: number): -1 | 0 | 1 {
+  let lo = 0, hi = htfBars.length - 1, k = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (htfBars[m].t + htfMs <= t) {
+      k = m;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  return k < 0 ? 0 : msnrDirection(res, k);
+}
+
+export interface MsnrChecks {
+  /** 1 The level was fresh (first touch). 2 With the higher-timeframe direction. 3 Confluence (2+ types). 4 A rejection
+   *  candle closed at the level. 5 A QML or the first RBS / SBR retest. 6 Room to the next opposite level ≥ 2R. */
+  fresh: boolean;
+  htf: boolean;
+  conf: boolean;
+  reject: boolean;
+  structure: boolean;
+  room: boolean;
+}
+
+export interface MsnrPlan {
+  dir: 1 | -1;
+  entry: number;
+  stop: number;
+  risk: number;
+  /** TP1 = the next opposite level or 2R, whichever is closer; TP2 = the level after that, or 3.5R. */
+  tp1: number;
+  tp2: number;
+  /** Room to the next opposite level, in R (Infinity when there is none). */
+  roomR: number;
+  checks: MsnrChecks;
+  /** The guide's checklist score, 0–6: take ≥ 4, A+ = 5–6. */
+  score: number;
+}
+
+/**
+ * The guide's rejection-entry plan for a signal: entry at the signal candle's close, stop beyond its wick + stopBufAtr ×
+ * ATR, TP1 / TP2 from the next opposite MSNR levels in force on that bar, and the A+ checklist score. `htfDir` = the
+ * higher-timeframe direction at that time (0 = unknown → the HTF check fails).
+ */
+export function msnrPlan(res: MsnrResult, bars: readonly MsnrBar[], L: MsnrLevel, s: MsnrSignal, htfDir: number, stopBufAtr = 0.15): MsnrPlan {
+  const x = bars[s.i];
+  const a = nz(res.atr[s.i], 0);
+  const d = s.dir;
+  const entry = x.c;
+  const stop = d === 1 ? x.l - stopBufAtr * a : x.h + stopBufAtr * a;
+  const risk = Math.max(Math.abs(entry - stop), 1e-12);
+  // Opposite levels in force on that bar, beyond the entry, nearest first.
+  const ahead = res.levels
+    .filter((M) => M !== L && liveAt(M, s.i))
+    .map((M) => msnrPriceAt(M, s.i))
+    .filter((pp) => (pp - entry) * d > 0.1 * risk)
+    .sort((u, v) => (u - v) * d);
+  const next = ahead[0];
+  const roomR = next === undefined ? Infinity : ((next - entry) * d) / risk;
+  const r2 = entry + d * 2 * risk;
+  const tp1 = next === undefined ? r2 : (next - r2) * d < 0 ? next : r2;
+  const after = ahead.find((pp) => (pp - tp1) * d > 0.1 * risk);
+  const tp2 = after ?? entry + d * 3.5 * risk;
+  const checks: MsnrChecks = {
+    fresh: !!s.fresh,
+    htf: htfDir === d,
+    conf: (s.conf?.length ?? 0) > 0,
+    reject: s.kind !== 'break',
+    structure: L.type === 'QML' || s.kind === 'retest',
+    room: roomR >= 2,
+  };
+  const score = Object.values(checks).filter(Boolean).length;
+  return { dir: d, entry, stop, risk, tp1, tp2: (tp2 - tp1) * d > 0 ? tp2 : entry + d * 3.5 * risk, roomR, checks, score };
+}
+
+/**
+ * The guide's exits from bar i + 1: the stop; TP1 → close 50 % and move the stop to break-even; TP2 → close the rest;
+ * time stop after `maxBars` candles at the close. Stop first when a candle reaches both. Returns R (undefined while open).
+ */
+export function msnrOutcome(plan: MsnrPlan, bars: readonly MsnrBar[], i: number, maxBars = 20): { r?: number; how?: 'tp2' | 'be' | 'sl' | 'time' | 'tp1-time'; exitI?: number } {
+  const d = plan.dir;
+  const R = (p: number) => ((p - plan.entry) * d) / plan.risk;
+  let stop = plan.stop;
+  let half = 0;
+  for (let k = i + 1; k < bars.length && k <= i + maxBars; k++) {
+    const b = bars[k];
+    if (d === 1 ? b.l <= stop : b.h >= stop) {
+      const px = d === 1 ? Math.min(b.o, stop) : Math.max(b.o, stop);
+      return half ? { r: half + 0.5 * R(px), how: 'be', exitI: k } : { r: R(px), how: 'sl', exitI: k };
+    }
+    if (!half && (d === 1 ? b.h >= plan.tp1 : b.l <= plan.tp1)) {
+      half = 0.5 * R(plan.tp1);
+      stop = plan.entry;
+    }
+    if (half && (d === 1 ? b.h >= plan.tp2 : b.l <= plan.tp2)) return { r: half + 0.5 * R(plan.tp2), how: 'tp2', exitI: k };
+  }
+  const k = i + maxBars;
+  if (k >= bars.length) return {};
+  return { r: (half ? half + 0.5 * R(bars[k].c) : R(bars[k].c)), how: half ? 'tp1-time' : 'time', exitI: k };
 }
 
 /** A line's price at bar i (trendlines slope). */

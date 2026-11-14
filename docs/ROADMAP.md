@@ -645,6 +645,27 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.33 — Flip calculator, MSNR guide rules (A+ score, plan, precision mode), history retries
+
+- Indicators & Strategies → FLIP → 🎯 Flip calculator (src/exec/flipCalc.ts, src/exec/flipSignals.ts,
+  src/ui/flipCalcMount.ts): plans a small balance → goal in one move (default $50 → $10,000) by stacking positions on
+  the selected indicator's trade — MSNR (default, optional A+ score filter), DRT, DRT predictor, CDX, DRT × CDX, CRT,
+  NY 9AM FVG. Every leg's price, lots, trailed stop (previous leg / break-even / unchanged), margin and equity if
+  stopped; goal price, move needed, flips in a row. Asset from the chart (contract size, lots, leverage, fees, live
+  spread), all editable; own mini chart with draggable entry / stop / exit (manual mode); the same plan replayed on
+  every past signal of the chart (costs in) and a bootstrap journey (chance of the goal vs. bust); new-signal alerts.
+  Planning only. On JD10 1H: 43 past MSNR signals, none reached the goal; the journey busts 100 %.
+- MSNR, from the user's MSNR Levels guide: touch 0.05 ATR; OCL = colour change AND ≥ 1 ATR body (or either);
+  adjustable rejection body; signals on / off per type; broken levels grey and dotted for N bars; "now support /
+  resistance" at the first retest; ★ strong setup (trendline 3rd touch on another level); RBS / SBR flip on any close;
+  the A+ checklist score 0–6 (fresh, HTF direction from 1H / 4H structure, confluence, rejection, QML / first retest,
+  room ≥ 2R) on every marker with a minimum-score filter; the guide's plan (SL beyond the wick + 0.15 ATR, TP1 = next
+  level or 2R, TP2) drawn for the newest signal; 🎯 Precision mode preset; guide alert events, JSON alerts, CONFLUENCE
+  alert. MSNR scan: A+ score, HTF direction, plan columns, score filters. After costs on the holdout the guide's A+
+  setup loses on every timeframe, and higher scores lose more.
+- Chart history: a failed candle history (busy or unreachable venue) now retries after 5 / 15 / 45 / 120 s instead of
+  leaving the chart with only the live bar. Tests: flipCalc (18), historyRetry (3), msnr.
+
 ## v1.42.32 — MSNR Levels (Malaysian Support & Resistance, 8 level types) + MSNR scan
 
 - Indicators & Strategies → MSNR (src/indicators/msnr.ts, src/ui/msnrMount.ts, src/ui/msnrScanMount.ts), from the

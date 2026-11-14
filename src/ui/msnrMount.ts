@@ -15,7 +15,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
-import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, MsnrLevel, msnrNearest, MsnrParams, msnrPriceAt, MsnrResult, MsnrType, runMsnr } from '../indicators/msnr';
+import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import type { ChartTransform, ChartView } from './chart';
 import { LP } from './labelBoard';
 
@@ -41,6 +41,20 @@ export interface MsnrSettings {
   showConfluence: boolean;
   showDashboard: boolean;
   alerts: boolean;
+  /** Alerts as the guide's JSON messages ({"event":"REJECT_RBS","dir":"BUY",…}) instead of plain text. */
+  alertJson: boolean;
+  /** Rejection: candle body ≥ this share of its range (0.40; precision mode 0.50). */
+  rejectBody: number;
+  /** RBS / SBR flip: a close beyond the level by more than this × ATR (the guide: any close = 0). */
+  flipTol: number;
+  /** ▲ / ▼ signals per type (precision mode: OCL and trendline signals off — confluence only). */
+  signals: Record<MsnrType, boolean>;
+  /** Broken levels stay on the chart (grey, dotted) for this many bars. */
+  keepBroken: number;
+  /** A+ checklist: the higher timeframe whose structure sets the direction (0 = the chart's own). */
+  dirTf: number;
+  /** Only markers with an A+ score at least this high (0 = all). */
+  minScore: number;
   show: Record<MsnrType, boolean>;
   colors: Record<MsnrType, string>;
 }
@@ -64,6 +78,13 @@ export const MSNR_UI_DEFAULTS: MsnrSettings = {
   showConfluence: true,
   showDashboard: true,
   alerts: true,
+  alertJson: false,
+  rejectBody: MSNR_DEFAULTS.rejectBody,
+  flipTol: MSNR_DEFAULTS.flipTol,
+  signals: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
+  keepBroken: 30,
+  dirTf: 3_600_000,
+  minScore: 0,
   show: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
   colors: { ...MSNR_COLORS },
 };
@@ -81,6 +102,8 @@ export function msnrParamsOf(s: MsnrSettings, types?: Partial<Record<MsnrType, b
     ceMinWick: s.ceMinWick,
     qmlMssClose: s.qmlMssClose,
     lookback: s.lookback,
+    rejectBody: s.rejectBody,
+    flipTol: s.flipTol,
     types: { ...s.show, ...types },
   };
 }
@@ -89,10 +112,36 @@ export function msnrParamsOf(s: MsnrSettings, types?: Partial<Record<MsnrType, b
 export function loadMsnrSettings(): MsnrSettings {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<MsnrSettings>;
-    return { ...MSNR_UI_DEFAULTS, ...v, show: { ...MSNR_UI_DEFAULTS.show, ...v.show }, colors: { ...MSNR_UI_DEFAULTS.colors, ...v.colors } };
+    return { ...MSNR_UI_DEFAULTS, ...v, show: { ...MSNR_UI_DEFAULTS.show, ...v.show }, colors: { ...MSNR_UI_DEFAULTS.colors, ...v.colors }, signals: { ...MSNR_UI_DEFAULTS.signals, ...v.signals } };
   } catch {
-    return { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors } };
+    return { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals } };
   }
+}
+
+/** The guide's "Precision mode" (section 8.2): core types with signals, OCL / trendline as confluence only, fresh
+ *  levels only, confluence on, CE from 1H, rejection body 0.50, MSS by close, pivot 5, touch 0.05 ATR, any-close flips. */
+export function msnrPrecision(s: MsnrSettings): MsnrSettings {
+  return {
+    ...s,
+    show: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
+    signals: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: false, TL: false, CE: true },
+    ceTf: 3_600_000,
+    freshOnly: true,
+    showConfluence: true,
+    rejectBody: 0.5,
+    qmlMssClose: true,
+    pivot: 5,
+    touchTol: 0.05,
+    flipTol: 0,
+  };
+}
+
+/** The guide's alert events. */
+export function msnrEvent(type: MsnrType, kind: 'reject' | 'touch3' | 'break' | 'retest'): string {
+  if (kind === 'touch3') return 'TRENDLINE_3RD_TOUCH';
+  if (kind === 'break') return 'TRENDLINE_BREAK';
+  if (kind === 'retest') return `${type}_RETEST`;
+  return `REJECT_${type === 'TL' ? 'TRENDLINE' : type}`;
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -120,6 +169,9 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'touchTol', label: 'Touch tolerance (× ATR)', t: 'num', min: 0, step: 0.05 },
     { k: 'eqTol', label: 'Equal-level / confluence tolerance (× ATR)', t: 'num', min: 0.05, step: 0.05 },
     { k: 'breakTol', label: 'Break tolerance, body close beyond (× ATR)', t: 'num', min: 0, step: 0.05 },
+    { k: 'flipTol', label: 'RBS / SBR flip: close beyond by (× ATR; 0 = any close)', t: 'num', min: 0, step: 0.05 },
+    { k: 'rejectBody', label: 'Rejection body (share of the candle; precision 0.50)', t: 'num', min: 0.1, max: 0.9, step: 0.05 },
+    { k: 'keepBroken', label: 'Keep broken levels (grey) for N bars', t: 'num', min: 0, max: 500, step: 5 },
     { k: 'freshOnly', label: 'Fresh (untested) levels only', t: 'bool' },
     { k: 'maxPerType', label: 'Levels per type', t: 'num', min: 1, max: 20, step: 1 },
     { k: 'lookback', label: 'Lookback (bars)', t: 'num', min: 100, max: 3000, step: 100 },
@@ -130,16 +182,22 @@ const FORM: Array<[string, Field[]]> = [
   ])],
   ['QML / OCL / CE', [
     { k: 'qmlMssClose', label: 'QML: require the MSS by a close', t: 'bool' },
-    { k: 'oclMode', label: 'OCL filter', t: 'sel', opts: [['impulse', 'Impulse start (next body ≥ k × ATR)'], ['turn', 'Direction change'], ['none', 'None (every junction)']] },
+    { k: 'oclMode', label: 'OCL filter', t: 'sel', opts: [['both', 'Colour change AND impulse (guide default)'], ['either', 'Either colour change or impulse'], ['impulse', 'Impulse only'], ['turn', 'Direction change only'], ['none', 'None (every junction)']] },
     { k: 'oclImpulse', label: 'OCL impulse body (× ATR)', t: 'num', min: 0.5, step: 0.1 },
     { k: 'ceTf', label: 'CE W 50% timeframe', t: 'sel', opts: [[0, 'Chart timeframe'], [3_600_000, '1H (projected)'], [14_400_000, '4H (projected)']] },
     { k: 'ceMinWick', label: 'CE minimum wick (× body)', t: 'num', min: 0.5, step: 0.1 },
+  ]],
+  ['Signals per type', MSNR_TYPES.map((t): Field => ({ k: `signals.${t}`, label: `${MSNR_NAMES[t]} signals (▲ / ▼)`, t: 'bool' }))],
+  ['A+ checklist', [
+    { k: 'dirTf', label: 'Direction from (structure: newest QML / RBS / SBR)', t: 'sel', opts: [[0, 'Chart timeframe'], [3_600_000, '1H'], [14_400_000, '4H']] },
+    { k: 'minScore', label: 'Show signals scoring at least', t: 'sel', opts: [[0, 'All'], [4, '4 / 6 (tradeable)'], [5, '5 / 6 (A+)'], [6, '6 / 6']] },
   ]],
   ['Signals & display', [
     { k: 'showSignals', label: 'Rejection markers (▲ BUY / ▼ SELL)', t: 'bool' },
     { k: 'showConfluence', label: 'Highlight confluence (2+ types)', t: 'bool' },
     { k: 'showDashboard', label: 'Dashboard (nearest levels, fresh counts)', t: 'bool' },
     { k: 'alerts', label: 'Alerts to the Signals & Trades log', t: 'bool' },
+    { k: 'alertJson', label: 'Alerts as JSON messages (the guide\'s format)', t: 'bool' },
   ]],
 ];
 
@@ -148,6 +206,23 @@ interface DL {
   L: MsnrLevel;
   bars: readonly MsnrBar[];
   tf: number;
+  res: MsnrResult;
+}
+
+/** The structure run that sets the A+ direction (the chart's own, or 1H / 4H candles). */
+export interface MsnrDirSrc {
+  res: MsnrResult;
+  bars: readonly MsnrBar[];
+  tf: number;
+}
+
+export const msnrOnly = (keep: MsnrType[]) => Object.fromEntries(MSNR_TYPES.map((t) => [t, keep.includes(t)])) as Record<MsnrType, boolean>;
+
+/** The A+ plan of a signal (entry, stop, TP1 / TP2, score), with the direction read from `dir` at the signal's close. */
+export function msnrSignalPlan(res: MsnrResult, bars: readonly MsnrBar[], tf: number, L: MsnrLevel, s: MsnrSignal, dir?: MsnrDirSrc): MsnrPlan {
+  const tClose = bars[s.i].t + tf;
+  const src = dir ?? { res, bars, tf };
+  return msnrPlan(res, bars, L, s, msnrDirectionAt(src.res, src.bars, src.tf, tClose));
 }
 
 export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
@@ -197,7 +272,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   // ── Engine run (closed bars; recomputed when the bars or the settings change) ──
-  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number } };
+  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number }; dir: MsnrDirSrc; plans: WeakMap<MsnrSignal, MsnrPlan> };
   let cache: Cache | undefined;
   const state = (): Cache | undefined => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
@@ -206,25 +281,40 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const last = closed[closed.length - 1];
     const ceTf = S.ceTf > app.cfg.timeframeMs ? S.ceTf : 0;
     const hb = ceTf && S.show.CE ? htfBars(ceTf) : undefined;
-    const key = `${JSON.stringify(S)}|${closed.length}|${closed[0].start}|${last.start}|${last.close}|${hb?.length ?? 0}|${hb?.[hb.length - 1]?.t ?? 0}`;
+    const dirTf = S.dirTf > app.cfg.timeframeMs ? S.dirTf : 0;
+    const db = dirTf ? htfBars(dirTf) : undefined;
+    const key = `${JSON.stringify(S)}|${closed.length}|${closed[0].start}|${last.start}|${last.close}|${hb?.length ?? 0}|${hb?.[hb.length - 1]?.t ?? 0}|${db?.length ?? 0}|${db?.[db.length - 1]?.t ?? 0}`;
     if (cache?.key !== key) {
       const bars = toBars(closed);
       const res = runMsnr(bars, msnrParamsOf(S, ceTf ? { CE: false } : {}));
       let ce: Cache['ce'];
       if (ceTf && hb?.length) {
-        const only = Object.fromEntries(MSNR_TYPES.map((t) => [t, t === 'CE'])) as Record<MsnrType, boolean>;
-        const r = runMsnr(hb, { ...msnrParamsOf(S), types: only, lookback: hb.length });
+        const r = runMsnr(hb, { ...msnrParamsOf(S), types: msnrOnly(['CE']), lookback: hb.length });
         for (const L of r.levels) L.tfLabel = `HTF · ${tfName(ceTf)}`;
         ce = { res: r, bars: hb, tf: ceTf };
       }
+      // The A+ direction: the newest QML / RBS / SBR on the chosen timeframe (closed candles only).
+      let dir: MsnrDirSrc = { res, bars, tf: app.cfg.timeframeMs || 60_000 };
+      if (dirTf && db?.length) dir = { res: runMsnr(db, { ...msnrParamsOf(S), types: msnrOnly(['QML', 'RBS', 'SBR']), lookback: db.length }), bars: db, tf: dirTf };
       const prev = cache;
-      cache = { key, res, bars, ce };
+      cache = { key, res, bars, ce, dir, plans: new WeakMap() };
       if (prev && prev.bars.length && last.start > prev.bars[prev.bars.length - 1].t) fireAlerts(cache);
     }
     return cache;
   };
 
-  // ── Alerts: once per closed live bar ──
+  const planOf = (cs: Cache, d: DL, s: MsnrSignal): MsnrPlan => {
+    let pl = cs.plans.get(s);
+    if (!pl) {
+      pl = msnrSignalPlan(d.res, d.bars, d.tf, d.L, s, cs.dir);
+      cs.plans.set(s, pl);
+    }
+    return pl;
+  };
+  /** Does this signal pass the per-type switch and the minimum A+ score? */
+  const passes = (cs: Cache, d: DL, s: MsnrSignal) => S.signals[d.L.type] && (s.kind === 'break' || S.minScore <= 0 || planOf(cs, d, s).score >= S.minScore);
+
+  // ── Alerts: once per closed live bar (the guide's events; text or JSON) ──
   let alertedT = 0;
   const fireAlerts = (cs: Cache) => {
     const lastI = cs.bars.length - 1;
@@ -232,18 +322,37 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (!S.alerts || !S.enabled || lastT <= alertedT || app.replaying || app.status.state !== 'live') return;
     alertedT = lastT;
     const sym = app.feed?.symbol ?? '';
-    const say = (text: string) => app.pushEvent({ ts: Date.now(), level: 'signal', text: `MSNR · ${text} · ${sym}` });
+    const tf = app.cfg.timeframeMs || 60_000;
+    const say = (text: string, j: Record<string, unknown>) =>
+      app.pushEvent({ ts: Date.now(), level: 'signal', text: S.alertJson ? JSON.stringify({ ...j, symbol: sym, tf: tfName(tf) }) : `MSNR · ${text} · ${sym}` });
+    const atr = cs.res.atr[lastI] || 0;
     for (const L of cs.res.levels) {
+      if (!S.show[L.type]) continue;
+      const d: DL = { L, bars: cs.bars, tf, res: cs.res };
       for (const s of L.signals)
-        if (s.i === lastI) {
+        if (s.i === lastI && passes(cs, d, s)) {
           const side = s.dir === 1 ? 'BUY' : 'SELL';
-          if (s.kind === 'break') say(`${MSNR_NAMES[L.type]} BREAK (${s.dir === 1 ? 'up' : 'down'}) @ ${fmtP(s.price)}`);
-          else if (s.kind === 'touch3') say(`Trendline 3rd touch → ${side} @ ${fmtP(s.price)}`);
-          else if (s.kind === 'retest') say(`${L.type} retest → ${side} @ ${fmtP(s.price)}`);
-          else say(`Rejection at ${MSNR_NAMES[L.type]} → ${side} @ ${fmtP(s.price)}`);
+          const ev = msnrEvent(L.type, s.kind);
+          if (s.kind === 'break') {
+            say(`${MSNR_NAMES[L.type]} BREAK (${s.dir === 1 ? 'up' : 'down'}) @ ${fmtP(s.price)}`, { event: ev, dir: side, price: s.price });
+            continue;
+          }
+          const pl = planOf(cs, d, s);
+          const extra = `${pl.score}/6 · SL ${fmtP(pl.stop)} · TP1 ${fmtP(pl.tp1)} · TP2 ${fmtP(pl.tp2)}${s.strong ? ' · ★ strong setup' : ''}${s.conf?.length ? ` · + ${s.conf.join(' + ')}` : ''}`;
+          const what = s.kind === 'touch3' ? 'Trendline 3rd touch' : s.kind === 'retest' ? `${L.type} retest` : `Rejection at ${MSNR_NAMES[L.type]}`;
+          say(`${what} → ${side} @ ${fmtP(s.price)} · ${extra}`, {
+            event: ev, dir: side, level: L.type, price: s.price, score: pl.score, entry: pl.entry, sl: pl.stop, tp1: pl.tp1, tp2: pl.tp2,
+            fresh: !!s.fresh, confluence: s.conf ?? [], strong: !!s.strong,
+          });
         }
-      if (L.type === 'QML' && L.iAct === lastI && L.qm) say(`QML MSS: ${L.side === -1 ? 'sell' : 'buy'} level ${fmtP(L.price)} (MSS ${fmtP(L.qm.mssPrice)})`);
-      if (L.type === 'CE' && L.iAct === lastI) say(`CE sweep: Wick 50% ${fmtP(L.price)}`);
+      if (L.type === 'QML' && L.iAct === lastI && L.qm)
+        say(`QML MSS: ${L.side === -1 ? 'sell' : 'buy'} level ${fmtP(L.price)} (MSS ${fmtP(L.qm.mssPrice)})`, { event: 'QML_MSS', dir: L.side === 1 ? 'BUY' : 'SELL', price: L.price, mss: L.qm.mssPrice });
+      if (L.type === 'CE' && L.iAct === lastI) say(`CE sweep: Wick 50% ${fmtP(L.price)}`, { event: 'CE_SWEEP', price: L.price });
+      // CONFLUENCE: a level confirmed on this bar lands on another type already in force.
+      if (S.showConfluence && L.iAct === lastI && L.type !== 'TL' && atr > 0) {
+        const others = new Set(cs.res.levels.filter((M) => M !== L && M.type !== L.type && S.show[M.type] && M.iAct < lastI && M.state !== 'broken' && Math.abs(msnrPriceAt(M, lastI) - L.price) <= S.eqTol * atr).map((M) => M.type));
+        if (others.size) say(`CONFLUENCE ${[L.type, ...others].join(' + ')} @ ${fmtP(L.price)}`, { event: 'CONFLUENCE', types: [L.type, ...others], price: L.price });
+      }
     }
   };
 
@@ -271,8 +380,8 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const visT = cs.bars[Math.max(0, Math.min(lastI, tr.first))]?.t ?? 0;
     const atr = cs.res.atr[lastI] || 0;
 
-    const main: DL[] = cs.res.levels.map((L) => ({ L, bars: cs.bars, tf }));
-    const ceList: DL[] = cs.ce ? cs.ce.res.levels.map((L) => ({ L, bars: cs.ce!.bars, tf: cs.ce!.tf })) : [];
+    const main: DL[] = cs.res.levels.map((L) => ({ L, bars: cs.bars, tf, res: cs.res }));
+    const ceList: DL[] = cs.ce ? cs.ce.res.levels.map((L) => ({ L, bars: cs.ce!.bars, tf: cs.ce!.tf, res: cs.ce!.res })) : [];
     const all = [...main, ...ceList].filter((d) => S.show[d.L.type]);
     const activeSet = new Set(msnrActive(all.map((d) => d.L), S.maxPerType, S.freshOnly));
     const active = all.filter((d) => activeSet.has(d.L));
@@ -315,6 +424,26 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     // Confluence groups among the active levels (at the last bar).
     const groups = S.showConfluence ? msnrConfluence(active.map((d) => d.L), lastI, S.eqTol * atr) : [];
     const inGroup = new Set(groups.flatMap((gr) => gr.levels));
+
+    // Broken levels: grey and dotted for `keepBroken` bars after the break (trendlines only if they earned a 3rd touch).
+    if (S.keepBroken > 0)
+      for (const d of all) {
+        const L = d.L;
+        if (L.state !== 'broken' || L.iBroken === undefined) continue;
+        if (L.type === 'TL' && !L.signals.some((s) => s.kind === 'touch3')) continue;
+        const tB = tOf(d, L.iBroken);
+        if (tB < lastT - S.keepBroken * tf) continue;
+        const xB = xT(tB + d.tf);
+        const grey = 'rgba(138,143,156,0.55)';
+        if (L.type === 'TL') {
+          const a0 = L.anchors![0];
+          line(xT(tOf(d, a0.i) + d.tf / 2), yOf(a0.p), xB, yOf(msnrPriceAt(L, L.iBroken)), grey, 1, [2, 3]);
+          continue;
+        }
+        const y = yOf(L.price);
+        line(xT(tOf(d, L.i0)), y, xR, y, grey, 1, [2, 3]);
+        text(`${L.type} broken`, xB + 4, y + (L.side === 1 ? 9 : -9), 'rgba(138,143,156,0.9)', 'left', 9);
+      }
 
     // QML boxes + MSS lines (drawn first, under the lines).
     for (const d of active)
@@ -362,7 +491,8 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
         line(x0 - 30, ys, x0 + 40, ys, rgba(col, 0.7), 1, [2, 3]);
         text('Sweep', x0 + 42, ys, rgba(col, 0.9), 'left', 9);
       }
-      if (L.type === 'RBS' || L.type === 'SBR') text(L.type === 'RBS' ? 'now support' : 'now resistance', xT(tOf(d, L.iAct)) + 4, y + (L.type === 'RBS' ? 9 : -9), rgba(col, 0.9), 'left', 9);
+      // The guide: the flip is confirmed by the first retest — "now support / resistance" appears there.
+      if ((L.type === 'RBS' || L.type === 'SBR') && L.retestI !== undefined) text(L.type === 'RBS' ? 'now support' : 'now resistance', xT(tOf(d, L.retestI)) + 4, y + (L.type === 'RBS' ? 9 : -9), rgba(col, 0.9), 'left', 9);
       tags.push({ y, txt: `${MSNR_NAMES[L.type]}${L.tfLabel ? ` · ${L.tfLabel}` : ''} ${fmt(L.price)}`, col, bold: conf, price: L.price });
     }
     for (const gr of groups) tags.push({ y: yOf(gr.price), txt: `★ ${gr.types.join(' + ')}`, col: '#ffffff', bold: true, price: gr.price });
@@ -392,11 +522,14 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const tls = all.filter((d) => d.L.type === 'TL');
     const newestTl = new Set([-1, 1].map((side) => tls.filter((d) => d.L.side === side).pop()?.L));
     const showSigs = (L: MsnrLevel) => L.type !== 'TL' || newestTl.has(L) || L.signals.some((s) => s.kind === 'touch3');
+    let newest: { d: DL; s: MsnrSignal; t: number } | undefined;
     if (S.showSignals)
       for (const d of all) {
-        if (!showSigs(d.L)) continue;
+        if (!showSigs(d.L) || !S.signals[d.L.type]) continue;
         for (const s of d.L.signals) {
+          if (!passes(cs, d, s)) continue;
           const t = tOf(d, s.i);
+          if (s.kind !== 'break' && (!newest || t > newest.t)) newest = { d, s, t };
           if (t < visT) continue;
           const b = d.bars[s.i];
           const x = xT(t + d.tf / 2);
@@ -419,9 +552,30 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
           }
           g.closePath();
           g.fill();
-          text(`${s.dir === 1 ? 'BUY' : 'SELL'}${s.kind === 'touch3' ? ' · TL 3rd' : ''}`, x, s.dir === 1 ? y + 12 : y - 12, col, 'center', 9);
+          const sc = planOf(cs, d, s).score;
+          text(`${s.dir === 1 ? 'BUY' : 'SELL'} ${sc}/6${s.kind === 'touch3' ? ' · TL 3rd' : ''}`, x, s.dir === 1 ? y + 12 : y - 12, sc >= 5 ? '#f2b705' : col, 'center', 9);
+          if (s.strong) text('★ strong setup', x, s.dir === 1 ? y + 23 : y - 23, '#f2b705', 'center', 9);
         }
       }
+
+    // The newest signal's plan while it is open: SL, TP1 (close 50 %, stop to break-even), TP2; time stop 20 candles.
+    let planRow = '';
+    if (newest) {
+      const { d, s } = newest;
+      const pl = planOf(cs, d, s);
+      const out = msnrOutcome(pl, d.bars, s.i, 20);
+      planRow = `last: ${s.dir === 1 ? 'BUY' : 'SELL'} ${d.L.type} ${pl.score}/6 · ${out.r === undefined ? 'open' : `${out.r >= 0 ? '+' : ''}${out.r.toFixed(2)}R ${out.how}`}`;
+      if (out.r === undefined) {
+        const x0 = xT(newest.t + d.tf / 2);
+        const rr = (p: number) => (((p - pl.entry) * pl.dir) / pl.risk).toFixed(1);
+        const marks: Array<[number, string, string]> = [[pl.stop, 'SL', SELL], [pl.tp1, `TP1 ${rr(pl.tp1)}R · 50%`, '#22c55e'], [pl.tp2, `TP2 ${rr(pl.tp2)}R`, '#22c55e']];
+        for (const [p, lab, c] of marks) {
+          line(x0, yOf(p), xR, yOf(p), rgba(c, 0.75), 1, [5, 3]);
+          text(`${lab} ${fmt(p)}`, x0 + 4, yOf(p) - 7, c, 'left', 9);
+        }
+        line(x0, yOf(pl.entry), xR, yOf(pl.entry), 'rgba(242,183,5,0.6)', 1, [1, 3]);
+      }
+    }
     g.restore();
 
     // Dashboard (top left of the plot): nearest level above / below, fresh counts.
@@ -430,7 +584,9 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const fresh = MSNR_TYPES.filter((t) => S.show[t]).map((t) => `${t} ${active.filter((d) => d.L.type === t && d.L.state === 'fresh').length}`);
       const row = (lab: string, n?: { L: MsnrLevel; p: number }) =>
         n ? `${lab} ${MSNR_NAMES[n.L.type]} ${fmt(n.p)} · ${atr > 0 ? (Math.abs(n.p - lastClose) / atr).toFixed(1) : '—'} ATR${n.L.state === 'fresh' ? ' · fresh' : ''}` : `${lab} —`;
-      const lines = ['MSNR', row('▲ above', near.above), row('▼ below', near.below), `fresh: ${fresh.join(' · ')}`];
+      const dNow = msnrDirectionAt(cs.dir.res, cs.dir.bars, cs.dir.tf, lastT + tf);
+      const dirRow = `A+ direction ${tfName(cs.dir.tf)}: ${dNow === 1 ? 'up (buys)' : dNow === -1 ? 'down (sells)' : '—'}${S.minScore ? ` · score ≥ ${S.minScore}` : ''}`;
+      const lines = ['MSNR', row('▲ above', near.above), row('▼ below', near.below), `fresh: ${fresh.join(' · ')}`, dirRow, ...(planRow ? [planRow] : [])];
       g.save();
       g.font = '11px ui-monospace, Consolas, monospace';
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 16;
@@ -443,7 +599,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       g.strokeStyle = rgba('#8a8f9c', 0.35);
       g.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
       lines.forEach((l, k) => {
-        g.fillStyle = k === 0 ? '#f2b705' : k === 1 ? '#ef9a9a' : k === 2 ? '#90caf9' : '#8a8f9c';
+        g.fillStyle = k === 0 ? '#f2b705' : k === 1 ? '#ef9a9a' : k === 2 ? '#90caf9' : k >= 4 ? '#e6e6e6' : '#8a8f9c';
         g.textAlign = 'left';
         g.textBaseline = 'middle';
         g.fillText(l, x0 + 8, y0 + 11 + k * 16);
@@ -471,8 +627,8 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
   const render = () => {
     const html =
-      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><button data-ms-act="reset">Reset to defaults</button></div>` +
-      '<div class="ms-note">Malaysian Support &amp; Resistance: exact LINES from candle opens and closes, not wicks. Solid = fresh, dashed = tested; a body close through a level breaks it. ▲ BUY / ▼ SELL = a touch plus a close back on the level\'s side (body ≥ 40 % of the candle). ★ = two or more level types at the same price. Closed candles only; nothing is traded.</div>' +
+      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><button data-ms-act="precision" title="The guide's precision setup: A, V, QML, RBS, SBR and CE with signals; OCL and trendlines as confluence only; fresh levels only; CE from 1H; rejection body 50 %; MSS by close; pivot 5">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
+      `<div class="ms-note">Malaysian Support &amp; Resistance: exact LINES from candle opens and closes, not wicks. Solid = fresh, dashed = tested, grey dotted = broken (kept ${S.keepBroken} bars). ▲ BUY / ▼ SELL = a touch plus a close back on the level's side (body ≥ ${Math.round(S.rejectBody * 100)} % of the candle), labelled with the guide's A+ score out of 6 (fresh · with the ${tfName(S.dirTf || app.cfg.timeframeMs || 60_000)} direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6). The newest signal shows its SL / TP1 / TP2 while open. ★ = two or more level types at the same price. Closed candles only; nothing is traded.</div>` +
       FORM.map(([grp, fs]) => `<details class="ms-grp"${grp === 'Global' || grp === 'Level types' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
@@ -501,7 +657,10 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       if (act === 'toggle') setEnabled(!S.enabled);
       else if (act === 'reset') {
         const en = S.enabled;
-        Object.assign(S, { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, enabled: en });
+        Object.assign(S, { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals }, enabled: en });
+        changed();
+      } else if (act === 'precision') {
+        Object.assign(S, msnrPrecision(S));
         changed();
       }
       return;

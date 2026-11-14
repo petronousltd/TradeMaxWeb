@@ -14,8 +14,8 @@ import { PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
-import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, MsnrLevel, msnrNearest, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
-import { loadMsnrSettings, msnrParamsOf } from './msnrMount';
+import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, MsnrPlan, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
+import { loadMsnrSettings, MsnrDirSrc, msnrOnly, msnrParamsOf, msnrSignalPlan } from './msnrMount';
 
 const KEY = 'trademax.msnrScan.v1';
 const M = 60_000;
@@ -26,10 +26,14 @@ const TFS: Array<[number, string]> = [
   [4 * H, '4H'],
   [24 * H, '1D'],
 ];
-type Filter = 'any' | 'signals' | 'near' | 'confluence';
+/** The guide's direction timeframe for each scan timeframe. */
+const HTF_OF: Record<number, number> = { [15 * M]: H, [H]: 4 * H, [4 * H]: 24 * H };
+type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence';
 const FILTERS: Array<[Filter, string]> = [
   ['any', 'Anything in play'],
   ['signals', 'Fresh signals only'],
+  ['aplus4', 'Fresh signals scoring ≥ 4 / 6 (tradeable)'],
+  ['aplus5', 'Fresh A+ signals (≥ 5 / 6)'],
   ['near', 'Price at a fresh level'],
   ['confluence', 'Confluence near price'],
 ];
@@ -51,7 +55,10 @@ interface Row {
   info: SymbolInfo;
   price?: number;
   atr?: number;
-  sig?: { L: MsnrLevel; s: MsnrSignal; ago: number };
+  sig?: { L: MsnrLevel; s: MsnrSignal; ago: number; plan?: MsnrPlan };
+  /** Higher-timeframe direction now (newest QML / RBS / SBR): 1 up, −1 down, 0 none. */
+  dir?: number;
+  dirTf?: number;
   above?: { L: MsnrLevel; p: number; dist: number };
   below?: { L: MsnrLevel; p: number; dist: number };
   conf?: { price: number; types: MsnrType[]; dist: number };
@@ -95,6 +102,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
     const nearFresh = [r.above, r.below].some((x) => x && x.L.state === 'fresh' && x.dist <= S.near && typeOk(x.L));
     const conf = !!r.conf && r.conf.dist <= 1 && (S.type === 'all' || r.conf.types.includes(S.type as MsnrType));
     if (S.filter === 'signals') return sig;
+    if (S.filter === 'aplus4' || S.filter === 'aplus5') return sig && (r.sig?.plan?.score ?? 0) >= (S.filter === 'aplus5' ? 5 : 4);
     if (S.filter === 'near') return nearFresh;
     if (S.filter === 'confluence') return conf;
     return sig || nearFresh || conf;
@@ -108,7 +116,18 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
     const side = g.s.kind === 'break' ? `<b>BREAK ${g.s.dir === 1 ? 'up' : 'down'}</b>` : g.s.dir === 1 ? '<b class="mss-buy">▲ BUY</b>' : '<b class="mss-sell">▼ SELL</b>';
     const what = g.s.kind === 'reject' ? 'rejection' : g.s.kind === 'retest' ? 'retest' : g.s.kind === 'touch3' ? '3rd touch' : 'close through';
     const age = g.ago === 0 ? 'on the last close' : `${g.ago} bar${g.ago === 1 ? '' : 's'} ago`;
-    return `${side} · ${chipOf(g.L)} ${what} · ${age}<div class="mss-muted">at ${fmtP(g.s.price)}</div>`;
+    const pl = g.plan;
+    const score = pl ? ` <b class="${pl.score >= 5 ? 'mss-aplus' : ''}">${pl.score}/6</b>` : '';
+    const star = g.s.strong ? ' <b class="mss-aplus">★ strong</b>' : '';
+    const ck = pl ? Object.entries(pl.checks).map(([k, v]) => `${v ? '✓' : '·'}${k}`).join(' ') : '';
+    return `${side}${score} · ${chipOf(g.L)} ${what}${star} · ${age}<div class="mss-muted">at ${fmtP(g.s.price)}${ck ? ` · ${ck}` : ''}</div>`;
+  };
+  const dirCell = (r: Row) => (r.dir === undefined ? '<span class="mss-muted">—</span>' : `${r.dir === 1 ? '<b class="mss-buy">up</b>' : r.dir === -1 ? '<b class="mss-sell">down</b>' : '<span class="mss-muted">none</span>'}<div class="mss-muted">${tfLabel(r.dirTf ?? S.tf)}</div>`);
+  const planCell = (r: Row) => {
+    const pl = r.sig?.plan;
+    if (!pl || r.sig!.s.kind === 'break') return '<span class="mss-muted">—</span>';
+    const rr = (p: number) => (((p - pl.entry) * pl.dir) / pl.risk).toFixed(1);
+    return `in ${fmtP(pl.entry)} · SL ${fmtP(pl.stop)}<div class="mss-muted">TP1 ${fmtP(pl.tp1)} (${rr(pl.tp1)}R) · TP2 ${fmtP(pl.tp2)} (${rr(pl.tp2)}R)</div>`;
   };
   const lvlCell = (x?: { L: MsnrLevel; p: number; dist: number }, arrow = '') =>
     x ? `${arrow} ${chipOf(x.L)} ${fmtP(x.p)}<div class="mss-muted"><span class="${x.dist <= S.near ? 'mss-near' : ''}">${x.dist.toFixed(2)} ATR</span> · ${x.L.state}</div>` : '<span class="mss-muted">—</span>';
@@ -119,6 +138,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
     const shown = (S.showAll ? [...done] : done.filter(pass)).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
     if (S.showAll) shown.push(...rows.filter((r) => r.err));
     const nSig = done.filter((r) => r.sig && r.sig.ago <= S.recent).length;
+    const nA = done.filter((r) => r.sig && r.sig.ago <= S.recent && (r.sig.plan?.score ?? 0) >= 5).length;
     const nNear = done.filter((r) => [r.above, r.below].some((x) => x && x.L.state === 'fresh' && x.dist <= S.near)).length;
     const nConf = done.filter((r) => r.conf && r.conf.dist <= 1).length;
     const html = `<div class="mss-win">
@@ -133,15 +153,15 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
         ${running ? '<button data-mss="stop">■ Stop</button>' : '<button data-mss="scan" class="mss-go">Scan</button>'}
         <label class="mss-chk"><input type="checkbox" data-mss="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="mss-sum">${esc(progress)}${done.length && !running ? ` · ${nSig} fresh signals · ${nNear} at a fresh level · ${nConf} with confluence near price · ${shown.length} shown` : ''}</div>
-      <div class="mss-note">Your MSNR settings: exact levels from candle opens / closes (A, V, QML, RBS, SBR, OCL, trendline, CE W 50 %). Signals = a touch and a close back on the level's side (body ≥ 40 %), RBS / SBR retests, trendline 3rd touch and breaks. Distances in ATR of the scanned timeframe; ★ = two or more level types at one price. Closed candles only; nothing is traded.</div>
-      <table class="mss-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal</th><th>Level above</th><th>Level below</th><th>Confluence</th><th></th></tr></thead><tbody>
+      <div class="mss-sum">${esc(progress)}${done.length && !running ? ` · ${nSig} fresh signals (${nA} A+) · ${nNear} at a fresh level · ${nConf} with confluence near price · ${shown.length} shown` : ''}</div>
+      <div class="mss-note">Your MSNR settings: exact levels from candle opens / closes (A, V, QML, RBS, SBR, OCL, trendline, CE W 50 %). Signals = a touch and a close back on the level's side (rejection body per your settings), RBS / SBR retests, trendline 3rd touch and breaks — only the types with signals on. Each signal carries the guide's A+ score out of 6 (fresh · with the higher-timeframe direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6) and its plan: entry at the close, SL beyond the wick + 0.15 ATR, TP1 = next level or 2R, TP2 = the level after or 3.5R. Direction = the newest QML / RBS / SBR one timeframe up (15m→1H, 1H→4H, 4H→1D). Distances in ATR of the scanned timeframe; ★ = two or more level types at one price. Closed candles only; nothing is traded.</div>
+      <table class="mss-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal · A+ score</th><th>HTF dir</th><th>Plan</th><th>Level above</th><th>Level below</th><th>Confluence</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
-              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="mss-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${sigCell(r)}</td><td>${lvlCell(r.above, '▲')}</td><td>${lvlCell(r.below, '▼')}</td><td>${confCell(r)}</td><td><button data-mss="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with MSNR on">📈</button></td></tr>`)
+              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="mss-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${sigCell(r)}</td><td>${dirCell(r)}</td><td>${planCell(r)}</td><td>${lvlCell(r.above, '▲')}</td><td>${lvlCell(r.below, '▼')}</td><td>${confCell(r)}</td><td><button data-mss="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with MSNR on">📈</button></td></tr>`)
               .join('')
-          : `<tr><td colspan="7" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="9" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -178,12 +198,23 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
             const li = bars.length - 1;
             const atr = res.atr[li] || 0;
             const price = fp[fp.length - 1]?.close ?? bars[li].c;
+            // The A+ direction: the newest QML / RBS / SBR one timeframe up (the scan timeframe's own when there is none).
+            let dir: MsnrDirSrc = { res, bars, tf };
+            const htf = HTF_OF[tf];
+            if (htf) {
+              const hfp = await fetchHistoryBars(feed, htf, grid, 400, ac.signal).catch(() => [] as FootprintBar[]);
+              const hb = toBars(hfp.slice(0, -1));
+              if (hb.length >= 30) dir = { res: runMsnr(hb, { ...p, types: msnrOnly(['QML', 'RBS', 'SBR']), lookback: hb.length }), bars: hb, tf: htf };
+            }
+            r.dir = msnrDirectionAt(dir.res, dir.bars, dir.tf, bars[li].t + tf);
+            r.dirTf = dir.tf;
             r.price = price;
             r.atr = atr;
-            // Newest signal (any level, broken ones included: the signal happened).
+            // Newest signal (types with signals on; broken levels included: the signal happened), with its A+ plan.
             let best: Row['sig'];
             for (const L of res.levels)
-              for (const s of L.signals) if (!best || s.i > best.s.i) best = { L, s, ago: li - s.i };
+              if (ms.show[L.type] && ms.signals[L.type]) for (const s of L.signals) if (!best || s.i > best.s.i) best = { L, s, ago: li - s.i };
+            if (best && best.s.kind !== 'break') best.plan = msnrSignalPlan(res, bars, tf, best.L, best.s, dir);
             r.sig = best;
             const act = msnrActive(res.levels, ms.maxPerType, false).filter((L) => ms.show[L.type]);
             const pool = S.type === 'all' ? act : act.filter((L) => L.type === S.type);
@@ -194,7 +225,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
             const groups = msnrConfluence(act, li, ms.eqTol * atr).map((g) => ({ price: g.price, types: g.types, dist: atr > 0 ? Math.abs(g.price - price) / atr : Infinity }));
             r.conf = groups.sort((a, b) => a.dist - b.dist)[0];
             const nearest = Math.min(r.above?.dist ?? 99, r.below?.dist ?? 99);
-            r.rank = (r.sig && r.sig.ago <= S.recent ? r.sig.ago : 100) * 10 + Math.min(nearest, 99) - (r.conf && r.conf.dist <= 1 ? 5 : 0);
+            r.rank = (r.sig && r.sig.ago <= S.recent ? r.sig.ago - 20 * (r.sig.plan?.score ?? 0) : 100) * 10 + Math.min(nearest, 99) - (r.conf && r.conf.dist <= 1 ? 5 : 0);
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -279,7 +310,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
 .mss-sum,.mss-note{color:var(--muted,#a8957d)}.mss-note{font-size:11px;line-height:1.35}
 .mss-table{width:100%;border-collapse:collapse}.mss-table th{text-align:left;color:var(--muted,#a8957d);font-weight:500;border-bottom:1px solid var(--border,#3a2a20);padding:3px 6px}
 .mss-table td{border-bottom:1px solid #2c1d14;padding:4px 6px;vertical-align:top}.mss-table td:last-child{width:1%}.mss-table button{cursor:pointer;padding:2px 6px}
-.mss-buy{color:#3b82f6}.mss-sell{color:#ef4444}.mss-near{color:#f2b705;font-weight:600}.mss-star{color:#fff}.mss-muted{color:var(--muted,#a8957d);font-size:11px}`;
+.mss-buy{color:#3b82f6}.mss-sell{color:#ef4444}.mss-near{color:#f2b705;font-weight:600}.mss-star{color:#fff}.mss-aplus{color:#f2b705}.mss-muted{color:var(--muted,#a8957d);font-size:11px}`;
     document.head.append(st);
   }
   document.dispatchEvent(

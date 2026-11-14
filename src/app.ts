@@ -80,6 +80,8 @@ const TAPE_TAIL = 20_000;
 const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
 /** Bars of venue history the chart asks for on connect (sources that serve fewer per request are paged). */
 export const CHART_HISTORY_BARS = 1200;
+/** Candle history retries (seconds) when the venue is busy or briefly unreachable. */
+const HISTORY_RETRY_S = [5, 15, 45, 120];
 /** Live bar clock period: a quiet market's next candle opens within this of the bar boundary. */
 const BAR_CLOCK_MS = 250;
 /** The bar clock only runs when trade timestamps track the wall clock (not for replays / sped-up demos). */
@@ -569,13 +571,25 @@ export class OrderflowApp {
    * shows history instead of a single forming bar. Live bars always win: only time before the first
    * live bar is filled.
    */
-  private loadHistory(feed: MarketFeed): void {
+  private loadHistory(feed: MarketFeed, attempt = 0): void {
     if (!hasHistory(feed) || this.cfg.bars) return;
     const ac = new AbortController();
     this.historyAbort = ac;
     const tf = this.cfg.timeframeMs;
+    // A busy or briefly unreachable venue (many scanner sockets at once, a network blip) must not leave the chart with
+    // only the live bar: retry with backoff while this feed and timeframe are still on the chart.
+    const retry = (why: string): boolean => {
+      if (attempt >= HISTORY_RETRY_S.length) return false;
+      const s = HISTORY_RETRY_S[attempt];
+      this.pushEvent({ ts: Date.now(), level: 'info', text: `History for ${feed.name} not loaded (${why}) — retrying in ${s} s…` });
+      setTimeout(() => {
+        if (!ac.signal.aborted && this.feed === feed && this.cfg.timeframeMs === tf && this.historyAbort === ac) this.loadHistory(feed, attempt + 1);
+      }, s * 1000);
+      return true;
+    };
     fetchHistoryBars(feed, tf, this.grid, CHART_HISTORY_BARS, ac.signal)
       .then((hist) => {
+        // Empty = the venue has no candles for this timeframe (not a failure): nothing to retry.
         if (ac.signal.aborted || this.feed !== feed || !hist.length) return;
         const live = this.fp.bars;
         const first = live[0];
@@ -602,7 +616,8 @@ export class OrderflowApp {
       })
       .catch((e: unknown) => {
         if (ac.signal.aborted || this.feed !== feed) return;
-        this.pushEvent({ ts: Date.now(), level: 'warn', text: `History backfill failed for ${feed.name}: ${e instanceof Error ? e.message : String(e)}` });
+        const why = e instanceof Error ? e.message : String(e);
+        if (!retry(why)) this.pushEvent({ ts: Date.now(), level: 'warn', text: `History backfill failed for ${feed.name}: ${why}` });
       });
   }
 

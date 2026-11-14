@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrPriceAt, msnrSwings, runMsnr } from '../src/indicators/msnr';
+import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrOutcome, msnrPlan, msnrPriceAt, msnrSwings, runMsnr } from '../src/indicators/msnr';
 
 const H = 3_600_000;
 const P = { ...MSNR_DEFAULTS, pivot: 2 };
@@ -84,12 +84,22 @@ describe('the 8 MSNR levels', () => {
     expect(sbr.signals[0]).toMatchObject({ dir: -1, kind: 'retest' });
   });
 
-  it('OCL: open = previous close where an impulse starts → line at that price, side of the impulse', () => {
+  it("OCL (the guide's default): close = next open, colour change AND an impulse body ≥ 1 ATR → line at that price", () => {
     const base: MsnrBar[] = Array.from({ length: 20 }, (_, i) => ({ t: i * H, o: 100, h: 100.6, l: 99.4, c: i % 2 ? 100.3 : 99.7 }));
-    const b = [...base, { t: 20 * H, o: 99.7, h: 100.2, l: 99.5, c: 100 }, { t: 21 * H, o: 100, h: 104, l: 99.9, c: 103.8 }, { t: 22 * H, o: 103.8, h: 104, l: 103, c: 103.5 }];
-    const o = runMsnr(b, P).levels.filter((L) => L.type === 'OCL');
+    const tail = (o20: number) => [
+      { t: 20 * H, o: o20, h: Math.max(o20, 100) + 0.2, l: Math.min(o20, 100) - 0.2, c: 100 },
+      { t: 21 * H, o: 100, h: 104, l: 99.9, c: 103.8 }, // bull impulse opening at the previous close
+      { t: 22 * H, o: 103.8, h: 104, l: 103, c: 103.5 },
+    ];
+    // Bear → bull junction + impulse: one OCL (support).
+    const o = runMsnr([...base, ...tail(100.4)], P).levels.filter((L) => L.type === 'OCL');
     expect(o).toHaveLength(1);
     expect(o[0]).toMatchObject({ price: 100, side: 1, i0: 20, iAct: 21 });
+    // Bull → bull: no colour change → none by default; 'impulse' and 'either' modes take it.
+    const sameColour = [...base, ...tail(99.7)];
+    expect(runMsnr(sameColour, P).levels.filter((L) => L.type === 'OCL')).toHaveLength(0);
+    expect(runMsnr(sameColour, { ...P, oclMode: 'impulse' }).levels.filter((L) => L.type === 'OCL')).toHaveLength(1);
+    expect(runMsnr(sameColour, { ...P, oclMode: 'either' }).levels.filter((L) => L.type === 'OCL').length).toBeGreaterThanOrEqual(1);
   });
 
   it('Trendline: two falling body highs → the 3rd touch is a SELL, a close through it is a BREAK', () => {
@@ -131,5 +141,54 @@ describe('MSNR lifecycle and confluence', () => {
       expect(new Set(g.types).size).toBeGreaterThanOrEqual(2);
       for (const L of g.levels) expect(Math.abs(msnrPriceAt(L, 20) - g.price)).toBeLessThanOrEqual(0.5);
     }
+  });
+});
+
+describe("the guide's A+ checklist, trade plan and exits", () => {
+  it('signals carry fresh / confluence; the first RBS retest sets retestI; flips need only a close (flipTol 0)', () => {
+    const r = runMsnr(zig([100, 106, 102, 110, 106, 112]), P);
+    const rbs = r.levels.find((L) => L.type === 'RBS' && L.price === 106)!;
+    expect(rbs.retestI).toBe(rbs.signals[0].i);
+    expect(rbs.signals[0]).toMatchObject({ kind: 'retest', fresh: true });
+    expect(Array.isArray(rbs.signals[0].conf)).toBe(true);
+  });
+
+  it('plan: entry = signal close, stop beyond the wick + 0.15 ATR, TP1 = nearer of next level / 2R, score = checks passed', () => {
+    const b = zig([100, 106, 102, 110, 106, 112]);
+    const r = runMsnr(b, P);
+    const rbs = r.levels.find((L) => L.type === 'RBS' && L.price === 106)!;
+    const s = rbs.signals[0];
+    const pl = msnrPlan(r, b, rbs, s, 1);
+    expect(pl.entry).toBe(b[s.i].c);
+    expect(pl.stop).toBeCloseTo(b[s.i].l - 0.15 * r.atr[s.i], 9);
+    expect((pl.tp1 - pl.entry) / pl.risk).toBeLessThanOrEqual(2 + 1e-9);
+    expect(pl.tp2).toBeGreaterThan(pl.tp1);
+    expect(pl.checks).toMatchObject({ fresh: true, htf: true, reject: true, structure: true });
+    expect(pl.score).toBe(Object.values(pl.checks).filter(Boolean).length);
+    // Against the higher-timeframe direction: one point less.
+    expect(msnrPlan(r, b, rbs, s, -1).score).toBe(pl.score - 1);
+  });
+
+  it('exits: stop = −1R; TP1 half + break-even; TP1 then TP2; time stop at the close', () => {
+    const bars: MsnrBar[] = [{ t: 0, o: 100, h: 100.5, l: 99.5, c: 100 }];
+    const plan = { dir: 1 as const, entry: 100, stop: 99, risk: 1, tp1: 102, tp2: 103.5, roomR: 2, checks: {} as never, score: 0 };
+    const run = (path: Array<[number, number, number]>) =>
+      msnrOutcome(plan, [...bars, ...path.map(([h, l, c], k) => ({ t: (k + 1) * H, o: 100, h, l, c }))], 0, 20);
+    expect(run([[100.5, 98.5, 99]])).toMatchObject({ r: -1, how: 'sl' });
+    expect(run([[102.2, 100.1, 102], [101, 99.8, 100]])).toMatchObject({ r: 1, how: 'be' }); // 0.5 × 2R + 0.5 × 0
+    expect(run([[102.2, 100.1, 102], [103.6, 101.5, 103.4]])).toMatchObject({ r: 0.5 * 2 + 0.5 * 3.5, how: 'tp2' });
+    const flat = Array.from({ length: 20 }, () => [100.6, 99.6, 100.4] as [number, number, number]);
+    expect(run(flat)).toMatchObject({ how: 'time' });
+    expect(run(flat).r).toBeCloseTo(0.4, 9);
+  });
+
+  it('higher-timeframe direction = the newest QML / RBS / SBR event, read only from closed HTF candles', () => {
+    const b = zig([100, 106, 102, 110, 106, 112]);
+    const r = runMsnr(b, P);
+    const firstRbs = r.levels.filter((L) => L.type === 'RBS').sort((x, y) => x.iAct - y.iAct)[0];
+    expect(msnrDirection(r, firstRbs.iAct)).toBe(1);
+    expect(msnrDirection(r, firstRbs.iAct - 1)).not.toBe(1);
+    expect(msnrDirectionAt(r, b, H, b[firstRbs.iAct].t + H)).toBe(1);
+    expect(msnrDirectionAt(r, b, H, b[firstRbs.iAct].t + H - 1)).not.toBe(1);
   });
 });
