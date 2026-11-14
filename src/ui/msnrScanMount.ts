@@ -14,7 +14,7 @@ import { PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
-import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, MsnrPlan, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
+import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, MsnrPlan, MsnrQmEarly, msnrQmEarly, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import { loadMsnrSettings, MsnrDirSrc, msnrOnly, msnrParamsOf, msnrSignalPlan } from './msnrMount';
 
 const KEY = 'trademax.msnrScan.v1';
@@ -31,7 +31,7 @@ const TFS: Array<[number, string]> = [
 ];
 /** The guide's direction timeframe for each scan timeframe. */
 const HTF_OF: Record<number, number> = { [M]: 15 * M, [5 * M]: H, [15 * M]: H, [30 * M]: 4 * H, [H]: 4 * H, [4 * H]: 24 * H };
-type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence';
+type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence' | 'qm' | 'qmForming' | 'qmNew';
 const FILTERS: Array<[Filter, string]> = [
   ['any', 'Anything in play'],
   ['signals', 'Fresh signals only'],
@@ -39,7 +39,12 @@ const FILTERS: Array<[Filter, string]> = [
   ['aplus5', 'Fresh A+ signals (≥ 5 / 6)'],
   ['near', 'Price at a fresh level'],
   ['confluence', 'Confluence near price'],
+  ['qm', 'QM box early stage (forming + new)'],
+  ['qmForming', 'QM box forming (head in, MSS not yet)'],
+  ['qmNew', 'New QM box (price not back yet)'],
 ];
+/** A confirmed QM box counts as "new" for this many bars after its MSS (and until price returns to the QML). */
+const QM_NEW_BARS = 10;
 
 interface ScanSettings {
   tf: number;
@@ -65,6 +70,8 @@ interface Row {
   above?: { L: MsnrLevel; p: number; dist: number };
   below?: { L: MsnrLevel; p: number; dist: number };
   conf?: { price: number; types: MsnrType[]; dist: number };
+  /** Early-stage QM boxes (newest / closest first). */
+  qm?: MsnrQmEarly[];
   rank?: number;
   err?: string;
 }
@@ -108,7 +115,26 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
     if (S.filter === 'aplus4' || S.filter === 'aplus5') return sig && (r.sig?.plan?.score ?? 0) >= (S.filter === 'aplus5' ? 5 : 4);
     if (S.filter === 'near') return nearFresh;
     if (S.filter === 'confluence') return conf;
+    if (S.filter === 'qm') return !!r.qm?.length;
+    if (S.filter === 'qmForming') return !!r.qm?.some((q) => q.stage === 'forming');
+    if (S.filter === 'qmNew') return !!r.qm?.some((q) => q.stage === 'new');
     return sig || nearFresh || conf;
+  };
+  const qmShown = (r: Row): MsnrQmEarly | undefined =>
+    S.filter === 'qmForming' ? r.qm?.find((q) => q.stage === 'forming') : S.filter === 'qmNew' ? r.qm?.find((q) => q.stage === 'new') : r.qm?.[0];
+  /** QM filters: new boxes first, then the forming ones closest to their MSS. */
+  const qmRank = (r: Row) => {
+    const q = qmShown(r);
+    return q ? (q.stage === 'new' ? 0 : 100) + q.distAtr : 1e9;
+  };
+  const qmCell = (r: Row): string => {
+    const q = qmShown(r);
+    if (!q) return '<span class="mss-muted">—</span>';
+    const side = q.side === -1 ? '<b class="mss-sell">▼ sell QM</b>' : '<b class="mss-buy">▲ buy QM</b>';
+    const more = (r.qm?.length ?? 0) > 1 ? ` <span class="mss-muted">+${r.qm!.length - 1}</span>` : '';
+    if (q.stage === 'forming')
+      return `${side} <b class="mss-near">forming</b>${more}<div class="mss-muted">head ${fmtP(q.head)} in · MSS needs a close ${q.side === -1 ? 'below' : 'above'} ${fmtP(q.mss)} (${q.distAtr.toFixed(2)} ATR away) · QML ${fmtP(q.qml)}</div>`;
+    return `${side} <b class="mss-aplus">new</b> · MSS ${q.ago === 0 ? 'on the last close' : `${q.ago} bar${q.ago === 1 ? '' : 's'} ago`}${more}<div class="mss-muted">box ${fmtP(Math.min(q.qml, q.head))}–${fmtP(Math.max(q.qml, q.head))} · price ${q.distAtr.toFixed(2)} ATR from the QML ${fmtP(q.qml)}</div>`;
   };
 
   const sigCell = (r: Row): string => {
@@ -138,7 +164,10 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
 
   const render = () => {
     const done = rows.filter((r) => r.price !== undefined);
-    const shown = (S.showAll ? [...done] : done.filter(pass)).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
+    const qmMode = S.filter === 'qm' || S.filter === 'qmForming' || S.filter === 'qmNew';
+    const shown = (S.showAll ? [...done] : done.filter(pass)).sort((a, b) => (qmMode ? qmRank(a) - qmRank(b) : (a.rank ?? 1e9) - (b.rank ?? 1e9)));
+    const nQf = done.filter((r) => r.qm?.some((q) => q.stage === 'forming')).length;
+    const nQn = done.filter((r) => r.qm?.some((q) => q.stage === 'new')).length;
     if (S.showAll) shown.push(...rows.filter((r) => r.err));
     const nSig = done.filter((r) => r.sig && r.sig.ago <= S.recent).length;
     const nA = done.filter((r) => r.sig && r.sig.ago <= S.recent && (r.sig.plan?.score ?? 0) >= 5).length;
@@ -156,15 +185,15 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
         ${running ? '<button data-mss="stop">■ Stop</button>' : '<button data-mss="scan" class="mss-go">Scan</button>'}
         <label class="mss-chk"><input type="checkbox" data-mss="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="mss-sum">${esc(progress)}${done.length && !running ? ` · ${nSig} fresh signals (${nA} A+) · ${nNear} at a fresh level · ${nConf} with confluence near price · ${shown.length} shown` : ''}</div>
-      <div class="mss-note">Your MSNR settings: exact levels from candle opens / closes (A, V, QML, RBS, SBR, OCL, trendline, CE W 50 %). Signals = a touch and a close back on the level's side (rejection body per your settings), RBS / SBR retests, trendline 3rd touch and breaks — only the types with signals on. Each signal carries the guide's A+ score out of 6 (fresh · with the higher-timeframe direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6) and its plan: entry at the close, SL beyond the wick + 0.15 ATR, TP1 = next level or 2R, TP2 = the level after or 3.5R. Direction = the newest QML / RBS / SBR one timeframe up (15m→1H, 1H→4H, 4H→1D). Distances in ATR of the scanned timeframe; ★ = two or more level types at one price. Closed candles only; nothing is traded.</div>
-      <table class="mss-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal · A+ score</th><th>HTF dir</th><th>Plan</th><th>Level above</th><th>Level below</th><th>Confluence</th><th></th></tr></thead><tbody>
+      <div class="mss-sum">${esc(progress)}${done.length && !running ? ` · ${nSig} fresh signals (${nA} A+) · ${nNear} at a fresh level · ${nConf} with confluence near price · QM boxes: ${nQf} forming, ${nQn} new · ${shown.length} shown` : ''}</div>
+      <div class="mss-note">Your MSNR settings: exact levels from candle opens / closes (A, V, QML, RBS, SBR, OCL, trendline, CE W 50 %). Signals = a touch and a close back on the level's side (rejection body per your settings), RBS / SBR retests, trendline 3rd touch and breaks — only the types with signals on. Each signal carries the guide's A+ score out of 6 (fresh · with the higher-timeframe direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6) and its plan: entry at the close, SL beyond the wick + 0.15 ATR, TP1 = next level or 2R, TP2 = the level after or 3.5R. Direction = the newest QML / RBS / SBR one timeframe up (15m→1H, 1H→4H, 4H→1D). Distances in ATR of the scanned timeframe; ★ = two or more level types at one price. QM box early stage: <b>forming</b> = high, low, higher high (or the mirror) with the head intact and no MSS yet — the box appears when a candle closes through the MSS line; <b>new</b> = the MSS came within ${QM_NEW_BARS} bars and price has not returned to the QML yet (the guide's entry is the return to the QML). Closed candles only; nothing is traded.</div>
+      <table class="mss-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal · A+ score</th><th>HTF dir</th><th>Plan</th><th>QM box</th><th>Level above</th><th>Level below</th><th>Confluence</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
-              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="mss-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${sigCell(r)}</td><td>${dirCell(r)}</td><td>${planCell(r)}</td><td>${lvlCell(r.above, '▲')}</td><td>${lvlCell(r.below, '▼')}</td><td>${confCell(r)}</td><td><button data-mss="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with MSNR on">📈</button></td></tr>`)
+              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="mss-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${sigCell(r)}</td><td>${dirCell(r)}</td><td>${planCell(r)}</td><td>${qmCell(r)}</td><td>${lvlCell(r.above, '▲')}</td><td>${lvlCell(r.below, '▼')}</td><td>${confCell(r)}</td><td><button data-mss="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with MSNR on">📈</button></td></tr>`)
               .join('')
-          : `<tr><td colspan="9" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="10" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -197,8 +226,10 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
             const fp = await fetchHistoryBars(feed, tf, grid, 700, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 80) throw new Error('not enough history');
-            const res = runMsnr(bars, p);
+            // QML always on here (the QM box columns need it; the other columns still follow the MSNR "show" settings).
+            const res = runMsnr(bars, { ...p, types: { ...p.types, QML: true } });
             const li = bars.length - 1;
+            r.qm = msnrQmEarly(bars, res, p, QM_NEW_BARS);
             const atr = res.atr[li] || 0;
             const price = fp[fp.length - 1]?.close ?? bars[li].c;
             // The A+ direction: the newest QML / RBS / SBR one timeframe up (the scan timeframe's own when there is none).

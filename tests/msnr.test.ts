@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrOutcome, msnrPlan, msnrPriceAt, msnrSwings, runMsnr } from '../src/indicators/msnr';
+import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrOutcome, msnrPlan, msnrPriceAt, msnrQmEarly, msnrSwings, runMsnr } from '../src/indicators/msnr';
 
 const H = 3_600_000;
 const P = { ...MSNR_DEFAULTS, pivot: 2 };
@@ -71,6 +71,27 @@ describe('the 8 MSNR levels', () => {
     // Buy QML: low, high, lower low, close above the high.
     const rb = runMsnr(zig([110, 100, 106, 96, 110, 100, 114]), P);
     expect(rb.levels.find((L) => L.type === 'QML' && L.side === 1)).toMatchObject({ price: 100 });
+  });
+
+  it('QM box early stage: forming (head in, MSS not yet) → new (MSS, price not back) → gone once price returns', () => {
+    // H1 110, L1 104, head 114, pulling back to 108: the MSS (a close below 103.9) has not happened yet.
+    const fb = zig([100, 110, 104, 114, 108]);
+    const forming = msnrQmEarly(fb, runMsnr(fb, P), P).find((q) => q.side === -1)!;
+    expect(forming).toMatchObject({ stage: 'forming', qml: 110 });
+    expect(forming.mss).toBeCloseTo(103.9, 9);
+    expect(forming.head).toBeCloseTo(114.1, 9);
+    expect(forming.distAtr).toBeGreaterThan(0);
+    // The drop closes below 103.9: confirmed, not yet back at the QML → 'new'.
+    const nb = zig([100, 110, 104, 114, 98]);
+    const fresh = msnrQmEarly(nb, runMsnr(nb, P), P, 10);
+    expect(fresh.some((q) => q.stage === 'forming' && q.side === -1)).toBe(false);
+    expect(fresh.find((q) => q.stage === 'new' && q.side === -1)).toMatchObject({ qml: 110 });
+    // Price back at 110: the QML was touched → no longer early.
+    const rb = zig([100, 110, 104, 114, 98, 110]);
+    expect(msnrQmEarly(rb, runMsnr(rb, P), P, 30).some((q) => q.stage === 'new' && q.side === -1)).toBe(false);
+    // Head exceeded before any MSS: no QM at all.
+    const xb = zig([100, 110, 104, 114, 108, 116]);
+    expect(msnrQmEarly(xb, runMsnr(xb, P), P).some((q) => q.side === -1 && q.head < 115)).toBe(false);
   });
 
   it('RBS: a close above a swing high body level, then the retest from above → BUY (retest); SBR mirrors it', () => {

@@ -413,6 +413,64 @@ export function runMsnr(b: readonly MsnrBar[], p: MsnrParams = MSNR_DEFAULTS): M
 
 // ───────────────────────────── The guide's A+ checklist, trade plan and exits ─────────────────────────────
 
+/** A QM box in its early stage (for the scan): forming (MSS not yet) or new (confirmed, price not back at the QML yet). */
+export interface MsnrQmEarly {
+  stage: 'forming' | 'new';
+  /** −1 = sell QML (box above price), 1 = buy QML (box below). */
+  side: 1 | -1;
+  /** The QML level (H1's body level: the entry edge of the box), the head (H2's wick) and the MSS line (L1's wick). */
+  qml: number;
+  head: number;
+  mss: number;
+  h1: number;
+  l1: number;
+  h2: number;
+  mssI?: number;
+  /** forming: last close → MSS line in ATR (how close the confirmation is); new: last close → QML level in ATR. */
+  distAtr: number;
+  /** Bars since the head was confirmed (forming) or since the MSS (new). */
+  ago: number;
+}
+
+/**
+ * Early-stage QM boxes on the newest bars. Forming: swing high H1, low L1, higher high H2 (sell; the mirror for buy),
+ * H2 confirmed within `formingBars`, the head not exceeded since and no MSS yet. New: a QML whose MSS came within
+ * `recent` bars and that price has not returned to (no touch, not broken). Newest / closest first.
+ */
+export function msnrQmEarly(b: readonly MsnrBar[], res: MsnrResult, p: MsnrParams = MSNR_DEFAULTS, recent = 10, formingBars = 30): MsnrQmEarly[] {
+  const n = b.length;
+  if (n < 10) return [];
+  const li = n - 1;
+  const a = nz(res.atr[li], 0) || 1e-12;
+  const last = b[li].c;
+  const out: MsnrQmEarly[] = [];
+  const seq = msnrSwings(b, p.pivot, p.bodyMode).sort((x, y) => x.i - y.i);
+  const seen = new Set<string>();
+  for (let k = seq.length - 1; k >= 2; k--) {
+    const s2 = seq[k], s1 = seq[k - 1], s0 = seq[k - 2];
+    if (li - s2.conf > formingBars) break;
+    const sell = s2.kind === 'H' && s1.kind === 'L' && s0.kind === 'H' && s2.wick > s0.wick;
+    const buy = s2.kind === 'L' && s1.kind === 'H' && s0.kind === 'L' && s2.wick < s0.wick;
+    if (!sell && !buy) continue;
+    const side: 1 | -1 = sell ? -1 : 1;
+    if (seen.has(String(side))) continue; // the newest pattern per side
+    let alive = true;
+    for (let i = s2.conf; i <= li && alive; i++) {
+      const x = b[i];
+      if (sell ? x.h > s2.wick : x.l < s2.wick) alive = false; // head exceeded: no QML
+      else if (sell ? (p.qmlMssClose ? x.c < s1.wick : x.l < s1.wick) : p.qmlMssClose ? x.c > s1.wick : x.h > s1.wick) alive = false; // MSS: confirmed
+    }
+    if (!alive) continue;
+    seen.add(String(side));
+    out.push({ stage: 'forming', side, qml: s0.body, head: s2.wick, mss: s1.wick, h1: s0.i, l1: s1.i, h2: s2.i, distAtr: Math.abs(last - s1.wick) / a, ago: li - s2.conf });
+  }
+  for (const L of res.levels) {
+    if (L.type !== 'QML' || !L.qm || L.iAct < li - recent || L.state === 'broken' || L.touches.length) continue;
+    out.push({ stage: 'new', side: L.side, qml: L.price, head: L.qm.head, mss: L.qm.mssPrice, h1: L.qm.h1, l1: L.qm.l1, h2: L.qm.h2, mssI: L.iAct, distAtr: Math.abs(last - L.price) / a, ago: li - L.iAct });
+  }
+  return out.sort((x, y) => (x.stage === y.stage ? x.distAtr - y.distAtr : x.stage === 'new' ? -1 : 1));
+}
+
 /**
  * Higher-timeframe direction at bar i (the guide's step 1): the most recent structure event — a QML (its side), an
  * RBS (up) or an SBR (down) — confirmed at or before bar i. 0 = none yet.

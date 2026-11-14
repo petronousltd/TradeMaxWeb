@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.36 — MSNR scan: QM box early stage
+
+- msnrQmEarly (src/indicators/msnr.ts): QM boxes before / right after they appear — forming (high, low, higher high
+  or the mirror, head intact, no MSS close yet; distance to the MSS line in ATR) and new (MSS within 10 bars, price not
+  back at the QML yet). MSNR scan filters "QM box early stage", "QM box forming", "New QM box" and a QM box column
+  (side, stage, head, MSS needed, QML, distances); QML is always detected in the scan. Checked live on Deriv 15m.
+  tests/msnr.test.ts (15).
+
 ## v1.42.35 — Scanners: 1m, 5m, 15m, 30m everywhere
 
 - Every scanner offers 1m, 5m, 15m and 30m: MSNR (1m / 5m / 30m added; A+ direction 1m→15m, 5m→1H, 30m→4H), CRT
