@@ -21,8 +21,10 @@ import { CDX_UI_DEFAULTS, cdxParamsOf, CdxSettings } from './cdxMount';
 
 const KEY = 'trademax.drtCdxScan.v1';
 const TFS: Array<[number, string]> = [
+  [60_000, '1m'],
   [300_000, '5m'],
   [900_000, '15m'],
+  [1_800_000, '30m'],
   [3_600_000, '1h'],
   [14_400_000, '4h'],
   [86_400_000, '1D'],

@@ -21,14 +21,19 @@ const KEY = 'trademax.crtScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const CRT_TFS: Array<[number, string]> = [
+  [5 * M, '5m'],
+  [15 * M, '15m'],
   [30 * M, '30m'],
   [H, '1H'],
   [4 * H, '4H'],
   [24 * H, '1D'],
 ];
+/** Entries run on a lower timeframe than the CRT candle (1m is the lowest: a 1m CRT candle has none below it). */
 const ENTRY_TFS: Array<[number, string]> = [
+  [M, '1m'],
   [5 * M, '5m'],
   [15 * M, '15m'],
+  [30 * M, '30m'],
   [H, '1H'],
 ];
 const MODEL_TXT: Record<CrtEntry['model'], string> = { fibo: 'CRT Fibo', ifvg: 'iFVG', demand: 'Demand / Supply', golden: 'Golden Zone' };
@@ -218,7 +223,9 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       const grid = new PriceGrid(1);
       const cs = crtSettings();
       const p = crtParamsOf(cs);
-      const { tf, entryTf } = S;
+      const { tf } = S;
+      // Entries must run below the CRT candle: a picked entry timeframe at or above it falls back to the highest one below.
+      const entryTf = S.entryTf < tf ? S.entryTf : ([...ENTRY_TFS].reverse().find(([v]) => v < tf)?.[0] ?? M);
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const r = rows[next++];

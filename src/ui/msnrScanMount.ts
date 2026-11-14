@@ -21,13 +21,16 @@ const KEY = 'trademax.msnrScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const TFS: Array<[number, string]> = [
+  [M, '1m'],
+  [5 * M, '5m'],
   [15 * M, '15m'],
+  [30 * M, '30m'],
   [H, '1H'],
   [4 * H, '4H'],
   [24 * H, '1D'],
 ];
 /** The guide's direction timeframe for each scan timeframe. */
-const HTF_OF: Record<number, number> = { [15 * M]: H, [H]: 4 * H, [4 * H]: 24 * H };
+const HTF_OF: Record<number, number> = { [M]: 15 * M, [5 * M]: H, [15 * M]: H, [30 * M]: 4 * H, [H]: 4 * H, [4 * H]: 24 * H };
 type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence';
 const FILTERS: Array<[Filter, string]> = [
   ['any', 'Anything in play'],

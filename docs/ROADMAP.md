@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.35 — Scanners: 1m, 5m, 15m, 30m everywhere
+
+- Every scanner offers 1m, 5m, 15m and 30m: MSNR (1m / 5m / 30m added; A+ direction 1m→15m, 5m→1H, 30m→4H), CRT
+  (CRT candles 5m / 15m added, entries 1m / 30m added; an entry timeframe at or above the CRT candle falls back to the
+  highest one below it), DRT × CDX, CDX, DRT, DRT HH/LL, DRT predictor, Liquidity, TM, ROC signals. Reversal scan and
+  the setups watchlist already had them. Checked live: MSNR scan on Deriv at 1m.
+
 ## v1.42.34 — Flip calculator: auto-trade (Deriv), compounding, break-even, per-trade portion
 
 - Flip calculator → Auto-trade (src/exec/flipAuto.ts, src/ui/flipCalcMount.ts): on a new signal of the selected
