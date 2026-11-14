@@ -14,7 +14,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar, Trade } from '../core/types';
 import type { MarketFeed } from '../feeds/feed';
-import { MboReplayFeed, parseMboFile } from '../feeds/mbo';
+import { mboSourceOf, MboReplayFeed, parseMboFile } from '../feeds/mbo';
 import { Notifier } from '../setups/notify';
 import {
   accumulate,
@@ -224,7 +224,9 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
 
   const ensure = () => {
     const feed = app.feed;
-    const wantMbo = S.source === 'auto' && feed instanceof MboReplayFeed;
+    // Exact mode for any feed that hands out raw MBO events: an MBO file replay or Databento live `mbo`.
+    const mboSrc = mboSourceOf(feed);
+    const wantMbo = S.source === 'auto' && mboSrc !== undefined;
     const m: 'mbo' | 'est' = wantMbo ? 'mbo' : 'est';
     const key = `${m}|${S.chainMs}|${S.estPrints}|${S.pivot}|${tick()}|${JSON.stringify({ ...S, enabled: 0, labels: 0, vline: 0, marker: 0, markerSize: 0, glow: 0, fillOpacity: 0, buyColor: 0, sellColor: 0, symmetric: 0, accum: 0, halfLife: 0, period: 0, units: 0, signal: 0, targetR: 0, alertRuns: 0, alertHunt: 0, pools: 0 })}`;
     if (feed === feedRef && key === engineKey) return;
@@ -238,9 +240,9 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
     est = undefined;
     poolsKey = '';
     curBar = -2;
-    if (mode === 'mbo' && feed instanceof MboReplayFeed) {
+    if (mode === 'mbo' && mboSrc && feed) {
       classifier = new MboStopClassifier((t) => onStop(t), { chainMs: S.chainMs, reorderWindow: DEFAULT_MBO.reorderWindow });
-      offMbo = feed.onMbo((e) => classifier?.push(e));
+      offMbo = mboSrc.onMbo((e) => classifier?.push(e));
       feed.onStatus((st) => {
         if (st === 'done' && feed === feedRef) {
           classifier?.flush();
@@ -300,6 +302,9 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
       est.setLevels(pd ? [...lp.highs, pd.h] : lp.highs, pd ? [...lp.lows, pd.l] : lp.lows);
     }
     est.onTrade({ ts: t.ts, price: t.price, size: t.size, side: t.side });
+    // Thin feeds: runs are grouped over the same (wider) window the detector adapted to.
+    const w = est.effective.windowMs;
+    if (grouper && grouper.filters.maxWindowMs !== w) grouper.setFilters({ ...grouper.filters, maxWindowMs: w });
   };
   app.tradeTaps.add(tap);
 
@@ -609,7 +614,7 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
         g.font = '11px system-ui, sans-serif';
         g.textAlign = 'center';
         g.textBaseline = 'middle';
-        g.fillText(mode === 'est' ? 'Waiting for stop runs — estimated from live trades (load an MBO file for exact stops)' : 'Waiting for stop runs in the MBO replay…', p.plotR / 2, p.top + H / 2 + 4);
+        g.fillText(mode === 'est' ? `Waiting for stop runs — estimated from trades: ${estText()}` : 'Waiting for stop runs in the MBO replay…', p.plotR / 2, p.top + H / 2 + 4);
       }
       // Crosshair: dashed line, circles and boxed values.
       const i = p.hover;
@@ -725,6 +730,13 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
     if (!t) return `No test for this timeframe (tested: 1m, 5m, 15m on ${STUDY.markets?.join(', ')} over ${STUDY.days} days, estimated mode) — unproven.`;
     return `${tf}: ${t.test.n} out-of-sample trades · win ${pct(t.test.win)} · ${rr(t.test.avgR)} per trade after costs (t ${t.test.t ?? '—'}; before costs ${rr(t.test.grossR)}) · grade ${t.grade.toUpperCase()}`;
   };
+  /** The estimated detector's thresholds in use (adapted to this feed's print rate). */
+  function estText(): string {
+    const e = est?.effective;
+    if (!e) return `${S.estPrints} same-side prints in ${DEFAULT_EST.windowMs} ms breaking a swing / prior-day level`;
+    if (e.learning) return `learning this feed's print rate (${S.estPrints} prints in ${e.windowMs} ms until then)`;
+    return `${e.minPrints}+ same-side prints within ${e.windowMs} ms over 3+ prices, breaking a swing / prior-day level (adapted to this feed: median ${e.medianGapMs} ms between prints)`;
+  }
   const detText = () => {
     const tf = TF_LABEL[app.cfg.timeframeMs] ?? '5m';
     const d = STUDY.detection?.[tf];
@@ -738,7 +750,7 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
       <label>Source ${sel('source', [['auto', 'MBO when replaying a file, else estimated'], ['est', 'Always estimated (trades)']])}</label>
       <div class="stk-note">Now: <b>${mode === 'mbo' ? 'MBO — exact stop classification' : 'EST — estimated from trades'}</b>. Exact stops need market-by-order data (CME MBO via Databento). Load a Databento <code>mbo</code> file (.dbn uncompressed, .csv or .json) to replay it through the chart:</div>
       <button class="stk-btn" data-stk="load">Load MBO file…</button>
-      ${num('chainMs', 'Chain window (ms, MBO)', 1, 0)}${num('estPrints', 'EST: min prints in 300 ms', 1, 3)}
+      ${num('chainMs', 'Chain window (ms, MBO)', 1, 0)}${num('estPrints', 'EST: max prints needed (busy feeds)', 1, 3)}<div class="stk-note">EST now: ${esc(estText())}</div>
       <div class="stk-sec">Stop runs</div>
       ${chk('showRuns', 'Show stop runs')}${num('minVolume', 'Min volume (MBO, contracts)', 1, 0)}${num('estMinVolume', 'Min volume (EST)', 0.01, 0)}${num('maxWindowMs', 'Max window (ms, MBO)', 10, 1)}${num('minRangeTicks', 'Min range (ticks)', 1, 0)}${num('maxRangeTicks', 'Max range (ticks, MBO)', 1, 1)}${num('minStops', 'Min stops count (MBO)', 1, 1)}${num('maxStops', 'Max stops count (0 = none)', 1, 0)}${chk('onlyMulti', 'Only multi-level runs (MBO)')}
       <div class="stk-sec">Sub-chart</div>

@@ -90,7 +90,7 @@ export function parseFuturesInput(input: string, now = Date.now()): FuturesContr
 
 const DX_MIC: Record<string, string> = { CME: 'XCME', CBOT: 'XCBT', NYMEX: 'XNYM', COMEX: 'XCEC' };
 
-export type VendorId = 'ib' | 'iqfeed' | 'dxfeed' | 'exante' | 'rithmic';
+export type VendorId = 'ib' | 'iqfeed' | 'dxfeed' | 'exante' | 'rithmic' | 'databento';
 
 /** Vendor symbol for a contract. */
 export function contractSymbol(vendor: VendorId, c: FuturesContract): string {
@@ -109,6 +109,10 @@ export function contractSymbol(vendor: VendorId, c: FuturesContract): string {
       return `${c.root} ${c.year}${String(c.month).padStart(2, '0')}`;
     case 'rithmic':
       return `${c.root}${code}${c.year % 10}`;
+    case 'databento':
+      // GLBX.MDP3 raw symbol (one year digit) for a typed contract; otherwise Databento's volume-led continuous
+      // front month (resolved and rolled by Databento itself, stype_in=continuous).
+      return c.explicit ? `${c.root}${code}${c.year % 10}` : `${c.root}.v.0`;
   }
 }
 
@@ -127,6 +131,8 @@ export function vendorSymbol(vendor: VendorId, input: string, now = Date.now()):
 export function rootOfVendorSymbol(sym: string): string | undefined {
   let s = sym.trim().toUpperCase();
   s = s.replace(/^\//, '').replace(/:[A-Z]+$/, '').replace(/\{.*\}$/, '');
+  const cont = /^([A-Z0-9]+)\.[CVN]\.\d{1,2}$/.exec(s); // Databento continuous: ES.v.0, CL.c.1, GC.n.0
+  if (cont) s = cont[1];
   const dot = /^([A-Z0-9]+)\.[A-Z]+(?:\.[FGHJKMNQUVXZ]\d{4})?$/.exec(s);
   if (dot) s = dot[1];
   s = s.replace(/#C?$/, '');
@@ -156,6 +162,7 @@ export function vendorPresets(vendor: VendorId, now = Date.now()): Array<{ symbo
     dxfeed: ['/NQ:XCME', '/ES:XCME'],
     exante: [],
     rithmic: [],
+    databento: ['ES.c.0', 'NQ.c.0', 'CL.n.0', 'GC.n.0'],
   };
   for (const r of raw[vendor]) out.push({ symbol: r, name: `${r} (vendor symbol, verbatim)` });
   return out;

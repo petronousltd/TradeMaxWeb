@@ -1,10 +1,11 @@
 import { ATAS_PRESETS } from '../feeds/atasPresets';
-import { desktopVendorApi, desktopVendorTransport, listRithmicSystems, testDxFeed, testExante, testIb, testIqFeed, testRithmic, VENDOR_KINDS } from '../feeds/vendors';
+import { desktopVendorApi, desktopVendorTransport, listRithmicSystems, testDatabento, testDxFeed, testExante, testIb, testIqFeed, testRithmic, VENDOR_KINDS } from '../feeds/vendors';
 import type { VendorKind } from '../feeds/vendors';
 import { IB_SETUP } from '../feeds/vendors/ib';
 import { IQFEED_SETUP } from '../feeds/vendors/iqfeed';
 import { DXFEED_SETUP } from '../feeds/vendors/dxlink';
 import { EXANTE_SETUP } from '../feeds/vendors/exante';
+import { DATABENTO_SETUP } from '../feeds/vendors/databento';
 import { RITHMIC_SETUP, RITHMIC_SYSTEMS, RITHMIC_TEST_GATEWAY } from '../feeds/vendors/rithmic';
 import { BROKER_KINDS } from '../exec/brokers';
 import { desktopBrokerTransport } from '../exec/brokers/attach';
@@ -39,6 +40,13 @@ const FIELDS: Record<string, FieldDef[]> = {
     { name: 'gateway', label: 'Gateway', hint: 'wss://rituz00100.rithmic.com:443 = Rithmic Test; production gateways come from Rithmic after conformance' },
     { name: 'appName', label: 'App name', hint: 'the application name Rithmic approved for you (conformance); TradeMax by default' },
     { name: 'appVersion', label: 'App version' },
+  ],
+  databento: [
+    { name: 'apiKey', label: 'API key', secret: true, hint: 'db-… from databento.com → Portal → API keys; used only in the main process (hashed for the Live login, Basic auth for history)' },
+    { name: 'dataset', label: 'Dataset', hint: 'GLBX.MDP3 = CME Group futures (CME, CBOT, NYMEX, COMEX)' },
+    { name: 'depth', label: 'Depth schema', hint: 'mbp-10 (10 levels, default) · mbp-1 (top of book, cheaper) · none (trades only). The MBO feed always uses mbo.' },
+    { name: 'histBars', label: 'History: 1-min bars', type: 'number', hint: 'ohlcv-1m candles loaded on connect (0 = off); billed per byte by Databento' },
+    { name: 'histTradeMinutes', label: 'History: trade minutes', type: 'number', hint: 'minutes of exact trades loaded on connect (0 = off, max 240); billed per byte by Databento' },
   ],
   ib: [
     { name: 'host', label: 'Host', hint: '127.0.0.1 = TWS / IB Gateway on this PC' },
@@ -82,7 +90,7 @@ const FIX_FIELDS: FieldDef[] = [
   { name: 'targetSubId', label: 'TargetSubID', hint: 'only if the venue asks for it' },
 ];
 
-const SETUP: Record<string, string> = { rithmic: RITHMIC_SETUP, ib: IB_SETUP, iqfeed: IQFEED_SETUP, exante: EXANTE_SETUP, dxfeed: DXFEED_SETUP };
+const SETUP: Record<string, string> = { rithmic: RITHMIC_SETUP, ib: IB_SETUP, iqfeed: IQFEED_SETUP, exante: EXANTE_SETUP, dxfeed: DXFEED_SETUP, databento: DATABENTO_SETUP };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: Array<Node | string>): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -109,7 +117,7 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
     el('h3', { text: 'Connections — brokers & data vendors (your account)' }),
     el('div', {
       class: 'muted',
-      text: 'Native connectors for Rithmic, Interactive Brokers, IQFeed, dxFeed (and dxFeed resellers) and Exante, using your own account. Settings are stored only on this PC (TradeMax userData, secrets OS-encrypted when Windows allows) and sent only to that vendor’s endpoint or your local gateway. Then pick the connection in Home → Feed → "Brokers & data vendors".',
+      text: 'Native connectors for Rithmic, Interactive Brokers, Databento (CME futures, billed per usage by Databento plus CME license fees), IQFeed, dxFeed (and dxFeed resellers) and Exante, using your own account. Settings are stored only on this PC (TradeMax userData, secrets OS-encrypted when Windows allows) and sent only to that vendor’s endpoint or your local gateway. Then pick the connection in Home → Feed → "Brokers & data vendors".',
     }),
   );
 
@@ -138,15 +146,25 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
       rithmicBox(v);
       continue;
     }
+    // Both Databento feeds (MBP-10 and MBO) share one stored connection: the box is shown once, under 'databento'.
+    if (v.vendor === 'databento' && v.kind !== 'databento') continue;
     const schemaKey = v.vendor === 'dxfeed' ? 'dxfeed' : v.vendor;
     conns.push({
-      cfgKey: v.kind,
-      feeds: v.kind,
+      cfgKey: v.vendor === 'databento' ? 'databento' : v.kind,
+      feeds: v.vendor === 'databento' ? VENDOR_KINDS.filter((x) => x.vendor === 'databento').map((x) => x.kind).join(' ') : v.kind,
       label: v.label,
       defs: FIELDS[schemaKey],
       setup: SETUP[schemaKey] ?? '',
       test: (c) =>
-        v.vendor === 'ib' ? testIb(transport, Number(c.clientId) || 0) : v.vendor === 'iqfeed' ? testIqFeed(transport) : v.vendor === 'exante' ? testExante(transport) : testDxFeed(transport, v.kind, !!c.hasToken),
+        v.vendor === 'ib'
+          ? testIb(transport, Number(c.clientId) || 0)
+          : v.vendor === 'iqfeed'
+            ? testIqFeed(transport)
+            : v.vendor === 'exante'
+              ? testExante(transport)
+              : v.vendor === 'databento'
+                ? testDatabento(transport)
+                : testDxFeed(transport, v.kind, !!c.hasToken),
     });
   }
   // Institutional FX venues (FIX): one stored session per venue, used by its own feed and by the multi-venue feed.

@@ -63,6 +63,116 @@ async function getJson<T>(url: string, signal: AbortSignal, init?: RequestInit, 
   return (await r.json()) as T;
 }
 
+// ───────────────────────────── Databento Historical API ─────────────────────────────
+
+/**
+ * Databento Historical API (https://hist.databento.com, timeseries.get_range), used by the Databento live feed for
+ * its backfill: `ohlcv-1m` candles + recent `trades` (exact aggressor side), JSON lines. The request itself runs in
+ * the desktop main process (Basic auth with the stored key; the key never reaches this page) — this module only
+ * builds the form and parses the answer. Databento bills historical requests per byte returned: keep ranges short.
+ */
+export interface DatabentoRange {
+  dataset: string;
+  symbol: string;
+  stypeIn: 'raw_symbol' | 'continuous' | 'parent' | 'instrument_id';
+  schema: 'ohlcv-1m' | 'trades';
+  startMs: number;
+  endMs: number;
+  limit?: number;
+}
+
+const msToNs = (ms: number) => (BigInt(Math.floor(ms)) * 1_000_000n).toString();
+
+/** `/v0/timeseries.get_range?<form>` for the main process (form fields go into the POST body there). */
+export function databentoRangePath(r: DatabentoRange): string {
+  const q = new URLSearchParams({
+    dataset: r.dataset,
+    symbols: r.symbol,
+    stype_in: r.stypeIn,
+    schema: r.schema,
+    start: msToNs(r.startMs),
+    end: msToNs(r.endMs),
+    encoding: 'json',
+    pretty_px: 'true',
+    pretty_ts: 'false',
+    map_symbols: 'false',
+  });
+  if (r.limit) q.set('limit', String(Math.floor(r.limit)));
+  return `/v0/timeseries.get_range?${q.toString()}`;
+}
+
+const DB_UNDEF_PX = '9223372036854775807';
+
+/** ns (number / digit string) or ISO-8601 with up to 9 fractional digits → epoch ms. */
+export function databentoTsMs(v: unknown): number {
+  if (typeof v === 'number') return v > 1e17 ? v / 1e6 : v;
+  const s = String(v ?? '').trim();
+  if (/^\d{16,}$/.test(s)) return Number(BigInt(s) / 1000n) / 1000;
+  const m = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/.exec(s);
+  if (m) return Date.parse(`${m[1]}${m[3] ?? 'Z'}`) + (m[2] ? Number(`0.${m[2]}`) * 1000 : 0);
+  return NaN;
+}
+
+/** pretty_px decimal string, or a 1e-9 fixed-point integer (pretty_px off). 0 = undefined price. */
+export function databentoPx(v: unknown): number {
+  const s = String(v ?? '').trim();
+  if (!s || s === 'null' || s === DB_UNDEF_PX) return 0;
+  if (/^-?\d{12,}$/.test(s)) return Number(BigInt(s)) / 1e9;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function dbJsonLines(text: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line) as unknown;
+      if (r && typeof r === 'object') out.push(r as Record<string, unknown>);
+    } catch {
+      /* skip a broken line */
+    }
+  }
+  return out;
+}
+
+const dbTs = (r: Record<string, unknown>) => databentoTsMs(((r.hd ?? {}) as Record<string, unknown>).ts_event ?? r.ts_event);
+
+/** `ohlcv-1m` JSON lines → candles (open time), ascending. */
+export function parseDatabentoBars(text: string): Candle[] {
+  const out: Candle[] = [];
+  for (const r of dbJsonLines(text)) {
+    const k: Candle = { t: dbTs(r), o: databentoPx(r.open), h: databentoPx(r.high), l: databentoPx(r.low), c: databentoPx(r.close), v: Number(r.volume ?? 0) || 0 };
+    if (Number.isFinite(k.t) && k.c > 0 && k.h >= k.l) out.push(k);
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** `trades` JSON lines → trades with Databento's aggressor side (B = buy, A = sell; N = dropped). */
+export function parseDatabentoTrades(text: string): Array<{ ts: number; price: number; size: number; side: 'buy' | 'sell' }> {
+  const out: Array<{ ts: number; price: number; size: number; side: 'buy' | 'sell' }> = [];
+  for (const r of dbJsonLines(text)) {
+    const side = String(r.side ?? '');
+    if (side !== 'B' && side !== 'A') continue;
+    const t = { ts: dbTs(r), price: databentoPx(r.price), size: Number(r.size ?? 0) || 0, side: side === 'B' ? ('buy' as const) : ('sell' as const) };
+    if (Number.isFinite(t.ts) && t.price > 0 && t.size > 0) out.push(t);
+  }
+  return out.sort((a, b) => a.ts - b.ts);
+}
+
+/**
+ * The latest end Databento says is available, from a 422 "end after available end" error body (ISO time in the
+ * message), so the request can be retried once with that end.
+ */
+export function databentoAvailableEnd(body: string): number | undefined {
+  if (!/available/i.test(body)) return undefined;
+  let last: string | undefined;
+  for (const x of body.matchAll(/(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/g)) last = x[1];
+  if (!last) return undefined;
+  const ms = databentoTsMs(last.replace(' ', 'T'));
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
 // ───────────────────────────── US stocks (Alpaca IEX, Finnhub) ─────────────────────────────
 
 const ALPACA_TF: Record<number, string> = { [M]: '1Min', [5 * M]: '5Min', [15 * M]: '15Min', [30 * M]: '30Min', [H]: '1Hour', [4 * H]: '4Hour', [D]: '1Day' };

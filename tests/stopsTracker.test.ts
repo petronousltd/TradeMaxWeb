@@ -166,6 +166,41 @@ describe('estimated mode', () => {
   });
 });
 
+describe('estimated mode adapts to thin feeds', () => {
+  it('a busy feed keeps the tested 15 prints / 300 ms', () => {
+    const d = new EstimatedStopDetector({ minPrints: 15, windowMs: 300, minLevels: 3, nearTicks: 2, adaptive: true }, 0.1, () => undefined);
+    d.setLevels([], []);
+    // 20 prints per 100 ms, alternating sides, dense same-side clusters in the tail.
+    for (let i = 0; i < 6000; i++) d.onTrade({ ts: i * 5, price: 100 + (i % 7) * 0.1, size: 1, side: i % 3 === 0 ? 'buy' : 'sell' });
+    expect(d.effective).toMatchObject({ minPrints: 15, windowMs: 300, learning: false });
+  });
+
+  it('a thin quote feed (a print every ~150 ms) widens the window and lowers the count, and then catches the burst', () => {
+    const got: StopTrade[] = [];
+    const d = new EstimatedStopDetector({ minPrints: 15, windowMs: 300, minLevels: 3, nearTicks: 2, adaptive: true }, 0.01, (t) => got.push(t));
+    d.setLevels([], [99]);
+    let ts = 0;
+    let p = 100;
+    // Learning: a calm, two-sided quote stream around 100.
+    for (let i = 0; i < 1500; i++) {
+      ts += 150;
+      p = +(100 + ((i * 7919) % 11) * 0.01 - 0.05).toFixed(2);
+      d.onTrade({ ts, price: p, size: 1, side: i % 2 ? 'buy' : 'sell' });
+    }
+    const e = d.effective;
+    expect(e.learning).toBe(false);
+    expect(e.windowMs).toBeGreaterThan(300);
+    expect(e.windowMs).toBeLessThanOrEqual(2000);
+    expect(e.minPrints).toBeLessThan(15);
+    expect(e.minPrints).toBeGreaterThanOrEqual(5);
+    expect(got).toEqual([]); // calm tape: nothing fires
+    // A fast sell burst from 99.01 through the 99 swing low: 10 prints in 450 ms over 5 prices.
+    for (let i = 0; i < 10; i++) d.onTrade({ ts: ts + 50 * (i + 1), price: +(99.01 - Math.floor(i / 2) * 0.01).toFixed(2), size: 1, side: 'sell' });
+    expect(got.length).toBeGreaterThanOrEqual(e.minPrints);
+    expect(got.every((t) => t.side === 'SELL')).toBe(true);
+  });
+});
+
 describe('stop pools and the stop-hunt reversal', () => {
   const mk = (ls: number[]): PoolBar[] => ls.map((l, i) => ({ t: i * 60_000, o: l + 1, h: l + 2, l, c: l + 1 }));
   it('finds swing lows (pivot 5) and when they were swept; live pools exclude unconfirmed / swept levels', () => {

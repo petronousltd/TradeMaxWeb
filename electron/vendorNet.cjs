@@ -10,6 +10,9 @@
 //     rithmic WebSocket (binary protobuf) to the configured R | Protocol API gateway; the user / password are
 //             written into RequestLogin here (rithmicLogin.cjs), never by the renderer
 //     exante  HTTPS GET streams / requests to the configured base URL with HTTP Basic auth (app id : access key)
+//     databento TCP to <dataset>.lsg.databento.com:13000 (Live API); the CRAM login is answered here with the stored
+//             key (databentoLive.cjs) and the renderer sees the DBN stream only after it succeeded; Historical API
+//             POSTs to hist.databento.com with Basic auth (key : '')
 //   Every connection goes only to that vendor's configured endpoint / local gateway.
 // - Secret placeholders written by the renderer ({{token}}, {{login}}, {{password}}) are filled in here, only on
 //   that vendor's own connection. Nothing in this module logs; errors returned to the renderer never contain secrets.
@@ -22,6 +25,7 @@ const { connectWebSocket } = require('./wsClient.cjs');
 const { fillRithmicLogin } = require('./rithmicLogin.cjs');
 const tls = require('node:tls');
 const { fillFixLogon } = require('./fixLogon.cjs');
+const databento = require('./databentoLive.cjs');
 
 const DX_PRESETS = ['dxfeed', 'dxfeed:dfprime', 'dxfeed:dprimevu', 'dxfeed:ttp'];
 
@@ -65,6 +69,13 @@ const SCHEMA = {
     fields: { connName: '', gateway: 'wss://rituz00100.rithmic.com:443', systemName: 'Rithmic Test', appName: 'TradeMax', appVersion: '1.0', aggregatedQuotes: true, timeoutMs: 10000 },
     secrets: ['user', 'password'],
   },
+  // Databento: Live API (raw TCP, CRAM — the key is hashed with the gateway's challenge here, never sent) and the
+  // Historical API (HTTPS Basic auth, key as user). liveHost '' = <dataset>.lsg.databento.com; histBase pinned to
+  // databento.com (or loopback for local tests).
+  databento: {
+    fields: { dataset: 'GLBX.MDP3', depth: 'mbp-10', liveHost: '', livePort: 13000, histBase: 'https://hist.databento.com', histBars: 600, histTradeMinutes: 30 },
+    secrets: ['apiKey'],
+  },
 };
 /**
  * Institutional FX venues over FIX market-data sessions (src/feeds/venue: LMAX FIX 4.4, Cboe FX BookFeed FIX 4.2).
@@ -94,6 +105,31 @@ function validField(vendor, name, v) {
       return (u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname))) && !u.username && !u.password;
     } catch {
       return false;
+    }
+  }
+  if (vendor === 'databento') {
+    switch (name) {
+      case 'dataset':
+        return typeof v === 'string' && /^[A-Z0-9]{2,12}\.[A-Z0-9]{2,12}$/.test(v);
+      case 'depth':
+        return v === 'mbp-10' || v === 'mbp-1' || v === 'none';
+      case 'liveHost':
+        return v === '' || (typeof v === 'string' && /^[A-Za-z0-9.\-]{1,253}$/.test(v) && (isLoopbackHost(v) || /(^|\.)databento\.com$/i.test(v)));
+      case 'livePort':
+        return portOk(v);
+      case 'histBase':
+        try {
+          const u = new URL(v);
+          return ((u.protocol === 'https:' && /(^|\.)databento\.com$/i.test(u.hostname)) || (u.protocol === 'http:' && isLoopbackHost(u.hostname))) && (u.pathname === '/' || u.pathname === '') && !u.username && !u.password;
+        } catch {
+          return false;
+        }
+      case 'histBars':
+        return Number.isInteger(v) && v >= 0 && v <= 5000;
+      case 'histTradeMinutes':
+        return Number.isInteger(v) && v >= 0 && v <= 240;
+      default:
+        return false;
     }
   }
   switch (name) {
@@ -171,6 +207,7 @@ const TRUSTED_HOSTS = {
   dxfeed: /(^|\.)dxfeed\.com$/i,
   lmax: /(^|\.)lmax\.com$/i,
   cboefx: /(^|\.)cboe\.com$/i,
+  databento: /(^|\.)databento\.com$/i,
 };
 function trustedEndpoint(vendor, url) {
   let host;
@@ -190,6 +227,7 @@ function validSecret(vendor, name, v) {
   if (vendor === 'iqfeed' && /,/.test(v)) return false; // IQFeed fields are comma-separated
   if (FIX_VENUES.includes(vendor) && (/[\u0000-\u001f\u007f]/.test(v) || /[^ -ÿ]/.test(v))) return false; // FIX: no SOH / control chars, latin-1
   if (vendor === 'exante' && name === 'appId' && v.includes(':')) return false; // Basic auth user part
+  if (vendor === 'databento' && !/^[A-Za-z0-9_\-]{8,128}$/.test(v)) return false; // db-… keys; also Basic auth user part
   return true;
 }
 
@@ -416,6 +454,101 @@ function createVendorNet(opts) {
     return { ok: true };
   }
 
+  /**
+   * Databento Live: TCP to the dataset's gateway; the CRAM login is done here with the stored key. The renderer sees
+   * 'open' only after the gateway accepted the login, then gets the DBN bytes; it may only write subscription /
+   * start_session lines (databentoLive.validClientLine).
+   */
+  function openDatabento(id) {
+    const f = entry('databento').fields;
+    const key = secret('databento', 'apiKey');
+    if (!key) return { ok: false, error: 'Databento API key not set (Tools → Connections → Databento)' };
+    const host = f.liveHost || databento.gatewayHost(f.dataset);
+    const port = f.livePort || databento.DEFAULT_PORT;
+    if (selfTarget(host, port)) return { ok: false, error: SELF };
+    const sock = net.connect({ host, port });
+    sock.setNoDelay(true);
+    const c = { vendor: 'databento', kind: 'databento', sock, closed: false, authed: false };
+    conns.set(id, c);
+    const end = (s, detail) => {
+      if (c.closed) return;
+      c.closed = true;
+      conns.delete(id);
+      try {
+        sock.destroy();
+      } catch {}
+      state(id, s, detail);
+    };
+    const hs = databento.createHandshake({ key, dataset: f.dataset, client: 'TradeMax', write: (line) => sock.write(line, 'utf8') });
+    sock.setTimeout(15000, () => {
+      if (!c.authed) end('error', `Databento login timeout ${host}:${port}`);
+    });
+    sock.on('data', (d) => {
+      if (c.closed) return;
+      if (c.authed) return data(id, new Uint8Array(d.buffer, d.byteOffset, d.length));
+      const r = hs.push(d);
+      if (r.state === 'failed') return end('error', r.error);
+      if (r.state === 'authed') {
+        c.authed = true;
+        sock.setTimeout(0);
+        state(id, 'open');
+        if (r.rest.length) data(id, new Uint8Array(r.rest.buffer, r.rest.byteOffset, r.rest.length));
+      }
+    });
+    sock.on('error', (e) => end('error', `${e && e.code ? e.code : 'socket error'} ${host}:${port}`));
+    sock.on('close', () => end(c.authed ? 'closed' : 'error', c.authed ? undefined : `Databento gateway closed the connection before login (${host}:${port})`));
+    return { ok: true };
+  }
+
+  /**
+   * One Databento Historical API call (HTTPS POST form, Basic auth = key as user, empty password). Only metadata
+   * lookups and timeseries.get_range in JSON are allowed; the renderer passes `/v0/<endpoint>?<form>`.
+   */
+  const DB_HIST = /^\/v0\/(timeseries\.get_range|metadata\.list_datasets|metadata\.list_schemas)(\?[A-Za-z0-9_=&.%:\-]{0,1500})?$/;
+  function databentoRequest(p) {
+    return new Promise((resolve) => {
+      if (typeof p !== 'string' || !DB_HIST.test(p)) return resolve({ status: 0, body: 'invalid Databento path' });
+      const key = secret('databento', 'apiKey');
+      if (!key) return resolve({ status: 0, body: 'Databento API key not set (Tools → Connections → Databento)' });
+      const f = entry('databento').fields;
+      if (urlSelfTarget(f.histBase)) return resolve({ status: 0, body: SELF });
+      const base = new URL(f.histBase);
+      const [route, form = ''] = p.split('?');
+      if (route === '/v0/timeseries.get_range' && !/(^|&)encoding=json(&|$)/.test(form)) return resolve({ status: 0, body: 'JSON encoding required' });
+      const lib = base.protocol === 'https:' ? https : http;
+      const body = Buffer.from(form, 'utf8');
+      const isGet = route !== '/v0/timeseries.get_range';
+      const r = lib.request({
+        protocol: base.protocol,
+        hostname: base.hostname,
+        port: base.port || (base.protocol === 'https:' ? 443 : 80),
+        path: isGet ? p : route,
+        method: isGet ? 'GET' : 'POST',
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${key}:`, 'utf8').toString('base64')}`,
+          Accept: 'application/json',
+          'User-Agent': 'TradeMax',
+          ...(isGet ? {} : { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': body.length }),
+        },
+        timeout: 30000,
+      });
+      r.on('timeout', () => r.destroy(new Error('timeout')));
+      r.on('response', (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (d) => {
+          size += d.length;
+          if (size <= 40_000_000) chunks.push(d);
+        });
+        res.on('end', () => resolve({ status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8').split(key).join('***') }));
+        res.on('error', () => resolve({ status: res.statusCode || 0, body: '' }));
+      });
+      r.on('error', (er) => resolve({ status: 0, body: er && er.code ? er.code : 'network error' }));
+      if (!isGet) r.write(body);
+      r.end();
+    });
+  }
+
   function openWs(id, vendor) {
     const url = vendor === 'rithmic' ? entry(vendor).fields.gateway : entry(vendor).fields.endpoint;
     if (!url) return { ok: false, error: vendor === 'rithmic' ? 'no Rithmic gateway configured (Tools → Connections)' : 'no dxLink endpoint configured (Tools → Connections)' };
@@ -588,6 +721,7 @@ function createVendorNet(opts) {
       if (vendor === 'rithmic' && (channel === 'ws' || channel === 'hist')) return openWs(id, vendor);
       if (vendor === 'exante' && channel === 'stream') return openExanteStream(id, String((o && o.path) || ''));
       if (FIX_VENUES.includes(vendor) && channel === 'fix') return openFix(id, vendor);
+      if (vendor === 'databento' && channel === 'stream') return openDatabento(id);
       if (BROKERS[vendor] && BROKERS[vendor].ws) return openBrokerWs(id, vendor, channel);
     } catch (e) {
       conns.delete(id);
@@ -640,6 +774,12 @@ function createVendorNet(opts) {
       else return false;
       return true;
     }
+    if (c.kind === 'databento') {
+      // Subscription / start_session lines only, after the login; never a placeholder or an auth line.
+      if (!c.authed || !databento.validClientLine(d)) return false;
+      c.sock.write(d, 'utf8');
+      return true;
+    }
     if (c.kind === 'fix') {
       // Text FIX only; the stored username / password go into the Logon (35=A) 553 / 554 and nowhere else.
       const out = fillFixLogon(typeof d === 'string' ? d : undefined, { username: secret(c.vendor, 'username'), password: secret(c.vendor, 'password') });
@@ -670,7 +810,7 @@ function createVendorNet(opts) {
     c.closed = true;
     conns.delete(id);
     try {
-      if (c.kind === 'tcp' || c.kind === 'fix') c.sock.destroy();
+      if (c.kind === 'tcp' || c.kind === 'fix' || c.kind === 'databento') c.sock.destroy();
       else if (c.kind === 'ws') c.ws.close();
       else if (c.kind === 'http' && c.req) c.req.destroy();
     } catch {}
@@ -683,6 +823,7 @@ function createVendorNet(opts) {
   /** One authenticated Exante GET; resolves {status, body}. */
   function request(vendor, p) {
     return new Promise((resolve) => {
+      if (vendor === 'databento') return resolve(databentoRequest(p));
       if (vendor !== 'exante') return resolve({ status: 0, body: 'unsupported vendor' });
       if (typeof p !== 'string' || !EXANTE_REQUEST.test(p)) return resolve({ status: 0, body: 'invalid Exante path' });
       exanteRequest(

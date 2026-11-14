@@ -40,31 +40,54 @@ export function parseDbn(buf: Uint8Array): MboFile {
       off += len;
       continue;
     }
-    const action = String.fromCharCode(buf[off + 38]);
-    if (!ACTIONS.has(action)) {
+    const e = decodeMboRecord(buf, dv, off);
+    if (!e) {
       skipped++;
       off += len;
       continue;
     }
     const inst = dv.getUint32(off + 4, true);
-    const px = dv.getBigInt64(off + 24, true);
-    const side = String.fromCharCode(buf[off + 39]);
-    const e: MboEvent = {
-      ts: Number(dv.getBigUint64(off + 8, true)) / 1e6,
-      seq: dv.getUint32(off + 52, true),
-      action: action as MboAction,
-      side: side === 'B' || side === 'A' ? side : 'N',
-      price: px === UNDEF_PRICE ? 0 : Number(px) / 1e9,
-      size: dv.getUint32(off + 32, true),
-      orderId: dv.getBigUint64(off + 16, true).toString(),
-      flags: buf[off + 36],
-    };
     const a = byInst.get(inst) ?? [];
     a.push(e);
     byInst.set(inst, a);
     off += len;
   }
   return pickBusiest(byInst, 'dbn', skipped, (k) => `instrument ${k}`);
+}
+
+/**
+ * One DBN MBO record (rtype 0xA0, ≥ 56 bytes) at `off`: header 16 B (length, rtype, publisher, instrument_id,
+ * ts_event ns), order_id u64 @16, price i64 1e-9 @24, size u32 @32, flags u8 @36, channel u8 @37, action @38,
+ * side @39, ts_recv @40, ts_in_delta @48, sequence u32 @52. Undefined for an unknown action. Used by the DBN file
+ * parser and the Databento live feed.
+ */
+export function decodeMboRecord(buf: Uint8Array, dv: DataView, off: number): MboEvent | undefined {
+  const action = String.fromCharCode(buf[off + 38]);
+  if (!ACTIONS.has(action)) return undefined;
+  const px = dv.getBigInt64(off + 24, true);
+  const side = String.fromCharCode(buf[off + 39]);
+  return {
+    ts: Number(dv.getBigUint64(off + 8, true)) / 1e6,
+    seq: dv.getUint32(off + 52, true),
+    action: action as MboAction,
+    side: side === 'B' || side === 'A' ? side : 'N',
+    price: px === UNDEF_PRICE ? 0 : Number(px) / 1e9,
+    size: dv.getUint32(off + 32, true),
+    orderId: dv.getBigUint64(off + 16, true).toString(),
+    flags: buf[off + 36],
+  };
+}
+
+/** A feed that hands out raw MBO events (file replay, Databento live `mbo`). */
+export interface MboSource {
+  onMbo(cb: (e: MboEvent) => void): () => void;
+}
+
+/** The feed as an MBO source when it currently delivers MBO events (Stops Tracker switches to exact mode). */
+export function mboSourceOf(feed: unknown): MboSource | undefined {
+  if (feed instanceof MboReplayFeed) return feed;
+  const f = feed as { onMbo?: unknown; mboEnabled?: unknown } | undefined;
+  return f && typeof f.onMbo === 'function' && f.mboEnabled === true ? (f as unknown as MboSource) : undefined;
 }
 
 function pickBusiest<K>(m: Map<K, MboEvent[]>, format: MboFile['format'], skipped: number, name: (k: K) => string): MboFile {

@@ -1,5 +1,6 @@
 import { MarketFeed } from '../feed';
 import { desktopVendorTransport, VendorTransport } from './common';
+import { DatabentoFeed } from './databento';
 import { DxFeedFeed } from './dxlink';
 import { ExanteFeed } from './exante';
 import { IbFeed } from './ib';
@@ -43,6 +44,20 @@ export const VENDOR_KINDS: VendorKind[] = [
     label: 'Rithmic (direct, R | Protocol API)',
     group: 'broker',
     notes: 'Your Rithmic login (broker / prop firm) via the R | Protocol API WebSocket: LastTrade with the exchange aggressor side, order book, 1-min bars + real trade history. "Rithmic Test" works now; production systems after Rithmic conformance. Desktop app.',
+  },
+  {
+    kind: 'databento',
+    vendor: 'databento',
+    label: 'Databento (CME futures, your API key)',
+    group: 'data-vendor',
+    notes: 'Databento Live API (GLBX.MDP3 — CME, CBOT, NYMEX, COMEX): trades with the exchange aggressor side, MBP-10 depth, ohlcv-1m + trade history from the Historical API. Billed by Databento per usage, plus CME license fees for live data. Desktop app.',
+  },
+  {
+    kind: 'databento:mbo',
+    vendor: 'databento',
+    label: 'Databento — MBO (order by order, Stops Tracker exact)',
+    group: 'data-vendor',
+    notes: 'Databento Live `mbo` (market by order, with the resting-book snapshot): every add / modify / cancel / fill with its order id, so Stops Tracker classifies stop orders exactly; the book is rebuilt from the orders. Heavier and pricier than MBP-10; same key and CME license as Databento. Desktop app.',
   },
   {
     kind: 'iqfeed',
@@ -123,6 +138,8 @@ export function createVendorFeed(kind: string, symbol: string, rowSizeHint: numb
       return new DxFeedFeed(kind, v.label, symbol, rowSizeHint, transport);
     case 'rithmic':
       return new RithmicFeed(symbol, rowSizeHint, transport);
+    case 'databento':
+      return new DatabentoFeed(kind, symbol, rowSizeHint, transport);
   }
 }
 
@@ -132,3 +149,4 @@ export { testIqFeed } from './iqfeed';
 export { testDxFeed } from './dxlink';
 export { testExante } from './exante';
 export { listRithmicSystems, testRithmic } from './rithmic';
+export { testDatabento } from './databento';

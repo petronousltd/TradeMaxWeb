@@ -101,6 +101,37 @@ Until then, use **Rithmic (via ATAS)** for your live Rithmic data.
 5. In TradeMax: **Feed → Interactive Brokers**, symbol **NQ**, **ES**, **GC** or **CL** (the front month is
    picked automatically), then **Start**. Approve the API connection pop-up in TWS if it appears.
 
+### Databento (CME futures with your API key, no other platform needed)
+Real CME Group data (CME, CBOT, NYMEX, COMEX: ES, NQ, CL, GC, …) straight from Databento's official API. TradeMax
+connects to the Databento Live gateway (`glbx-mdp3.lsg.databento.com`) and loads chart history from the Databento
+Historical API.
+
+> **Costs — read this first.** Databento **bills per usage**: live data and every historical request are charged
+> to your Databento account (historical data by the amount downloaded). On top of that, **CME Group charges its own
+> license fees** for live CME data, collected through Databento (non-professional / professional rates, per month).
+> TradeMax does not add or see any of these charges. Check the prices and your usage in the Databento portal before
+> you connect, and keep the history settings small (defaults: 600 one-minute bars + 30 minutes of trades per connect).
+
+1. Create an account at **databento.com** and, in the portal, enable the **CME Globex (GLBX.MDP3)** live data
+   license (this is where the CME fees are agreed).
+2. Portal → **API keys**: copy a key (it starts with `db-`).
+3. In TradeMax, **Tools → Connections → Databento**:
+   - paste the **API key**, keep **Dataset** `GLBX.MDP3`;
+   - **Depth schema**: `mbp-10` (10 levels, default), `mbp-1` (top of book, cheaper) or `none` (trades only);
+   - **History**: number of 1-minute bars and minutes of exact trades loaded on connect (0 = off);
+   - **Save → Test**. Test uses a free metadata call, so it does not cost data.
+   - The key stays on this PC (Windows-encrypted) and is used only by TradeMax's background process: the live login
+     sends only a one-time hash of it (Databento's challenge-response), history uses it as the HTTPS login.
+4. In TradeMax: **Feed → Databento**, symbol **NQ**, **ES**, **GC** or **CL** (Databento's volume-led front month,
+   for example `NQ.v.0`, rolled by Databento), a contract such as `NQZ6`, or a continuous code like `ES.c.0`,
+   then **Start**.
+   - Every trade carries the exchange's real aggressor side.
+5. For the **Stops Tracker** exact mode, pick **Feed → Databento — MBO**. It streams market-by-order data (every
+   order add / modify / cancel / fill with its order id, starting with the resting book), so stop orders are
+   classified exactly instead of estimated. MBO is much heavier than MBP-10 and costs more.
+
+TradeMax only reads market data from Databento. It never sends orders there.
+
 ### IQFeed (DTN IQConnect on this PC)
 1. Subscribe to IQFeed with **CME / CBOT / NYMEX / COMEX real-time** exchange fees.
 2. Install **IQFeed Client** from DTN, start **IQConnect**, and log in with your IQFeed login. Tick *Save
@@ -132,5 +163,8 @@ These four work the same way. Only who gives you the login differs.
 | *Bridge not running* / *connection refused* | The platform isn't open, or the indicator/EA isn't on a chart. Check the port numbers: NT8 8765, MT5 8766, ATAS 8768. |
 | *No market data permissions* (IB) | Subscribe to CME real-time data in IBKR Account Management. Allow up to 24 h for it to activate. |
 | *Not logged in* (IQFeed) | Open IQConnect and log in. The status must show connected. |
+| *Databento refused the login* / *HTTP 401* | Wrong, deleted or mistyped API key: paste it again in Tools → Connections → Databento. |
+| *Databento: …license…* / *not entitled* | Enable the CME Globex (GLBX.MDP3) live license in the Databento portal. |
+| *Databento history incomplete* | The chart still runs live. History may be limited by your plan or by how recent the historical data is. |
 | *AUTH failed* (dxLink) | Wrong or expired token, or the endpoint and token come from different providers. |
 | Candles only, ≈ badges | The source has no real trade sides (forex/CFD in MT5). This is expected. |

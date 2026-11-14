@@ -248,6 +248,15 @@ export class StopRunGrouper {
     private readonly maxRuns = 5000,
   ) {}
 
+  /** Current filters (the estimated mode's window follows the feed's print rate). */
+  get filters(): RunFilters {
+    return this.f;
+  }
+
+  setFilters(f: RunFilters): void {
+    this.f = f;
+  }
+
   add(t: StopTrade, swept?: number): { run: StopRun; passedNow: boolean } {
     const o = this.open[t.side];
     const tick = this.tick > 0 ? this.tick : 1e-9;
@@ -331,8 +340,31 @@ export interface EstOptions {
   minLevels: number;
   /** The burst must start at the level or within this many ticks beyond it. */
   nearTicks: number;
+  /**
+   * Adapt to the feed's own print rate (thin feeds: MT5 quote ticks, stocks, quiet venues): the window widens to
+   * 15 typical gaps between prints (300 ms … 2 s) and the print count becomes the market's top-0.5 % same-side burst
+   * (≥ 5, never above `minPrints`). Busy feeds keep `minPrints` / `windowMs` exactly.
+   */
+  adaptive?: boolean;
+  /** Adaptive mode: the burst count is this quantile of the feed's same-side window counts (default 0.995). */
+  burstQuantile?: number;
 }
-export const DEFAULT_EST: EstOptions = { minPrints: 15, windowMs: 300, minLevels: 3, nearTicks: 2 };
+export const DEFAULT_EST: EstOptions = { minPrints: 15, windowMs: 300, minLevels: 3, nearTicks: 2, adaptive: true };
+
+/** The thresholds the estimated detector uses right now. */
+export interface EstEffective {
+  minPrints: number;
+  windowMs: number;
+  /** Still learning the feed's print rate (fixed thresholds until enough prints). */
+  learning: boolean;
+  /** Median gap between prints, ms. */
+  medianGapMs?: number;
+}
+
+const quantile = (xs: readonly number[], q: number) => {
+  const a = [...xs].sort((x, y) => x - y);
+  return a.length ? a[Math.min(a.length - 1, Math.floor(q * a.length))] : 0;
+};
 
 export interface EstTrade {
   ts: number;
@@ -353,12 +385,35 @@ export class EstimatedStopDetector {
   private readonly win: Record<'buy' | 'sell', EstTrade[]> = { buy: [], sell: [] };
   /** Active burst per side: the level it broke; further same-side prints in its window join it. */
   private active: Partial<Record<'buy' | 'sell', { level: number; until: number }>> = {};
+  /** Adaptive mode: recent gaps between prints and same-side window counts (ring buffers). */
+  private gaps: number[] = [];
+  private counts: number[] = [];
+  private lastTs = NaN;
+  private seen = 0;
+  private eff: EstEffective;
 
   constructor(
     private readonly opts: EstOptions,
     private readonly tick: number,
     private readonly onStop: (t: StopTrade, level: number) => void,
-  ) {}
+  ) {
+    this.eff = { minPrints: opts.minPrints, windowMs: opts.windowMs, learning: !!opts.adaptive };
+  }
+
+  /** Thresholds in use (fixed, or adapted to this feed's print rate). */
+  get effective(): EstEffective {
+    return this.eff;
+  }
+
+  /** Re-derives the adaptive thresholds from the last few thousand prints (every 500 prints). */
+  private adapt(): void {
+    if (!this.opts.adaptive || this.gaps.length < 300) return;
+    const med = quantile(this.gaps, 0.5);
+    const windowMs = Math.round(Math.max(this.opts.windowMs, Math.min(2000, 15 * med)));
+    const q = Math.ceil(quantile(this.counts, this.opts.burstQuantile ?? 0.995));
+    const minPrints = Math.max(5, Math.min(this.opts.minPrints, q));
+    this.eff = { minPrints, windowMs, learning: false, medianGapMs: +med.toFixed(1) };
+  }
 
   setLevels(highs: number[], lows: number[]): void {
     this.highs = highs;
@@ -366,9 +421,22 @@ export class EstimatedStopDetector {
   }
 
   onTrade(t: EstTrade): void {
+    if (this.opts.adaptive) {
+      if (Number.isFinite(this.lastTs) && t.ts >= this.lastTs) {
+        this.gaps.push(t.ts - this.lastTs);
+        if (this.gaps.length > 4000) this.gaps.splice(0, this.gaps.length - 4000);
+      }
+      this.lastTs = t.ts;
+    }
+    const W = this.eff.windowMs;
     const w = this.win[t.side];
     w.push(t);
-    while (w.length && t.ts - w[0].ts > this.opts.windowMs) w.shift();
+    while (w.length && t.ts - w[0].ts > W) w.shift();
+    if (this.opts.adaptive) {
+      this.counts.push(w.length);
+      if (this.counts.length > 8000) this.counts.splice(0, this.counts.length - 8000);
+      if (++this.seen % 500 === 0) this.adapt();
+    }
     const a = this.active[t.side];
     if (a && t.ts <= a.until) {
       w.length = 0;
@@ -376,7 +444,7 @@ export class EstimatedStopDetector {
       return;
     }
     if (a) this.active[t.side] = undefined;
-    if (w.length < this.opts.minPrints) return;
+    if (w.length < this.eff.minPrints) return;
     const tick = this.tick > 0 ? this.tick : 1e-9;
     if (new Set(w.map((x) => Math.round(x.price / tick))).size < this.opts.minLevels) return;
     const first = w[0].price;
@@ -395,7 +463,7 @@ export class EstimatedStopDetector {
       if (level !== undefined) this.used.add(`H${level}`);
     }
     if (level === undefined) return;
-    this.active[t.side] = { level, until: w[0].ts + this.opts.windowMs };
+    this.active[t.side] = { level, until: w[0].ts + W };
     for (const x of w) this.onStop(this.toStop(x), level);
     w.length = 0;
   }
