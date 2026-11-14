@@ -67,6 +67,8 @@ export interface MsnrSettings {
   boxMinScore: number;
   /** Also a box at the QML's MSS candle close (entry at the close, stop beyond the head). */
   boxMss: boolean;
+  /** Performance panel: every setup on this chart replayed with the box plan (per type, A+ ≥ 4 / ≥ 5, all). */
+  showPerf: boolean;
   show: Record<MsnrType, boolean>;
   colors: Record<MsnrType, string>;
 }
@@ -101,6 +103,7 @@ export const MSNR_UI_DEFAULTS: MsnrSettings = {
   boxPrecision: true,
   boxMinScore: 4,
   boxMss: true,
+  showPerf: true,
   dirTf: 3_600_000,
   minScore: 0,
   show: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
@@ -225,6 +228,7 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'showSignals', label: 'Rejection markers (▲ BUY / ▼ SELL)', t: 'bool' },
     { k: 'showConfluence', label: 'Highlight confluence (2+ types)', t: 'bool' },
     { k: 'showDashboard', label: 'Dashboard (nearest levels, fresh counts)', t: 'bool' },
+    { k: 'showPerf', label: 'Performance panel (this chart: per type, A+ ≥ 4 / ≥ 5, all)', t: 'bool' },
     { k: 'alerts', label: 'Alerts to the Signals & Trades log', t: 'bool' },
     { k: 'alertJson', label: 'Alerts as JSON messages (the guide\'s format)', t: 'bool' },
   ]],
@@ -317,7 +321,9 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   // ── Engine run (closed bars; recomputed when the bars or the settings change) ──
-  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number }; dir: MsnrDirSrc; plans: WeakMap<MsnrSignal, MsnrPlan> };
+  type PerfRow = { name: string; color: string; r: number[] };
+  type Perf = { rows: PerfRow[]; open: number; preset: string };
+  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number }; dir: MsnrDirSrc; plans: WeakMap<MsnrSignal, MsnrPlan>; perf?: Perf };
   let cache: Cache | undefined;
   const state = (): Cache | undefined => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
@@ -400,6 +406,29 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       }
     }
   };
+
+  // ── Performance panel: ✕ hides it, the "▸ MSNR performance" tab shows it again (clicks on the chart canvas) ──
+  let perfBtn: { x: number; y: number; w: number; h: number } | undefined;
+  const setPerf = (on: boolean) => {
+    S.showPerf = on;
+    save();
+    app.dirty = true;
+    perfRibbonBtn?.classList.toggle('ms-on', on);
+    render();
+  };
+  document.getElementById('chart')?.addEventListener(
+    'click',
+    (e) => {
+      const r = perfBtn;
+      if (!S.enabled || !r) return;
+      if (e.offsetX < r.x || e.offsetX > r.x + r.w || e.offsetY < r.y || e.offsetY > r.y + r.h) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      setPerf(!S.showPerf);
+    },
+    true,
+  );
+  let perfRibbonBtn: HTMLButtonElement | null = null;
 
   // ── Chart layer ──
   const prevO = chart.overlay;
@@ -690,6 +719,134 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     }
     g.restore();
 
+    let perfRect: { x: number; y: number; w: number; h: number } | undefined;
+    perfBtn = undefined;
+    // Hidden: a small tab that brings the panel back.
+    if (!S.showPerf) {
+      const txt = '▸ MSNR performance';
+      g.save();
+      g.font = '600 11px system-ui, sans-serif';
+      const w = g.measureText(txt).width + 14;
+      const r = { x: 8, y: top + 24, w, h: 18 };
+      g.fillStyle = rgba('#0d1117', 0.85);
+      g.fillRect(r.x, r.y, r.w, r.h);
+      g.strokeStyle = rgba('#f2b705', 0.6);
+      g.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+      g.fillStyle = '#f2b705';
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillText(txt, r.x + 7, r.y + 9.5);
+      g.restore();
+      tr.labels?.reserve(r);
+      perfBtn = r;
+    }
+    // Performance (top left): every setup on this chart's candles replayed with the box plan and exits — per level
+    // type, A+ ≥ 4 / ≥ 5 and all; precision rules as for the boxes. Before costs; computed once per candle set.
+    if (S.showPerf) {
+      if (!cs.perf) {
+        const rows: PerfRow[] = MSNR_TYPES.map((t) => ({ name: MSNR_NAMES[t], color: S.colors[t], r: [] }));
+        const a4: PerfRow = { name: 'A+ score ≥ 4', color: '#f2b705', r: [] };
+        const a5: PerfRow = { name: 'A+ score ≥ 5', color: '#f2b705', r: [] };
+        const allR: PerfRow = { name: 'All signals', color: '#ffffff', r: [] };
+        let open = 0;
+        const take = (d: DL, s: MsnrSignal) => {
+          const pl = planOf(cs, d, s);
+          const out = msnrOutcome(pl, d.bars, s.i, 20);
+          if (out.r === undefined) {
+            open++;
+            return;
+          }
+          rows[MSNR_TYPES.indexOf(d.L.type)].r.push(out.r);
+          allR.r.push(out.r);
+          if (pl.score >= 4) a4.r.push(out.r);
+          if (pl.score >= 5) a5.r.push(out.r);
+        };
+        for (const d of all) {
+          if (!showSigs(d.L)) continue;
+          for (const s of d.L.signals) {
+            if (s.kind === 'break') continue;
+            if (S.boxPrecision) {
+              const b = d.bars[s.i];
+              const range = b.h - b.l;
+              if (!s.fresh || !(range > 0) || Math.abs(b.c - b.o) < 0.5 * range) continue;
+            }
+            take(d, s);
+          }
+          if (S.boxMss && d.L.type === 'QML') {
+            const s = mssSignalOf(d.L, d.bars);
+            if (s) take(d, s);
+          }
+        }
+        cs.perf = { rows: [...rows, a4, a5, allR], open, preset: S.boxPrecision ? 'Precision' : 'All setups' };
+      }
+      const perf = { ...cs.perf, rows: cs.perf.rows.filter((r) => r.r.length || r.name.startsWith('A+') || r.name === 'All signals') };
+      const stat = (r: number[]) => {
+        const n = r.length;
+        const win = n ? r.filter((x) => x > 0).length / n : 0;
+        const gp = r.filter((x) => x > 0).reduce((s, x) => s + x, 0);
+        const gl = -r.filter((x) => x < 0).reduce((s, x) => s + x, 0);
+        const exp = n ? r.reduce((s, x) => s + x, 0) / n : 0;
+        const pf = gl > 0 ? gp / gl : gp > 0 ? Infinity : 0;
+        // Graded only with enough trades: A = clearly positive, B = positive, C = losing.
+        const tier = n < 10 ? '—' : exp > 0.2 && pf > 1.5 ? 'A' : exp > 0 ? 'B' : 'C';
+        return { n, win, pf, exp, tier };
+      };
+      const cols = [130, 46, 42, 44, 56, 34, 16];
+      const W = cols.reduce((s, x) => s + x, 0) + 12;
+      const lineH = 15;
+      const H = (perf.rows.length + 3) * lineH + 8;
+      // Top left, under the chart's legend (the right edge holds the price labels, the bottom left the dashboard).
+      const x0 = 8, y0 = top + 24;
+      perfRect = { x: x0, y: y0, w: W, h: H };
+      tr.labels?.reserve(perfRect);
+      g.save();
+      g.fillStyle = rgba('#0d1117', 0.9);
+      g.fillRect(x0, y0, W, H);
+      g.strokeStyle = rgba('#8a8f9c', 0.35);
+      g.strokeRect(x0 + 0.5, y0 + 0.5, W - 1, H - 1);
+      g.textBaseline = 'middle';
+      const cell = (txt: string, k: number, y: number, col: string, bold = false) => {
+        const x = x0 + 6 + cols.slice(0, k).reduce((s, v) => s + v, 0);
+        g.font = `${bold ? 700 : 500} 11px system-ui, sans-serif`;
+        g.fillStyle = col;
+        g.textAlign = k === 0 ? 'left' : 'right';
+        g.fillText(txt, k === 0 ? x : x + cols[k] - 4, y);
+      };
+      let y = y0 + 12;
+      ['MSNR performance', 'Trades', 'Win', 'PF', 'Exp', 'Tier'].forEach((h, k) => cell(h, k, y, '#e6e6e6', true));
+      // ✕ (hide) in the header's top-right corner.
+      perfBtn = { x: x0 + W - 18, y: y0 + 2, w: 16, h: 16 };
+      g.font = '700 12px system-ui, sans-serif';
+      g.fillStyle = '#8a8f9c';
+      g.textAlign = 'center';
+      g.fillText('✕', perfBtn.x + 8, perfBtn.y + 8.5);
+      g.strokeStyle = rgba('#8a8f9c', 0.3);
+      g.beginPath();
+      g.moveTo(x0 + 4, y + 8.5);
+      g.lineTo(x0 + W - 4, y + 8.5);
+      g.stroke();
+      for (const row of perf.rows) {
+        y += lineH;
+        const st = stat(row.r);
+        const few = st.n < 10;
+        const dim = (c: string) => (few ? rgba(c.startsWith('#') ? c : '#e6e6e6', 0.55) : c);
+        const expCol = st.n === 0 ? '#8a8f9c' : st.exp > 0 ? '#22c55e' : st.exp < 0 ? '#ef4444' : '#8a8f9c';
+        cell(row.name, 0, y, dim(row.color), row.name.startsWith('A+') || row.name === 'All signals');
+        cell(String(st.n), 1, y, dim('#e6e6e6'));
+        cell(st.n ? `${Math.round(st.win * 100)}%` : '—', 2, y, dim('#e6e6e6'));
+        cell(st.n ? (Number.isFinite(st.pf) ? st.pf.toFixed(2) : '∞') : '—', 3, y, dim('#e6e6e6'));
+        cell(st.n ? `${st.exp >= 0 ? '+' : ''}${st.exp.toFixed(2)}R` : '—', 4, y, dim(expCol));
+        cell(st.tier, 5, y, st.tier === 'A' ? '#22c55e' : st.tier === 'B' ? '#f2b705' : st.tier === 'C' ? '#ef4444' : '#8a8f9c', true);
+      }
+      y += lineH;
+      g.font = '500 10px system-ui, sans-serif';
+      g.fillStyle = '#8a8f9c';
+      g.textAlign = 'left';
+      g.fillText(`${app.feed?.symbol ?? ''} ${tfName(tf)} · ${cs.bars.length} candles · open trades: ${perf.open} · preset: ${perf.preset}`, x0 + 6, y);
+      g.fillText('Before costs · graded from 10 trades · past results, not a promise', x0 + 6, y + lineH);
+      g.restore();
+    }
+
     // Dashboard (top left of the plot): nearest level above / below, fresh counts.
     if (S.showDashboard) {
       const near = msnrNearest(active.map((d) => d.L), lastI, lastClose);
@@ -704,7 +861,10 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 16;
       // Bottom left of the price pane (the top left holds the chart's legend); its box is reserved on the label board.
       const h = lines.length * 16 + 6;
-      const x0 = 8, y0 = Math.max(top + 8, tr.priceBottom - h - 8);
+      let x0 = 8;
+      const y0 = Math.max(top + 8, tr.priceBottom - h - 8);
+      // A short price pane: beside the performance panel instead of on top of it.
+      if (perfRect && y0 < perfRect.y + perfRect.h + 4) x0 = perfRect.x + perfRect.w + 8;
       tr.labels?.reserve({ x: x0, y: y0, w, h });
       g.fillStyle = rgba('#0d1117', 0.88);
       g.fillRect(x0, y0, w, h);
@@ -828,11 +988,15 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="msnrChartBtn"><span>📏</span>MSNR on chart</button>' +
+      '<button class="rbig" id="msnrPerfBtn" title="Show / hide the MSNR performance panel on the chart (this chart\'s setups per type, A+ ≥ 4 / ≥ 5, all)"><span>📊</span>Performance</button>' +
       '<button class="rbig" id="msnrSettingsBtn" title="MSNR settings: swings, tolerances, the 8 level types and their colours, QML / OCL / CE options, signals, confluence, dashboard, alerts"><span>⚙️</span>MSNR settings</button></div>' +
       '<div class="rcap">MSNR</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#msnrChartBtn');
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
+    perfRibbonBtn = group.querySelector<HTMLButtonElement>('#msnrPerfBtn');
+    perfRibbonBtn?.classList.toggle('ms-on', S.showPerf);
+    perfRibbonBtn?.addEventListener('click', () => setPerf(!S.showPerf));
     group.querySelector('#msnrSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'msnr' } })));
   }
   onBtn?.classList.toggle('ms-on', S.enabled);

@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.38 — MSNR performance panel (this chart's asset)
+
+- MSNR chart: a performance panel (top left) — every setup on the chart's candles replayed with the trade-box plan and
+  exits (SL beyond the wick / the QM head for an MSS entry, TP1 then break-even, TP2, 20-candle time exit), precision
+  rules as for the boxes. Rows per level type with trades, A+ score ≥ 4, A+ score ≥ 5, all signals; columns trades,
+  win %, profit factor, average R, tier (A / B / C, graded only from 10 trades; smaller rows dimmed). Footer: asset,
+  timeframe, candles, open trades, preset; before costs. Hide / show: ✕ on the panel (a "▸ MSNR performance" tab
+  brings it back), 📊 Performance in the ribbon's MSNR group, or the settings checkbox. The dashboard moves beside it
+  on a short price pane. Checked live on R_75 15m.
+
 ## v1.42.37 — MSNR trade boxes (precision, per type, QML MSS entry)
 
 - MSNR chart: a position box for each triggered setup — entry → stop red, entry → TP2 green (TP1 dashed, entry gold),
