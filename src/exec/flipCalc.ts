@@ -54,9 +54,21 @@ export interface FlipParams {
   targetR: number;
   /** Time exit after this many candles (0 = none). */
   maxHold: number;
+  /** Break-even: once price is this many R in profit the stop moves to the entry (0 = off). */
+  beAtR: number;
+  /** Share of the balance a trade may use (%); the rest is a reserve the trade never touches. */
+  allocPct: number;
 }
 
-export const FLIP_DEFAULTS: FlipParams = { start: 50, goal: 10_000, legs: 4, addEveryR: 1, riskPct: 50, trail: 'prev', targetMode: 'goal', targetR: 10, maxHold: 200 };
+export const FLIP_DEFAULTS: FlipParams = { start: 50, goal: 10_000, legs: 4, addEveryR: 1, riskPct: 50, trail: 'prev', targetMode: 'goal', targetR: 10, maxHold: 200, beAtR: 1, allocPct: 20 };
+const allocOf = (p: FlipParams) => Math.min(100, Math.max(1, p.allocPct ?? 100)) / 100;
+
+/** The stop after the break-even rule at `price` (never looser than `stop`). */
+export function flipBreakEven(stop: number, entry: number, r: number, dir: 1 | -1, beAtR: number, price: number): number {
+  if (!(beAtR > 0) || !(r > 0)) return stop;
+  if ((price - (entry + dir * beAtR * r)) * dir < 0) return stop;
+  return (entry - stop) * dir > 0 ? entry : stop;
+}
 
 export interface FlipSignal {
   i: number;
@@ -105,6 +117,9 @@ export interface FlipPlan {
   flipsNeeded: number;
   costs: number;
   warnings: string[];
+  /** The part of the balance the trade uses, and the reserve it never touches (base + reserve = the balance). */
+  base: number;
+  reserve: number;
 }
 
 const pvOf = (a: FlipAsset) => a.contractSize * a.quoteToAccount;
@@ -119,12 +134,35 @@ export function flipEquityAt(start: number, legs: readonly Pick<FlipLeg, 'price'
   return e;
 }
 
+/**
+ * The plan for a signal. Only allocPct % of the balance goes into the trade (sizing, margin and losses come from that
+ * part); the reserve is added back to every equity figure.
+ */
 export function flipPlan(sig: Pick<FlipSignal, 'dir' | 'entry' | 'stop' | 'target'>, a: FlipAsset, p: FlipParams = FLIP_DEFAULTS): FlipPlan {
+  const base = p.start * allocOf(p);
+  const reserve = p.start - base;
+  const core = planCore(sig, a, { ...p, start: base, goal: p.goal - reserve });
+  const legs = core.legs.map((L) => ({ ...L, equityAtFill: L.equityAtFill + reserve, equityIfStopped: L.equityIfStopped + reserve }));
+  const finalEquity = core.finalEquity + reserve;
+  const multiple = p.start > 0 ? finalEquity / p.start : 1;
+  return {
+    ...core,
+    legs,
+    finalEquity,
+    multiple,
+    reachesGoal: finalEquity >= p.goal - 1e-9,
+    flipsNeeded: multiple > 1 ? Math.max(1, Math.ceil(Math.log(p.goal / p.start) / Math.log(multiple) - 1e-9)) : Infinity,
+    base,
+    reserve,
+  };
+}
+
+function planCore(sig: Pick<FlipSignal, 'dir' | 'entry' | 'stop' | 'target'>, a: FlipAsset, p: FlipParams): Omit<FlipPlan, 'base' | 'reserve'> {
   const d = sig.dir;
   const r = Math.abs(sig.entry - sig.stop);
   const warnings: string[] = [];
   const pv = pvOf(a);
-  const empty = (why: string): FlipPlan => ({ dir: d, entry: sig.entry, stop: sig.stop, r, legs: [], finalEquity: p.start, multiple: 1, moveR: 0, movePct: 0, reachesGoal: false, flipsNeeded: Infinity, costs: 0, warnings: [why] });
+  const empty = (why: string): Omit<FlipPlan, 'base' | 'reserve'> => ({ dir: d, entry: sig.entry, stop: sig.stop, r, legs: [], finalEquity: p.start, multiple: 1, moveR: 0, movePct: 0, reachesGoal: false, flipsNeeded: Infinity, costs: 0, warnings: [why] });
   if (!(r > 0) || !(pv > 0) || !(p.start > 0)) return empty('Entry and stop must differ, and the contract size and balance must be above 0.');
   if ((sig.stop - sig.entry) * d >= 0) return empty('The stop is on the wrong side of the entry.');
 
@@ -244,13 +282,17 @@ export interface FlipRun {
  */
 export function simulateFlip(plan: FlipPlan, bars: readonly FlipBar[], i: number, a: FlipAsset, p: FlipParams = FLIP_DEFAULTS): FlipRun {
   const d = plan.dir;
-  if (!plan.legs.length) return { equity: p.start, multiple: 1, how: 'open', legsFilled: 0 };
+  const base = plan.base ?? p.start;
+  const reserve = plan.reserve ?? 0;
+  const total = base + reserve;
+  if (!plan.legs.length) return { equity: total, multiple: 1, how: 'open', legsFilled: 0 };
   let filled = 1;
   let stop = plan.legs[0].stopAfter;
-  const eq = (x: number) => Math.max(0, flipEquityAt(p.start, plan.legs.slice(0, filled), d, a, x));
+  // The trade can lose its own part at most; the reserve stays.
+  const eq = (x: number) => reserve + Math.max(0, flipEquityAt(base, plan.legs.slice(0, filled), d, a, x));
   const done = (x: number, how: FlipRun['how'], k: number): FlipRun => {
     const e = eq(x);
-    return { equity: e, multiple: e / p.start, how: e <= 0 ? 'bust' : how, legsFilled: filled, exitI: k };
+    return { equity: e, multiple: e / total, how: e - reserve <= 0 ? 'bust' : how, legsFilled: filled, exitI: k };
   };
   const last = p.maxHold > 0 ? Math.min(bars.length - 1, i + p.maxHold) : bars.length - 1;
   for (let k = i + 1; k <= last; k++) {
@@ -263,10 +305,12 @@ export function simulateFlip(plan: FlipPlan, bars: readonly FlipBar[], i: number
     }
     if (plan.exit !== undefined && (d === 1 ? b.h >= plan.exit : b.l <= plan.exit)) return done(plan.exit, plan.reachesGoal ? 'goal' : 'target', k);
     if (eq(b.c) >= p.goal) return done(b.c, 'goal', k);
+    // Break-even from the next candle on (which side of the candle came first is unknown).
+    stop = flipBreakEven(stop, plan.entry, plan.r, d, p.beAtR ?? 0, d === 1 ? b.h : b.l);
   }
   if (p.maxHold > 0 && i + p.maxHold <= bars.length - 1) return done(bars[i + p.maxHold].c, 'time', i + p.maxHold);
-  const e = bars.length > i ? eq(bars[bars.length - 1].c) : p.start;
-  return { equity: e, multiple: e / p.start, how: 'open', legsFilled: filled };
+  const e = bars.length > i ? eq(bars[bars.length - 1].c) : total;
+  return { equity: e, multiple: e / total, how: 'open', legsFilled: filled };
 }
 
 export interface FlipJourney {
@@ -328,5 +372,6 @@ export function flipMinBalance(sig: Pick<FlipSignal, 'entry' | 'stop'>, a: FlipA
   const q = Math.max(a.minQty, a.lotStep);
   const lossAtStop = q * (Math.abs(sig.entry - sig.stop) * pvOf(a) + costPerLot(a));
   const margin = (q * a.contractSize * sig.entry * a.quoteToAccount) / Math.max(1, a.leverage);
-  return Math.max(lossAtStop / Math.max(1e-9, p.riskPct / 100), margin);
+  // The trade's part (allocPct % of the balance) must carry it.
+  return Math.max(lossAtStop / Math.max(1e-9, p.riskPct / 100), margin) / allocOf(p);
 }

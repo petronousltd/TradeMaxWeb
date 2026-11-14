@@ -18,6 +18,7 @@ import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { FLIP_DEFAULTS, FlipAsset, FlipBar, flipJourney, FlipJourney, flipMinBalance, FlipParams, FlipPlan, flipPlan, FlipRun, FlipSignal, simulateFlip } from '../exec/flipCalc';
 import { FLIP_SOURCES, FlipSource, flipSignals } from '../exec/flipSignals';
+import { FlipAutoTrade, flipAutoOpen, flipAutoStep, flipBrokerQty } from '../exec/flipAuto';
 import { autoQuoteToAccount, presetFor } from '../exec/tradeCalc';
 import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
 import { createCalcMiniChart, CalcMiniChart, MiniLine } from './calcMiniChart';
@@ -47,6 +48,10 @@ interface FlipState {
   manual: Manual;
   watch: boolean;
   showOnChart: boolean;
+  /** Auto-trade sizes each new trade from the running balance (start + the flip's closed P&L), else from the start. */
+  compound: boolean;
+  /** Running balance of the auto-trader. */
+  bal: number;
 }
 
 const DEFAULTS: FlipState = {
@@ -60,6 +65,8 @@ const DEFAULTS: FlipState = {
   manual: { dir: 1, entry: 0, stop: 0, target: 0 },
   watch: true,
   showOnChart: true,
+  compound: true,
+  bal: FLIP_DEFAULTS.start,
 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -183,6 +190,137 @@ export function mountFlipCalc(ctx: { app: OrderflowApp; chart: ChartView }): voi
     });
   };
 
+  // ── Auto-trader (source 'flip'): PAPER unless LIVE AUTO is armed and this source is allowed. Off at every start. ──
+  const SOURCE = 'flip';
+  let autoOn = false;
+  let autoTr: FlipAutoTrade | undefined;
+  /** Open time of the newest signal already acted on (or present when auto-trade was switched on). */
+  let takenT = Infinity;
+  const autoLog: string[] = [];
+  const say = (level: 'info' | 'warn' | 'signal', text: string) => {
+    autoLog.unshift(`${new Date().toLocaleTimeString()} ${text}`);
+    autoLog.length = Math.min(autoLog.length, 8);
+    app.pushEvent({ ts: Date.now(), level, text: `🎯 FLIP auto · ${text}` });
+  };
+  const broker = () => app.router?.for(SOURCE);
+  const isDeriv = () => app.feed?.feedKind === 'deriv';
+  const routeText = (): string => {
+    const b = broker();
+    if (!b) return 'no feed';
+    return b.isLive ? `LIVE → ${isDeriv() ? 'Deriv' : 'broker'} · ${app.live.account ?? ''}` : 'PAPER (simulated fills)';
+  };
+  /** On a live Deriv link the margin is the stake: the plan's leverage = the Deriv multiplier. */
+  const syncDerivLeverage = () => {
+    const b = broker();
+    const p = lastPrice();
+    if (!b?.isLive || !isDeriv() || !p) return;
+    const mult = Math.round(app.live.pointValue(p) * p);
+    if (mult > 0 && mult !== S.asset.leverage) {
+      S.asset.leverage = mult;
+      S.auto = false;
+      save();
+      calc = undefined;
+      renderForm();
+      say('info', `leverage set to the Deriv multiplier ×${mult} (the stake is the margin)`);
+    }
+  };
+  const qtyFor = (lots: number, price: number): number => {
+    const b = broker();
+    if (b?.isLive) return flipBrokerQty(lots, S.asset.contractSize, S.asset.quoteToAccount, app.live.pointValue(price), isDeriv() ? 0.01 : S.asset.lotStep);
+    return Number((lots * S.asset.contractSize).toPrecision(10));
+  };
+  // Closed P&L of the flip's own exits → the running balance (sizes the next trade when compounding).
+  let hooked: ReturnType<typeof broker>;
+  const hookFills = () => {
+    const b = broker();
+    if (!b || b === hooked) return;
+    hooked = b;
+    b.onFill((f) => {
+      // Only the flip's own trade (the paper broker is shared by the app's sources: one position at a time).
+      if (!autoTr || f.kind === 'entry' || f.points === undefined) return;
+      const pnl = b.isLive ? f.points * app.live.pointValue(f.price) : f.points * S.asset.quoteToAccount;
+      if (!Number.isFinite(pnl)) return;
+      S.bal = Math.max(0, S.bal + pnl);
+      save();
+      say('info', `${f.kind} ${f.side} @ ${px(f.price)} · ${pnl >= 0 ? '+' : ''}${money(pnl)} · balance ${money(S.bal)}`);
+      const last = calc?.sigs[calc.sigs.length - 1];
+      const minBal = last ? flipMinBalance(last, assetAt(last.entry), S.p) : 0;
+      if (S.compound && autoOn && S.bal < minBal) {
+        autoOn = false;
+        say('warn', `balance ${money(S.bal)} is below the smallest position (${money(minBal)}) — auto-trade OFF`);
+      }
+    });
+  };
+  const autoTick = () => {
+    hookFills();
+    const b = broker();
+    const c = calc;
+    const price = lastPrice();
+    if (!b || !c || price === undefined) return;
+    const tf = app.cfg.timeframeMs || 60_000;
+    const tr = autoTr;
+    if (tr) {
+      const side = tr.plan.dir === 1 ? 'long' : 'short';
+      for (const a of flipAutoStep(tr, price, !!b.position, Date.now(), tf, S.p.maxHold, S.p.beAtR)) {
+        if (a.t === 'add') {
+          const q = qtyFor(a.lots, price);
+          const ok = q > 0 && b.marketChild(side, q, `flip add ${a.k}`);
+          say(ok ? 'signal' : 'warn', ok ? `ADD ${a.k} ${side} ${q} @ ~${px(price)} · stop → ${px(a.stop)}` : `add ${a.k} refused (size ${q}) — the stack keeps ${tr.filled - 1} leg(s)`);
+          if (!ok) tr.filled = tr.plan.legs.length; // no more adds for this trade
+        } else if (a.t === 'move-stop') b.moveStop(a.stop);
+        else if (a.t === 'flatten') {
+          b.flatten(`flip: ${a.why}`);
+          say('signal', `FLATTEN (${a.why}) @ ~${px(price)}`);
+        } else if (a.t === 'done') {
+          say('info', `trade over: ${a.why}`);
+          autoTr = undefined;
+        }
+      }
+      return;
+    }
+    if (!autoOn) return;
+    // A new signal on the newest closed candle, not acted on yet.
+    const r = c.runs[c.runs.length - 1];
+    if (!r || r.s.i !== c.bars.length - 1) return;
+    const sigT = c.bars[r.s.i].t;
+    if (sigT <= takenT) return;
+    takenT = sigT;
+    if (b.position) return say('warn', `signal skipped: the ${SOURCE} broker already holds a position`);
+    syncDerivLeverage();
+    const balance = S.compound ? S.bal : S.p.start;
+    if (balance >= S.p.goal) {
+      autoOn = false;
+      return say('signal', `goal ${money(S.p.goal)} reached (balance ${money(balance)}) — auto-trade OFF`);
+    }
+    const plan = flipPlan(r.s, assetAt(r.s.entry), { ...S.p, start: balance });
+    const next = flipAutoOpen(plan, sigT, Date.now());
+    if (!next) return say('warn', `signal skipped: ${plan.warnings[plan.warnings.length - 1] ?? 'no position fits'}`);
+    const side = plan.dir === 1 ? 'long' : 'short';
+    const q = qtyFor(plan.legs[0].lots, price);
+    if (!(q > 0)) return say('warn', 'signal skipped: the order size rounds to 0');
+    const err = b.enterChecked(side, q, plan.stop, plan.exit, `flip ${r.s.label}`.slice(0, 40));
+    if (err) return say('warn', `entry refused: ${err}`);
+    autoTr = next;
+    say('signal', `ENTRY ${side} ${q}${b.isLive && isDeriv() ? ' USD stake' : ''} · ${r.s.label} @ ~${px(price)} · SL ${px(plan.stop)} · ${plan.legs.length} legs · exit ${px(plan.exit)} (${b.isLive ? 'LIVE' : 'PAPER'})`);
+  };
+  setInterval(() => {
+    if (!autoOn && !autoTr) return;
+    if (autoOn) compute();
+    autoTick();
+  }, 1000);
+  /** Auto-trade off when the chart changes market (the trade's symbol is gone) — the open position stays at the broker. */
+  let autoKey = '';
+  setInterval(() => {
+    const k = `${app.feed?.feedKind ?? ''}|${app.feed?.symbol ?? ''}|${app.cfg.timeframeMs}`;
+    if (autoKey && k !== autoKey && (autoOn || autoTr)) {
+      autoOn = false;
+      autoTr = undefined;
+      say('warn', 'auto-trade OFF: the chart changed market or timeframe (any open position stays at the broker)');
+      renderForm();
+    }
+    autoKey = k;
+  }, 1000);
+
   // ── Chart overlay: the planned trade on the main chart ──
   let open = false;
   const prevO = chart.overlay;
@@ -242,9 +380,11 @@ export function mountFlipCalc(ctx: { app: OrderflowApp; chart: ChartView }): voi
 <div class="fc-top">${sel('source', 'Indicator', FLIP_SOURCES)}${S.source === 'msnr' ? sel('msnrMinScore', 'MSNR A+ score ≥', [[0, 'any'], [4, '4 / 6'], [5, '5 / 6'], [6, '6 / 6']]) : ''}
   ${num('p.start', 'Start balance $')}${num('p.goal', 'Goal $')}</div>
 <details class="fc-grp" open><summary>Positions (the pyramid)</summary><div class="fc-grid">
+  ${num('p.allocPct', 'Use per trade (% of balance)', '5', 'Only this share of the balance goes into a trade (sizes, margin and its worst loss); the rest stays in reserve.')}
   ${num('p.legs', 'Positions', '1', 'How many positions are stacked (1 = a single trade).')}
   ${num('p.addEveryR', 'Add every … R in profit', '0.25', 'R = the distance entry → stop of the first position.')}
   ${num('p.riskPct', 'Risk per position (% of open equity)', '1')}
+  ${num('p.beAtR', 'Stop to break-even at … R in profit (0 = off)', '0.25')}
   ${sel('p.trail', 'Stop after each add', [['prev', 'To the previous position (locks profit)'], ['be', 'To the entry (break-even)'], ['none', 'Unchanged (all-in)']])}
   ${sel('p.targetMode', 'Exit at', [['goal', 'The goal price (one move)'], ['signal', "The indicator's target"], ['r', 'A fixed R']])}
   ${S.p.targetMode === 'r' ? num('p.targetR', 'Exit R', '0.5') : ''}${num('p.maxHold', 'Time exit after … candles (0 = none)', '1')}
@@ -260,6 +400,27 @@ export function mountFlipCalc(ctx: { app: OrderflowApp; chart: ChartView }): voi
   ${sel('mode', 'Plan', [['signal', "The indicator's newest signal"], ['manual', 'My own entry / stop / exit']])}
   ${S.mode === 'manual' ? `${sel('manual.dir', 'Side', [[1, '▲ Buy'], [-1, '▼ Sell']])}${num('manual.entry', 'Entry')}${num('manual.stop', 'Stop')}${num('manual.target', 'Target (0 = none)')}<button data-act="last">Entry = last price</button>` : ''}
   ${chk('showOnChart', 'Show the plan on the main chart')}${chk('watch', 'Alert new opportunities (Signals & Trades)')}
+</div></details>
+<div class="fc-autobox">${autoHtml()}</div>`;
+  };
+  const autoHtml = () => {
+    const b = broker();
+    const live = app.live;
+    const allowed = live.mode === 'live-auto' && live.armed && live.routesLive(SOURCE);
+    const tr = autoTr;
+    const liveHint =
+      live.mode === 'live-auto' && live.armed
+        ? `<button data-act="live-src" class="${allowed ? 'fc-danger' : ''}">${allowed ? '■ Stop LIVE orders for the flip' : '⚡ Allow the flip to place LIVE orders'}</button>`
+        : `<div class="fc-note">Real orders on Deriv: Trade → Send orders to: <b>Deriv</b> (API token with the Trade scope) → ⚡ Go LIVE → <b>LIVE AUTO</b>, start on a <b>demo</b> account; then allow the flip here. Until then every order is PAPER.</div>`;
+    return `<details class="fc-grp" open><summary>Auto-trade ${autoOn ? '● ON' : '○ off'}</summary><div class="fc-auto">
+  <div class="fc-route ${b?.isLive ? 'fc-livebg' : ''}">Orders: <b>${esc(routeText())}</b></div>
+  <label class="fc-chk"><input type="checkbox" data-act="auto"${autoOn ? ' checked' : ''}> Auto-trade new ${esc(FLIP_SOURCES.find(([v]) => v === S.source)?.[1] ?? '')} signals on ${esc(app.feed?.symbol ?? 'the chart')} with this plan</label>
+  <label class="fc-chk"><input type="checkbox" data-act="compound"${S.compound ? ' checked' : ''}> Compound: size each trade from the running balance <b>${money(S.bal)}</b> (the stake / lots grow as it grows)</label>
+  <button data-act="reset-bal">Reset the balance to ${money(S.p.start)}</button>
+  ${liveHint}
+  ${tr ? `<div class="fc-sub">Open: ${tr.plan.dir === 1 ? '▲ long' : '▼ short'} · legs ${tr.filled}/${tr.plan.legs.length} · stop ${px(tr.stop)} · exit ${px(tr.plan.exit)}${tr.closing ? ` · closing (${esc(tr.closing)})` : ''} <button data-act="flat">Flatten now</button></div>` : ''}
+  ${autoLog.length ? `<div class="fc-log">${autoLog.map(esc).join('<br>')}</div>` : ''}
+  <div class="fc-note">One trade at a time, on the newest closed candle's signal; adds at each leg price, stop trailed and enforced by the app (broker stops stay as the backstop), exit at the goal / target, time exit. Off at every app start and when the chart changes market. The live risk limits, daily-loss lock and kill switch (Ctrl+Shift+K) apply.</div>
 </div></details>`;
   };
 
@@ -292,7 +453,7 @@ export function mountFlipCalc(ctx: { app: OrderflowApp; chart: ChartView }): voi
 <table class="fc-t"><tr><th>#</th><th>Price</th><th>Lots</th><th>Stop after</th><th>Margin</th><th>If stopped</th></tr>${pl.legs
         .map((L) => `<tr><td>${L.k === 0 ? 'Entry' : `Add ${L.k}`}</td><td>${px(L.price)}</td><td>${lots(L.lots)}${L.note ? ` <i title="${esc(L.note)}">⚠</i>` : ''}</td><td>${px(L.stopAfter)}</td><td>${money(L.margin)}</td><td class="${L.equityIfStopped < S.p.start ? 'fc-dn' : 'fc-up'}">${money(L.equityIfStopped)}</td></tr>`)
         .join('')}</table>
-<div class="fc-sub">Costs at the exit ${money(pl.costs)} · a reversal after an add gives back the stack down to the trailed stop${pl.warnings.length ? `<div class="fc-warn">${pl.warnings.map(esc).join('<br>')}</div>` : ''}</div></div>`);
+<div class="fc-sub">This trade uses <b>${money(pl.base)}</b> of ${money(S.p.start)} · reserve ${money(pl.reserve)} untouched · costs at the exit ${money(pl.costs)} · a reversal after an add gives back the stack down to the trailed stop${pl.warnings.length ? `<div class="fc-warn">${pl.warnings.map(esc).join('<br>')}</div>` : ''}</div></div>`);
     }
     // The record: the same plan on every past signal.
     const done = c.runs.filter((r) => r.run.how !== 'open' && r.plan.legs.length);
@@ -332,6 +493,8 @@ ${journeySvg(j, S.p.start, S.p.goal)}
     for (const v of bodies.values()) {
       v.out.innerHTML = outHtml();
       v.mini.setLines(lineSet());
+      const box = v.form.querySelector<HTMLElement>('.fc-autobox');
+      if (box && !box.contains(document.activeElement)) box.innerHTML = autoHtml();
     }
   };
   const renderForm = () => {
@@ -356,6 +519,47 @@ ${journeySvg(j, S.p.start, S.p.goal)}
   };
   const onEvent = (e: Event) => {
     const el = e.target as HTMLElement;
+    const act = el.closest<HTMLElement>('[data-act]')?.dataset.act;
+    if (act === 'auto' && e.type === 'change') {
+      autoOn = (el as HTMLInputElement).checked;
+      if (autoOn) {
+        // Only signals from now on: never the one already on the chart.
+        const c = compute();
+        const r = c?.runs[c.runs.length - 1];
+        takenT = r && c ? c.bars[r.s.i].t : -Infinity;
+        syncDerivLeverage();
+        say('info', `auto-trade ON · ${routeText()} · waiting for the next signal`);
+      } else say('info', `auto-trade OFF${autoTr ? ' (the open trade keeps being managed until it ends)' : ''}`);
+      renderForm();
+      return;
+    }
+    if (act === 'compound' && e.type === 'change') {
+      S.compound = (el as HTMLInputElement).checked;
+      save();
+      renderForm();
+      return;
+    }
+    if (e.type === 'click' && act === 'reset-bal') {
+      S.bal = S.p.start;
+      save();
+      say('info', `balance reset to ${money(S.bal)}`);
+      renderForm();
+      return;
+    }
+    if (e.type === 'click' && act === 'live-src') {
+      const on = !app.live.routesLive(SOURCE);
+      app.live.setSource(SOURCE, on);
+      say(on ? 'warn' : 'info', on ? `LIVE orders ALLOWED for the flip on ${app.live.account ?? ''}` : 'LIVE orders stopped for the flip (PAPER)');
+      renderForm();
+      return;
+    }
+    if (e.type === 'click' && act === 'flat') {
+      broker()?.flatten('flip: flatten now');
+      if (autoTr) autoTr.closing = 'flattened by hand';
+      say('signal', 'FLATTEN (by hand)');
+      renderForm();
+      return;
+    }
     if (e.type === 'click') {
       if (el.closest('[data-act="last"]')) {
         const lp = lastPrice();
@@ -401,7 +605,10 @@ ${journeySvg(j, S.p.start, S.p.goal)}
 .fc-kpis span{font-size:10px;color:var(--muted,#a8957d)}.fc-kpis b{font-size:13px}
 .fc-up{color:#22c55e}.fc-dn{color:#ef5350}.fc-t{width:100%;border-collapse:collapse;font-size:11px}.fc-t th,.fc-t td{padding:2px 4px;text-align:right;border-bottom:1px solid rgba(255,255,255,.05)}.fc-t th:first-child,.fc-t td:first-child{text-align:left}
 .fc-sub{font-size:11px;color:var(--muted,#a8957d)}.fc-warn{color:#f59e0b;margin-top:3px}.fc-note{font-size:11px;color:var(--muted,#a8957d);line-height:1.35}
-.fc-svg{width:100%;height:110px;background:rgba(255,255,255,.02);border-radius:4px}`;
+.fc-svg{width:100%;height:110px;background:rgba(255,255,255,.02);border-radius:4px}
+.fc-auto{display:flex;flex-direction:column;gap:5px;padding-bottom:6px}.fc-route{padding:3px 6px;border-radius:4px;background:rgba(255,255,255,.04)}
+.fc-livebg{background:#3a1010;border:1px solid #ef5350}.fc-danger{background:#b71c1c;color:#fff;border-color:#ff5252}
+.fc-log{font:11px ui-monospace,Consolas,monospace;color:#cfc4b4;max-height:90px;overflow:auto}`;
     document.head.append(st);
   }
 

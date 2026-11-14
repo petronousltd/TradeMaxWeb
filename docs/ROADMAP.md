@@ -645,6 +645,21 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.34 — Flip calculator: auto-trade (Deriv), compounding, break-even, per-trade portion
+
+- Flip calculator → Auto-trade (src/exec/flipAuto.ts, src/ui/flipCalcMount.ts): on a new signal of the selected
+  indicator on the newest closed candle it opens leg 0 at market with the plan's stop and exit, adds at each leg price,
+  trails the stop (app-enforced: on Deriv each add is its own multiplier contract, the broker stops stay as the
+  backstop), exits at the goal / target / time limit; one trade at a time. Order source 'flip': PAPER unless LIVE AUTO
+  is armed (Trade → Send orders to: Deriv → ⚡ Go LIVE) and the flip source is allowed in the window; risk limits,
+  daily-loss lock and the kill switch apply. Off at every start and when the chart changes market / timeframe. On a
+  live Deriv link the size is the stake and the plan's leverage = the Deriv multiplier.
+- Compounding: each trade is sized from the running balance (start + the flip's closed P&L; reset button). Break-even:
+  the stop moves to the entry at +1R (adjustable, also in the replay record). Use per trade: only 20 % of the balance
+  (adjustable) goes into a trade — sizes, margin and its worst loss — the rest is a reserve it never touches.
+- Checked on paper live (R_100, 15 s): entry on an MSNR retest signal, one add with the stop trailed, stopped out
+  −$4.02 of the $10 part, balance $45.98. tests/flipCalc.test.ts (23).
+
 ## v1.42.33 — Flip calculator, MSNR guide rules (A+ score, plan, precision mode), history retries
 
 - Indicators & Strategies → FLIP → 🎯 Flip calculator (src/exec/flipCalc.ts, src/exec/flipSignals.ts,

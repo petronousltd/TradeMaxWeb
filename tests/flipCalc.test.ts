@@ -1,6 +1,63 @@
 import { describe, expect, it } from 'vitest';
 import { FLIP_DEFAULTS, FlipAsset, FlipBar, flipJourney, flipMinBalance, flipPlan, flipRng, simulateFlip } from '../src/exec/flipCalc';
 import { FLIP_SOURCES, flipSignals } from '../src/exec/flipSignals';
+import { flipAutoOpen, flipAutoStep, flipBrokerQty } from '../src/exec/flipAuto';
+
+describe('flip auto-trader steps', () => {
+  const A1: FlipAsset = { contractSize: 1, quoteToAccount: 1, lotStep: 0.01, minQty: 0.01, maxQty: 0, leverage: 1000, commissionPerLot: 0, spread: 0, slippage: 0 };
+  const P1 = { ...FLIP_DEFAULTS, start: 50, goal: 10_000, legs: 4, addEveryR: 1, riskPct: 50, trail: 'prev' as const, targetMode: 'goal' as const, maxHold: 3, allocPct: 100 };
+  const plan = flipPlan({ dir: 1, entry: 100, stop: 99 }, A1, P1);
+  const H = 3_600_000;
+  it('adds at each leg price and trails the stop, then flattens at the trailed stop', () => {
+    const tr = flipAutoOpen(plan, 0, 0)!;
+    expect(flipAutoStep(tr, 100.5, true, 1, H, 3)).toEqual([]);
+    expect(flipAutoStep(tr, 101, true, 2, H, 3)).toEqual([{ t: 'add', k: 1, lots: 37.5, stop: 100 }, { t: 'move-stop', stop: 100 }]);
+    // A jump through two more legs: both adds, the stop trails to 102.
+    expect(flipAutoStep(tr, 103.2, true, 3, H, 3).map((a) => a.t)).toEqual(['add', 'add', 'move-stop']);
+    expect(tr.stop).toBe(102);
+    expect(flipAutoStep(tr, 101.9, true, 4, H, 3)).toEqual([{ t: 'flatten', why: 'trailed stop 102' }]);
+    expect(flipAutoStep(tr, 101.9, true, 5, H, 3)).toEqual([]); // waiting for flat
+    expect(flipAutoStep(tr, 101.9, false, 6, H, 3)).toEqual([{ t: 'done', why: 'trailed stop 102' }]);
+  });
+  it('goal, time exit, broker close and an entry that never filled', () => {
+    const g = flipAutoOpen(plan, 0, 0)!;
+    g.filled = 4;
+    g.stop = 102;
+    expect(flipAutoStep(g, plan.exit! + 0.1, true, 1, H, 3)).toEqual([{ t: 'flatten', why: 'goal reached' }]);
+    const t = flipAutoOpen(plan, 0, 0)!;
+    expect(flipAutoStep(t, 100.2, true, 3 * H, H, 3)).toEqual([{ t: 'flatten', why: 'time exit after 3 candles' }]);
+    const b = flipAutoOpen(plan, 0, 0)!;
+    flipAutoStep(b, 100.2, true, 1, H, 3);
+    expect(flipAutoStep(b, 99, false, 2, H, 3)).toEqual([{ t: 'done', why: 'closed at the broker' }]);
+    const n = flipAutoOpen(plan, 0, 0)!;
+    expect(flipAutoStep(n, 100, false, 1, H, 3)).toEqual([]);
+    expect(flipAutoStep(n, 100, false, 2 * H + 1, H, 3)).toEqual([{ t: 'done', why: 'the entry did not fill' }]);
+  });
+  it('break-even at +1R with a single position (live step and the candle replay)', () => {
+    const one = flipPlan({ dir: 1, entry: 100, stop: 99 }, A1, { ...P1, legs: 1, targetMode: 'r', targetR: 3 });
+    const tr = flipAutoOpen(one, 0, 0)!;
+    expect(flipAutoStep(tr, 100.9, true, 1, H, 0, 1)).toEqual([]);
+    expect(flipAutoStep(tr, 101, true, 2, H, 0, 1)).toEqual([{ t: 'move-stop', stop: 100 }]);
+    expect(flipAutoStep(tr, 101.5, true, 3, H, 0, 1)).toEqual([]); // already at break-even
+    expect(flipAutoStep(tr, 99.99, true, 4, H, 0, 1)).toEqual([{ t: 'flatten', why: 'trailed stop 100' }]);
+    // Replay: +1R then back to the entry → out at break-even (0), not the −1R stop.
+    const bars: FlipBar[] = [
+      { t: 0, o: 100, h: 100, l: 100, c: 100 },
+      { t: 1, o: 100.2, h: 101.3, l: 100.1, c: 101 },
+      { t: 2, o: 101, h: 101.1, l: 98.5, c: 98.8 },
+    ];
+    const run = simulateFlip(one, bars, 0, A1, { ...P1, legs: 1, targetMode: 'r', targetR: 3, beAtR: 1 });
+    expect(run.how).toBe('stop');
+    expect(run.equity).toBeCloseTo(50, 9);
+    const noBe = simulateFlip(one, bars, 0, A1, { ...P1, legs: 1, targetMode: 'r', targetR: 3, beAtR: 0 });
+    expect(noBe.equity).toBeCloseTo(25, 9);
+  });
+  it('broker size: Deriv stake = lots × contract × price ÷ multiplier', () => {
+    // 0.08 lots of a 90,000 index at multiplier 100: point value per $1 stake = 100 / 90,000.
+    expect(flipBrokerQty(0.08, 1, 1, 100 / 90_000)).toBeCloseTo(72, 9);
+    expect(flipBrokerQty(0.08, 1, 1, 0)).toBe(0);
+  });
+});
 
 describe('flip signal sources', () => {
   // A seeded random walk with trends: 1,500 × 15-minute candles.
@@ -34,7 +91,7 @@ describe('flip signal sources', () => {
 
 const A: FlipAsset = { contractSize: 1, quoteToAccount: 1, lotStep: 0.01, minQty: 0.01, maxQty: 0, leverage: 1000, commissionPerLot: 0, spread: 0, slippage: 0 };
 const SIG = { dir: 1 as const, entry: 100, stop: 99 };
-const P = { ...FLIP_DEFAULTS, start: 50, goal: 10_000, legs: 4, addEveryR: 1, riskPct: 50, trail: 'prev' as const, targetMode: 'goal' as const };
+const P = { ...FLIP_DEFAULTS, start: 50, goal: 10_000, legs: 4, addEveryR: 1, riskPct: 50, trail: 'prev' as const, targetMode: 'goal' as const, allocPct: 100 };
 
 describe('flip plan (pyramid)', () => {
   it('sizes each leg on the open equity and trails the stop to the previous leg', () => {
@@ -76,6 +133,21 @@ describe('flip plan (pyramid)', () => {
     expect(idx.legs).toHaveLength(0);
     expect(idx.warnings.join(' ')).toMatch(/margin at 1× leverage .* about 2× leverage/);
     expect(flipMinBalance(SIG, A, P)).toBeCloseTo(0.02, 9);
+  });
+
+  it('uses only a portion of the balance per trade (the reserve is never at risk)', () => {
+    const pl = flipPlan(SIG, A, { ...P, allocPct: 20 });
+    expect(pl.base).toBe(10);
+    expect(pl.reserve).toBe(40);
+    expect(pl.legs[0].lots).toBe(5); // 50 % risk of the $10 part at a 1-point stop
+    expect(pl.legs[0].equityIfStopped).toBeCloseTo(45, 9); // lose $5 of the part, the $40 reserve stays
+    expect(pl.finalEquity).toBeCloseTo(10_000, 4);
+    // Worst case on candles: the trade's part can go to 0, the balance keeps the reserve.
+    const crash: FlipBar[] = [{ t: 0, o: 100, h: 100, l: 100, c: 100 }, { t: 1, o: 50, h: 50, l: 40, c: 45 }];
+    const run = simulateFlip(pl, crash, 0, A, { ...P, allocPct: 20 });
+    expect(run.equity).toBeCloseTo(40, 9);
+    expect(run.how).toBe('bust');
+    expect(flipMinBalance(SIG, A, { ...P, allocPct: 20 })).toBeCloseTo(0.1, 9);
   });
 
   it('shorts mirror longs; a stop on the wrong side is rejected', () => {
@@ -134,3 +206,4 @@ describe('flip journey (bootstrap)', () => {
     expect(flipJourney([0.5, 3], 50, 10_000, 1, { seed: 3 })).toEqual(flipJourney([0.5, 3], 50, 10_000, 1, { seed: 3 }));
   });
 });
+
