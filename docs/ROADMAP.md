@@ -645,6 +645,22 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.32 — MSNR Levels (Malaysian Support & Resistance, 8 level types) + MSNR scan
+
+- Indicators & Strategies → MSNR (src/indicators/msnr.ts, src/ui/msnrMount.ts, src/ui/msnrScanMount.ts), from the
+  user's Pack 11 spec: exact LINES from candle opens / closes, not wicks — Classic A / V (second peak at the first
+  peak's bull-close / bear-open body level), QML (high, higher high, close below the low = MSS; QM box), RBS / SBR
+  (a close through a swing body level, then the retest), OCL (open = previous close at an impulse start), trendlines
+  through body swings (3rd touch, BREAK), CE W 50 % (sweep wick midpoint, chart or projected 1H / 4H). Lifecycle
+  fresh → tested → broken (body close through), rejection ▲ BUY / ▼ SELL, confluence ★ (2+ types), dashboard
+  (nearest level above / below in ATR, fresh counts), alerts.
+- MSNR scan: every asset of the market on 15m / 1H / 4H / 1D — fresh signals, price at a fresh level, confluence near
+  price; filters by signal kind and level type.
+- After-cost, out-of-sample check (scripts/msnrStudy.ts; 286 market files, newest 30 % held out, stop beyond the
+  signal wick, 2R target): all types together lose on every timeframe (5m −2.37R, 15m −0.85R, 1H −0.34R, 4H −0.18R
+  per trade); the best single cells are QML on 1H (−0.15R) and V on 4H (+0.04R, 160 trades, not significant).
+  tests/msnr.test.ts (10).
+
 ## v1.42.31 — CRT scan: confirmation filter
 
 - Signal filter in the CRT scan: all live setups · confirmed CRTs only · new confirmations only (last CRT candle) ·
