@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrOutcome, msnrPlan, msnrPriceAt, msnrQmEarly, msnrSwings, runMsnr } from '../src/indicators/msnr';
+import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrMssSignal, msnrOutcome, msnrPlan, msnrPriceAt, msnrQmEarly, msnrSwings, runMsnr } from '../src/indicators/msnr';
 
 const H = 3_600_000;
 const P = { ...MSNR_DEFAULTS, pivot: 2 };
@@ -71,6 +71,20 @@ describe('the 8 MSNR levels', () => {
     // Buy QML: low, high, lower low, close above the high.
     const rb = runMsnr(zig([110, 100, 106, 96, 110, 100, 114]), P);
     expect(rb.levels.find((L) => L.type === 'QML' && L.side === 1)).toMatchObject({ price: 100 });
+  });
+
+  it('QML MSS-candle entry: at the MSS close, in the QML direction, stop beyond the head (+0.15 ATR)', () => {
+    const b = zig([100, 110, 104, 114, 98]);
+    const r = runMsnr(b, P);
+    const q = r.levels.find((L) => L.type === 'QML' && L.side === -1)!;
+    const s = msnrMssSignal(q, b)!;
+    expect(s).toMatchObject({ i: q.iAct, dir: -1, price: b[q.iAct].c, fresh: true });
+    expect(b[q.iAct].c).toBeLessThan(q.qm!.mssPrice); // the close through the MSS line
+    const pl = msnrPlan(r, b, q, s, -1, 0.15, q.qm!.head);
+    expect(pl.entry).toBe(b[q.iAct].c);
+    expect(pl.stop).toBeCloseTo(q.qm!.head + 0.15 * r.atr[q.iAct], 9);
+    expect(pl.checks.structure).toBe(true);
+    expect(msnrMssSignal(r.levels.find((L) => L.type !== 'QML')!, b)).toBeUndefined();
   });
 
   it('QM box early stage: forming (head in, MSS not yet) → new (MSS, price not back) → gone once price returns', () => {

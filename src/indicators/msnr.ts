@@ -525,12 +525,14 @@ export interface MsnrPlan {
  * ATR, TP1 / TP2 from the next opposite MSNR levels in force on that bar, and the A+ checklist score. `htfDir` = the
  * higher-timeframe direction at that time (0 = unknown → the HTF check fails).
  */
-export function msnrPlan(res: MsnrResult, bars: readonly MsnrBar[], L: MsnrLevel, s: MsnrSignal, htfDir: number, stopBufAtr = 0.15): MsnrPlan {
+export function msnrPlan(res: MsnrResult, bars: readonly MsnrBar[], L: MsnrLevel, s: MsnrSignal, htfDir: number, stopBufAtr = 0.15, stopBeyond?: number): MsnrPlan {
   const x = bars[s.i];
   const a = nz(res.atr[s.i], 0);
   const d = s.dir;
   const entry = x.c;
-  const stop = d === 1 ? x.l - stopBufAtr * a : x.h + stopBufAtr * a;
+  // Stop beyond the signal candle's wick, or beyond a given structure price (the QM head for an MSS entry), + buffer.
+  const ref = stopBeyond ?? (d === 1 ? x.l : x.h);
+  const stop = d === 1 ? ref - stopBufAtr * a : ref + stopBufAtr * a;
   const risk = Math.max(Math.abs(entry - stop), 1e-12);
   // Opposite levels in force on that bar, beyond the entry, nearest first.
   const ahead = res.levels
@@ -580,6 +582,15 @@ export function msnrOutcome(plan: MsnrPlan, bars: readonly MsnrBar[], i: number,
   const k = i + maxBars;
   if (k >= bars.length) return {};
   return { r: (half ? half + 0.5 * R(bars[k].c) : R(bars[k].c)), how: half ? 'tp1-time' : 'time', exitI: k };
+}
+
+/**
+ * The QML's MSS-candle entry as a signal: on the MSS candle (L.iAct), in the QML's direction, at its close. Plan it
+ * with msnrPlan(…, stopBeyond = L.qm.head) so the stop sits beyond the head. Undefined for a non-QML level.
+ */
+export function msnrMssSignal(L: MsnrLevel, bars: readonly MsnrBar[]): MsnrSignal | undefined {
+  if (L.type !== 'QML' || !L.qm || !bars[L.iAct]) return undefined;
+  return { i: L.iAct, dir: L.side, kind: 'reject', price: bars[L.iAct].c, fresh: true };
 }
 
 /** A line's price at bar i (trendlines slope). */

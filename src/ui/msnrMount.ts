@@ -15,7 +15,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
-import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
+import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrMssSignal, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import type { ChartTransform, ChartView } from './chart';
 import { LP } from './labelBoard';
 
@@ -55,6 +55,18 @@ export interface MsnrSettings {
   dirTf: number;
   /** Only markers with an A+ score at least this high (0 = all). */
   minScore: number;
+  /** Trade boxes for triggered setups (entry → stop red, entry → TP2 green, until the trade ends): on / off … */
+  boxes: boolean;
+  /** … and how many. */
+  tradeBoxes: 'newest' | 'last5' | 'all';
+  /** Level types that get a trade box (independent of the ▲ / ▼ markers). */
+  boxTypes: Record<MsnrType, boolean>;
+  /** Precision boxes: only a fresh first touch with a rejection body ≥ 50 % of the candle. */
+  boxPrecision: boolean;
+  /** Only setups with an A+ score at least this high get a box. */
+  boxMinScore: number;
+  /** Also a box at the QML's MSS candle close (entry at the close, stop beyond the head). */
+  boxMss: boolean;
   show: Record<MsnrType, boolean>;
   colors: Record<MsnrType, string>;
 }
@@ -83,6 +95,12 @@ export const MSNR_UI_DEFAULTS: MsnrSettings = {
   flipTol: MSNR_DEFAULTS.flipTol,
   signals: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
   keepBroken: 30,
+  boxes: true,
+  tradeBoxes: 'last5',
+  boxTypes: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: false, TL: false, CE: true },
+  boxPrecision: true,
+  boxMinScore: 4,
+  boxMss: true,
   dirTf: 3_600_000,
   minScore: 0,
   show: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
@@ -112,9 +130,9 @@ export function msnrParamsOf(s: MsnrSettings, types?: Partial<Record<MsnrType, b
 export function loadMsnrSettings(): MsnrSettings {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<MsnrSettings>;
-    return { ...MSNR_UI_DEFAULTS, ...v, show: { ...MSNR_UI_DEFAULTS.show, ...v.show }, colors: { ...MSNR_UI_DEFAULTS.colors, ...v.colors }, signals: { ...MSNR_UI_DEFAULTS.signals, ...v.signals } };
+    return { ...MSNR_UI_DEFAULTS, ...v, show: { ...MSNR_UI_DEFAULTS.show, ...v.show }, colors: { ...MSNR_UI_DEFAULTS.colors, ...v.colors }, signals: { ...MSNR_UI_DEFAULTS.signals, ...v.signals }, boxTypes: { ...MSNR_UI_DEFAULTS.boxTypes, ...v.boxTypes } };
   } catch {
-    return { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals } };
+    return { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals }, boxTypes: { ...MSNR_UI_DEFAULTS.boxTypes } };
   }
 }
 
@@ -125,6 +143,9 @@ export function msnrPrecision(s: MsnrSettings): MsnrSettings {
     ...s,
     show: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: true, TL: true, CE: true },
     signals: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: false, TL: false, CE: true },
+    boxTypes: { A: true, V: true, QML: true, RBS: true, SBR: true, OCL: false, TL: false, CE: true },
+    boxPrecision: true,
+    boxMinScore: Math.max(4, s.boxMinScore),
     ceTf: 3_600_000,
     freshOnly: true,
     showConfluence: true,
@@ -188,6 +209,14 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'ceMinWick', label: 'CE minimum wick (× body)', t: 'num', min: 0.5, step: 0.1 },
   ]],
   ['Signals per type', MSNR_TYPES.map((t): Field => ({ k: `signals.${t}`, label: `${MSNR_NAMES[t]} signals (▲ / ▼)`, t: 'bool' }))],
+  ['Trade boxes', [
+    { k: 'boxes', label: 'Trade boxes on triggered setups (SL red · TP green · result)', t: 'bool' },
+    { k: 'tradeBoxes', label: 'How many', t: 'sel', opts: [['newest', 'Newest setup only'], ['last5', 'Last 5 setups'], ['all', 'Every setup on screen']] },
+    { k: 'boxPrecision', label: 'Precision: fresh first touch + rejection body ≥ 50 % only', t: 'bool' },
+    { k: 'boxMinScore', label: 'Minimum A+ score for a box', t: 'sel', opts: [[0, 'Any'], [3, '3 / 6'], [4, '4 / 6 (tradeable)'], [5, '5 / 6 (A+)'], [6, '6 / 6']] },
+    { k: 'boxMss', label: 'Box at the QML\'s MSS candle close (entry at the close, stop beyond the head)', t: 'bool' },
+    ...MSNR_TYPES.map((t): Field => ({ k: `boxTypes.${t}`, label: `Box for ${MSNR_NAMES[t]} setups`, t: 'bool' })),
+  ]],
   ['A+ checklist', [
     { k: 'dirTf', label: 'Direction from (structure: newest QML / RBS / SBR)', t: 'sel', opts: [[0, 'Chart timeframe'], [3_600_000, '1H'], [14_400_000, '4H']] },
     { k: 'minScore', label: 'Show signals scoring at least', t: 'sel', opts: [[0, 'All'], [4, '4 / 6 (tradeable)'], [5, '5 / 6 (A+)'], [6, '6 / 6']] },
@@ -222,7 +251,23 @@ export const msnrOnly = (keep: MsnrType[]) => Object.fromEntries(MSNR_TYPES.map(
 export function msnrSignalPlan(res: MsnrResult, bars: readonly MsnrBar[], tf: number, L: MsnrLevel, s: MsnrSignal, dir?: MsnrDirSrc): MsnrPlan {
   const tClose = bars[s.i].t + tf;
   const src = dir ?? { res, bars, tf };
-  return msnrPlan(res, bars, L, s, msnrDirectionAt(src.res, src.bars, src.tf, tClose));
+  // A QML's MSS-candle entry: the stop goes beyond the QM head (where the pattern is wrong), not the candle's wick.
+  const head = MSS_SIGNALS.has(s) ? L.qm?.head : undefined;
+  return msnrPlan(res, bars, L, s, msnrDirectionAt(src.res, src.bars, src.tf, tClose), 0.15, head);
+}
+
+/** Synthetic MSS-candle signals (one per QML level, kept so the plan cache stays stable). */
+const MSS_SIGNALS = new WeakSet<MsnrSignal>();
+const MSS_OF = new WeakMap<MsnrLevel, MsnrSignal>();
+function mssSignalOf(L: MsnrLevel, bars: readonly MsnrBar[]): MsnrSignal | undefined {
+  let s = MSS_OF.get(L);
+  if (!s) {
+    s = msnrMssSignal(L, bars);
+    if (!s) return undefined;
+    MSS_SIGNALS.add(s);
+    MSS_OF.set(L, s);
+  }
+  return s;
 }
 
 export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
@@ -523,6 +568,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const newestTl = new Set([-1, 1].map((side) => tls.filter((d) => d.L.side === side).pop()?.L));
     const showSigs = (L: MsnrLevel) => L.type !== 'TL' || newestTl.has(L) || L.signals.some((s) => s.kind === 'touch3');
     let newest: { d: DL; s: MsnrSignal; t: number } | undefined;
+    const setups: Array<{ d: DL; s: MsnrSignal; t: number }> = [];
     if (S.showSignals)
       for (const d of all) {
         if (!showSigs(d.L) || !S.signals[d.L.type]) continue;
@@ -558,6 +604,71 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
         }
       }
 
+    // Trade boxes: each triggered setup's plan as a position box — entry → stop red, entry → TP2 green (TP1 dashed),
+    // from the signal candle until the trade ended (stop / break-even / TP2 / 20-candle time exit) or to the right edge.
+    // Box setups: their own type selection and precision rules (independent of the marker switches).
+    if (S.boxes)
+      for (const d of all) {
+        if (!S.boxTypes[d.L.type] || !showSigs(d.L)) continue;
+        for (const s of d.L.signals) {
+          if (s.kind === 'break') continue;
+          if (S.boxPrecision) {
+            const b = d.bars[s.i];
+            const range = b.h - b.l;
+            if (!s.fresh || !(range > 0) || Math.abs(b.c - b.o) < 0.5 * range) continue;
+          }
+          if (S.boxMinScore > 0 && planOf(cs, d, s).score < S.boxMinScore) continue;
+          setups.push({ d, s, t: tOf(d, s.i) });
+        }
+        // The QML's MSS candle: an entry at its close (the precision candle rule does not apply; the score does).
+        if (S.boxMss && d.L.type === 'QML') {
+          const s = mssSignalOf(d.L, d.bars);
+          if (s && !(S.boxMinScore > 0 && planOf(cs, d, s).score < S.boxMinScore)) setups.push({ d, s, t: tOf(d, s.i) });
+        }
+      }
+    if (S.boxes && setups.length) {
+      setups.sort((u, v) => u.t - v.t);
+      const pick = S.tradeBoxes === 'newest' ? setups.slice(-1) : S.tradeBoxes === 'last5' ? setups.slice(-5) : setups.filter((x) => x.t >= visT).slice(-40);
+      for (const { d, s, t } of pick) {
+        const pl = planOf(cs, d, s);
+        const out = msnrOutcome(pl, d.bars, s.i, 20);
+        const x0 = xT(t + d.tf);
+        const x1 = out.exitI !== undefined ? xT(tOf(d, out.exitI) + d.tf) : xR;
+        if (x1 < 0 || x0 > xR) continue;
+        const w = Math.max(6, Math.min(xR, x1) - x0);
+        const yE = yOf(pl.entry), yS = yOf(pl.stop), yT = yOf(pl.tp2), y1 = yOf(pl.tp1);
+        g.fillStyle = 'rgba(239,68,68,0.16)';
+        g.fillRect(x0, Math.min(yE, yS), w, Math.abs(yS - yE));
+        g.fillStyle = 'rgba(34,197,94,0.14)';
+        g.fillRect(x0, Math.min(yE, yT), w, Math.abs(yT - yE));
+        g.strokeStyle = 'rgba(239,68,68,0.6)';
+        g.strokeRect(x0 + 0.5, Math.min(yE, yS) + 0.5, w, Math.abs(yS - yE));
+        g.strokeStyle = 'rgba(34,197,94,0.55)';
+        g.strokeRect(x0 + 0.5, Math.min(yE, yT) + 0.5, w, Math.abs(yT - yE));
+        line(x0, y1, x0 + w, y1, 'rgba(34,197,94,0.7)', 1, [4, 3]);
+        line(x0, yE, x0 + w, yE, 'rgba(242,183,5,0.9)', 1.2, []);
+        const rr = ((pl.tp2 - pl.entry) * pl.dir) / pl.risk;
+        const res = out.r === undefined ? 'open' : `${out.r >= 0 ? '+' : ''}${out.r.toFixed(2)}R ${out.how === 'sl' ? 'stop' : out.how === 'be' ? 'break-even' : out.how === 'tp2' ? 'TP2' : 'time exit'}`;
+        const resCol = out.r === undefined ? '#f2b705' : out.r > 0 ? '#22c55e' : out.r < 0 ? '#ef4444' : '#8a8f9c';
+        // A solid tag just inside the box on the entry line (always on screen, never dropped by the label board).
+        const tag = (txt: string, x: number, y: number, col: string) => {
+          g.font = '600 10px system-ui, sans-serif';
+          const tw = g.measureText(txt).width + 8;
+          const yy = Math.max(top + 8, Math.min(tr.priceBottom - 8, y));
+          g.fillStyle = rgba('#0d1117', 0.85);
+          g.fillRect(x, yy - 7, tw, 14);
+          g.strokeStyle = col;
+          g.strokeRect(x + 0.5, yy - 6.5, tw - 1, 13);
+          g.fillStyle = col;
+          g.textAlign = 'left';
+          g.textBaseline = 'middle';
+          g.fillText(txt, x + 4, yy + 0.5);
+        };
+        tag(`${s.dir === 1 ? 'BUY' : 'SELL'} ${MSS_SIGNALS.has(s) ? 'QML MSS' : d.L.type} ${pl.score}/6 · R:R ${rr.toFixed(1)} · ${res}`, x0 + 2, yE + (s.dir === 1 ? -9 : 9), resCol);
+        tag(`SL ${fmt(pl.stop)}`, x0 + 2, yE + (s.dir === 1 ? 9 : -9), '#ef4444');
+      }
+    }
+
     // The newest signal's plan while it is open: SL, TP1 (close 50 %, stop to break-even), TP2; time stop 20 candles.
     let planRow = '';
     if (newest) {
@@ -565,7 +676,8 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const pl = planOf(cs, d, s);
       const out = msnrOutcome(pl, d.bars, s.i, 20);
       planRow = `last: ${s.dir === 1 ? 'BUY' : 'SELL'} ${d.L.type} ${pl.score}/6 · ${out.r === undefined ? 'open' : `${out.r >= 0 ? '+' : ''}${out.r.toFixed(2)}R ${out.how}`}`;
-      if (out.r === undefined) {
+      // With trade boxes on, the box already shows the open plan.
+      if (out.r === undefined && !S.boxes) {
         const x0 = xT(newest.t + d.tf / 2);
         const rr = (p: number) => (((p - pl.entry) * pl.dir) / pl.risk).toFixed(1);
         const marks: Array<[number, string, string]> = [[pl.stop, 'SL', SELL], [pl.tp1, `TP1 ${rr(pl.tp1)}R · 50%`, '#22c55e'], [pl.tp2, `TP2 ${rr(pl.tp2)}R`, '#22c55e']];
@@ -627,7 +739,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
   const render = () => {
     const html =
-      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><button data-ms-act="precision" title="The guide's precision setup: A, V, QML, RBS, SBR and CE with signals; OCL and trendlines as confluence only; fresh levels only; CE from 1H; rejection body 50 %; MSS by close; pivot 5">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
+      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><label class="ms-chk" title="Trade boxes on triggered setups (SL red · TP green · result)"><input type="checkbox" data-msnr="boxes"${S.boxes ? ' checked' : ''}> Trade boxes</label><button data-ms-act="precision" title="The guide's precision setup: A, V, QML, RBS, SBR and CE with signals; OCL and trendlines as confluence only; fresh levels only; CE from 1H; rejection body 50 %; MSS by close; pivot 5">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
       `<div class="ms-note">Malaysian Support &amp; Resistance: exact LINES from candle opens and closes, not wicks. Solid = fresh, dashed = tested, grey dotted = broken (kept ${S.keepBroken} bars). ▲ BUY / ▼ SELL = a touch plus a close back on the level's side (body ≥ ${Math.round(S.rejectBody * 100)} % of the candle), labelled with the guide's A+ score out of 6 (fresh · with the ${tfName(S.dirTf || app.cfg.timeframeMs || 60_000)} direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6). The newest signal shows its SL / TP1 / TP2 while open. ★ = two or more level types at the same price. Closed candles only; nothing is traded.</div>` +
       FORM.map(([grp, fs]) => `<details class="ms-grp"${grp === 'Global' || grp === 'Level types' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
@@ -657,7 +769,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       if (act === 'toggle') setEnabled(!S.enabled);
       else if (act === 'reset') {
         const en = S.enabled;
-        Object.assign(S, { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals }, enabled: en });
+        Object.assign(S, { ...MSNR_UI_DEFAULTS, show: { ...MSNR_UI_DEFAULTS.show }, colors: { ...MSNR_UI_DEFAULTS.colors }, signals: { ...MSNR_UI_DEFAULTS.signals }, boxTypes: { ...MSNR_UI_DEFAULTS.boxTypes }, enabled: en });
         changed();
       } else if (act === 'precision') {
         Object.assign(S, msnrPrecision(S));

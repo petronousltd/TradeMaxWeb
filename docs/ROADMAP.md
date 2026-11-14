@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.37 — MSNR trade boxes (precision, per type, QML MSS entry)
+
+- MSNR chart: a position box for each triggered setup — entry → stop red, entry → TP2 green (TP1 dashed, entry gold),
+  from the signal candle until the trade ends (stop / break-even after TP1 / TP2 / 20-candle time exit) or the right
+  edge while open; a solid tag "BUY RBS 4/6 · R:R 3.6 · +1.00R break-even" and the SL. Settings → Trade boxes: on / off
+  (also a checkbox in the settings top bar), how many (newest / last 5 / every setup on screen), precision (fresh first
+  touch + rejection body ≥ 50 %), minimum A+ score (default 4), box per level type (precision defaults: A, V, QML,
+  RBS, SBR, CE on; OCL, trendline off), and a box at the QML's MSS candle close (entry at the close, stop beyond the
+  head + 0.15 ATR, labelled "QML MSS"). msnrPlan takes a structure stop; msnrMssSignal. Checked live on R_75 15m.
+
 ## v1.42.36 — MSNR scan: QM box early stage
 
 - msnrQmEarly (src/indicators/msnr.ts): QM boxes before / right after they appear — forming (high, low, higher high
