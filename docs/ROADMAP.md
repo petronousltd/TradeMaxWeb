@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.41 — APA: LE / FMD scan with long / short boxes
+
+- APA scan: 🎣 LE / FMD scan button (ribbon, APA group) opens the scan in liquidity-engineering mode; filters LE
+  waiting for the return, price near the level, new (CHoCH in the fresh window), touched → in trade. Rows show the
+  level, the thrust's FMD, the CHoCH and how long ago, distance to the level in ATR, the HTF bias. Every row's plan
+  has a TradingView-style long / short box to scale (target green, stop red, entry gold; dashed while waiting).
+  Chart position boxes are labelled LONG / SHORT with the setup (OB, AOL T1–T3, LE). Checked live on Deriv 3m
+  (80 assets: 16 LE waiting, 2 in trade).
+
 ## v1.42.40 — APA (renamed from CONF ENTRY): draw your own Fib, areas of liquidity, liquidity engineering, HTF
 
 - Renamed CONF ENTRY → APA everywhere (ribbon, settings window, scan, alerts). ✏️ Draw Fib: click the swing high then

@@ -586,10 +586,10 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
       const out = o.outcome;
       const resTxt =
         o.state === 'waiting'
-          ? `${o.dir === -1 ? 'SELL' : 'BUY'} limit ${fmt(o.entry)} · waiting · Risk/reward ratio ${rr.toFixed(2)}`
+          ? `${o.dir === -1 ? 'SHORT' : 'LONG'} ${o.tag ?? 'OB'} · limit ${fmt(o.entry)} · waiting · Risk/reward ratio ${rr.toFixed(2)}`
           : out
             ? `Closed ${out.r >= 0 ? '+' : ''}${out.r.toFixed(2)}R (${out.how === 'tp2' ? 'target' : out.how === 'sl' ? 'stop' : out.how === 'be' ? 'TP1 + break-even' : 'time'}) · Risk/reward ratio ${rr.toFixed(2)}`
-            : `Open · Risk/reward ratio ${rr.toFixed(2)}`;
+            : `${o.dir === -1 ? 'SHORT' : 'LONG'} ${o.tag ?? 'OB'} · open · Risk/reward ratio ${rr.toFixed(2)}`;
       tag(resTxt, px0 + 2, yE + (o.dir === -1 ? 9 : -9), out ? (out.r > 0 ? '#26a69a' : out.r < 0 ? '#ef5350' : '#9e9e9e') : '#f2b705');
     }
     g.restore();
