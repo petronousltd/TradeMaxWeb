@@ -645,6 +645,22 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.40 — APA (renamed from CONF ENTRY): draw your own Fib, areas of liquidity, liquidity engineering, HTF
+
+- Renamed CONF ENTRY → APA everywhere (ribbon, settings window, scan, alerts). ✏️ Draw Fib: click the swing high then
+  the low (sell) or the low then the high (buy); points snap to the candle's high / low, Esc cancels; saved per chart
+  (feed | symbol | timeframe), "✏️ drawn" on the Fib, ✕ Clear drawn Fib goes back to the auto leg (CeRunOpts.drawn).
+- src/indicators/apa.ts, from the user's "APA Strategy & Trading Physiology" PDF: areas of liquidity types 1–3 (same
+  colour sweep + engulf / opposite colour sweep + close beyond candle 1 / no sweep; min size × ATR; fresh → tapped →
+  consumed at 50 % → invalid on a close beyond the sweep), liquidity engineering (swing level → thrust beyond → back
+  inside → CHoCH; entry at the level, stop beyond the FMD), timeframe coordination (the book's cycles 3m→15m, 15m→1H,
+  1H→1D, 5m→30m, 30m→4H, 4H→1W or a chosen HTF; setups against the HTF structure are skipped). The OB shift entry
+  stays a module; all setups share the tracker (ceTrack: fill, invalidation, expiry, TP1 → BE, TP2, time).
+- Chart: AOL boxes (demand green / supply red, 50 % line, state), LE level / FMD / CHoCH, position boxes for every
+  module, dashboard with the HTF bias, fresh AOLs and the newest setup; alerts per module. Scan: runs APA with the
+  HTF, shows the HTF bias and the nearest fresh AOL; filters "near a fresh AOL" and "LE waiting". Checked live on
+  Deriv XAU/USD 3m. tests/apa.test.ts (7). Not built: AOL type 4 (wick overlap), flip entries, FTA trouble areas.
+
 ## v1.42.39 — Confirmation Entry (Pack 12): structure → Fib premium / discount → valid OB → entry, + scan
 
 - Indicators & Strategies → CONF ENTRY (src/indicators/confEntry.ts, src/ui/confEntryMount.ts,

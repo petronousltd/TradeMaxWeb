@@ -83,6 +83,13 @@ export interface CeLeg {
   lo: number;
   hiI: number;
   loI: number;
+  /** Drawn by the user (it stays where it was drawn: no auto extension). */
+  manual?: boolean;
+}
+
+export interface CeRunOpts {
+  /** A Fib the user drew (bar indexes of its two points): used instead of the auto leg from its later point on. */
+  drawn?: { dir: 1 | -1; hi: number; lo: number; hiI: number; loI: number };
 }
 
 export interface CeOutcome {
@@ -94,6 +101,10 @@ export interface CeOutcome {
 export type CeState = 'waiting' | 'entered' | 'invalid' | 'expired' | 'lowrr';
 
 export interface CeOB {
+  /** APA entry module: the order-block shift entry (default), an area of liquidity, or liquidity engineering. */
+  module?: 'OB' | 'AOL' | 'LE';
+  /** Short tag for the chart / alerts (AOL type, LE). */
+  tag?: string;
   dir: 1 | -1;
   /** The OB candle and the bar the OB became valid (all rules known). */
   i: number;
@@ -166,7 +177,7 @@ export function ceSwings(b: readonly CeBar[], p: number): CeSwing[] {
   return out;
 }
 
-export function runConfEntry(b: readonly CeBar[], p: CeParams = CE_DEFAULTS): CeResult {
+export function runConfEntry(b: readonly CeBar[], p: CeParams = CE_DEFAULTS, opts: CeRunOpts = {}): CeResult {
   const n = b.length;
   const atr = ceAtr(b);
   const swings = ceSwings(b, p.pivot);
@@ -246,10 +257,14 @@ export function runConfEntry(b: readonly CeBar[], p: CeParams = CE_DEFAULTS): Ce
       legHiI[i] = extI;
     }
   }
+  const dr = opts.drawn && opts.drawn.hi > opts.drawn.lo ? opts.drawn : undefined;
+  const drawnFrom = dr ? Math.max(dr.hiI, dr.loI) : Infinity;
   const legAt = (i: number): CeLeg | undefined =>
-    i >= 0 && i < n && trend[i] && Number.isFinite(legHi[i]) && Number.isFinite(legLo[i]) && legHi[i] > legLo[i]
-      ? { dir: trend[i] as 1 | -1, hi: legHi[i], lo: legLo[i], hiI: legHiI[i], loI: legLoI[i] }
-      : undefined;
+    dr && i >= drawnFrom && i < n
+      ? { ...dr, manual: true }
+      : i >= 0 && i < n && trend[i] && Number.isFinite(legHi[i]) && Number.isFinite(legLo[i]) && legHi[i] > legLo[i]
+        ? { dir: trend[i] as 1 | -1, hi: legHi[i], lo: legLo[i], hiI: legHiI[i], loI: legLoI[i] }
+        : undefined;
 
   // ── 2. Order blocks ──
   const obs: CeOB[] = [];
@@ -326,48 +341,30 @@ export function runConfEntry(b: readonly CeBar[], p: CeParams = CE_DEFAULTS): Ce
   }
 
   function track(ob: CeOB): void {
-    const d = ob.dir;
-    for (let i = ob.vI + 1; i < n; i++) {
-      const x = b[i];
-      if (i - ob.vI > p.expiry) return set(ob, 'expired', i, 'not touched in time');
-      // A close through the far side before the touch: invalid.
-      if (d === -1 ? x.c > ob.top : x.c < ob.bot) return set(ob, 'invalid', i, 'closed through the OB');
-      if (d === -1 ? x.h >= ob.entry : x.l <= ob.entry) {
-        const fill = d === -1 ? Math.max(x.o, ob.entry) : Math.min(x.o, ob.entry);
-        if (d === -1 ? fill >= ob.stop : fill <= ob.stop) return set(ob, 'invalid', i, 'gapped through the stop');
-        ob.state = 'entered';
-        ob.stateI = i;
-        ob.entryI = i;
-        ob.fill = fill;
-        ob.outcome = outcome(ob, i, fill);
-        return;
-      }
-      // While it waits, the leg keeps extending (a new lower low / higher high): the Fib — and Fib 0 = TP2 — follow it.
-      if (p.tpMode === 'fib0' && (d === -1 ? x.l < ob.tp2 : x.h > ob.tp2)) {
-        ob.tp2 = d === -1 ? x.l : x.h;
-        if (ob.leg) {
-          if (d === -1) {
-            ob.leg.lo = ob.tp2;
-            ob.leg.loI = i;
-          } else {
-            ob.leg.hi = ob.tp2;
-            ob.leg.hiI = i;
-          }
-        }
-        ob.rr = ceRR(ob.entry, ob.stop, ob.tp2);
-      }
-    }
+    ceTrack(b, ob, p);
   }
-  function set(ob: CeOB, st: CeState, i: number, why: string): void {
+
+  return { atr, swings, trend, bos, legAt, obs };
+}
+
+/**
+ * A setup's life after it became valid (bar ob.vI), in place: the first touch of `entry` (filled at the entry or a
+ * better open) → `entered` with its outcome; a close through the far side (top for sells, bot for buys) → invalid;
+ * no touch within p.expiry candles → expired. While it waits on a Fib-0 target, a new extreme moves the target.
+ * Shared by the OB, AOL and LE setups (APA).
+ */
+export function ceTrack(b: readonly CeBar[], ob: CeOB, p: CeParams): void {
+  const n = b.length;
+  const set = (st: CeState, i: number, why: string) => {
     ob.state = st;
     ob.stateI = i;
     ob.reason = why;
-  }
-  function outcome(ob: CeOB, e: number, fill: number): CeOutcome | undefined {
+  };
+  const outcome = (e: number, fill: number): CeOutcome | undefined => {
     const d = ob.dir;
     const risk = Math.abs(fill - ob.stop);
     const R = (px: number) => ((px - fill) * d) / risk;
-    // The entry candle can also reach the stop (it was trading into the OB): count that as a loss.
+    // The entry candle can also reach the stop (it was trading into the zone): count that as a loss.
     if (d === -1 ? b[e].h >= ob.stop : b[e].l <= ob.stop) return { r: -1, how: 'sl', exitI: e };
     let stop = ob.stop;
     let half = 0;
@@ -386,9 +383,40 @@ export function runConfEntry(b: readonly CeBar[], p: CeParams = CE_DEFAULTS): Ce
     const k = e + p.maxHold;
     if (k >= n) return undefined;
     return { r: half ? half + 0.5 * R(b[k].c) : R(b[k].c), how: 'time', exitI: k };
+  };
+  {
+    const d = ob.dir;
+    for (let i = ob.vI + 1; i < n; i++) {
+      const x = b[i];
+      if (i - ob.vI > p.expiry) return set('expired', i, 'not touched in time');
+      // A close through the far side before the touch: invalid.
+      if (d === -1 ? x.c > ob.top : x.c < ob.bot) return set('invalid', i, `closed through the ${ob.module === 'AOL' ? 'AOL' : ob.module === 'LE' ? 'FMD' : 'OB'}`);
+      if (d === -1 ? x.h >= ob.entry : x.l <= ob.entry) {
+        const fill = d === -1 ? Math.max(x.o, ob.entry) : Math.min(x.o, ob.entry);
+        if (d === -1 ? fill >= ob.stop : fill <= ob.stop) return set('invalid', i, 'gapped through the stop');
+        ob.state = 'entered';
+        ob.stateI = i;
+        ob.entryI = i;
+        ob.fill = fill;
+        ob.outcome = outcome(i, fill);
+        return;
+      }
+      // While it waits, the leg keeps extending (a new lower low / higher high): the Fib — and Fib 0 = TP2 — follow it.
+      if (p.tpMode === 'fib0' && !ob.leg?.manual && (d === -1 ? x.l < ob.tp2 : x.h > ob.tp2)) {
+        ob.tp2 = d === -1 ? x.l : x.h;
+        if (ob.leg) {
+          if (d === -1) {
+            ob.leg.lo = ob.tp2;
+            ob.leg.loI = i;
+          } else {
+            ob.leg.hi = ob.tp2;
+            ob.leg.hiI = i;
+          }
+        }
+        ob.rr = ceRR(ob.entry, ob.stop, ob.tp2);
+      }
+    }
   }
-
-  return { atr, swings, trend, bos, legAt, obs };
 }
 
 /** Where `price` sits in a leg: 0 at the low, 1 at the high; premium above 0.5, discount below. */

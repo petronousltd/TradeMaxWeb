@@ -14,7 +14,8 @@ import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CeBar, CeLeg, ceLegPos, CeOB, runConfEntry } from '../indicators/confEntry';
-import { ceParamsOf, loadConfEntrySettings } from './confEntryMount';
+import { ApaAol, runApa } from '../indicators/apa';
+import { apaBiasTf, apaParamsOf, ceParamsOf, loadConfEntrySettings } from './confEntryMount';
 
 const KEY = 'trademax.confEntryScan.v1';
 const M = 60_000;
@@ -29,11 +30,13 @@ const TFS: Array<[number, string]> = [
   [4 * H, '4H'],
   [24 * H, '1D'],
 ];
-type Filter = 'any' | 'waiting' | 'near' | 'touched' | 'zone';
+type Filter = 'any' | 'waiting' | 'near' | 'touched' | 'zone' | 'aol' | 'le';
 const FILTERS: Array<[Filter, string]> = [
-  ['any', 'Anything in play (valid OB waiting or in trade)'],
-  ['waiting', 'Valid OB waiting for the touch'],
-  ['near', 'Price near a valid OB entry'],
+  ['any', 'Anything in play (an APA setup waiting or in trade)'],
+  ['waiting', 'APA setup waiting for the touch'],
+  ['near', 'Price near an APA setup entry'],
+  ['aol', 'Price near a fresh area of liquidity (with the HTF)'],
+  ['le', 'Liquidity engineering waiting for the return'],
   ['touched', 'Touched (entry) in the fresh window'],
   ['zone', 'Price in the premium (bearish) / discount (bullish)'],
 ];
@@ -58,6 +61,12 @@ interface Row {
   leg?: CeLeg;
   pos?: number;
   ob?: CeOB;
+  /** The higher timeframe's structure (1 / −1 / 0) and its timeframe. */
+  htf?: number;
+  htfTf?: number;
+  /** The nearest fresh / tapped AOL and its distance in ATR. */
+  aol?: ApaAol;
+  aolDist?: number;
   /** Candles since the OB was touched (entered). */
   touchedAgo?: number;
   /** ATR from the price to the waiting OB's entry. */
@@ -103,6 +112,8 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     if (S.filter === 'near') return waiting(r) && (r.dist ?? 99) <= S.near;
     if (S.filter === 'touched') return r.touchedAgo !== undefined && r.touchedAgo <= S.recent;
     if (S.filter === 'zone') return inZone(r);
+    if (S.filter === 'aol') return !!r.aol && (r.aolDist ?? 99) <= S.near && (!r.htf || r.htf === r.aol.dir);
+    if (S.filter === 'le') return waiting(r) && r.ob?.module === 'LE';
     return waiting(r) || inTrade(r);
   };
 
@@ -111,13 +122,16 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     if (r.price === undefined) return '<span class="ces-muted">…</span>';
     const t = r.trend === -1 ? '<b class="ces-sell">BEARISH</b>' : r.trend === 1 ? '<b class="ces-buy">BULLISH</b>' : '<span class="ces-muted">none</span>';
     const z = r.pos !== undefined && r.leg ? `<div class="ces-muted">price at ${Math.round(r.pos * 100)}% · <span class="${inZone(r) ? 'ces-near' : ''}">${r.pos >= 0.5 ? 'premium' : 'discount'}</span></div>` : '';
-    return t + z;
+    const h = r.htfTf ? `<div class="ces-muted">HTF ${tfLabel(r.htfTf)}: ${r.htf === 1 ? '<b class="ces-buy">bullish</b>' : r.htf === -1 ? '<b class="ces-sell">bearish</b>' : '—'}</div>` : '';
+    const a = r.aol ? `<div class="ces-muted">AOL ${r.aol.type} ${r.aol.dir === 1 ? 'demand' : 'supply'} ${fmtP(r.aol.bot)}–${fmtP(r.aol.top)} · ${r.aol.state}${r.aolDist !== undefined ? ` · ${r.aolDist.toFixed(2)} ATR` : ''}</div>` : '';
+    return t + z + h + a;
   };
   const fibCell = (r: Row) => (r.leg ? `${fmtP(r.leg.dir === -1 ? r.leg.hi : r.leg.lo)} → ${fmtP(r.leg.dir === -1 ? r.leg.lo : r.leg.hi)}<div class="ces-muted">0.5 = ${fmtP((r.leg.hi + r.leg.lo) / 2)}</div>` : '<span class="ces-muted">—</span>');
   const obCell = (r: Row) => {
     const o = r.ob;
-    if (!o) return '<span class="ces-muted">no valid OB</span>';
-    const side = o.dir === -1 ? '<b class="ces-sell">▼ SELL OB</b>' : '<b class="ces-buy">▲ BUY OB</b>';
+    if (!o) return '<span class="ces-muted">no APA setup</span>';
+    const nm = (o.module ?? 'OB') === 'OB' ? 'OB' : esc(o.tag ?? o.module ?? '');
+    const side = o.dir === -1 ? `<b class="ces-sell">▼ SELL ${nm}</b>` : `<b class="ces-buy">▲ BUY ${nm}</b>`;
     const st =
       o.state === 'waiting'
         ? `<b class="ces-near">waiting</b>${r.dist !== undefined ? ` · ${r.dist.toFixed(2)} ATR away` : ''}`
@@ -126,7 +140,7 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
             ? `closed ${o.outcome.r >= 0 ? '+' : ''}${o.outcome.r.toFixed(2)}R (${o.outcome.how === 'tp2' ? 'target' : o.outcome.how === 'sl' ? 'stop' : o.outcome.how === 'be' ? 'TP1 + BE' : 'time'})`
             : `<b class="ces-near">in trade</b> · touched ${r.touchedAgo} bar${r.touchedAgo === 1 ? '' : 's'} ago`
           : esc(`${o.state}${o.reason ? ` (${o.reason})` : ''}`);
-    return `${side} ${fmtP(o.bot)}–${fmtP(o.top)}<div class="ces-muted">✓FVG ✓BOS ✓ENG · ${st}</div>`;
+    return `${side} ${fmtP(o.bot)}–${fmtP(o.top)}<div class="ces-muted">${(o.module ?? 'OB') === 'OB' ? '✓FVG ✓BOS ✓ENG · ' : ''}${st}</div>`;
   };
   const planCell = (r: Row) => {
     const o = r.ob;
@@ -151,13 +165,13 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
         ${running ? '<button data-ces="stop">■ Stop</button>' : '<button data-ces="scan" class="ces-go">Scan</button>'}
         <label class="ces-chk"><input type="checkbox" data-ces="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="ces-sum">${esc(progress)}${done.length && !running ? ` · ${nW} valid OBs waiting (${nN} near the entry) · ${nT} in trade · ${shown.length} shown` : ''}</div>
-      <div class="ces-note">Your Confirmation Entry settings: trend from swings → Fib of the last leg → a valid OB (FVG + BOS + engulf) in the premium (sells) / discount (buys) → entry on the return to the OB, stop beyond it, target Fib 0. "Last 20" = the asset's own past setups on this timeframe (before costs). Closed candles only; nothing is traded.</div>
-      <table class="ces-table"><thead><tr><th>Asset</th><th>Price</th><th>Trend · in the leg</th><th>Fib</th><th>Newest valid OB</th><th>Plan</th><th>Last 20</th><th></th></tr></thead><tbody>
+      <div class="ces-sum">${esc(progress)}${done.length && !running ? ` · ${nW} setups waiting (${nN} near the entry) · ${nT} in trade · ${shown.length} shown` : ''}</div>
+      <div class="ces-note">Your APA settings: the modules you ticked (OB shift entry in the premium / discount, areas of liquidity types 1–3, liquidity engineering), gated by the higher timeframe when coordination is on; entry on the return, stop beyond the zone / FMD, target Fib 0. "Last 20" = the asset's own past setups on this timeframe (before costs). Closed candles only; nothing is traded.</div>
+      <table class="ces-table"><thead><tr><th>Asset</th><th>Price</th><th>Trend · in the leg</th><th>Fib</th><th>Newest APA setup</th><th>Plan</th><th>Last 20</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
-              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ces-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${trendCell(r)}</td><td>${fibCell(r)}</td><td>${obCell(r)}</td><td>${planCell(r)}</td><td>${statCell(r)}</td><td><button data-ces="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with Confirmation Entry on">📈</button></td></tr>`)
+              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ces-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${trendCell(r)}</td><td>${fibCell(r)}</td><td>${obCell(r)}</td><td>${planCell(r)}</td><td>${statCell(r)}</td><td><button data-ces="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with APA on">📈</button></td></tr>`)
               .join('')
           : `<tr><td colspan="8" class="ces-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
       }
@@ -180,7 +194,9 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
-      const p = ceParamsOf(loadConfEntrySettings());
+      const cs = loadConfEntrySettings();
+      const p = ceParamsOf(cs);
+      const ap = apaParamsOf(cs);
       const tf = S.tf;
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
@@ -191,7 +207,26 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
             const fp = await fetchHistoryBars(feed, tf, grid, 800, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 80) throw new Error('not enough history');
-            const res = runConfEntry(bars, p);
+            // Timeframe coordination: the higher timeframe's structure from its closed candles.
+            let htfAt: ((t: number) => number) | undefined;
+            if (ap.coordination) {
+              const htfTf = apaBiasTf(cs, tf);
+              const hb = toBars((await fetchHistoryBars(feed, htfTf, grid, 300, ac.signal).catch(() => [] as FootprintBar[])).slice(0, -1));
+              if (hb.length >= 30) {
+                const ht = runConfEntry(hb, p).trend;
+                htfAt = (t: number) => {
+                  let k = -1;
+                  for (let j = hb.length - 1; j >= 0; j--) if (hb[j].t + htfTf <= t) {
+                    k = j;
+                    break;
+                  }
+                  return k >= 0 ? ht[k] : 0;
+                };
+                r.htfTf = htfTf;
+                r.htf = ht[hb.length - 1];
+              }
+            }
+            const res = runApa(bars, p, ap, { htfBiasAt: htfAt });
             const li = bars.length - 1;
             const price = fp[fp.length - 1]?.close ?? bars[li].c;
             const atr = res.atr[li] || 0;
@@ -200,11 +235,20 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
             r.trend = res.trend[li];
             r.leg = res.legAt(li);
             r.pos = r.leg ? ceLegPos(r.leg, price) : undefined;
-            const valid = res.obs.filter((o) => o.valid);
-            r.ob = valid[valid.length - 1];
+            const valid = res.setups.filter((o) => o.valid);
+            const live = valid.filter((o) => o.state === 'waiting' || (o.state === 'entered' && !o.outcome));
+            r.ob = live[live.length - 1] ?? valid[valid.length - 1];
+            for (const a of res.aols) {
+              if (a.state !== 'fresh' && a.state !== 'tapped') continue;
+              const d = atr > 0 ? (price > a.top ? price - a.top : price < a.bot ? a.bot - price : 0) / atr : undefined;
+              if (d !== undefined && (r.aolDist === undefined || d < r.aolDist)) {
+                r.aol = a;
+                r.aolDist = d;
+              }
+            }
             if (r.ob?.entryI !== undefined) r.touchedAgo = li - r.ob.entryI;
             if (r.ob?.state === 'waiting') r.dist = atr > 0 ? Math.abs(price - r.ob.entry) / atr : undefined;
-            const outs = res.obs.filter((o) => o.outcome).slice(-20).map((o) => o.outcome!.r);
+            const outs = res.setups.filter((o) => o.outcome).slice(-20).map((o) => o.outcome!.r);
             r.stats = { n: outs.length, win: outs.length ? outs.filter((x) => x > 0).length / outs.length : 0, avg: outs.length ? outs.reduce((s, x) => s + x, 0) / outs.length : 0 };
             r.rank = inTrade(r) ? (r.touchedAgo ?? 0) : waiting(r) ? 100 + (r.dist ?? 50) : 1000 + (r.pos !== undefined ? Math.abs(0.5 - r.pos) : 1);
           } catch (e) {
@@ -297,7 +341,7 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     new CustomEvent('trademax:mini-register', {
       detail: {
         key: 'conf-entry-scan',
-        title: '🔎 Confirmation Entry scan',
+        title: '🔎 APA scan',
         build: (body: HTMLElement) => {
           bodies.add(body);
           render();
@@ -333,8 +377,8 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     const b = document.createElement('button');
     b.className = 'rbig';
     b.id = 'ceScanBtn';
-    b.title = 'Scan every asset of the market for Confirmation Entry setups (1m … 1D, incl. 3m)';
-    b.innerHTML = '<span>🔎</span>Conf. entry scan';
+    b.title = 'Scan every asset of the market for APA setups (1m … 1D, incl. 3m)';
+    b.innerHTML = '<span>🔎</span>APA scan';
     b.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'conf-entry-scan' } })));
     settingsBtn.before(b);
   }
