@@ -944,13 +944,16 @@ export class DrawingTools {
           row('Qty (0 = auto)', `<input data-f="qty" type="number" step="any" value="${d.pos.qty ?? 0}">`) +
           '<div class="dt-sub">🧮 Small-move size calculator (risk and goal side by side, on the chart)</div>' +
           row('Show on chart', `<label class="dt-inl"><input data-f="calc" type="checkbox"${d.pos.calc !== false ? ' checked' : ''}></label>`) +
-          row('Market', `<select data-f="market">${([['auto', 'Auto (forex → lots, synthetics → Deriv MT5 lots)'], ['fx', 'Forex — MT5 lots'], ['mt5', 'Synthetic indices — Deriv MT5 lots'], ['mult', 'Deriv Multipliers (stake × multiplier)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.market ?? 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
+          row('Market', `<select data-f="market">${([['auto', 'Auto (forex → lots, synthetics → Deriv MT5 lots)'], ['fx', 'Forex — MT5 lots'], ['mt5', 'Synthetic indices — Deriv MT5 lots'], ['mult', 'Deriv Multipliers (stake × multiplier)'], ['fut', 'Futures — whole contracts (ES, NQ, MES, CL, GC …)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.market ?? 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
           row('Profit goal $', `<input data-f="goal" type="number" step="any" value="${d.pos.goal ?? 0}" title="0 = 5 × your risk">`) +
           row('Spread (price)', `<input data-f="spread" type="number" step="any" value="${d.pos.spread ?? 0}">`) +
           row('Multiplier ×', `<input data-f="multiplier" type="number" step="1" value="${d.pos.multiplier ?? 100}" title="Deriv Multipliers only">`) +
           row('Leverage 1:', `<input data-f="leverage" type="number" step="1" value="${d.pos.leverage ?? 0}" title="MT5 margin; 0 = 500 forex / 1000 synthetics">`) +
           row('Units per lot', `<input data-f="contract" type="number" step="any" value="${d.pos.contract ?? 0}" title="0 = 100 000 forex / 1 synthetics">`) +
-          row('Quote → USD', `<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
+          row('Futures $/point', `<input data-f="pointValue" type="number" step="any" value="${d.pos.pointValue ?? 0}" title="0 = from the contract (ES 50, MES 5, NQ 20, MNQ 2, CL 1000, GC 100, MGC 10 …)">`) +
+          row('Commission $/contract', `<input data-f="commission" type="number" step="any" value="${d.pos.commission ?? 0}" title="Round trip, per contract">`) +
+          row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
+          row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
           '<div class="dt-stats" data-stats></div>'
         : '';
       const panes: Record<typeof tab, string> = {
@@ -1083,13 +1086,16 @@ export class DrawingTools {
           case 'leverage':
           case 'contract':
           case 'quoteRate':
+          case 'pointValue':
+          case 'commission':
+          case 'contractMargin':
             if (d.pos) d.pos = { ...d.pos, [f]: Math.max(0, Number(v) || 0) };
             break;
           case 'calc':
             if (d.pos) d.pos = { ...d.pos, calc: chk };
             break;
           case 'market':
-            if (d.pos && (v === 'auto' || v === 'fx' || v === 'mt5' || v === 'mult')) d.pos = { ...d.pos, market: v };
+            if (d.pos && (v === 'auto' || v === 'fx' || v === 'mt5' || v === 'mult' || v === 'fut')) d.pos = { ...d.pos, market: v };
             break;
           case 'locked':
             d.locked = chk;

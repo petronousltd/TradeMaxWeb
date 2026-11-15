@@ -8,10 +8,68 @@
  * used and the share of the account at risk, with warnings when one trade risks too much.
  */
 
-export type CalcMarket = 'fx' | 'mt5' | 'mult';
+export type CalcMarket = 'fx' | 'mt5' | 'mult' | 'fut';
+
+/** Futures contract specs: $ per 1.0 point (point value) and the tick size. CME / CBOT / NYMEX / COMEX / Eurex. */
+export const FUT_SPECS: Record<string, { pv: number; tick: number; name: string; ccy?: 'EUR' }> = {
+  ES: { pv: 50, tick: 0.25, name: 'E-mini S&P 500' },
+  MES: { pv: 5, tick: 0.25, name: 'Micro E-mini S&P 500' },
+  NQ: { pv: 20, tick: 0.25, name: 'E-mini Nasdaq-100' },
+  MNQ: { pv: 2, tick: 0.25, name: 'Micro E-mini Nasdaq-100' },
+  YM: { pv: 5, tick: 1, name: 'E-mini Dow' },
+  MYM: { pv: 0.5, tick: 1, name: 'Micro E-mini Dow' },
+  RTY: { pv: 50, tick: 0.1, name: 'E-mini Russell 2000' },
+  M2K: { pv: 5, tick: 0.1, name: 'Micro E-mini Russell 2000' },
+  CL: { pv: 1000, tick: 0.01, name: 'Crude oil' },
+  MCL: { pv: 100, tick: 0.01, name: 'Micro crude oil' },
+  QM: { pv: 500, tick: 0.025, name: 'E-mini crude oil' },
+  NG: { pv: 10000, tick: 0.001, name: 'Natural gas' },
+  GC: { pv: 100, tick: 0.1, name: 'Gold' },
+  MGC: { pv: 10, tick: 0.1, name: 'Micro gold' },
+  SI: { pv: 5000, tick: 0.005, name: 'Silver' },
+  SIL: { pv: 1000, tick: 0.005, name: 'Micro silver' },
+  HG: { pv: 25000, tick: 0.0005, name: 'Copper' },
+  '6E': { pv: 125000, tick: 0.00005, name: 'Euro FX' },
+  M6E: { pv: 12500, tick: 0.0001, name: 'Micro Euro FX' },
+  '6B': { pv: 62500, tick: 0.0001, name: 'British pound' },
+  '6J': { pv: 12500000, tick: 0.0000005, name: 'Japanese yen' },
+  '6A': { pv: 100000, tick: 0.00005, name: 'Australian dollar' },
+  '6C': { pv: 100000, tick: 0.00005, name: 'Canadian dollar' },
+  ZB: { pv: 1000, tick: 1 / 32, name: 'US T-bond' },
+  ZN: { pv: 1000, tick: 1 / 64, name: '10-year T-note' },
+  ZF: { pv: 1000, tick: 1 / 128, name: '5-year T-note' },
+  ZT: { pv: 2000, tick: 1 / 256, name: '2-year T-note' },
+  ZC: { pv: 50, tick: 0.25, name: 'Corn (cents)' },
+  ZS: { pv: 50, tick: 0.25, name: 'Soybeans (cents)' },
+  ZW: { pv: 50, tick: 0.25, name: 'Wheat (cents)' },
+  BTC: { pv: 5, tick: 5, name: 'CME Bitcoin' },
+  MBT: { pv: 0.1, tick: 5, name: 'Micro Bitcoin' },
+  ETH: { pv: 50, tick: 0.25, name: 'CME Ether' },
+  MET: { pv: 0.1, tick: 0.25, name: 'Micro Ether' },
+  FDAX: { pv: 25, tick: 0.5, name: 'DAX (EUR)', ccy: 'EUR' },
+  FDXM: { pv: 5, tick: 1, name: 'Mini-DAX (EUR)', ccy: 'EUR' },
+  FESX: { pv: 10, tick: 1, name: 'Euro Stoxx 50 (EUR)', ccy: 'EUR' },
+};
+
+/** The futures root of a symbol (ES, ESZ5, ESZ25, ES1!, /ES, @ES, MNQH6 …), or undefined. */
+export function calcFutRoot(symbol: string): string | undefined {
+  const s = symbol.toUpperCase().replace(/^[/@]/, '').replace(/[.:\s].*$/, '');
+  const roots = Object.keys(FUT_SPECS).sort((a, b) => b.length - a.length);
+  for (const r of roots) {
+    if (!s.startsWith(r)) continue;
+    const rest = s.slice(r.length);
+    if (rest === '' || /^[FGHJKMNQUVXZ]\d{1,2}$/.test(rest) || /^\d!$/.test(rest)) return r;
+  }
+  return undefined;
+}
 
 export interface CalcCfg {
   market: CalcMarket;
+  /** Futures: $ per 1.0 point per contract, the commission per contract round trip and the margin per contract. */
+  pointValue?: number;
+  commission?: number;
+  contractMargin?: number;
+  tick?: number;
   /** Units per 1.0 lot (forex 100 000; Deriv synthetics usually 1). */
   contract: number;
   /** Quote currency → USD (1 for XXX/USD and synthetics; 1 ÷ price for USD/XXX; 0 = unknown). */
@@ -29,7 +87,7 @@ export interface CalcCfg {
 export interface CalcSide {
   /** Lots (MT5) or stake in $ (Multipliers). */
   size: number;
-  unit: 'lot' | 'stake';
+  unit: 'lot' | 'stake' | 'contract';
   profit: number;
   /** Negative. */
   loss: number;
@@ -63,7 +121,8 @@ const roundStep = (x: number, step: number, up: boolean) => {
 };
 
 /** Guess the market from the symbol (Deriv names, frx…, 6-letter pairs). */
-export function calcMarketOf(symbol: string): 'fx' | 'syn' | 'other' {
+export function calcMarketOf(symbol: string): 'fx' | 'syn' | 'fut' | 'other' {
+  if (calcFutRoot(symbol)) return 'fut';
   const s = symbol.toUpperCase().replace(/[^A-Z0-9_]/g, '');
   if (s.startsWith('FRX') || /^[A-Z]{6}$/.test(s)) return 'fx';
   if (/^(R_|1HZ|BOOM|CRASH|STPRNG|JD|RDBEAR|RDBULL|WLD|DEX|RB|DSI|STEP|MULTIRANGE|RANGE)/.test(s) || /VOLATILITY|BOOM|CRASH|JUMP|STEP|DRIFT/.test(s)) return 'syn';
@@ -92,10 +151,44 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
     o.riskPct = account > 0 ? (-o.loss / account) * 100 : 0;
     if (o.riskPct > 10) o.warn.push(`loses ${o.riskPct.toFixed(0)}% of the account at the stop`);
     else if (o.riskPct > 2) o.warn.push(`${o.riskPct.toFixed(1)}% of the account at risk (most traders keep 1–2%)`);
-    if (o.unit === 'lot' && o.margin > account) o.warn.push('needs more margin than the account');
-    if (o.cost > 0 && o.profit > 0 && o.cost / (o.profit + o.cost) > 0.25) o.warn.push(`spread eats ${Math.round((o.cost / (o.profit + o.cost)) * 100)}% of the move`);
+    if (o.unit !== 'stake' && o.margin > account) o.warn.push('needs more margin than the account');
+    if (o.cost > 0 && o.profit > 0 && o.cost / (o.profit + o.cost) > 0.25) o.warn.push(`${o.unit === 'contract' ? 'commission + spread' : 'spread'} eats ${Math.round((o.cost / (o.profit + o.cost)) * 100)}% of the move`);
     return o;
   };
+
+  if (cfg.market === 'fut') {
+    // Whole contracts: $ per contract = points × point value (± spread) ∓ the round-trip commission.
+    const pv = Math.max(1e-12, cfg.pointValue ?? 0);
+    const com = Math.max(0, cfg.commission ?? 0);
+    const lossPerC = (dStop + cfg.spread) * pv + com;
+    const winPerC = (dTgt - cfg.spread) * pv - com;
+    const mk = (n: number, why: string[]): CalcSide =>
+      finish({
+        size: n,
+        unit: 'contract',
+        profit: n * Math.max(0, winPerC),
+        loss: -n * lossPerC,
+        margin: n * Math.max(0, cfg.contractMargin ?? 0),
+        levUsed: account > 0 ? (n * pv * entry) / account : 0,
+        riskPct: 0,
+        cost: n * (cfg.spread * pv + com),
+        warn: why,
+      });
+    const w0 = cfg.pointValue ? [] : ['unknown contract: set the point value'];
+    let rN = Math.floor(riskAmt / lossPerC + 1e-9);
+    const rw = [...w0];
+    if (rN < 1) {
+      rw.push(`1 contract risks $${lossPerC.toFixed(2)}, more than you set — use the micro or a tighter stop`);
+      rN = 1;
+    }
+    const gw = [...w0];
+    let gN = winPerC > 0 ? Math.max(1, Math.ceil(goal / winPerC - 1e-9)) : 0;
+    if (winPerC <= 0) {
+      gw.push('commission + spread are bigger than the move to the target');
+      gN = 0;
+    }
+    return { risk: mk(rN, rw), goal: mk(gN, gw), stopPct, targetPct, valid };
+  }
 
   if (cfg.market === 'mult') {
     const m = Math.max(1, cfg.multiplier);
@@ -165,12 +258,37 @@ export interface CalcProps {
   quoteRate?: number;
   leverage?: number;
   multiplier?: number;
+  /** Futures: $ per point (0 = from the contract table), commission $ per contract round trip, margin $ per contract. */
+  pointValue?: number;
+  commission?: number;
+  contractMargin?: number;
+  /** Futures: EUR → USD for Eurex contracts (0 = 1.08). */
+  eurUsd?: number;
 }
 
-/** The calculator config for a tool on `symbol` at `price` ("auto" picks forex lots or Deriv MT5 lots). */
+/** The calculator config for a tool on `symbol` at `price` ("auto" picks futures contracts, forex lots or Deriv MT5 lots). */
 export function calcCfgOf(p: CalcProps, symbol: string, price: number): CalcCfg {
   const kind = calcMarketOf(symbol);
-  const market: CalcMarket = p.market && p.market !== 'auto' ? p.market : kind === 'fx' ? 'fx' : 'mt5';
+  const market: CalcMarket = p.market && p.market !== 'auto' ? p.market : kind === 'fut' ? 'fut' : kind === 'fx' ? 'fx' : 'mt5';
+  if (market === 'fut') {
+    const root = calcFutRoot(symbol);
+    const spec = root ? FUT_SPECS[root] : undefined;
+    const eur = spec?.ccy === 'EUR' ? (p.eurUsd && p.eurUsd > 0 ? p.eurUsd : 1.08) : 1;
+    return {
+      market,
+      pointValue: p.pointValue && p.pointValue > 0 ? p.pointValue : spec ? spec.pv * eur : 0,
+      commission: p.commission && p.commission > 0 ? p.commission : 0,
+      contractMargin: p.contractMargin && p.contractMargin > 0 ? p.contractMargin : 0,
+      tick: spec?.tick,
+      contract: 1,
+      quoteRate: 1,
+      leverage: 1,
+      multiplier: 1,
+      spread: p.spread && p.spread > 0 ? p.spread : 0,
+      minLot: 1,
+      lotStep: 1,
+    };
+  }
   const d = calcDefaults(market);
   // Metals on MT5: gold 100 oz per lot, silver 5 000 oz.
   const sym = symbol.toUpperCase();
@@ -191,13 +309,21 @@ const money = (v: number) => {
   const a = Math.abs(v);
   return `${v < 0 ? '−' : ''}$${a >= 1000 ? a.toLocaleString('en-US', { maximumFractionDigits: 0 }) : a.toFixed(2)}`;
 };
-const sizeTxt = (s: CalcSide) => (s.unit === 'stake' ? `stake ${money(s.size)}` : `${Number(s.size.toFixed(3))} lot${s.size === 1 ? '' : 's'}`);
+const sizeTxt = (s: CalcSide) =>
+  s.unit === 'stake' ? `stake ${money(s.size)}` : s.unit === 'contract' ? `${s.size} contract${s.size === 1 ? '' : 's'}` : `${Number(s.size.toFixed(3))} lot${s.size === 1 ? '' : 's'}`;
 
 /** One line per mode for the chart: "RISK $100 → 0.44 lots · +$200 / −$100 · margin $4.40 · 2.0% of the account". */
 export function calcLines(r: CalcResult, cfg: CalcCfg, riskAmt: number, goal: number): { risk: string; goal: string; head: string } {
   const one = (name: string, amt: number, s: CalcSide) =>
-    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)} · ${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)} · ${s.riskPct.toFixed(1)}% of acct · ${s.levUsed.toFixed(1)}× lev${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
-  const mk = cfg.market === 'fx' ? 'Forex lots' : cfg.market === 'mt5' ? 'Deriv MT5 lots' : `Deriv Multipliers ×${cfg.multiplier}`;
+    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)} · ${s.unit === 'contract' && !(cfg.contractMargin && cfg.contractMargin > 0) ? 'margin: set it' : `${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)}`} ·${s.riskPct.toFixed(1)}% of acct · ${s.levUsed.toFixed(1)}× lev${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
+  const mk =
+    cfg.market === 'fut'
+      ? `Futures · $${Number((cfg.pointValue ?? 0).toFixed(4))}/point${cfg.commission ? ` · commission $${cfg.commission}/contract` : ''}`
+      : cfg.market === 'fx'
+        ? 'Forex lots'
+        : cfg.market === 'mt5'
+          ? 'Deriv MT5 lots'
+          : `Deriv Multipliers ×${cfg.multiplier}`;
   const head = `${mk} · move to target ${r.targetPct.toFixed(2)}% · to stop ${r.stopPct.toFixed(2)}%${r.wipePct !== undefined ? ` · stake wiped at ${r.wipePct.toFixed(2)}% against` : ''}${cfg.spread > 0 ? ` · spread ${cfg.spread}` : ''}`;
   return { risk: one('RISK', riskAmt, r.risk), goal: one('GOAL', goal, r.goal), head };
 }
@@ -206,5 +332,6 @@ export function calcLines(r: CalcResult, cfg: CalcCfg, riskAmt: number, goal: nu
 export function calcDefaults(market: CalcMarket): Pick<CalcCfg, 'contract' | 'leverage' | 'minLot' | 'lotStep' | 'multiplier'> {
   if (market === 'fx') return { contract: 100_000, leverage: 500, minLot: 0.01, lotStep: 0.01, multiplier: 100 };
   if (market === 'mt5') return { contract: 1, leverage: 1000, minLot: 0.001, lotStep: 0.001, multiplier: 100 };
+  if (market === 'fut') return { contract: 1, leverage: 1, minLot: 1, lotStep: 1, multiplier: 1 };
   return { contract: 1, leverage: 1, minLot: 0, lotStep: 0, multiplier: 100 };
 }

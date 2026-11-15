@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcCfgOf, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
+import { calcCfgOf, calcFutRoot, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
 
 describe('small-move size calculator', () => {
   it('Deriv MT5 synthetic (the screenshot): $100 risk on a 2.26 stop → 44.247 lots, ≈ +$200 at the 4.51 target', () => {
@@ -57,6 +57,33 @@ describe('small-move size calculator', () => {
     expect(far.risk.size).toBeCloseTo(100, 6);
     expect(far.risk.loss).toBeCloseTo(-100, 6);
     expect(far.risk.warn.join()).toMatch(/stake-wipe point/);
+  });
+
+  it('futures: whole contracts from the point value, commission included; the micro when 1 contract is too big', () => {
+    expect(calcFutRoot('ESZ5')).toBe('ES');
+    expect(calcFutRoot('MESZ25')).toBe('MES');
+    expect(calcFutRoot('NQ1!')).toBe('NQ');
+    expect(calcFutRoot('/MNQ')).toBe('MNQ');
+    expect(calcFutRoot('R_75')).toBeUndefined();
+    expect(calcMarketOf('ESZ5')).toBe('fut');
+    // ES: 4-point stop = $200 + $4 commission per contract → $500 risk = 2 contracts; 8-point target = $396 net each.
+    const es = calcCfgOf({ account: 25_000, riskPct: 2, commission: 4, contractMargin: 1000 }, 'ESZ5', 6000);
+    expect(es).toMatchObject({ market: 'fut', pointValue: 50, minLot: 1 });
+    const r = sizeCalc('long', 6000, 5996, 6008, 25_000, 500, 2000, es);
+    expect(r.risk).toMatchObject({ unit: 'contract', size: 2 });
+    expect(r.risk.loss).toBeCloseTo(-408, 9);
+    expect(r.risk.profit).toBeCloseTo(792, 9);
+    expect(r.risk.margin).toBeCloseTo(2000, 9);
+    // Goal $2 000 → ceil(2000 / 396) = 6 contracts, −$1 224 at the stop.
+    expect(r.goal.size).toBe(6);
+    expect(r.goal.loss).toBeCloseTo(-1224, 9);
+    // $100 risk on ES with a 4-point stop: 1 contract risks $200 → still 1, with a warning to use MES.
+    const small = sizeCalc('long', 6000, 5996, 6008, 25_000, 100, 500, es);
+    expect(small.risk.size).toBe(1);
+    expect(small.risk.warn.join()).toMatch(/micro/);
+    // MES = $5 / point: the same $100 → 4 contracts (4 × ($20 + $4) = $96).
+    const mes = sizeCalc('long', 6000, 5996, 6008, 25_000, 100, 500, calcCfgOf({ account: 25_000, riskPct: 0.4, commission: 4 }, 'MESZ5', 6000));
+    expect(mes.risk.size).toBe(4);
   });
 
   it('knows the markets by symbol and rejects a box with the stop on the wrong side', () => {

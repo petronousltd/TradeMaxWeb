@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.44 — Size calculator: futures (whole contracts)
+
+- sizeCalc futures market: 37 contract specs (CME / CBOT / NYMEX / COMEX equity index incl. micros, energy, metals,
+  FX, treasuries, grains, CME crypto, Eurex DAX / Mini-DAX / Euro Stoxx converted from EUR) found from the symbol
+  (ESZ5, MESZ25, NQ1!, /MNQ, @CL); whole contracts — RISK rounds down, GOAL rounds up; round-trip commission per
+  contract in both; margin per contract from the user's broker (not hard-coded); 1 contract above the risk → a warning
+  to use the micro or a tighter stop. Tool settings: market "Futures", $/point (0 = table), commission, margin.
+  tests/sizeCalc.test.ts (+1: ES 2 / 6 contracts, MES 4).
+
 ## v1.42.43 — Long / short tool: small-move size calculator (risk and goal side by side)
 
 - src/exec/sizeCalc.ts: how big a position makes a small move pay — RISK mode ("I lose $X at the stop": the

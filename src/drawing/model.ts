@@ -69,7 +69,7 @@ export interface PositionProps {
   /** Show the calculator lines on the chart (default on). */
   calc?: boolean;
   /** auto (from the symbol: forex → MT5 forex lots, synthetics → Deriv MT5 lots) | fx | mt5 | mult (Deriv Multipliers). */
-  market?: 'auto' | 'fx' | 'mt5' | 'mult';
+  market?: 'auto' | 'fx' | 'mt5' | 'mult' | 'fut';
   /** Profit goal in $ for the goal mode. */
   goal?: number;
   /** Spread / cost in price units. */
@@ -82,10 +82,14 @@ export interface PositionProps {
   leverage?: number;
   /** Deriv multiplier ×. */
   multiplier?: number;
+  /** Futures: $ per point (0 = from the contract table), commission $ per contract round trip, margin $ per contract. */
+  pointValue?: number;
+  commission?: number;
+  contractMargin?: number;
 }
 
 /** Numeric calculator fields kept when drawings are loaded. */
-export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier'] as const;
+export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin'] as const;
 
 export interface DObj {
   id: string;
@@ -446,7 +450,7 @@ export function validateObj(x: unknown): DObj | undefined {
   if (pos && isNum(pos.account) && isNum(pos.riskPct)) {
     out.pos = { account: pos.account, riskPct: pos.riskPct, ...(isNum(pos.qty) ? { qty: pos.qty } : {}) };
     if (typeof pos.calc === 'boolean') out.pos.calc = pos.calc;
-    if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult') out.pos.market = pos.market;
+    if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult' || pos.market === 'fut') out.pos.market = pos.market;
     for (const k of POS_CALC_NUMS) {
       const v = pos[k];
       if (isNum(v)) out.pos[k] = v;
