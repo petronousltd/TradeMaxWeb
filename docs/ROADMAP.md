@@ -645,6 +645,21 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.39 — Confirmation Entry (Pack 12): structure → Fib premium / discount → valid OB → entry, + scan
+
+- Indicators & Strategies → CONF ENTRY (src/indicators/confEntry.ts, src/ui/confEntryMount.ts,
+  src/ui/confEntryScanMount.ts), from the user's Pack 12 (@vantegemtradinghub "Confirmation Entry" + "3-minute"):
+  swing structure (BOS by close, bearish after a lower high + close below the swing low, bullish mirror), auto Fib of
+  the current leg (0 / 0.5 / 1 with prices, 0.5 green, optional 0.618 / 0.705 / 0.79; premium / discount shaded; Fib 0
+  follows new extremes while an OB waits), VALID order blocks (FVG within 3 candles + BOS within 20 + engulf strict /
+  loose + inside premium / discount; failed candidates with the rule), entry at the OB edge or 50 % on the return, stop
+  beyond the OB + ATR buffer, TP1 internal swing, TP2 Fib 0 or fixed R, min RR 2; TradingView-style position boxes
+  (stop / target with %, amounts from the risk input, risk/reward, result), dashboard, text / JSON alerts, 3-minute
+  variant preset. Scan: 1m / 3m / 5m / 15m / 30m / 1H / 4H / 1D — trend, position in the leg, newest valid OB and
+  state, plan, the asset's last 20 setups; filters in play / waiting / near the entry / touched / in the zone. Checked
+  live on Deriv (3m scan: 80 assets, 18 valid OBs waiting). tests/confEntry.test.ts (6, incl. the spec's acceptance
+  numbers: Fib 0.5 = 1.33667, 9 / 34.9 pips = RR 3.88). Not built: LTF confirmation, session filter.
+
 ## v1.42.38 — MSNR performance panel (this chart's asset)
 
 - MSNR chart: a performance panel (top left) — every setup on the chart's candles replayed with the trade-box plan and
