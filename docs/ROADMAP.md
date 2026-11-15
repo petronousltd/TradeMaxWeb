@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.43 — Long / short tool: small-move size calculator (risk and goal side by side)
+
+- src/exec/sizeCalc.ts: how big a position makes a small move pay — RISK mode ("I lose $X at the stop": the
+  account × risk %) and GOAL mode ("I want $X at the target") side by side, for forex on MT5 (100 000 units per lot,
+  gold 100 oz, silver 5 000 oz, USD/XXX converted, crosses need the quote → USD rate), synthetic indices on Deriv MT5
+  (contract 1, min lot 0.001 by default) and Deriv Multipliers (stake × multiplier × % move; the loss stops at the
+  stake; the stake-wipe point is shown). Each mode: lots / stake, +profit / −loss, margin or stake, % of the account,
+  leverage used, spread cost; warnings for > 2 % / > 10 % of the account, margin above the account, the spread eating
+  the move, a stop beyond the stake-wipe point. Chart: three lines under the long / short box; the tool's settings:
+  market (auto from the symbol), profit goal, spread, multiplier, leverage, units per lot, quote → USD, show on
+  chart. Checked live on Deriv R_75. tests/sizeCalc.test.ts (6).
+
 ## v1.42.42 — MSNR scan: QM entry modes (retest / MSS close / both)
 
 - msnrQmEntry (src/indicators/msnr.ts) plays a confirmed QM box forward with an entry mode: retest + rejection (a

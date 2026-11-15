@@ -65,7 +65,27 @@ export interface PositionProps {
   riskPct: number;
   /** Manual quantity; overrides the risk-based size when > 0. */
   qty?: number;
+  // ── Small-move size calculator (src/exec/sizeCalc.ts), shown under the box: risk mode and goal mode side by side ──
+  /** Show the calculator lines on the chart (default on). */
+  calc?: boolean;
+  /** auto (from the symbol: forex → MT5 forex lots, synthetics → Deriv MT5 lots) | fx | mt5 | mult (Deriv Multipliers). */
+  market?: 'auto' | 'fx' | 'mt5' | 'mult';
+  /** Profit goal in $ for the goal mode. */
+  goal?: number;
+  /** Spread / cost in price units. */
+  spread?: number;
+  /** Units per lot (0 = the market's default). */
+  contract?: number;
+  /** Quote → USD rate (0 = automatic). */
+  quoteRate?: number;
+  /** Account leverage, 1:N (MT5 margin). */
+  leverage?: number;
+  /** Deriv multiplier ×. */
+  multiplier?: number;
 }
+
+/** Numeric calculator fields kept when drawings are loaded. */
+export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier'] as const;
 
 export interface DObj {
   id: string;
@@ -423,7 +443,15 @@ export function validateObj(x: unknown): DObj | undefined {
   if (Array.isArray(d.levels) && d.levels.every(isNum)) out.levels = d.levels as number[];
   else if (base.levels) out.levels = base.levels;
   const pos = d.pos as Record<string, unknown> | undefined;
-  if (pos && isNum(pos.account) && isNum(pos.riskPct)) out.pos = { account: pos.account, riskPct: pos.riskPct, ...(isNum(pos.qty) ? { qty: pos.qty } : {}) };
+  if (pos && isNum(pos.account) && isNum(pos.riskPct)) {
+    out.pos = { account: pos.account, riskPct: pos.riskPct, ...(isNum(pos.qty) ? { qty: pos.qty } : {}) };
+    if (typeof pos.calc === 'boolean') out.pos.calc = pos.calc;
+    if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult') out.pos.market = pos.market;
+    for (const k of POS_CALC_NUMS) {
+      const v = pos[k];
+      if (isNum(v)) out.pos[k] = v;
+    }
+  }
   else if (base.pos) out.pos = base.pos;
   return out;
 }

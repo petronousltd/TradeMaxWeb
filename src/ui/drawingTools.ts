@@ -19,6 +19,7 @@ import {
   saveAlertRules,
 } from '../drawing/alerts';
 import { constrainAngle, magnetSnap, MagnetMode, positionStats } from '../drawing/geometry';
+import { calcCfgOf, calcLines, sizeCalc } from '../exec/sizeCalc';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -211,7 +212,7 @@ export class DrawingTools {
   primCtx(): PrimCtx {
     const bars = this.app.fp?.bars ?? [];
     const barMs = this.app.cfg.timeframeMs;
-    return { bars, barMs, vwapFrom: (t) => this.vwapFrom(t) };
+    return { bars, barMs, vwapFrom: (t) => this.vwapFrom(t), symbol: this.app.feed?.symbol ?? this.symbol };
   }
 
   private vwapFrom(anchorT: number): TP[] {
@@ -941,6 +942,15 @@ export class DrawingTools {
         ? row('Account', `<input data-f="account" type="number" value="${d.pos.account}">`) +
           row('Risk %', `<input data-f="riskPct" type="number" step="0.1" value="${d.pos.riskPct}">`) +
           row('Qty (0 = auto)', `<input data-f="qty" type="number" step="any" value="${d.pos.qty ?? 0}">`) +
+          '<div class="dt-sub">🧮 Small-move size calculator (risk and goal side by side, on the chart)</div>' +
+          row('Show on chart', `<label class="dt-inl"><input data-f="calc" type="checkbox"${d.pos.calc !== false ? ' checked' : ''}></label>`) +
+          row('Market', `<select data-f="market">${([['auto', 'Auto (forex → lots, synthetics → Deriv MT5 lots)'], ['fx', 'Forex — MT5 lots'], ['mt5', 'Synthetic indices — Deriv MT5 lots'], ['mult', 'Deriv Multipliers (stake × multiplier)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.market ?? 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
+          row('Profit goal $', `<input data-f="goal" type="number" step="any" value="${d.pos.goal ?? 0}" title="0 = 5 × your risk">`) +
+          row('Spread (price)', `<input data-f="spread" type="number" step="any" value="${d.pos.spread ?? 0}">`) +
+          row('Multiplier ×', `<input data-f="multiplier" type="number" step="1" value="${d.pos.multiplier ?? 100}" title="Deriv Multipliers only">`) +
+          row('Leverage 1:', `<input data-f="leverage" type="number" step="1" value="${d.pos.leverage ?? 0}" title="MT5 margin; 0 = 500 forex / 1000 synthetics">`) +
+          row('Units per lot', `<input data-f="contract" type="number" step="any" value="${d.pos.contract ?? 0}" title="0 = 100 000 forex / 1 synthetics">`) +
+          row('Quote → USD', `<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
           '<div class="dt-stats" data-stats></div>'
         : '';
       const panes: Record<typeof tab, string> = {
@@ -1003,6 +1013,15 @@ export class DrawingTools {
       if (!el || !d?.pos || (d.kind !== 'long' && d.kind !== 'short')) return;
       const st = positionStats(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, d.pos.riskPct, d.pos.qty);
       el.innerHTML = `Qty <b>${fmtNum(st.qty)}</b> · R:R <b>${st.valid ? st.rr.toFixed(2) : 'invalid'}</b><br>Target ${fmtNum(st.pnlTarget)} · Stop ${fmtNum(st.pnlStop)} · Risk ${fmtNum(st.riskAmount)}`;
+      if (st.valid) {
+        const cfg = calcCfgOf(d.pos, this.app.feed?.symbol ?? this.symbol, d.pts[0].p);
+        const riskAmt = (d.pos.account * d.pos.riskPct) / 100;
+        const goal = d.pos.goal && d.pos.goal > 0 ? d.pos.goal : riskAmt * 5;
+        const r = sizeCalc(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, riskAmt, goal, cfg);
+        const L = calcLines(r, cfg, riskAmt, goal);
+        const warn = (w: string[]) => (w.length ? `<div style="color:#f2b705">⚠ ${w.map((x) => esc(x)).join(' · ')}</div>` : '<br>');
+        el.innerHTML += `<hr style="border:0;border-top:1px solid #444;margin:4px 0">${esc(L.head)}<br><b>${esc(L.risk.split(' ⚠')[0])}</b>${warn(r.risk.warn)}<b>${esc(L.goal.split(' ⚠')[0])}</b>${warn(r.goal.warn)}`;
+      }
     };
     const apply = (f: string, el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
       const v = el.value;
@@ -1058,7 +1077,19 @@ export class DrawingTools {
           case 'account':
           case 'riskPct':
           case 'qty':
+          case 'goal':
+          case 'spread':
+          case 'multiplier':
+          case 'leverage':
+          case 'contract':
+          case 'quoteRate':
             if (d.pos) d.pos = { ...d.pos, [f]: Math.max(0, Number(v) || 0) };
+            break;
+          case 'calc':
+            if (d.pos) d.pos = { ...d.pos, calc: chk };
+            break;
+          case 'market':
+            if (d.pos && (v === 'auto' || v === 'fx' || v === 'mt5' || v === 'mult')) d.pos = { ...d.pos, market: v };
             break;
           case 'locked':
             d.locked = chk;

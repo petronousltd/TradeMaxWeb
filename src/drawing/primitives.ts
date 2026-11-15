@@ -25,6 +25,7 @@ import {
 } from './geometry';
 import { Dash, DObj } from './model';
 import { maxOf } from '../core/arrayStats';
+import { calcCfgOf, calcLines, sizeCalc } from '../exec/sizeCalc';
 
 /** Subset of ChartTransform the drawing layer needs. */
 export interface Proj {
@@ -41,6 +42,8 @@ export interface PrimCtx {
   barMs: number;
   /** Anchored VWAP points from an anchor time (provided by the UI). */
   vwapFrom?: (anchorT: number) => TP[];
+  /** The chart's symbol (the long / short tool's size calculator picks forex lots or Deriv synthetics from it). */
+  symbol?: string;
 }
 
 interface PBase {
@@ -481,6 +484,20 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
           bg: '#37474f',
         }),
       );
+      // Small-move size calculator: risk mode and goal mode side by side, under the stop label.
+      if (pos.calc !== false && st.valid) {
+        const cfg = calcCfgOf(pos, ctx.symbol ?? '', entry.p);
+        const riskAmt = (pos.account * pos.riskPct) / 100;
+        const goal = pos.goal && pos.goal > 0 ? pos.goal : riskAmt * 5;
+        const r = sizeCalc(d.kind, entry.p, stop.p, tgt.p, pos.account, riskAmt, goal, cfg);
+        const L = calcLines(r, cfg, riskAmt, goal);
+        const yb = ys + (tUp ? 22 : -22);
+        const base = tUp ? 'top' : 'bottom';
+        const step = tUp ? 16 : -16;
+        out.push(lbl(xl, yb, `🧮 ${L.head}`, '#e0e0e0', { base, bg: '#263238', size: 10 }));
+        out.push(lbl(xl, yb + step, L.risk, '#ffffff', { base, bg: r.risk.warn.length ? '#8d6e00' : '#1e3a5f', size: 10 }));
+        out.push(lbl(xl, yb + 2 * step, L.goal, '#ffffff', { base, bg: r.goal.warn.length ? '#8d6e00' : '#4a148c', size: 10 }));
+      }
       break;
     }
     case 'pricerange':
