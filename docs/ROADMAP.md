@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.42 — MSNR scan: QM entry modes (retest / MSS close / both)
+
+- msnrQmEntry (src/indicators/msnr.ts) plays a confirmed QM box forward with an entry mode: retest + rejection (a
+  candle touches the QML and closes back with the rejection body), market at the MSS candle close, or both (½ at the
+  MSS close + ½ limit at the QML). Same stop (beyond the head + 0.15 ATR) and targets (TP1 / TP2 = 2R / 3.5R of the
+  MSS-close entry) for every mode so they compare; states waiting / open / TP2 / stop / missed (ran to TP2 without a
+  retest) / invalid; result in R of the mode's own risk. MSNR scan: "QM entry" selector, filter "QM box trade
+  (waiting or open)", per-row long / short box, legs filled, average entry, RR, and a per-mode summary. Scanner only
+  (the EAs are unchanged). Checked live on Deriv 15m (80 assets: retest 6 open / 37 waiting; MSS close and both
+  43 open). tests/msnr.test.ts (+3: runaway, pullback, head taken out).
+
 ## v1.42.41 — APA: LE / FMD scan with long / short boxes
 
 - APA scan: 🎣 LE / FMD scan button (ribbon, APA group) opens the scan in liquidity-engineering mode; filters LE

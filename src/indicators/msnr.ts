@@ -471,6 +471,113 @@ export function msnrQmEarly(b: readonly MsnrBar[], res: MsnrResult, p: MsnrParam
   return out.sort((x, y) => (x.stage === y.stage ? x.distAtr - y.distAtr : x.stage === 'new' ? -1 : 1));
 }
 
+/** How a confirmed QM box is entered: retest + rejection at the QML (tight stop, misses runaways), market at the MSS
+ *  candle close (always in, wider stop), or both (half at the MSS close, half if price comes back to the QML). */
+export type MsnrQmEntryMode = 'retest' | 'mss' | 'both';
+
+export interface MsnrQmEntry {
+  mode: MsnrQmEntryMode;
+  /** −1 sell, 1 buy. */
+  dir: 1 | -1;
+  mssClose: number;
+  qml: number;
+  /** Beyond the QM head + buffer (all modes). */
+  stop: number;
+  /** TP1 / TP2: 2R / 3.5R of the MSS-close entry, the same prices for every mode so the modes compare. */
+  tp1: number;
+  tp2: number;
+  /** The planned legs (weight = share of the position) and when / where they filled. */
+  legs: Array<{ kind: 'mss' | 'qml'; w: number; entry: number; fillI?: number }>;
+  /** Average entry of the filled legs (the planned average while nothing is filled). */
+  avg: number;
+  /** Reward ÷ risk to TP2 from the average entry. */
+  rr: number;
+  /** waiting (nothing filled) · open · tp2 · sl · missed (retest never came and price reached TP2) · invalid (head
+   *  taken out before any fill). */
+  state: 'waiting' | 'open' | 'tp2' | 'sl' | 'missed' | 'invalid';
+  tp1Hit: boolean;
+  exitI?: number;
+  /** Result in R of the mode's planned risk (open: marked at the last close). */
+  r?: number;
+}
+
+/**
+ * Plays a confirmed QM box forward with an entry mode. MSS leg: filled at the MSS candle's close. QML leg: in 'retest'
+ * the close of the first candle that touches the QML and closes back with a body ≥ rejK × its range; in 'both' a limit
+ * at the QML. Stop beyond the head + bufAtr × ATR; exits: stop (checked first in a bar), TP2. Closed candles only.
+ */
+export function msnrQmEntry(
+  b: readonly MsnrBar[],
+  q: { side: 1 | -1; qml: number; head: number; mssI: number },
+  atr: number,
+  mode: MsnrQmEntryMode,
+  bufAtr = 0.15,
+  rejK = 0.5,
+): MsnrQmEntry | undefined {
+  const d = q.side;
+  const x = b[q.mssI];
+  if (!x) return undefined;
+  const stop = d === -1 ? q.head + bufAtr * atr : q.head - bufAtr * atr;
+  const mssClose = x.c;
+  const riskM = Math.abs(mssClose - stop);
+  if (!(riskM > 0) || (q.qml - stop) * d <= 0) return undefined;
+  const tp1 = mssClose + d * 2 * riskM, tp2 = mssClose + d * 3.5 * riskM;
+  const legs: MsnrQmEntry['legs'] =
+    mode === 'mss' ? [{ kind: 'mss', w: 1, entry: mssClose, fillI: q.mssI }] : mode === 'retest' ? [{ kind: 'qml', w: 1, entry: q.qml }] : [{ kind: 'mss', w: 0.5, entry: mssClose, fillI: q.mssI }, { kind: 'qml', w: 0.5, entry: q.qml }];
+  // The mode's full planned risk (a retest leg's actual entry once it filled).
+  const planRisk = () => legs.reduce((s, l) => s + l.w * Math.abs(l.entry - stop), 0);
+  const out: MsnrQmEntry = { mode, dir: d, mssClose, qml: q.qml, stop, tp1, tp2, legs, avg: 0, rr: 0, state: 'waiting', tp1Hit: false };
+  const filled = () => legs.filter((l) => l.fillI !== undefined);
+  const avgOf = (ls: typeof legs) => ls.reduce((s, l) => s + l.w * l.entry, 0) / Math.max(1e-12, ls.reduce((s, l) => s + l.w, 0));
+  const pnl = (px: number) => filled().reduce((s, l) => s + l.w * (px - l.entry) * d, 0);
+  const qLeg = legs.find((l) => l.kind === 'qml');
+  let done = false;
+  for (let i = q.mssI + 1; i < b.length && !done; i++) {
+    const c = b[i];
+    if (qLeg && qLeg.fillI === undefined) {
+      const touched = d === -1 ? c.h >= q.qml : c.l <= q.qml;
+      if (touched) {
+        if (mode === 'both') qLeg.fillI = i;
+        else {
+          const rng = c.h - c.l, body = Math.abs(c.c - c.o);
+          const back = d === -1 ? c.c < q.qml && c.c < c.o : c.c > q.qml && c.c > c.o;
+          if (back && rng > 0 && body >= rejK * rng) {
+            qLeg.fillI = i;
+            qLeg.entry = c.c;
+          }
+        }
+      }
+    }
+    const any = filled().length > 0;
+    if (d === -1 ? c.h >= stop : c.l <= stop) {
+      out.exitI = i;
+      if (any) {
+        out.state = 'sl';
+        out.r = pnl(stop) / planRisk();
+      } else out.state = 'invalid';
+      done = true;
+      break;
+    }
+    if (any && (d === -1 ? c.l <= tp1 : c.h >= tp1)) out.tp1Hit = true;
+    if (d === -1 ? c.l <= tp2 : c.h >= tp2) {
+      out.exitI = i;
+      if (any) {
+        out.state = 'tp2';
+        out.r = pnl(tp2) / planRisk();
+      } else out.state = 'missed';
+      done = true;
+    }
+  }
+  const f = filled();
+  out.avg = f.length ? avgOf(f) : avgOf(legs);
+  out.rr = Math.abs(tp2 - out.avg) / Math.max(1e-12, Math.abs(out.avg - stop));
+  if (!done && f.length) {
+    out.state = 'open';
+    out.r = pnl(b[b.length - 1].c) / planRisk();
+  }
+  return out;
+}
+
 /**
  * Higher-timeframe direction at bar i (the guide's step 1): the most recent structure event — a QML (its side), an
  * RBS (up) or an SBR (down) — confirmed at or before bar i. 0 = none yet.

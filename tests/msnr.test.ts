@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrMssSignal, msnrOutcome, msnrPlan, msnrPriceAt, msnrQmEarly, msnrSwings, runMsnr } from '../src/indicators/msnr';
+import { highBodyLevel, lowBodyLevel, MSNR_DEFAULTS, msnrActive, MsnrBar, msnrConfluence, msnrDirection, msnrDirectionAt, msnrMssSignal, msnrOutcome, msnrPlan, msnrPriceAt, msnrQmEarly, msnrQmEntry, msnrSwings, runMsnr } from '../src/indicators/msnr';
 
 const H = 3_600_000;
 const P = { ...MSNR_DEFAULTS, pivot: 2 };
@@ -225,5 +225,42 @@ describe("the guide's A+ checklist, trade plan and exits", () => {
     expect(msnrDirection(r, firstRbs.iAct - 1)).not.toBe(1);
     expect(msnrDirectionAt(r, b, H, b[firstRbs.iAct].t + H)).toBe(1);
     expect(msnrDirectionAt(r, b, H, b[firstRbs.iAct].t + H - 1)).not.toBe(1);
+  });
+});
+
+describe('MSNR QM entry modes (retest + rejection / market at the MSS close / both)', () => {
+  // A sell QM: head 114, QML 110, MSS candle closes at 100 (index 0 here); ATR 1 → stop 114.15, TP2 = 100 − 3.5 × 14.15.
+  const q = { side: -1 as const, qml: 110, head: 114, mssI: 0 };
+  const bar = (o: number, h: number, l: number, c: number, t = 0) => ({ t, o, h, l, c });
+  const mss = bar(104, 104.5, 99.5, 100);
+  const runaway = [mss, bar(100, 101, 80, 81), bar(81, 82, 50, 51)];
+  const pullback = [mss, bar(100, 105, 99, 104), bar(110, 110.5, 107.5, 108), bar(108, 108.5, 50, 51)];
+  it('runaway: the MSS entry wins 3.5R, the retest misses it, both is in with half', () => {
+    const m = msnrQmEntry(runaway, q, 1, 'mss')!;
+    expect(m.stop).toBeCloseTo(114.15, 9);
+    expect(m).toMatchObject({ state: 'tp2', tp1Hit: true });
+    expect(m.r).toBeCloseTo(3.5, 9);
+    expect(msnrQmEntry(runaway, q, 1, 'retest')).toMatchObject({ state: 'missed' });
+    const both = msnrQmEntry(runaway, q, 1, 'both')!;
+    expect(both.state).toBe('tp2');
+    expect(both.legs[1].fillI).toBeUndefined();
+    expect(both.r!).toBeGreaterThan(2.5);
+    expect(both.r!).toBeLessThan(3.5);
+  });
+  it('pullback: the retest fills at the rejection close, both adds at the QML and improves the average', () => {
+    const r = msnrQmEntry(pullback, q, 1, 'retest')!;
+    expect(r.legs[0]).toMatchObject({ fillI: 2, entry: 108 });
+    expect(r.state).toBe('tp2');
+    const both = msnrQmEntry(pullback, q, 1, 'both')!;
+    expect(both.legs[1]).toMatchObject({ fillI: 2, entry: 110 });
+    expect(both.avg).toBeCloseTo(105, 9);
+    expect(both.rr).toBeGreaterThan(msnrQmEntry(pullback, q, 1, 'mss')!.rr);
+  });
+  it('the head taken out: stop for the MSS entry, invalid for a retest that never filled', () => {
+    const up = [mss, bar(100, 115, 99, 114.5)];
+    expect(msnrQmEntry(up, q, 1, 'mss')).toMatchObject({ state: 'sl' });
+    expect(msnrQmEntry(up, q, 1, 'mss')!.r).toBeCloseTo(-1, 9);
+    // The candle runs through the QML to the stop: no rejection close, so the retest never filled.
+    expect(msnrQmEntry(up, q, 1, 'retest')).toMatchObject({ state: 'invalid' });
   });
 });
