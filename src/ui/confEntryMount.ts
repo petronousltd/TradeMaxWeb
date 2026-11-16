@@ -18,7 +18,6 @@ import type { FootprintBar } from '../core/types';
 import { CE_DEFAULTS, CeBar, ceFibLevel, ceLegPos, CeParams, runConfEntry } from '../indicators/confEntry';
 import { APA_DEFAULTS, apaHigherTf, ApaParams, ApaResult, runApa } from '../indicators/apa';
 import { fetchHistoryBars } from '../feeds/history';
-import { CalcMarket, calcCfgOf, calcLines, sizeCalc } from '../exec/sizeCalc';
 import type { ChartTransform, ChartView } from './chart';
 import { LP } from './labelBoard';
 
@@ -57,17 +56,8 @@ export interface ConfEntrySettings extends CeParams {
   showAol: boolean;
   showConsumed: boolean;
   showLe: boolean;
-  // ── "LE / FMD on chart": only liquidity engineering (level, thrust, FMD, CHoCH) and its long / short boxes, each box
-  // sized live by the small-move calculator (src/exec/sizeCalc.ts) ──
+  /** "LE / FMD on chart": only liquidity engineering (level, thrust, FMD, CHoCH) — no Fib, structure, OBs, AOLs or boxes. */
   leOnly: boolean;
-  leAccount: number;
-  leRiskPct: number;
-  /** Profit goal $ (0 = 5 × the risk). */
-  leGoal: number;
-  leMarket: 'auto' | CalcMarket;
-  leMultiplier: number;
-  /** Futures commission $ per contract (round trip). */
-  leCommission: number;
 }
 
 /** The APA engine parameters from the saved settings. */
@@ -120,12 +110,6 @@ export const CE_UI_DEFAULTS: ConfEntrySettings = {
   htfTf: 0,
   showAol: true,
   leOnly: false,
-  leAccount: 10_000,
-  leRiskPct: 1,
-  leGoal: 0,
-  leMarket: 'auto',
-  leMultiplier: 100,
-  leCommission: 0,
   showConsumed: false,
   showLe: true,
 };
@@ -216,14 +200,8 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'showConsumed', label: 'Also consumed AOLs (≥ 50 %)', t: 'bool' },
     { k: 'showLe', label: 'Show LE (level, FMD, CHoCH)', t: 'bool' },
   ]],
-  ['LE / FMD on chart — box sizing', [
-    { k: 'leOnly', label: 'LE / FMD only (hide the Fib, structure, OBs and AOLs)', t: 'bool' },
-    { k: 'leAccount', label: 'Account $', t: 'num', min: 0, step: 100 },
-    { k: 'leRiskPct', label: 'Risk % per trade (RISK size)', t: 'num', min: 0, step: 0.1 },
-    { k: 'leGoal', label: 'Profit goal $ (GOAL size; 0 = 5 × the risk)', t: 'num', min: 0, step: 50 },
-    { k: 'leMarket', label: 'Size in', t: 'sel', opts: [['auto', 'Auto (futures → contracts, forex → lots, synthetics → Deriv MT5 lots)'], ['fx', 'Forex — MT5 lots'], ['mt5', 'Synthetics — Deriv MT5 lots'], ['mult', 'Deriv Multipliers (stake)'], ['fut', 'Futures — contracts']] },
-    { k: 'leMultiplier', label: 'Deriv multiplier ×', t: 'num', min: 1, step: 1 },
-    { k: 'leCommission', label: 'Futures commission $ / contract', t: 'num', min: 0, step: 0.5 },
+  ['LE / FMD on chart', [
+    { k: 'leOnly', label: 'LE / FMD only (level, FMD, CHoCH — hide the Fib, structure, OBs, AOLs and boxes)', t: 'bool' },
   ]],
   ['Timeframe coordination', [
     { k: 'coordination', label: 'Trade only when the higher timeframe agrees (two timeframes, same language)', t: 'bool' },
@@ -422,20 +400,6 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     if (cs) draw(g, tr, cs);
   };
 
-  /** The LE box sized by the small-move calculator: RISK (account × risk %) and GOAL side by side, for the chart's
-   *  symbol (auto: futures contracts / forex lots / Deriv MT5 lots, or the chosen market), plus $ per 1.0 price move
-   *  of the RISK size for the live P/L. */
-  const leSize = (side: 'long' | 'short', entry: number, stop: number, target: number) => {
-    const cfg = calcCfgOf({ account: S.leAccount, riskPct: S.leRiskPct, market: S.leMarket, multiplier: S.leMultiplier, commission: S.leCommission }, app.feed?.symbol ?? '', entry);
-    const riskAmt = (S.leAccount * S.leRiskPct) / 100;
-    const goal = S.leGoal > 0 ? S.leGoal : riskAmt * 5;
-    const res = sizeCalc(side, entry, stop, target, S.leAccount, riskAmt, goal, cfg);
-    if (!res.valid) return undefined;
-    // profit + |loss| = size × $/point × (target distance + stop distance): costs cancel out.
-    const perPoint = (res.risk.profit - res.risk.loss) / Math.max(1e-12, Math.abs(target - entry) + Math.abs(entry - stop));
-    return { res, lines: calcLines(res, cfg, riskAmt, goal), perPoint };
-  };
-
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, cs: Cache) => {
     const tf = app.cfg.timeframeMs || 60_000;
     const { bars, res } = cs;
@@ -608,7 +572,8 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
       const ly = isOb ? (o.dir === -1 ? yT - 8 : yB + 8) : yOf(o.entry) + (o.dir === -1 ? -18 : 18);
       // AOL / LE: the label only for a live setup (its box carries the rest); skipped ones with "show failed".
       if (isOb || (o.state === 'lowrr' ? S.showFailed : S.showTrades)) text(`${o.dir === -1 ? 'SELL' : 'BUY'} ${name} · ${st}`, lx, ly, dead ? '#8a8f9c' : '#e6e6e6');
-      if (!(S.showTrades || leMode) || (o.state !== 'entered' && o.state !== 'waiting')) continue;
+      // LE / FMD on chart: the LE marks only, no long / short boxes.
+      if (leMode || !S.showTrades || (o.state !== 'entered' && o.state !== 'waiting')) continue;
       // Position box: from the entry (or the validation, dashed, while waiting) to the exit / right edge.
       const e = o.entryI ?? o.vI + 1;
       const px0 = xT(e), px1 = o.outcome ? xT(o.outcome.exitI + 1) : xR;
@@ -635,21 +600,6 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
             ? `Closed ${out.r >= 0 ? '+' : ''}${out.r.toFixed(2)}R (${out.how === 'tp2' ? 'target' : out.how === 'sl' ? 'stop' : out.how === 'be' ? 'TP1 + break-even' : 'time'}) · Risk/reward ratio ${rr.toFixed(2)}`
             : `${o.dir === -1 ? 'SHORT' : 'LONG'} ${o.tag ?? 'OB'} · open · Risk/reward ratio ${rr.toFixed(2)}`;
       tag(resTxt, px0 + 2, yE + (o.dir === -1 ? 9 : -9), out ? (out.r > 0 ? '#26a69a' : out.r < 0 ? '#ef5350' : '#9e9e9e') : '#f2b705');
-      // LE / FMD mode: the box sized live (RISK and GOAL side by side) and, while open, the live P/L of the RISK size.
-      if (leMode && !out) {
-        const z = leSize(o.dir === 1 ? 'long' : 'short', entry, o.stop, o.tp2);
-        if (z) {
-          const yb = o.dir === -1 ? Math.max(yS, yE) + 9 + 16 : Math.min(yS, yE) - 9 - 16;
-          const step = o.dir === -1 ? 15 : -15;
-          tag(`🧮 ${z.lines.head}`, px0 + 2, yb, '#e0e0e0', '#263238');
-          tag(z.lines.risk, px0 + 2, yb + step, '#ffffff', z.res.risk.warn.length ? '#8d6e00' : '#1e3a5f');
-          tag(z.lines.goal, px0 + 2, yb + 2 * step, '#ffffff', z.res.goal.warn.length ? '#8d6e00' : '#4a148c');
-          if (o.state === 'entered') {
-            const live = z.perPoint * (bars[li].c - entry) * o.dir;
-            tag(`Live ${live >= 0 ? '+' : '−'}$${Math.abs(live).toFixed(2)} at ${fmt(bars[li].c)} (RISK size)`, px0 + 2, yb + 3 * step, '#ffffff', live >= 0 ? '#00695c' : '#b71c1c');
-          }
-        }
-      }
     }
     g.restore();
 
@@ -684,7 +634,6 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
             S.coordination ? `HTF ${tfName(apaBiasTf(S, tf))}: ${!cs.htf ? 'loading…' : ((b) => (b === 1 ? 'BULLISH' : b === -1 ? 'BEARISH' : '—'))(biasAtOf(cs.htf)(bars[li].t + tf))}` : '',
             `${lesNow.filter((o) => o.state === 'waiting').length} waiting · ${lesNow.filter((o) => o.state === 'entered').length} in trade`,
             newest ? `Newest: ${newest.dir === -1 ? 'SHORT' : 'LONG'} at ${fmt(newest.entry)} · SL ${fmt(newest.stop)} · ${status}` : 'No LE yet',
-            `Risk ${S.leRiskPct}% of $${S.leAccount.toLocaleString('en-US')}`,
             done.length ? `Last ${done.length}: Win ${Math.round((wins / done.length) * 100)}% · Avg ${avg >= 0 ? '+' : ''}${avg.toFixed(2)}R` : 'No closed LE yet',
           ]
         : [
@@ -810,7 +759,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="ceChartBtn" title="APA on the chart: structure, Fib premium / discount (auto or drawn), valid order blocks (FVG + BOS + engulf), entry on the return with a position box"><span>🎯</span>APA on chart</button>' +
       '<button class="rbig" id="ceDrawBtn" title="Draw your own APA Fib: click the swing high then the low (sell) or the low then the high (buy); right-click it to go back to the auto Fib"><span>✏️</span>Draw Fib</button>' +
-      '<button class="rbig" id="ceLeBtn" title="Only liquidity engineering on the chart: the level, the thrust beyond it (FMD), the CHoCH and a long / short box for each LE, sized live (RISK and GOAL side by side, live P/L while open). Click again to hide."><span>📍</span>LE / FMD on chart</button>' +
+      '<button class="rbig" id="ceLeBtn" title="Only liquidity engineering on the chart: the level, the thrust beyond it (FMD), the CHoCH, with an LE dashboard. Click again to hide."><span>📍</span>LE / FMD on chart</button>' +
       '<button class="rbig" id="ceSettingsBtn" title="APA settings"><span>⚙️</span>APA settings</button></div>' +
       '<div class="rcap">APA</div>';
     pane.append(group);
