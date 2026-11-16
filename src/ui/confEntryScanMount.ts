@@ -229,7 +229,8 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
       const grid = new PriceGrid(1);
       const cs = loadConfEntrySettings();
       const p = ceParamsOf(cs);
-      const ap = apaParamsOf(cs);
+      // The chart's "LE / FMD on chart" view does not narrow the scan (the scan has its own LE filters).
+      const ap = apaParamsOf({ ...cs, leOnly: false });
       const tf = S.tf;
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
