@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.45 — APA: "LE / FMD on chart" with live-sized long / short boxes
+
+- Ribbon → APA → 📍 LE / FMD on chart: only liquidity engineering on the chart (level, FMD, CHoCH; the Fib,
+  structure, OBs and AOLs hidden; the APA engine runs the LE module only), a long / short box for each live LE (entry
+  at the level, stop beyond the FMD + buffer, target) with the small-move calculator under it, recomputed every
+  candle: RISK (account × risk %) and GOAL side by side in forex lots / Deriv MT5 lots / Deriv Multipliers stake /
+  futures contracts (auto from the symbol), and the live P/L of the RISK size once filled. LE dashboard: HTF bias,
+  waiting / in trade, newest LE, risk setting, last 20. Click again to hide; APA on chart switches back to the full
+  layer; the APA scan is not narrowed. Settings group "LE / FMD on chart — box sizing". Checked live on Deriv R_75 1m.
+
 ## v1.42.44 — Size calculator: futures (whole contracts)
 
 - sizeCalc futures market: 37 contract specs (CME / CBOT / NYMEX / COMEX equity index incl. micros, energy, metals,
