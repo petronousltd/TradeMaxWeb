@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.48 — Long / short tool: stop-loss $ and take-profit $ lock (lots / stake / contracts + leverage %)
+
+- sizeCalc calcLock / calcLockLine: with a stop-loss $ and a take-profit $ on the long / short tool, the size comes
+  from the amounts (MT5 lots for forex and synthetics, Deriv Multipliers stake, futures contracts) and the lines stay
+  locked — drag the stop (or the entry): the size from the stop, the target follows; drag the target: the size from
+  the target, the stop follows. Sizes round down to the lot / contract step and the other line is placed from that
+  size, so the loss and the profit equal the amounts (spread and futures commission included). Chart line "🔒 SL $ ·
+  TP $ → size · −$ / +$ · margin · leverage % (×)"; warnings for the minimum size above the amount, > 2 % of the
+  account, margin above the account, a Multipliers stop beyond the stake-wipe point. Settings: 🔒 Stop loss $ /
+  🔒 Take profit $ (0 = off). Checked live on XAU/USD 5m. tests/sizeCalc.test.ts (+2).
+
 ## v1.42.47 — Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing
 
 - src/indicators/doubleRsi.ts + library indicator "Double RSI — Direction + Timing" (pane: yellow RSI 14, red RSI 8,

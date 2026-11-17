@@ -328,6 +328,85 @@ export function calcLines(r: CalcResult, cfg: CalcCfg, riskAmt: number, goal: nu
   return { risk: one('RISK', riskAmt, r.risk), goal: one('GOAL', goal, r.goal), head };
 }
 
+// ── Amount lock: a stop-loss $ and a take-profit $ fix the size and tie the two lines together ──
+
+export interface CalcLock {
+  stop: number;
+  target: number;
+  /** Lots / stake $ / contracts. */
+  size: number;
+  unit: 'lot' | 'stake' | 'contract';
+  /** The $ at the stop (negative) and at the target, after the size rounding. */
+  loss: number;
+  profit: number;
+  margin: number;
+  /** Notional ÷ account (× 100 = leverage %). */
+  levUsed: number;
+  warn: string[];
+}
+
+/**
+ * The size that loses exactly `slAmt` at the stop and the line that makes exactly `tpAmt` at the target. `moved`
+ * is the line the user dragged: 'stop' (or the entry) → the size from the stop, the target follows; 'target' → the
+ * size from the target, the stop follows. Sizes round DOWN to the lot / contract step and the other line is then
+ * placed from that size, so both amounts hold to the cent (unless the minimum size is bigger than the amount).
+ */
+export function calcLock(side: 'long' | 'short', entry: number, stop: number, target: number, moved: 'stop' | 'target', slAmt: number, tpAmt: number, account: number, cfg: CalcCfg): CalcLock | undefined {
+  const d = side === 'long' ? 1 : -1;
+  if (!(slAmt > 0) || !(tpAmt > 0) || !(entry > 0)) return undefined;
+  const unit: CalcLock['unit'] = cfg.market === 'mult' ? 'stake' : cfg.market === 'fut' ? 'contract' : 'lot';
+  const q = cfg.quoteRate > 0 ? cfg.quoteRate : 1;
+  // $ per 1.0 price point per 1 size unit, and the fixed cost per size unit (futures commission).
+  const vp = cfg.market === 'fut' ? (cfg.pointValue ?? 0) : cfg.market === 'mult' ? Math.max(1, cfg.multiplier) / entry : cfg.contract * q;
+  const com = cfg.market === 'fut' ? Math.max(0, cfg.commission ?? 0) : 0;
+  if (!(vp > 0)) return undefined;
+  const sp = cfg.spread;
+  const step = cfg.market === 'fut' ? 1 : cfg.market === 'mult' ? 0.01 : cfg.lotStep;
+  const minSize = cfg.market === 'fut' ? 1 : cfg.market === 'mult' ? 1 : cfg.minLot;
+  const warn: string[] = [];
+  const down = (x: number) => {
+    let s = roundStep(x, step, false);
+    if (s < minSize) {
+      warn.push(`the minimum ${unit === 'contract' ? '1 contract' : unit === 'stake' ? 'stake $1' : `lot ${minSize}`} is bigger than the amount — use a closer line or a micro contract`);
+      s = minSize;
+    }
+    return s;
+  };
+  let size: number, dStop: number, dTgt: number;
+  if (moved === 'target') {
+    const dT = (target - entry) * d;
+    if (!(dT - sp > 0)) return undefined;
+    size = down(tpAmt / (vp * (dT - sp) - com));
+    dTgt = (tpAmt / size + com) / vp + sp;
+    dStop = (slAmt / size - com) / vp - sp;
+  } else {
+    const dS = (entry - stop) * d;
+    if (!(dS > 0)) return undefined;
+    size = down(slAmt / (vp * (dS + sp) + com));
+    dStop = (slAmt / size - com) / vp - sp;
+    dTgt = (tpAmt / size + com) / vp + sp;
+  }
+  if (!(dStop > 0)) {
+    warn.push('costs exceed the stop amount at this size');
+    dStop = Math.max(1e-9, (entry - stop) * d);
+  }
+  if (cfg.market === 'mult' && (dStop / entry) * 100 >= 100 / Math.max(1, cfg.multiplier)) warn.push(`the stop is beyond the stake-wipe point (${(100 / Math.max(1, cfg.multiplier)).toFixed(2)}% against): the stake is lost first`);
+  const notional = unit === 'stake' ? size * Math.max(1, cfg.multiplier) : unit === 'contract' ? size * vp * entry : size * cfg.contract * entry * q;
+  const margin = unit === 'stake' ? size : unit === 'contract' ? size * Math.max(0, cfg.contractMargin ?? 0) : notional / Math.max(1, cfg.leverage);
+  const loss = -(size * vp * (dStop + sp) + size * com);
+  const profit = size * vp * (dTgt - sp) - size * com;
+  if (account > 0 && -loss / account > 0.02) warn.push(`${((-loss / account) * 100).toFixed(1)}% of the account at the stop`);
+  if (unit !== 'stake' && margin > account) warn.push('needs more margin than the account');
+  return { stop: entry - d * dStop, target: entry + d * dTgt, size, unit, loss, profit, margin, levUsed: account > 0 ? notional / account : 0, warn };
+}
+
+/** The chart line for the amount lock: "🔒 SL $100 · TP $300 → 0.442 lots · −$100.00 / +$300.00 · margin $4.40 · leverage 240% (2.4×)". */
+export function calcLockLine(k: CalcLock, cfg: CalcCfg, slAmt: number, tpAmt: number): string {
+  const sz = k.unit === 'stake' ? `stake ${money(k.size)}` : k.unit === 'contract' ? `${k.size} contract${k.size === 1 ? '' : 's'}` : `${Number(k.size.toFixed(3))} lot${k.size === 1 ? '' : 's'}`;
+  const mg = k.unit === 'contract' && !(cfg.contractMargin && cfg.contractMargin > 0) ? 'margin: set it' : `${k.unit === 'stake' ? 'stake' : 'margin'} ${money(k.margin)}`;
+  return `🔒 SL ${money(slAmt)} · TP ${money(tpAmt)} → ${sz} · ${money(k.loss)} / +${money(k.profit)} · ${mg} · leverage ${(k.levUsed * 100).toFixed(0)}% (${k.levUsed.toFixed(1)}×)${k.warn.length ? ` ⚠ ${k.warn[0]}` : ''}`;
+}
+
 /** Defaults per market (Deriv synthetics on MT5: contract 1, min lot 0.001 as on Volatility 75). */
 export function calcDefaults(market: CalcMarket): Pick<CalcCfg, 'contract' | 'leverage' | 'minLot' | 'lotStep' | 'multiplier'> {
   if (market === 'fx') return { contract: 100_000, leverage: 500, minLot: 0.01, lotStep: 0.01, multiplier: 100 };

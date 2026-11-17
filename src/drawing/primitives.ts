@@ -25,7 +25,7 @@ import {
 } from './geometry';
 import { Dash, DObj } from './model';
 import { maxOf } from '../core/arrayStats';
-import { calcCfgOf, calcLines, sizeCalc } from '../exec/sizeCalc';
+import { calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
 
 /** Subset of ChartTransform the drawing layer needs. */
 export interface Proj {
@@ -495,8 +495,13 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
         const base = tUp ? 'top' : 'bottom';
         const step = tUp ? 16 : -16;
         out.push(lbl(xl, yb, `🧮 ${L.head}`, '#e0e0e0', { base, bg: '#263238', size: 10 }));
-        out.push(lbl(xl, yb + step, L.risk, '#ffffff', { base, bg: r.risk.warn.length ? '#8d6e00' : '#1e3a5f', size: 10 }));
-        out.push(lbl(xl, yb + 2 * step, L.goal, '#ffffff', { base, bg: r.goal.warn.length ? '#8d6e00' : '#4a148c', size: 10 }));
+        // Amount lock (stop-loss $ + take-profit $): one line with the size, the exact amounts, margin and leverage %.
+        const lk = pos.slAmt && pos.slAmt > 0 && pos.tpAmt && pos.tpAmt > 0 ? calcLock(d.kind, entry.p, stop.p, tgt.p, 'stop', pos.slAmt, pos.tpAmt, pos.account, cfg) : undefined;
+        if (lk) out.push(lbl(xl, yb + step, calcLockLine(lk, cfg, pos.slAmt!, pos.tpAmt!), '#ffffff', { base, bg: lk.warn.length ? '#8d6e00' : '#0d47a1', size: 10 }));
+        else {
+          out.push(lbl(xl, yb + step, L.risk, '#ffffff', { base, bg: r.risk.warn.length ? '#8d6e00' : '#1e3a5f', size: 10 }));
+          out.push(lbl(xl, yb + 2 * step, L.goal, '#ffffff', { base, bg: r.goal.warn.length ? '#8d6e00' : '#4a148c', size: 10 }));
+        }
       }
       break;
     }

@@ -86,10 +86,14 @@ export interface PositionProps {
   pointValue?: number;
   commission?: number;
   contractMargin?: number;
+  /** Amount lock: the stop-loss $ and take-profit $ (both > 0 = on). The size comes from them and dragging one line
+   *  moves the other so the stop always loses slAmt and the target always makes tpAmt. */
+  slAmt?: number;
+  tpAmt?: number;
 }
 
 /** Numeric calculator fields kept when drawings are loaded. */
-export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin'] as const;
+export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin', 'slAmt', 'tpAmt'] as const;
 
 export interface DObj {
   id: string;

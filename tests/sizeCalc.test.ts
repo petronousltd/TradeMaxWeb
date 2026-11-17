@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcCfgOf, calcFutRoot, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
+import { calcCfgOf, calcFutRoot, calcLock, calcLockLine, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
 
 describe('small-move size calculator', () => {
   it('Deriv MT5 synthetic (the screenshot): $100 risk on a 2.26 stop → 44.247 lots, ≈ +$200 at the 4.51 target', () => {
@@ -84,6 +84,42 @@ describe('small-move size calculator', () => {
     // MES = $5 / point: the same $100 → 4 contracts (4 × ($20 + $4) = $96).
     const mes = sizeCalc('long', 6000, 5996, 6008, 25_000, 100, 500, calcCfgOf({ account: 25_000, riskPct: 0.4, commission: 4 }, 'MESZ5', 6000));
     expect(mes.risk.size).toBe(4);
+  });
+
+  it('amount lock: SL $ and TP $ fix the size; the stop sets the target, the target sets the stop — exact amounts', () => {
+    const syn = calcCfgOf({ account: 10_000, riskPct: 1 }, 'R_75', 1000);
+    // Stop 10 points away, $100 / $300 → 10 lots, target 30 points away.
+    const a = calcLock('long', 1000, 990, 1010, 'stop', 100, 300, 10_000, syn)!;
+    expect(a).toMatchObject({ size: 10, unit: 'lot' });
+    expect(a.target).toBeCloseTo(1030, 9);
+    expect(a.loss).toBeCloseTo(-100, 9);
+    expect(a.profit).toBeCloseTo(300, 9);
+    // Drag the target to 60 points → 5 lots → the stop moves to 20 points.
+    const b = calcLock('long', 1000, 990, 1060, 'target', 100, 300, 10_000, syn)!;
+    expect(b.size).toBe(5);
+    expect(b.stop).toBeCloseTo(980, 9);
+    // A short mirrors it.
+    expect(calcLock('short', 1000, 1010, 990, 'stop', 100, 300, 10_000, syn)!.target).toBeCloseTo(970, 9);
+    // Forex: 17-pip stop → 0.58 lots (rounded down), the stop re-placed so the loss is exactly $100.
+    const fx = calcLock('long', 1.1, 1.0983, 1.104, 'stop', 100, 250, 10_000, calcCfgOf({ account: 10_000, riskPct: 1 }, 'frxEURUSD', 1.1))!;
+    expect(fx.size).toBeCloseTo(0.58, 9);
+    expect(fx.loss).toBeCloseTo(-100, 6);
+    expect(fx.profit).toBeCloseTo(250, 6);
+    expect(fx.stop).toBeLessThan(1.0983);
+  });
+
+  it('amount lock on futures: contracts, the commission inside the amounts, leverage %', () => {
+    const es = calcCfgOf({ account: 25_000, riskPct: 1, commission: 4 }, 'ESZ5', 6000);
+    const k = calcLock('long', 6000, 5996, 6008, 'stop', 500, 1000, 25_000, es)!;
+    expect(k).toMatchObject({ unit: 'contract', size: 2 });
+    expect(k.stop).toBeCloseTo(5995.08, 9);
+    expect(k.target).toBeCloseTo(6010.08, 9);
+    expect(k.loss).toBeCloseTo(-500, 9);
+    expect(k.profit).toBeCloseTo(1000, 9);
+    expect(k.levUsed * 100).toBeCloseTo(2400, 6); // 2 × $50 × 6000 = $600 000 on $25 000
+    expect(calcLockLine(k, es, 500, 1000)).toMatch(/2 contracts · −\$500\.00 \/ \+\$1,000 .*leverage 2400% \(24\.0×\)/);
+    // $100 with a 4-point ES stop: 1 contract is already more → a warning.
+    expect(calcLock('long', 6000, 5996, 6008, 'stop', 100, 300, 25_000, es)!.warn.join()).toMatch(/minimum 1 contract/);
   });
 
   it('knows the markets by symbol and rejects a box with the stop on the wrong side', () => {

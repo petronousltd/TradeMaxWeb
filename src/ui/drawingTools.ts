@@ -19,7 +19,7 @@ import {
   saveAlertRules,
 } from '../drawing/alerts';
 import { constrainAngle, magnetSnap, MagnetMode, positionStats } from '../drawing/geometry';
-import { calcCfgOf, calcLines, sizeCalc } from '../exec/sizeCalc';
+import { calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -209,6 +209,20 @@ export class DrawingTools {
     this.renderTree();
     this.dirty();
   }
+  /** Long / short tools with a stop-loss $ and take-profit $: the size from the moved line, the other line placed so
+   *  the stop loses exactly slAmt and the target makes exactly tpAmt (src/exec/sizeCalc.ts calcLock). */
+  lockPos(d: DObj, moved: 'stop' | 'target'): DObj {
+    if ((d.kind !== 'long' && d.kind !== 'short') || !d.pos || !(d.pos.slAmt && d.pos.slAmt > 0) || !(d.pos.tpAmt && d.pos.tpAmt > 0)) return d;
+    const entry = d.pts[0].p;
+    const cfg = calcCfgOf(d.pos, this.app.feed?.symbol ?? this.symbol, entry);
+    const k = calcLock(d.kind, entry, d.pts[2].p, d.pts[1].p, moved, d.pos.slAmt, d.pos.tpAmt, d.pos.account, cfg);
+    if (!k) return d;
+    const pts = d.pts.map((p) => ({ ...p }));
+    pts[1] = { t: pts[1].t, p: k.target };
+    pts[2] = { t: pts[2].t, p: k.stop };
+    return { ...d, pts };
+  }
+
   primCtx(): PrimCtx {
     const bars = this.app.fp?.bars ?? [];
     const barMs = this.app.cfg.timeframeMs;
@@ -625,7 +639,8 @@ export class DrawingTools {
     } else {
       const pts = dr.orig.pts;
       const anchor = pts.length > 1 ? pts[dr.handle === 0 ? 1 : dr.handle - 1] : undefined;
-      next = applyHandle(dr.orig, dr.handle, this.snap(x, y, anchor, shift));
+      // Long / short with the amount lock: the dragged line sets the size, the other line follows.
+      next = this.lockPos(applyHandle(dr.orig, dr.handle, this.snap(x, y, anchor, shift)), dr.handle === 1 ? 'target' : 'stop');
     }
     dr.moved = true;
     this.objs = this.objs.map((d) => (d.id === dr.id ? next : d));
@@ -953,6 +968,8 @@ export class DrawingTools {
           row('Futures $/point', `<input data-f="pointValue" type="number" step="any" value="${d.pos.pointValue ?? 0}" title="0 = from the contract (ES 50, MES 5, NQ 20, MNQ 2, CL 1000, GC 100, MGC 10 …)">`) +
           row('Commission $/contract', `<input data-f="commission" type="number" step="any" value="${d.pos.commission ?? 0}" title="Round trip, per contract">`) +
           row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
+          row('🔒 Stop loss $', `<input data-f="slAmt" type="number" step="any" min="0" value="${d.pos.slAmt ?? 0}" title="With a take-profit $: the size comes from these amounts and the stop / target lines stay locked to them (0 = off)">`) +
+          row('🔒 Take profit $', `<input data-f="tpAmt" type="number" step="any" min="0" value="${d.pos.tpAmt ?? 0}" title="Drag the stop: the target follows; drag the target: the stop follows (0 = off)">`) +
           row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
           '<div class="dt-stats" data-stats></div>'
         : '';
@@ -1023,7 +1040,10 @@ export class DrawingTools {
         const r = sizeCalc(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, riskAmt, goal, cfg);
         const L = calcLines(r, cfg, riskAmt, goal);
         const warn = (w: string[]) => (w.length ? `<div style="color:#f2b705">⚠ ${w.map((x) => esc(x)).join(' · ')}</div>` : '<br>');
-        el.innerHTML += `<hr style="border:0;border-top:1px solid #444;margin:4px 0">${esc(L.head)}<br><b>${esc(L.risk.split(' ⚠')[0])}</b>${warn(r.risk.warn)}<b>${esc(L.goal.split(' ⚠')[0])}</b>${warn(r.goal.warn)}`;
+        const lk = d.pos.slAmt && d.pos.slAmt > 0 && d.pos.tpAmt && d.pos.tpAmt > 0 ? calcLock(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, 'stop', d.pos.slAmt, d.pos.tpAmt, d.pos.account, cfg) : undefined;
+        el.innerHTML +=
+          `<hr style="border:0;border-top:1px solid #444;margin:4px 0">${esc(L.head)}<br>` +
+          (lk ? `<b>${esc(calcLockLine(lk, cfg, d.pos.slAmt!, d.pos.tpAmt!).split(' ⚠')[0])}</b>${warn(lk.warn)}` : `<b>${esc(L.risk.split(' ⚠')[0])}</b>${warn(r.risk.warn)}<b>${esc(L.goal.split(' ⚠')[0])}</b>${warn(r.goal.warn)}`);
       }
     };
     const apply = (f: string, el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) => {
@@ -1089,6 +1109,8 @@ export class DrawingTools {
           case 'pointValue':
           case 'commission':
           case 'contractMargin':
+          case 'slAmt':
+          case 'tpAmt':
             if (d.pos) d.pos = { ...d.pos, [f]: Math.max(0, Number(v) || 0) };
             break;
           case 'calc':
@@ -1101,6 +1123,8 @@ export class DrawingTools {
             d.locked = chk;
             break;
         }
+        // New amounts / market settings: re-lock the lines (the stop sets the size, the target follows).
+        if (['slAmt', 'tpAmt', 'account', 'market', 'spread', 'multiplier', 'leverage', 'contract', 'quoteRate', 'pointValue', 'commission'].includes(f)) d.pts = this.lockPos(d, 'stop').pts;
       });
     };
     p.addEventListener('mousedown', (e) => e.stopPropagation());
