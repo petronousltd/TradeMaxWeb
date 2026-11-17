@@ -965,11 +965,12 @@ export class DrawingTools {
           row('Profit goal $', `<input data-f="goal" type="number" step="any" value="${d.pos.goal ?? 0}" title="0 = 5 × your risk">`) +
           row('Spread (price)', `<input data-f="spread" type="number" step="any" value="${d.pos.spread ?? 0}">`) +
           row('Multiplier ×', `<input data-f="multiplier" type="number" step="1" value="${d.pos.multiplier ?? 100}" title="Deriv Multipliers only">`) +
-          row('Leverage 1:', `<input data-f="leverage" type="number" step="1" value="${d.pos.leverage ?? 0}" title="MT5 margin; 0 = 500 forex / 1000 synthetics">`) +
+          row('Leverage 1:', `<input data-f="leverage" type="number" step="1" value="${d.pos.leverage ?? 0}" title="Margin leverage: MT5 1:500 etc. (0 = 500 forex / 1000 synthetics); futures: the × chips below (0 = margin $/contract)">`) +
           row('Units per lot', `<input data-f="contract" type="number" step="any" value="${d.pos.contract ?? 0}" title="0 = automatic: 100 000 forex pairs, 100 gold (XAU), 5 000 silver, 1 synthetics / index / crypto">`) +
           row('Futures $/point', `<input data-f="pointValue" type="number" step="any" value="${d.pos.pointValue ?? 0}" title="0 = from the contract (ES 50, MES 5, NQ 20, MNQ 2, CL 1000, GC 100, MGC 10 …)">`) +
           row('Commission $/contract', `<input data-f="commission" type="number" step="any" value="${d.pos.commission ?? 0}" title="Round trip, per contract">`) +
           row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
+          row('Futures leverage ×', '<span style="display:flex;flex-wrap:wrap;gap:3px">' + [1, 5, 10, 25, 50, 100].map((v) => `<button type="button" data-levx="${v}" class="dt-tog${(d.pos!.leverage ?? 0) === v ? ' on' : ''}">${v}×</button>`).join('') + `<button type="button" data-levx="0" class="dt-tog${!(d.pos!.leverage && d.pos!.leverage > 0) ? ' on' : ''}" title="Default: the margin $ per contract">default</button></span>`) +
           row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
           '<div class="dt-stats" data-stats></div>'
         : '';
@@ -1173,6 +1174,16 @@ export class DrawingTools {
       const tog = t.closest<HTMLElement>('[data-tog]')?.dataset.tog as 'bold' | 'italic' | undefined;
       if (tog) {
         mutate((d) => (d.style[tog] = !d.style[tog] || undefined));
+        return build();
+      }
+      const levx = t.closest<HTMLElement>('[data-levx]')?.dataset.levx;
+      if (levx !== undefined) {
+        // Futures leverage chip: margin = contract value ÷ leverage (0 = default, the margin $ per contract).
+        mutate((d) => {
+          if (!d.pos) return;
+          d.pos = { ...d.pos, leverage: Number(levx) || 0 };
+          d.pts = this.lockPos(d, 'stop').pts;
+        });
         return build();
       }
       if (t.closest('[data-lvadd]')) {

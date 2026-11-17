@@ -645,6 +645,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.50 — Long / short tool: futures leverage × chips
+
+- Futures leverage chips 1× / 5× / 10× / 25× / 50× / 100× / default in the long / short settings (as in Prop calc):
+  margin = contract value ÷ leverage; default = the margin $ per contract. Contracts still come from the stop-loss $.
+- The account-based leverage % is gone from the lines; the chips wrap so "default" is never cut off.
+
 ## v1.42.49 — Long / short calculator: the lot size from the $ amount, gold by any name
 
 - Sized from the typed stop-loss $ / take-profit $ (calcAmounts), not the account balance; the "% of acct", "× lev"

@@ -185,7 +185,7 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
         unit: 'contract',
         profit: n * Math.max(0, winPerC),
         loss: -n * lossPerC,
-        margin: n * Math.max(0, cfg.contractMargin ?? 0),
+        margin: futMargin(n, pv * entry, cfg),
         levUsed: account > 0 ? (n * pv * entry) / account : 0,
         riskPct: 0,
         cost: n * (cfg.spread * pv + com),
@@ -316,7 +316,8 @@ export function calcCfgOf(p: CalcProps, symbol: string, price: number): CalcCfg 
       tick: spec?.tick,
       contract: 1,
       quoteRate: 1,
-      leverage: 1,
+      // Futures leverage × (1, 5, 10, 25, 50, 100 …): margin = contract value ÷ leverage; 0 = default (margin $/contract).
+      leverage: p.leverage && p.leverage > 0 ? p.leverage : 0,
       multiplier: 1,
       spread: p.spread && p.spread > 0 ? p.spread : 0,
       minLot: 1,
@@ -350,7 +351,7 @@ const sizeTxt = (s: CalcSide) => (s.unit === 'stake' ? `stake ${money(s.size)}` 
 /** One line per mode for the chart: "RISK $100 → 0.21 lots · +$200 / −$100 · margin $16". Sized from the $ amount alone. */
 export function calcLines(r: CalcResult, cfg: CalcCfg, riskAmt: number, goal: number): { risk: string; goal: string; head: string } {
   const one = (name: string, amt: number, s: CalcSide) =>
-    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)}${s.unit === 'contract' ? (cfg.contractMargin && cfg.contractMargin > 0 ? ` · margin ${money(s.margin)}` : '') : ` · ${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)}`}${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
+    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)}${s.unit === 'contract' ? futMarginTxt(s.margin, cfg) : ` · ${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)}`}${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
   const mk =
     cfg.market === 'fut'
       ? `Futures · $${Number((cfg.pointValue ?? 0).toFixed(4))}/point${cfg.commission ? ` · commission $${cfg.commission}/contract` : ''}`
@@ -432,7 +433,7 @@ export function calcLock(side: 'long' | 'short', entry: number, stop: number, ta
   }
   if (cfg.market === 'mult' && (dStop / entry) * 100 >= 100 / Math.max(1, cfg.multiplier)) warn.push(`the stop is beyond the stake-wipe point (${(100 / Math.max(1, cfg.multiplier)).toFixed(2)}% against): the stake is lost first`);
   const notional = unit === 'stake' ? size * Math.max(1, cfg.multiplier) : unit === 'contract' ? size * vp * entry : size * cfg.contract * entry * q;
-  const margin = unit === 'stake' ? size : unit === 'contract' ? size * Math.max(0, cfg.contractMargin ?? 0) : notional / Math.max(1, cfg.leverage);
+  const margin = unit === 'stake' ? size : unit === 'contract' ? futMargin(size, vp * entry, cfg) : notional / Math.max(1, cfg.leverage);
   const loss = -(size * vp * (dStop + sp) + size * com);
   const profit = size * vp * (dTgt - sp) - size * com;
   return { stop: entry - d * dStop, target: entry + d * dTgt, size, unit, loss, profit, margin, levUsed: account > 0 ? notional / account : 0, warn };
@@ -441,10 +442,19 @@ export function calcLock(side: 'long' | 'short', entry: number, stop: number, ta
 /** The chart line for the amount lock: "🔒 SL $100 · TP $300 → 0.442 lots · −$100.00 / +$300.00 · margin $4.40 · leverage 240% (2.4×)". */
 export function calcLockLine(k: CalcLock, cfg: CalcCfg, slAmt: number, tpAmt: number): string {
   const sz = k.unit === 'stake' ? `stake ${money(k.size)}` : k.unit === 'contract' ? `${k.size} contract${k.size === 1 ? '' : 's'}` : lotTxt(k.size);
-  const mg = k.unit === 'contract' ? (cfg.contractMargin && cfg.contractMargin > 0 ? ` · margin ${money(k.margin)}` : '') : ` · ${k.unit === 'stake' ? 'stake' : 'margin'} ${money(k.margin)}`;
-  // Leverage % (notional ÷ account) only for futures, where it was asked for; lots and stakes are sized from the amounts alone.
-  const lev = k.unit === 'contract' ? ` · leverage ${(k.levUsed * 100).toFixed(0)}% (${k.levUsed.toFixed(1)}×)` : '';
-  return `🔒 SL ${money(slAmt)} · TP ${money(tpAmt)} → ${sz} · ${money(k.loss)} / +${money(k.profit)}${mg}${lev}${k.warn.length ? ` ⚠ ${k.warn[0]}` : ''}`;
+  const mg = k.unit === 'contract' ? futMarginTxt(k.margin, cfg) : ` · ${k.unit === 'stake' ? 'stake' : 'margin'} ${money(k.margin)}`;
+  return `🔒 SL ${money(slAmt)} · TP ${money(tpAmt)} → ${sz} · ${money(k.loss)} / +${money(k.profit)}${mg}${k.warn.length ? ` ⚠ ${k.warn[0]}` : ''}`;
+}
+
+/** Futures margin: contract value ÷ the chosen leverage ×, else the margin $ per contract (0 when neither is set). */
+function futMargin(n: number, valuePerContract: number, cfg: CalcCfg): number {
+  return cfg.leverage > 0 ? (n * valuePerContract) / cfg.leverage : n * Math.max(0, cfg.contractMargin ?? 0);
+}
+
+/** " · 10× · margin $6,000" / " · margin $2,000" / "" for futures. */
+function futMarginTxt(margin: number, cfg: CalcCfg): string {
+  if (cfg.leverage > 0) return ` · ${cfg.leverage}× · margin ${money(margin)}`;
+  return cfg.contractMargin && cfg.contractMargin > 0 ? ` · margin ${money(margin)}` : '';
 }
 
 /** Defaults per market (Deriv synthetics on MT5: contract 1, min lot 0.001 as on Volatility 75). */

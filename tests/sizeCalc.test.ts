@@ -143,7 +143,14 @@ describe('small-move size calculator', () => {
     expect(k.loss).toBeCloseTo(-500, 9);
     expect(k.profit).toBeCloseTo(1000, 9);
     expect(k.levUsed * 100).toBeCloseTo(2400, 6); // 2 × $50 × 6000 = $600 000 on $25 000
-    expect(calcLockLine(k, es, 500, 1000)).toMatch(/2 contracts · −\$500\.00 \/ \+\$1,000 .*leverage 2400% \(24\.0×\)/);
+    // Default leverage: no margin $/contract set → no margin shown, and nothing from the account balance.
+    expect(calcLockLine(k, es, 500, 1000)).toBe('🔒 SL $500.00 · TP $1,000 → 2 contracts · −$500.00 / +$1,000');
+    // The 10× chip: margin = 2 × $50 × 6000 ÷ 10 = $60 000.
+    const es10 = calcCfgOf({ account: 25_000, riskPct: 1, commission: 4, leverage: 10 }, 'ESZ5', 6000);
+    const k10 = calcLock('long', 6000, 5996, 6008, 'stop', 500, 1000, 25_000, es10)!;
+    expect(k10.margin).toBeCloseTo(60_000, 6);
+    expect(calcLockLine(k10, es10, 500, 1000)).toMatch(/2 contracts · −\$500\.00 \/ \+\$1,000 · 10× · margin \$60,000$/);
+    expect(sizeCalc('long', 6000, 5996, 6008, 25_000, 500, 2000, es10).risk.margin).toBeCloseTo(60_000, 6);
     // $100 with a 4-point ES stop: 1 contract is already more → a warning.
     expect(calcLock('long', 6000, 5996, 6008, 'stop', 100, 300, 25_000, es)!.warn.join()).toMatch(/minimum 1 contract/);
   });
