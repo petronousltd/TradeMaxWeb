@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.47 — Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing
+
+- src/indicators/doubleRsi.ts + library indicator "Double RSI — Direction + Timing" (pane: yellow RSI 14, red RSI 8,
+  dashed 50, the ±3 range band, buy / sell dots) and src/ui/doubleRsiMount.ts (Indicators & Strategies → DOUBLE RSI).
+  Direction first: yellow > 50 + band → buys only, < 50 − band → sells only, inside → no trade, held N bars. Entry
+  second (not a cross setup): red dips across 50 (≤ 45 / ≥ 55) while yellow holds its side, then the trigger — red
+  back through 50 (Cross) or red turning while still beyond 50 (Turn, earlier). One signal per pullback; SL beyond the
+  pullback extreme + 0.2 ATR; TP fixed R (2R) / prior swing / RSI exit; optional HTF bias (chart candles resampled,
+  closed buckets) and London + New York hours. Price chart: BUY / SELL labels, Buy / Sell Entry, SL, TP dashed lines
+  with the risk / reward box and result, status bar (bias + yellow value, red value ↑↓, state, last 50 win % / avg R),
+  text / JSON alerts. Wilder RSI = TradingView ta.rsi. Checked live on Deriv XAU/USD 5m. tests/doubleRsi.test.ts (5).
+
 ## v1.42.46 — APA: LE / FMD on chart without boxes
 
 - 📍 LE / FMD on chart now draws only the LE level, the FMD and the CHoCH, plus the LE dashboard: no long / short
