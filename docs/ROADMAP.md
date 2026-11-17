@@ -645,6 +645,15 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.49 — Long / short calculator: the lot size from the $ amount, gold by any name
+
+- Sized from the typed stop-loss $ / take-profit $ (calcAmounts), not the account balance; the "% of acct", "× lev"
+  and balance warnings are gone from the lines (futures keep leverage %).
+- Gold / silver / platinum by any name (XAUUSD, frxXAUUSD, XAU_USD, xyz:GOLD, GOLD …) = 100 / 5 000 / 100 oz per lot;
+  "forex" on a non-pair = 1 unit per lot (it was 100 000, so $100 gave 0.01 lots and a cross-pair warning).
+- Under the broker's minimum lot the exact size needed is shown with a note, never swapped for the minimum.
+- The chart head shows units per lot and $ per 1.00 move; the $ fields lead the calculator settings.
+
 ## v1.42.48 — Long / short tool: stop-loss $ and take-profit $ lock (lots / stake / contracts + leverage %)
 
 - sizeCalc calcLock / calcLockLine: with a stop-loss $ and a take-profit $ on the long / short tool, the size comes

@@ -19,7 +19,7 @@ import {
   saveAlertRules,
 } from '../drawing/alerts';
 import { constrainAngle, magnetSnap, MagnetMode, positionStats } from '../drawing/geometry';
-import { calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
+import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -959,17 +959,17 @@ export class DrawingTools {
           row('Qty (0 = auto)', `<input data-f="qty" type="number" step="any" value="${d.pos.qty ?? 0}">`) +
           '<div class="dt-sub">🧮 Small-move size calculator (risk and goal side by side, on the chart)</div>' +
           row('Show on chart', `<label class="dt-inl"><input data-f="calc" type="checkbox"${d.pos.calc !== false ? ' checked' : ''}></label>`) +
+          row('Stop loss $ (→ lot size)', `<input data-f="slAmt" type="number" step="any" min="0" value="${d.pos.slAmt ?? 0}" title="The $ you lose at the stop: the lot size comes from this, not the account balance. With a take-profit $ too, the stop / target lines lock to the amounts (0 = account × risk %)">`) +
+          row('Take profit $', `<input data-f="tpAmt" type="number" step="any" min="0" value="${d.pos.tpAmt ?? 0}" title="With a stop loss $: drag the stop and the target follows; drag the target and the stop follows (0 = off)">`) +
           row('Market', `<select data-f="market">${([['auto', 'Auto (forex → lots, synthetics → Deriv MT5 lots)'], ['fx', 'Forex — MT5 lots'], ['mt5', 'Synthetic indices — Deriv MT5 lots'], ['mult', 'Deriv Multipliers (stake × multiplier)'], ['fut', 'Futures — whole contracts (ES, NQ, MES, CL, GC …)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.market ?? 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
           row('Profit goal $', `<input data-f="goal" type="number" step="any" value="${d.pos.goal ?? 0}" title="0 = 5 × your risk">`) +
           row('Spread (price)', `<input data-f="spread" type="number" step="any" value="${d.pos.spread ?? 0}">`) +
           row('Multiplier ×', `<input data-f="multiplier" type="number" step="1" value="${d.pos.multiplier ?? 100}" title="Deriv Multipliers only">`) +
           row('Leverage 1:', `<input data-f="leverage" type="number" step="1" value="${d.pos.leverage ?? 0}" title="MT5 margin; 0 = 500 forex / 1000 synthetics">`) +
-          row('Units per lot', `<input data-f="contract" type="number" step="any" value="${d.pos.contract ?? 0}" title="0 = 100 000 forex / 1 synthetics">`) +
+          row('Units per lot', `<input data-f="contract" type="number" step="any" value="${d.pos.contract ?? 0}" title="0 = automatic: 100 000 forex pairs, 100 gold (XAU), 5 000 silver, 1 synthetics / index / crypto">`) +
           row('Futures $/point', `<input data-f="pointValue" type="number" step="any" value="${d.pos.pointValue ?? 0}" title="0 = from the contract (ES 50, MES 5, NQ 20, MNQ 2, CL 1000, GC 100, MGC 10 …)">`) +
           row('Commission $/contract', `<input data-f="commission" type="number" step="any" value="${d.pos.commission ?? 0}" title="Round trip, per contract">`) +
           row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
-          row('🔒 Stop loss $', `<input data-f="slAmt" type="number" step="any" min="0" value="${d.pos.slAmt ?? 0}" title="With a take-profit $: the size comes from these amounts and the stop / target lines stay locked to them (0 = off)">`) +
-          row('🔒 Take profit $', `<input data-f="tpAmt" type="number" step="any" min="0" value="${d.pos.tpAmt ?? 0}" title="Drag the stop: the target follows; drag the target: the stop follows (0 = off)">`) +
           row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
           '<div class="dt-stats" data-stats></div>'
         : '';
@@ -1035,8 +1035,7 @@ export class DrawingTools {
       el.innerHTML = `Qty <b>${fmtNum(st.qty)}</b> · R:R <b>${st.valid ? st.rr.toFixed(2) : 'invalid'}</b><br>Target ${fmtNum(st.pnlTarget)} · Stop ${fmtNum(st.pnlStop)} · Risk ${fmtNum(st.riskAmount)}`;
       if (st.valid) {
         const cfg = calcCfgOf(d.pos, this.app.feed?.symbol ?? this.symbol, d.pts[0].p);
-        const riskAmt = (d.pos.account * d.pos.riskPct) / 100;
-        const goal = d.pos.goal && d.pos.goal > 0 ? d.pos.goal : riskAmt * 5;
+        const { riskAmt, goal } = calcAmounts(d.pos);
         const r = sizeCalc(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, riskAmt, goal, cfg);
         const L = calcLines(r, cfg, riskAmt, goal);
         const warn = (w: string[]) => (w.length ? `<div style="color:#f2b705">⚠ ${w.map((x) => esc(x)).join(' · ')}</div>` : '<br>');

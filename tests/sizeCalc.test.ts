@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcCfgOf, calcFutRoot, calcLock, calcLockLine, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
+import { calcAmounts, calcCfgOf, calcFutRoot, calcLock, calcLockLine, calcMarketOf, calcQuoteRate, sizeCalc } from '../src/exec/sizeCalc';
 
 describe('small-move size calculator', () => {
   it('Deriv MT5 synthetic (the screenshot): $100 risk on a 2.26 stop → 44.247 lots, ≈ +$200 at the 4.51 target', () => {
@@ -13,7 +13,33 @@ describe('small-move size calculator', () => {
     // Goal $500 from the same 0.90 % move: 110.865 lots, and the stop then costs ≈ $250.
     expect(r.goal.size).toBeCloseTo(110.865, 9);
     expect(r.goal.loss).toBeCloseTo(-250.6, 1);
-    expect(r.goal.warn.join()).toMatch(/2\.5% of the account/);
+    // Sized from the $ amounts only: no account-balance warnings.
+    expect(r.goal.warn).toEqual([]);
+  });
+
+  it('gold by any name is 100 oz per lot; $100 on a 4.85 stop → 0.2 lots, not the forex 100 000 units', () => {
+    for (const sym of ['XAUUSD', 'frxXAUUSD', 'XAU_USD', 'OANDA:XAU_USD', 'xyz:GOLD', 'GOLD']) {
+      const cfg = calcCfgOf({ account: 10_000, riskPct: 1 }, sym, 3858.91);
+      expect(cfg, sym).toMatchObject({ market: 'fx', contract: 100, quoteRate: 1 });
+      const r = sizeCalc('long', 3858.91, 3854.06, 3868.59, 10_000, 100, 500, cfg);
+      expect(r.risk.size, sym).toBeCloseTo(0.2, 9);
+      expect(r.risk.warn, sym).toEqual([]);
+    }
+    // "Forex" forced on something that is not a pair (an index / crypto CFD): 1 unit per lot, no cross-pair warning.
+    const cfd = calcCfgOf({ account: 10_000, riskPct: 1, market: 'fx' }, 'ETHUSDT', 3858.91);
+    expect(cfd).toMatchObject({ contract: 1, quoteRate: 1 });
+    expect(sizeCalc('long', 3858.91, 3854.06, 3868.59, 10_000, 100, 500, cfd).risk.size).toBeCloseTo(20.61, 9);
+  });
+
+  it('under the broker minimum: the exact lots needed, with a note — never swapped for the minimum', () => {
+    const cfg = calcCfgOf({ account: 10_000, riskPct: 1 }, 'frxEURUSD', 1.1);
+    // $1 on a 20-pip stop needs 0.005 lots (min 0.01).
+    const r = sizeCalc('long', 1.1, 1.098, 1.104, 10_000, 1, 2, cfg);
+    expect(r.risk.size).toBeCloseTo(0.005, 9);
+    expect(r.risk.loss).toBeCloseTo(-1, 9);
+    expect(r.risk.warn.join()).toMatch(/under the 0\.01 lot minimum/);
+    expect(calcAmounts({ account: 10_000, riskPct: 1, slAmt: 40, tpAmt: 0 })).toEqual({ riskAmt: 40, goal: 200 });
+    expect(calcAmounts({ account: 10_000, riskPct: 1 })).toEqual({ riskAmt: 100, goal: 500 });
   });
 
   it('forex lots: EUR/USD 20-pip stop, $100 risk → 0.5 lots, +$200 at 40 pips, margin $110 at 1:500; goal $500 → 1.25 lots', () => {

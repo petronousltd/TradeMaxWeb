@@ -25,7 +25,7 @@ import {
 } from './geometry';
 import { Dash, DObj } from './model';
 import { maxOf } from '../core/arrayStats';
-import { calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
+import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
 
 /** Subset of ChartTransform the drawing layer needs. */
 export interface Proj {
@@ -487,8 +487,7 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       // Small-move size calculator: risk mode and goal mode side by side, under the stop label.
       if (pos.calc !== false && st.valid) {
         const cfg = calcCfgOf(pos, ctx.symbol ?? '', entry.p);
-        const riskAmt = (pos.account * pos.riskPct) / 100;
-        const goal = pos.goal && pos.goal > 0 ? pos.goal : riskAmt * 5;
+        const { riskAmt, goal } = calcAmounts(pos);
         const r = sizeCalc(d.kind, entry.p, stop.p, tgt.p, pos.account, riskAmt, goal, cfg);
         const L = calcLines(r, cfg, riskAmt, goal);
         const yb = ys + (tUp ? 22 : -22);

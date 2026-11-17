@@ -120,19 +120,38 @@ const roundStep = (x: number, step: number, up: boolean) => {
   return Number((r * step).toFixed(8));
 };
 
-/** Guess the market from the symbol (Deriv names, frx…, 6-letter pairs). */
+const CCY = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK', 'DKK', 'SGD', 'HKD', 'ZAR', 'MXN', 'TRY', 'PLN', 'CNH', 'HUF', 'CZK', 'ILS', 'THB']);
+
+/** The 6 letters of a real currency pair (EURUSD, frxGBPJPY, EUR/USD, EUR_USD, OANDA:EUR_USD), else undefined. */
+export function calcFxPair(symbol: string): string | undefined {
+  const s = symbol.toUpperCase().replace(/^[A-Z]+:/, '').replace(/^FRX/, '').replace(/[^A-Z]/g, '');
+  return s.length === 6 && CCY.has(s.slice(0, 3)) && CCY.has(s.slice(3)) ? s : undefined;
+}
+
+/** Ounces per MT5 lot of a spot metal by any of its names (XAUUSD, frxXAUUSD, XAU_USD, GOLD, xyz:GOLD, SILVER …). */
+export function calcMetalOz(symbol: string): number | undefined {
+  const s = symbol.toUpperCase().replace(/^[A-Z]+:/, '').replace(/^FRX/, '');
+  if (/^(XAU|GOLD|PAXG|XAUT)/.test(s)) return 100;
+  if (/^(XAG|SILVER)/.test(s)) return 5000;
+  if (/^(XPT|XPD|PLATINUM|PALLADIUM)/.test(s)) return 100;
+  return undefined;
+}
+
+/** Guess the market from the symbol (Deriv names, frx…, 6-letter pairs, spot metals). */
 export function calcMarketOf(symbol: string): 'fx' | 'syn' | 'fut' | 'other' {
   if (calcFutRoot(symbol)) return 'fut';
+  if (calcMetalOz(symbol) || calcFxPair(symbol)) return 'fx';
   const s = symbol.toUpperCase().replace(/[^A-Z0-9_]/g, '');
-  if (s.startsWith('FRX') || /^[A-Z]{6}$/.test(s)) return 'fx';
+  if (s.startsWith('FRX')) return 'fx';
   if (/^(R_|1HZ|BOOM|CRASH|STPRNG|JD|RDBEAR|RDBULL|WLD|DEX|RB|DSI|STEP|MULTIRANGE|RANGE)/.test(s) || /VOLATILITY|BOOM|CRASH|JUMP|STEP|DRIFT/.test(s)) return 'syn';
   return 'other';
 }
 
 /** Quote → USD rate for a forex symbol at `price` (XXX/USD → 1, USD/XXX → 1 ÷ price, a cross → 0 = unknown). */
 export function calcQuoteRate(symbol: string, price: number): number {
-  const s = symbol.toUpperCase().replace(/^FRX/, '').replace(/[^A-Z]/g, '');
-  if (s.length !== 6) return 1;
+  if (calcMetalOz(symbol)) return 1;
+  const s = calcFxPair(symbol);
+  if (!s) return 1;
   if (s.endsWith('USD')) return 1;
   if (s.startsWith('USD') && price > 0) return 1 / price;
   return 0;
@@ -148,10 +167,8 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
   if (!valid) return { risk: empty(), goal: empty(), stopPct, targetPct, valid };
 
   const finish = (o: CalcSide) => {
+    // The size comes from the $ amounts only; the account balance is not used for sizing or warnings.
     o.riskPct = account > 0 ? (-o.loss / account) * 100 : 0;
-    if (o.riskPct > 10) o.warn.push(`loses ${o.riskPct.toFixed(0)}% of the account at the stop`);
-    else if (o.riskPct > 2) o.warn.push(`${o.riskPct.toFixed(1)}% of the account at risk (most traders keep 1–2%)`);
-    if (o.unit !== 'stake' && o.margin > account) o.warn.push('needs more margin than the account');
     if (o.cost > 0 && o.profit > 0 && o.cost / (o.profit + o.cost) > 0.25) o.warn.push(`${o.unit === 'contract' ? 'commission + spread' : 'spread'} eats ${Math.round((o.cost / (o.profit + o.cost)) * 100)}% of the move`);
     return o;
   };
@@ -212,8 +229,7 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
     const rStake = Math.max(1, Number((riskAmt / Math.max(1e-12, lossPerStake)).toFixed(2)));
     const gStake = winPerStake > 0 ? Math.max(1, Number((goal / winPerStake).toFixed(2))) : 0;
     const gw = winPerStake > 0 ? [...w0] : [...w0, 'the spread is bigger than the move to the target'];
-    if (rStake > account) w0.push('the stake is more than the account');
-    return { risk: mk(rStake, [...w0]), goal: mk(gStake, gw.concat(gStake > account ? ['the stake is more than the account'] : [])), stopPct, targetPct, wipePct, valid };
+    return { risk: mk(rStake, [...w0]), goal: mk(gStake, gw), stopPct, targetPct, wipePct, valid };
   }
 
   // MT5 lots (forex and synthetics): $ per 1.0 price unit per lot = contract × quote rate.
@@ -234,16 +250,24 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
       warn: why,
     });
   const w0 = cfg.quoteRate > 0 ? [] : ['cross pair: set the quote → USD rate for exact dollars'];
-  let rLots = roundStep(riskAmt / lossPerLot, cfg.lotStep, false);
+  // The exact lots the amount needs (rounded to the lot step); under the broker's minimum the exact size is shown
+  // with a note, never silently replaced by the minimum.
+  const under = (need: number, w: string[]) => {
+    w.push(`under the ${cfg.minLot} lot minimum — ${cfg.minLot} lot = ${money(cfg.minLot * lossPerLot)} at the stop`);
+    return Number(need.toPrecision(2));
+  };
+  const rNeed = riskAmt / lossPerLot;
   const rw = [...w0];
-  if (rLots < cfg.minLot) {
-    rw.push(`the minimum lot ${cfg.minLot} risks more than you set`);
-    rLots = cfg.minLot;
-  }
-  let gLots = winPerLot > 0 ? roundStep(goal / winPerLot, cfg.lotStep, true) : 0;
+  let rLots = roundStep(rNeed, cfg.lotStep, false);
+  if (rLots < cfg.minLot) rLots = under(rNeed, rw);
   const gw = [...w0];
+  let gLots = 0;
   if (winPerLot <= 0) gw.push('the spread is bigger than the move to the target');
-  else if (gLots < cfg.minLot) gLots = cfg.minLot;
+  else {
+    const gNeed = goal / winPerLot;
+    gLots = roundStep(gNeed, cfg.lotStep, true);
+    if (gNeed < cfg.minLot) gLots = under(gNeed, gw);
+  }
   return { risk: mk(rLots, rw), goal: mk(gLots, gw), stopPct, targetPct, valid };
 }
 
@@ -264,6 +288,16 @@ export interface CalcProps {
   contractMargin?: number;
   /** Futures: EUR → USD for Eurex contracts (0 = 1.08). */
   eurUsd?: number;
+}
+
+/**
+ * The $ to risk and the $ goal: the typed stop-loss $ / take-profit $ when set (no account balance involved),
+ * else the old account × risk % and the profit goal (0 = 5 × the risk).
+ */
+export function calcAmounts(p: CalcProps & { slAmt?: number; tpAmt?: number }): { riskAmt: number; goal: number } {
+  const riskAmt = p.slAmt && p.slAmt > 0 ? p.slAmt : (p.account * p.riskPct) / 100;
+  const goal = p.tpAmt && p.tpAmt > 0 ? p.tpAmt : p.goal && p.goal > 0 ? p.goal : riskAmt * 5;
+  return { riskAmt, goal };
 }
 
 /** The calculator config for a tool on `symbol` at `price` ("auto" picks futures contracts, forex lots or Deriv MT5 lots). */
@@ -290,12 +324,13 @@ export function calcCfgOf(p: CalcProps, symbol: string, price: number): CalcCfg 
     };
   }
   const d = calcDefaults(market);
-  // Metals on MT5: gold 100 oz per lot, silver 5 000 oz.
-  const sym = symbol.toUpperCase();
-  const metal = market === 'fx' ? (sym.includes('XAU') ? 100 : sym.includes('XAG') ? 5000 : 0) : 0;
+  // Metals on MT5: gold 100 oz per lot, silver 5 000 oz. "Forex" on something that is not a currency pair or a
+  // metal (an index or crypto CFD) is 1 unit per lot, not 100 000.
+  const metal = calcMetalOz(symbol);
+  const fxUnits = metal ?? (calcFxPair(symbol) || symbol.toUpperCase().startsWith('FRX') ? d.contract : 1);
   return {
     market,
-    contract: p.contract && p.contract > 0 ? p.contract : metal || d.contract,
+    contract: p.contract && p.contract > 0 ? p.contract : market === 'fx' ? fxUnits : d.contract,
     quoteRate: p.quoteRate && p.quoteRate > 0 ? p.quoteRate : market === 'fx' ? calcQuoteRate(symbol, price) : 1,
     leverage: p.leverage && p.leverage > 0 ? p.leverage : d.leverage,
     multiplier: p.multiplier && p.multiplier > 0 ? p.multiplier : d.multiplier,
@@ -309,18 +344,18 @@ const money = (v: number) => {
   const a = Math.abs(v);
   return `${v < 0 ? '−' : ''}$${a >= 1000 ? a.toLocaleString('en-US', { maximumFractionDigits: 0 }) : a.toFixed(2)}`;
 };
-const sizeTxt = (s: CalcSide) =>
-  s.unit === 'stake' ? `stake ${money(s.size)}` : s.unit === 'contract' ? `${s.size} contract${s.size === 1 ? '' : 's'}` : `${Number(s.size.toFixed(3))} lot${s.size === 1 ? '' : 's'}`;
+const lotTxt = (n: number) => `${n > 0 && n < 0.01 ? Number(n.toPrecision(2)) : Number(n.toFixed(3))} lot${n === 1 ? '' : 's'}`;
+const sizeTxt = (s: CalcSide) => (s.unit === 'stake' ? `stake ${money(s.size)}` : s.unit === 'contract' ? `${s.size} contract${s.size === 1 ? '' : 's'}` : lotTxt(s.size));
 
-/** One line per mode for the chart: "RISK $100 → 0.44 lots · +$200 / −$100 · margin $4.40 · 2.0% of the account". */
+/** One line per mode for the chart: "RISK $100 → 0.21 lots · +$200 / −$100 · margin $16". Sized from the $ amount alone. */
 export function calcLines(r: CalcResult, cfg: CalcCfg, riskAmt: number, goal: number): { risk: string; goal: string; head: string } {
   const one = (name: string, amt: number, s: CalcSide) =>
-    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)} · ${s.unit === 'contract' && !(cfg.contractMargin && cfg.contractMargin > 0) ? 'margin: set it' : `${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)}`} ·${s.riskPct.toFixed(1)}% of acct · ${s.levUsed.toFixed(1)}× lev${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
+    `${name} ${money(amt)} → ${sizeTxt(s)} · +${money(s.profit)} /${money(s.loss)}${s.unit === 'contract' ? (cfg.contractMargin && cfg.contractMargin > 0 ? ` · margin ${money(s.margin)}` : '') : ` · ${s.unit === 'stake' ? 'stake' : 'margin'} ${money(s.margin)}`}${s.warn.length ? ` ⚠ ${s.warn[0]}` : ''}`;
   const mk =
     cfg.market === 'fut'
       ? `Futures · $${Number((cfg.pointValue ?? 0).toFixed(4))}/point${cfg.commission ? ` · commission $${cfg.commission}/contract` : ''}`
       : cfg.market === 'fx'
-        ? 'Forex lots'
+        ? `Lots · ${cfg.contract.toLocaleString('en-US')} unit${cfg.contract === 1 ? '' : 's'}/lot = $${Number((cfg.contract * (cfg.quoteRate > 0 ? cfg.quoteRate : 1)).toPrecision(6)).toLocaleString('en-US')} per 1.00 move`
         : cfg.market === 'mt5'
           ? 'Deriv MT5 lots'
           : `Deriv Multipliers ×${cfg.multiplier}`;
@@ -367,7 +402,12 @@ export function calcLock(side: 'long' | 'short', entry: number, stop: number, ta
   const down = (x: number) => {
     let s = roundStep(x, step, false);
     if (s < minSize) {
-      warn.push(`the minimum ${unit === 'contract' ? '1 contract' : unit === 'stake' ? 'stake $1' : `lot ${minSize}`} is bigger than the amount — use a closer line or a micro contract`);
+      if (unit === 'lot') {
+        // Lots: keep the exact size the amounts need and say it is under the broker's minimum.
+        warn.push(`under the ${minSize} lot minimum`);
+        return Number(x.toPrecision(2));
+      }
+      warn.push(`the minimum ${unit === 'contract' ? '1 contract' : 'stake $1'} is bigger than the amount — use a closer line or a micro contract`);
       s = minSize;
     }
     return s;
@@ -395,16 +435,16 @@ export function calcLock(side: 'long' | 'short', entry: number, stop: number, ta
   const margin = unit === 'stake' ? size : unit === 'contract' ? size * Math.max(0, cfg.contractMargin ?? 0) : notional / Math.max(1, cfg.leverage);
   const loss = -(size * vp * (dStop + sp) + size * com);
   const profit = size * vp * (dTgt - sp) - size * com;
-  if (account > 0 && -loss / account > 0.02) warn.push(`${((-loss / account) * 100).toFixed(1)}% of the account at the stop`);
-  if (unit !== 'stake' && margin > account) warn.push('needs more margin than the account');
   return { stop: entry - d * dStop, target: entry + d * dTgt, size, unit, loss, profit, margin, levUsed: account > 0 ? notional / account : 0, warn };
 }
 
 /** The chart line for the amount lock: "🔒 SL $100 · TP $300 → 0.442 lots · −$100.00 / +$300.00 · margin $4.40 · leverage 240% (2.4×)". */
 export function calcLockLine(k: CalcLock, cfg: CalcCfg, slAmt: number, tpAmt: number): string {
-  const sz = k.unit === 'stake' ? `stake ${money(k.size)}` : k.unit === 'contract' ? `${k.size} contract${k.size === 1 ? '' : 's'}` : `${Number(k.size.toFixed(3))} lot${k.size === 1 ? '' : 's'}`;
-  const mg = k.unit === 'contract' && !(cfg.contractMargin && cfg.contractMargin > 0) ? 'margin: set it' : `${k.unit === 'stake' ? 'stake' : 'margin'} ${money(k.margin)}`;
-  return `🔒 SL ${money(slAmt)} · TP ${money(tpAmt)} → ${sz} · ${money(k.loss)} / +${money(k.profit)} · ${mg} · leverage ${(k.levUsed * 100).toFixed(0)}% (${k.levUsed.toFixed(1)}×)${k.warn.length ? ` ⚠ ${k.warn[0]}` : ''}`;
+  const sz = k.unit === 'stake' ? `stake ${money(k.size)}` : k.unit === 'contract' ? `${k.size} contract${k.size === 1 ? '' : 's'}` : lotTxt(k.size);
+  const mg = k.unit === 'contract' ? (cfg.contractMargin && cfg.contractMargin > 0 ? ` · margin ${money(k.margin)}` : '') : ` · ${k.unit === 'stake' ? 'stake' : 'margin'} ${money(k.margin)}`;
+  // Leverage % (notional ÷ account) only for futures, where it was asked for; lots and stakes are sized from the amounts alone.
+  const lev = k.unit === 'contract' ? ` · leverage ${(k.levUsed * 100).toFixed(0)}% (${k.levUsed.toFixed(1)}×)` : '';
+  return `🔒 SL ${money(slAmt)} · TP ${money(tpAmt)} → ${sz} · ${money(k.loss)} / +${money(k.profit)}${mg}${lev}${k.warn.length ? ` ⚠ ${k.warn[0]}` : ''}`;
 }
 
 /** Defaults per market (Deriv synthetics on MT5: contract 1, min lot 0.001 as on Volatility 75). */
