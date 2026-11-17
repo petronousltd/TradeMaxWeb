@@ -931,6 +931,9 @@ import { mountDrtPredictor } from './ui/drtPredictorMount';
 mountDrtPredictor({ app, chart });
 import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
+// Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing — the pane + BUY / SELL with Entry / SL / TP.
+import { mountDoubleRsi } from './ui/doubleRsiMount';
+mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';

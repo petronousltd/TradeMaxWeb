@@ -10,6 +10,7 @@
  *  - RSI, ATR, ADX/DMI use Wilder's smoothing (RMA, alpha = 1/length).
  *  - ta.stdev is the population standard deviation (divisor N), as in Pine.
  */
+import { drsiParamsFromInputs, runDoubleRsi } from './doubleRsi';
 
 export interface Ohlcv {
   time: number[];
@@ -1339,6 +1340,61 @@ export const INDICATORS: IndicatorDef[] = [
         fixed: N(p, 'fixed'),
         divLen: N(p, 'divLen'),
       }),
+  },
+  {
+    id: 'doubleRsi',
+    name: 'Double RSI — Direction + Timing',
+    short: 'DRSI',
+    category: 'Momentum',
+    placement: 'pane',
+    doc:
+      'Two RSIs on one pane, "direction first, entry second" (not a cross setup). Yellow RSI 14 = direction: above 50 + the range band → bullish, buys only; below 50 − band → bearish, sells only; inside the band → range, no trade (the bias must hold N bars). ' +
+      'Red RSI 8 = timing: in a bullish bias, wait for red to dip below 50 (to ≤ the depth) while yellow holds above 50, then BUY when red crosses back above 50 (Turn: when red turns up while still below 50 — earlier, more false signals). Sells mirror it. One signal per pullback. ' +
+      'Green / red dots = buy / sell signals; SL beyond the pullback extreme + ATR buffer, TP fixed R / prior swing / RSI exit (drawn on the price chart with "Double RSI" in Indicators & Strategies). Optional HTF bias (chart candles resampled) and London + New York hours.',
+    inputs: [
+      int('slowLen', 'Yellow RSI length (direction)', 14, 2, 200),
+      int('fastLen', 'Red RSI length (timing)', 8, 2, 200),
+      flt('rangeBuf', 'Range band ± around 50 (no trade)', 3, 0, 20, 0.5),
+      int('biasBars', 'Bias must hold … bars', 3, 1, 50),
+      int('pbLookback', 'Pullback started within … bars', 10, 1, 200),
+      flt('pbDepth', 'Pullback depth: red ≤ this (buys) / ≥ 100 − this (sells)', 45, 0, 50, 1),
+      sel('trigger', 'Trigger', ['Cross 50', 'Turn (earlier)']),
+      { id: 'candleColor', label: 'Trigger candle must close in the trade direction', type: 'bool', default: false },
+      sel('tp', 'Target', ['Fixed R', 'Prior swing', 'RSI exit']),
+      flt('rr', 'R multiple', 2, 0.5, 10, 0.25),
+      flt('slAtr', 'SL buffer beyond the pullback (× ATR)', 0.2, 0, 5, 0.05),
+      int('htfMin', 'HTF bias from … minutes (0 = off; 15 on a 5m chart)', 0, 0, 1440),
+      { id: 'sessions', label: 'Only London + New York (07–21 UTC)', type: 'bool', default: false },
+    ],
+    outputs: [
+      line('slow', 'RSI 14 — direction (yellow)', '#f5d742', 2),
+      line('fast', 'RSI 8 — timing (red)', '#e8504a', 1),
+      line('rbHi', 'Range band top', '#787B8655', 1),
+      line('rbLo', 'Range band bottom', '#787B8655', 1),
+      { id: 'buy', title: 'Buy signal', kind: 'dots', color: '#26a69a', width: 4 },
+      { id: 'sell', title: 'Sell signal', kind: 'dots', color: '#ef5350', width: 4 },
+      { id: 'bias', title: 'Bias (+1 / 0 / −1)', kind: 'line', color: GREY, hidden: true },
+    ],
+    fills: [{ a: 'rbHi', b: 'rbLo', color: '#787B8622' }],
+    levels: [lvl(50, '#9E9E9E')],
+    range: [0, 100],
+    compute: (d, p) => {
+      const n = d.close.length;
+      const bars = d.close.map((c, i) => ({ t: d.time[i], o: d.open[i], h: d.high[i], l: d.low[i], c }));
+      const prm = drsiParamsFromInputs(p);
+      const r = runDoubleRsi(bars, prm);
+      const buy = NaNs(n), sell = NaNs(n);
+      for (const t of r.trades) (t.dir === 1 ? buy : sell)[t.i] = r.fast[t.i];
+      return {
+        slow: r.slow,
+        fast: r.fast,
+        rbHi: NaNs(n).map(() => 50 + prm.rangeBuf),
+        rbLo: NaNs(n).map(() => 50 - prm.rangeBuf),
+        buy,
+        sell,
+        bias: Array.from(r.bias),
+      };
+    },
   },
   {
     id: 'mom',
