@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.52 — BOOK PATTERNS: 7 Patterns (Floyd), Harmonics, GUNNER24 — three separate tools
+
+- Indicators & Strategies → BOOK PATTERNS (src/ui/bookPatternsMount.ts), one button each:
+  - 🕯 7 Patterns (Floyd; src/indicators/sevenPatterns.ts): pin bar, inside bar, 2-bar reversal, failure swing,
+    reversed pivot, naked reversal, closing price reversal with the book's entries / stops, confluence ×n, 1 R / 2 R
+    boxes [default targets] and per-pattern results.
+  - 🦋 Harmonics ("Harmonic Trading"; src/indicators/harmonicBook.ts): AB=CD, Gartley, Bat, Crab, Deep Crab,
+    Butterfly, 5-0, Three Drives at ±3 %; PRZ (forming / reached), score, reversal-bar entry, T1 .382 / T2 .618 AD.
+  - 📐 GUNNER24 (Altmann; src/indicators/gunner24.ts): Fibonacci-count start, screen-scaled square frozen per setup,
+    5 × 5 squares, time lines, 1×1 / 1×2 / 2×1, blue arc + 5 double arcs; arc break / recapture, square-line break,
+    1×1 recapture signals; invalid at the start point.
+  - Status cards (bottom left), one settings window, alerts.
+
 ## v1.42.51 — OPTION TACTICS: Pristine (Velez) and Elliott wave option spreads
 
 - Indicators & Strategies → OPTION TACTICS (src/ui/optionTacticsMount.ts):

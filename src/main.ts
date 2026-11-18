@@ -936,6 +936,8 @@ import { mountDoubleRsi } from './ui/doubleRsiMount';
 mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager });
 import { mountOptionTactics } from './ui/optionTacticsMount';
 mountOptionTactics({ app, chart });
+import { mountBookPatterns } from './ui/bookPatternsMount';
+mountBookPatterns({ app, chart });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';
