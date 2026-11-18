@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.53 — 🔎 Tool scan for Pristine, Elliott options, 7 Patterns, Harmonics and GUNNER24
+
+- OPTION TACTICS → 🔎 Scan and BOOK PATTERNS → 🔎 Scan open one scanner (src/ui/toolScanMount.ts; math
+  src/indicators/toolScan.ts): every asset of the chart's market on one timeframe, each tool with its saved
+  settings; per tool the newest setup (direction, plan prices, state, mini long / short box); Show = any tool / a
+  group / one tool, long / short filter, fresh window; sorted by freshness; 📈 opens the chart with the tool on.
+
 ## v1.42.52 — BOOK PATTERNS: 7 Patterns (Floyd), Harmonics, GUNNER24 — three separate tools
 
 - Indicators & Strategies → BOOK PATTERNS (src/ui/bookPatternsMount.ts), one button each:

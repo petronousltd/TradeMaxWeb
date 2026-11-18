@@ -938,6 +938,8 @@ import { mountOptionTactics } from './ui/optionTacticsMount';
 mountOptionTactics({ app, chart });
 import { mountBookPatterns } from './ui/bookPatternsMount';
 mountBookPatterns({ app, chart });
+import { mountToolScan } from './ui/toolScanMount';
+mountToolScan({ app });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';
