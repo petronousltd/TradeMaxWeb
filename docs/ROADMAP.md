@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.51 — OPTION TACTICS: Pristine (Velez) and Elliott wave option spreads
+
+- Indicators & Strategies → OPTION TACTICS (src/ui/optionTacticsMount.ts):
+  - 🕯 Pristine (Velez, "Options Trading The Pristine Way"; src/indicators/pristineOptions.ts): 3–5 bar run +
+    Changing of the Guard / tail at the outer Bollinger band (20, 2) with CCI(5) beyond ±100 → CALLS / PUTS with
+    entry / stop / T1 (20 SMA) / T2 (opposite band), grade A / B by the higher-timeframe 20 / 40 SMA trend, and the
+    option plan (ATM or 1–2 ITM, expiry ≥ holding + 15 days, out 15 days before expiry).
+  - 🌊 Elliott options (Gorman / EWI, "Vertical Spreads"; src/indicators/elliottOptions.ts): ATR-zigzag wave count
+    with the hard rules → the wave state (wave 3, wave 5, correction start, wave C) and the book's spread (backspread,
+    credit ladder, debit spread, ladder) with strikes as price levels, Fib targets + cluster, the unwind level, the
+    2–4 channel and the time projections.
+  - Plan card, settings window, alerts. No option chain: premiums are not quoted.
+
 ## v1.42.50 — Long / short tool: futures leverage × chips
 
 - Futures leverage chips 1× / 5× / 10× / 25× / 50× / 100× / default in the long / short settings (as in Prop calc):
