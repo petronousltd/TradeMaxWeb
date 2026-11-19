@@ -16,7 +16,7 @@
  */
 import type { OrderflowApp } from '../app';
 import type { ExpBar } from '../indicators/expansion';
-import { baselineProbability, bookPools, drawProbability, DrawModel, LiquidityEngine, liquidationClusters, Pool } from '../indicators/liquidityMap';
+import { baselineProbability, bookPools, DEFAULT_LIQ_PARAMS, drawProbability, DrawModel, LiquidityEngine, liquidationClusters, Pool } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
 import { AWAY_BARS, Behaviour, EndedPlan, latestExpansion, measureBehaviour, NextAction, planHistory, rate, suggestNextAction, verdict, VsChance } from '../indicators/liquidityBehaviour';
@@ -128,7 +128,8 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
     }
   };
 
-  const newEngine = () => new LiquidityEngine({ swingLen: s.swingLen, eqTolAtr: 0.15, maxPools: 40, periodLevels: true });
+  // The engine's defaults (editable in Indicators → Indicator settings) with the window's swing length.
+  const newEngine = () => new LiquidityEngine({ ...DEFAULT_LIQ_PARAMS, swingLen: s.swingLen });
   let engine = newEngine();
   let sig = '';
   const cls = () => {

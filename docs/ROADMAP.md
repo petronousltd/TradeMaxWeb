@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.55 — Glass redesign, animated brand, monochrome icons, Indicator settings, no ribbon scrolling
+
+- Glass theme (src/ui/glass.css): frosted translucent surfaces with backdrop blur, hairline borders, depth shadows,
+  slow aurora backdrop, navy chart default; Windows 11 22H2+ window uses the acrylic material (electron/main.cjs,
+  TRADEMAX_NO_GLASS=1 turns it off).
+- Animated brand mark: logo tile light sweep + glow, Trade (silver) Max (gold shimmer), POWERED BY PETRONOUS LTD.
+- Status badge (top right): ● SYMBOL STATE pill, one short word per state, full detail on hover.
+- Monochrome icons (src/ui/icons.ts, src/ui/commandIcons.ts): colour emoji → line SVG icons in the DOM, plain
+  symbols in canvas text; ribbon command icons → line icons (greyscale PNG fallback).
+- Indicator settings (src/ui/indicatorSettings.ts; Indicators → ⚙ Settings): 106 previously hard-coded values of
+  20 tools (DRT ×4, NY ORB, MSNR, Double RSI, Pristine, Elliott, 7 Patterns, Harmonics, GUNNER24, Pressure Flip,
+  TM Structure, Stops Tracker ×3, VP callouts, Liquidity map + plan) — searchable, defaults shown, reset per tool.
+- Ribbon fit (src/ui/ribbonFit.ts): no horizontal scrolling on any tab; groups that do not fit go to ⋯ More.
+
 ## v1.42.54 — Chart: future space right of the live candle, time axis into the future, your time zone
 
 - The time axis, crosshair time and the Signals & Trades log now show YOUR computer's time zone (they used the

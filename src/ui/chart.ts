@@ -48,10 +48,11 @@ export interface ChartOptions {
 }
 
 const C = {
-  bg: '#0e0a09',
-  grid: '#172030',
+  // Deep navy to match the glass theme (src/ui/glass.css); Chart → Colours still overrides it.
+  bg: '#0a0c13',
+  grid: '#161c2a',
   text: '#8b9bb4',
-  textBright: '#f1e6d6',
+  textBright: '#eef1f6',
   up: '#26a69a',
   down: '#ef5350',
   buy: '#2bd99f',

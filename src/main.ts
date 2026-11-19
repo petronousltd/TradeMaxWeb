@@ -1,5 +1,7 @@
 // First: a chart window (index.html?win=N) keeps its own settings — before any module reads one.
 import './ui/winScope';
+// Second: the user's indicator settings go into the tools' defaults before any tool module copies them.
+import { mountIndicatorSettings } from './ui/indicatorSettings';
 import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
@@ -705,12 +707,15 @@ function drawFrame(now: number): void {
 
 function renderStats(): void {
   const st = $('status');
-  // Short line; hover shows the full detail.
-  const text = `${app.feed?.symbol ?? '—'} · ${app.status.state}`;
-  const full = `${app.feed?.name ?? '—'} · ${app.status.state}${app.status.detail ? ` (${app.status.detail})` : ''}`;
-  if (st.textContent !== text) st.textContent = text;
+  // Badge: ● SYMBOL STATE — one short word per state; hover shows the full detail.
+  const state = String(app.status.state);
+  const word = ({ live: 'LIVE', connecting: 'CONNECTING', reconnecting: 'RECONNECTING', stopped: 'OFFLINE', idle: 'OFFLINE', error: 'ERROR', closed: 'CLOSED', replay: 'REPLAY' } as Record<string, string>)[state] ?? state.toUpperCase();
+  const sym = app.feed?.symbol ?? '';
+  const html = `<i class="sb-dot"></i>${sym ? `<b class="sb-sym">${sym.replace(/[&<>"']/g, '')}</b>` : ''}<span class="sb-state">${word}</span>`;
+  const full = `${app.feed?.name ?? '—'} · ${state}${app.status.detail ? ` (${app.status.detail})` : ''}`;
+  if (st.innerHTML !== html) st.innerHTML = html;
   if (st.title !== full) st.title = full;
-  st.className = `status ${app.status.state === 'live' ? 'live' : app.status.state === 'error' ? 'error' : app.status.state === 'closed' ? 'closed' : ''}`;
+  st.className = `status sbadge ${state === 'live' ? 'live' : state === 'error' ? 'error' : state === 'closed' ? 'closed' : state === 'connecting' || state === 'reconnecting' ? 'pending' : 'off'}`;
   if (!app.strategy) return;
   if (!$('positioningTab').hidden) renderLiquidations();
   const s = app.strategy;
@@ -978,13 +983,20 @@ mountChartViewControls({ app, chart, templates: templatesHandle });
 mountRibbonDropdowns();
 // Chart ribbon: chart type, profile, zoom and snapshot stay as buttons; the settings groups become dropdowns.
 mountRibbonDropdowns('[data-rpane="chartR"]', { keep: ['Chart type', 'Profile', 'Navigate', 'Snapshot'], caption: 'Chart settings', plain: true });
-
-// Icons8 command icons (after the dropdowns so menu items are covered too).
-import { mountCommandIcons } from './ui/icons';
+// Command icons — monochrome line icons (after the dropdowns so menu items are covered too).
+import { mountCommandIcons } from './ui/commandIcons';
 // One Indicators & Strategies tab: moves every indicator / level / signal / strategy group into named groups.
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
 mountRibbonOrganize();
+// The hidden indicator values window; its Settings button joins the organised Indicators group.
+mountIndicatorSettings({ app });
 mountCommandIcons();
+// Monochrome line icons instead of colour emoji everywhere else (DOM and canvas text).
+import { installIcons } from './ui/icons';
+installIcons();
+// Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
+import { mountRibbonFit } from './ui/ribbonFit';
+mountRibbonFit();
 // Command palette (Ctrl+K or /): every command, panel, indicator, feed, timeframe, or a typed symbol.
 import { mountCommandPalette } from './ui/commandPalette';
 mountCommandPalette({ app, indicators: indicatorsHandle.manager });

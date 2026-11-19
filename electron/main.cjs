@@ -191,7 +191,15 @@ function secureAppWindow(w) {
   });
 }
 
+/** Windows 11 22H2+ (build ≥ 22621): the window can use the acrylic (frosted glass) material. */
+function acrylicOk() {
+  if (process.platform !== 'win32' || process.env.TRADEMAX_NO_GLASS === '1') return false;
+  const build = Number(String(require('os').release()).split('.')[2]);
+  return Number.isFinite(build) && build >= 22621;
+}
+
 function createWindow() {
+  const glass = acrylicOk();
   win = new BrowserWindow({
     width: 1600,
     height: 950,
@@ -199,9 +207,12 @@ function createWindow() {
     minHeight: 600,
     title: 'TradeMax',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
-    backgroundColor: '#0b1018',
+    // Glass: the desktop shows frosted through the window (the page's glass.css keeps a dark tint on top).
+    backgroundColor: glass ? '#00000000' : '#0b1018',
+    ...(glass ? { backgroundMaterial: 'acrylic' } : {}),
     webPreferences: APP_WEB_PREFS(),
   });
+  if (glass) win.webContents.on('dom-ready', () => win && !win.isDestroyed() && win.webContents.executeJavaScript("document.documentElement.classList.add('tm-acrylic')").catch(() => {}));
   secureAppWindow(win);
   // Closing the main window closes the chart windows too (they reopen where they were on the next start).
   win.on('close', () => closeChartWindows(true));
