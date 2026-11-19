@@ -18,6 +18,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DrtBar, DrtStatus, drtStatus } from '../indicators/drt';
 import { DEFAULT_HHLL, hhllEntryLine, HhLlRange, HhLlResult, hhllHtfBlocked, hhllHtfMults, HhLlTrade, runDrtHhLl } from '../indicators/drtHhLl';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 
 const KEY = 'trademax.drtHhLl.v1';
@@ -487,4 +488,5 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     host.querySelector('#drtHhLlScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-hhll-scan' } })));
   }
   setEnabled(S.enabled);
+  registerChartLayer('drt-hhll', { label: 'DRT HH/LL', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

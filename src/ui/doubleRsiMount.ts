@@ -16,6 +16,7 @@ import type { FootprintBar } from '../core/types';
 import { DRSI_DEFAULTS, DrsiBar, drsiParamsFromInputs, DrsiParams, DrsiResult, runDoubleRsi } from '../indicators/doubleRsi';
 import type { IndicatorManager } from '../indicators/manager';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const ID = 'doubleRsi';
 const KEY = 'trademax.doubleRsi.v1';
@@ -328,4 +329,12 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
   }
   // Saved "on" but the pane is gone (removed while the app was closed): add it back.
   if (S.enabled && !inst()) indicators.add(ID);
+  // Off = the same as clicking "Double RSI" while on (the pane and the chart layer go together).
+  registerChartLayer('double-rsi', {
+    label: 'Double RSI',
+    isOn: () => S.enabled,
+    off: () => {
+      if (S.enabled) toggle();
+    },
+  });
 }

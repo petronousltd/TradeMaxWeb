@@ -41,6 +41,7 @@ import {
 import study from '../indicators/stopsTrackerStudy.json';
 import type { ChartTransform, ChartView } from './chart';
 import { registerIndicatorLauncher } from './indicatorDialog';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.stopsTracker.v1';
 const GOLD = '#f2b705';
@@ -882,5 +883,6 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
   }
   btn.classList.toggle('active', S.enabled);
   renderLegend();
+  registerChartLayer('stops-tracker', { label: 'Stops Tracker', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };
 }

@@ -1,3 +1,5 @@
+// Very first: is this a brand-new install (no TradeMax setting stored yet)? Read before anything writes one.
+import { FRESH_INSTALL } from './ui/firstRun';
 // First: a chart window (index.html?win=N) keeps its own settings — before any module reads one.
 import './ui/winScope';
 // Second: the user's indicator settings go into the tools' defaults before any tool module copies them.
@@ -350,6 +352,7 @@ function readViewOpts() {
     nodes: $<HTMLInputElement>('nodes').checked,
     cvd: $<HTMLInputElement>('cvd').checked,
     vwap: $<HTMLInputElement>('vwap').checked,
+    prevVA: $<HTMLInputElement>('prevVA').checked,
     prints: $<HTMLInputElement>('prints').checked,
     liqs: $<HTMLInputElement>('liqs').checked,
     detMarks: $<HTMLInputElement>('detMarks').checked,
@@ -982,8 +985,8 @@ import { mountTemplates } from './ui/templatesMount';
 const templatesHandle = mountTemplates({ app, chart, indicators: indicatorsHandle });
 
 // View ribbon → Chart clarity: density, Clean chart, Hide overlays (H), Info panels.
-import { mountChartViewControls } from './ui/chartViewControls';
-mountChartViewControls({ app, chart, templates: templatesHandle });
+import { clearChartAll, mountChartViewControls } from './ui/chartViewControls';
+mountChartViewControls({ app, chart, templates: templatesHandle, drawings: drawingHandle.tools });
 
 // Last: collapse every Indicators-ribbon group (including ones added by the mounts above) into dropdowns.
 mountRibbonDropdowns();
@@ -1003,6 +1006,16 @@ installIcons();
 // Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
 import { mountRibbonFit } from './ui/ribbonFit';
 mountRibbonFit();
+// A brand-new install starts with a clean chart: candles only — no indicators, overlays, analysis layers or drawings.
+if (FRESH_INSTALL) {
+  // The calculators' levels only draw while their window is open: keep their "show on chart" default.
+  clearChartAll({ app, chart, templates: templatesHandle, drawings: drawingHandle.tools }, { drawings: false, skipLayers: ['trade-calc', 'flip-calc'] });
+  try {
+    localStorage.setItem('trademax.firstRun.v1', String(Date.now()));
+  } catch {
+    /* storage unavailable */
+  }
+}
 // Command palette (Ctrl+K or /): every command, panel, indicator, feed, timeframe, or a typed symbol.
 import { mountCommandPalette } from './ui/commandPalette';
 mountCommandPalette({ app, indicators: indicatorsHandle.manager });

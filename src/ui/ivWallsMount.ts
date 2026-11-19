@@ -21,6 +21,7 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { newYorkOffsetMs } from '../feeds/vendors/common';
 import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.ivWalls.v1';
 
@@ -343,6 +344,14 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   btn('ivWallsBtn').addEventListener('click', toggle('walls'));
   btn('mmLevelsBtn').addEventListener('click', toggle('mm'));
   btn('ivAlertsBtn').addEventListener('click', toggle('alerts'));
+  // Wall alerts draw nothing on the chart and stay as they are.
+  const layerOff = (k: 'walls' | 'mm') => () => {
+    settings[k] = false;
+    save();
+    recompute();
+  };
+  registerChartLayer('ivWalls', { label: 'IV walls', isOn: () => settings.walls, off: layerOff('walls') });
+  registerChartLayer('mmLevels', { label: 'Ceiling / Floor', isOn: () => settings.mm, off: layerOff('mm') });
   btn('ivSetBtn').addEventListener('click', (e) => {
     e.stopPropagation();
     pop.hidden = !pop.hidden;

@@ -25,6 +25,7 @@ import { localTime } from '../core/session';
 import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const STORAGE_KEY = 'trademax.liquidityMap.v1';
 
@@ -523,11 +524,13 @@ ${
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
   const group = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup') ?? []).find((g) => g.querySelector('.rcap')?.textContent?.trim() === 'Institutional');
   const col = group?.querySelector<HTMLElement>('.rcol2');
+  let onBox: HTMLInputElement | undefined;
   if (col) {
     const lab = document.createElement('label');
     lab.title = 'Where liquidity sits: untaken stop pools above highs (BSL) and below lows (SSL), equal highs / lows, prior day / week levels, persistent order-book walls, liquidation clusters — and which pool price is likely to reach first';
     lab.innerHTML = `<input type="checkbox" data-lmon="1"${s.on ? ' checked' : ''}> 💧 Liquidity Map`;
-    lab.querySelector('input')!.addEventListener('change', (e) => {
+    onBox = lab.querySelector('input')!;
+    onBox.addEventListener('change', (e) => {
       s.on = (e.target as HTMLInputElement).checked;
       save();
       sig = '';
@@ -540,6 +543,17 @@ ${
     btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'liquidity-map' } })));
     col.append(lab, btn);
   }
+  registerChartLayer('liquidity-map', {
+    label: 'Liquidity Map',
+    isOn: () => s.on,
+    off: () => {
+      s.on = false;
+      save();
+      if (onBox) onBox.checked = false;
+      app.dirty = true;
+      render();
+    },
+  });
 
   return {
     destroy: () => {

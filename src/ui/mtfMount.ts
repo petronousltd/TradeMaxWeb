@@ -17,6 +17,7 @@ import study from '../indicators/mtfStudy.json';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { categoryOf } from '../setups/quantStudy';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const TFS: Array<{ tf: string; ms: number; bars: number }> = [
   { tf: '1D', ms: 86_400_000, bars: 150 },
@@ -224,6 +225,16 @@ ${note ? `<p class="mu">${esc(note)}</p>` : ''}
     btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'mtf' } })));
     col.append(btn);
   }
+  registerChartLayer('mtf', {
+    label: 'Top-down MTF levels',
+    isOn: () => onChart,
+    off: () => {
+      onChart = false;
+      save();
+      app.dirty = true;
+      render();
+    },
+  });
 
   return {
     destroy: () => {

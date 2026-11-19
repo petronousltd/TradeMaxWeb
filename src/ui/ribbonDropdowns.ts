@@ -10,7 +10,7 @@
  */
 
 /** Groups kept as-is (indicator templates); Indicators and Favourites become dropdowns like the rest. */
-const KEEP = new Set(['Templates']);
+const KEEP = new Set(['Templates', 'CHART']);
 
 const ICONS: Record<string, string> = {
   'Order flow': '▥',

@@ -18,6 +18,7 @@ import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { CRT_DEFAULTS, CrtBar, CrtEntry, CrtModel, CrtParams, CrtSetup, crtOrders, crtState, CrtTfResult, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.crt.v1';
 
@@ -622,4 +623,5 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#crtSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'crt' } })));
   }
   changed();
+  registerChartLayer('crt', { label: 'CRT', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

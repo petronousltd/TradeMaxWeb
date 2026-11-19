@@ -17,6 +17,7 @@ import { GfvResult, gfvLeg, globalFxVol, GfvSeries } from '../indicators/globalF
 import type { IndicatorManager } from '../indicators/manager';
 import { FACTOR_NOTES, FactorRow, factors151, FactorSeries, run151, S151Bars, S151Params, S151Result, S151Rule, S151_DEFAULTS, S151_RULES } from '../indicators/strategies151';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.research.v1';
 
@@ -520,7 +521,7 @@ ${
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="rsGfvBtn" title="Global FX volatility (Menkhoff, Sarno, Schmeling &amp; Schrimpf): the cross-pair volatility, its shock quartile, each currency\'s volatility beta and the beta-sort back-test."><span>🌐</span>Global FX vol</button>' +
       '<button class="rbig" id="rsHarBtn" title="HAR volatility forecast (Djanga, Cucuringu &amp; Zhang): realised vs forecast volatility pane with expansion / contraction dots. Click again to remove."><span>📈</span>HAR vol</button>' +
-      '<button class="rbig" id="rs151Btn" title="151 Trading Strategies (Kakushadze &amp; Serur): moving averages, pivots, channel, IBS, k-NN and HP-filter rules on the chart with trades and results."><span>📘</span>151 Strategies</button>' +
+      '<button class="rbig" id="rs151Btn" title="151 Trading Strategies (Kakushadze &amp; Serur): moving averages, pivots, channel, IBS, k-NN and HP-filter rules on the chart with trades and results. Click again to remove; right-click for settings."><span>📘</span>151 Strategies</button>' +
       '<button class="rbig" id="rsFacBtn" title="Factor scan: the book\'s momentum, low-vol, IBS, gap, trend and mean-reversion factors ranked across this venue\'s symbols."><span>🔎</span>Factor scan</button></div>' +
       '<div class="rcap">RESEARCH</div>';
     pane.append(group);
@@ -528,14 +529,18 @@ ${
     btnHar = group.querySelector('#rsHarBtn');
     group.querySelector('#rsGfvBtn')?.addEventListener('click', () => open('research-gfv'));
     group.querySelector('#rsFacBtn')?.addEventListener('click', () => open('research-factors'));
+    // Click = on (and open its window); click again = off; right-click = settings.
     btn151?.addEventListener('click', () => {
-      if (!S.s151) {
-        S.s151 = true;
-        save();
-        cache = undefined;
-        app.dirty = true;
-      }
+      S.s151 = !S.s151;
+      save();
+      cache = undefined;
+      app.dirty = true;
       btn151?.classList.toggle('rsr-on', S.s151);
+      render151();
+      if (S.s151) open('research-151');
+    });
+    btn151?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
       open('research-151');
     });
     btnHar?.addEventListener('click', () => {
@@ -547,4 +552,16 @@ ${
     btnHar?.classList.toggle('rsr-on', harOn());
     btn151?.classList.toggle('rsr-on', S.s151);
   }
+  registerChartLayer('strategies151', {
+    label: '151 Strategies',
+    isOn: () => S.s151,
+    off: () => {
+      S.s151 = false;
+      save();
+      cache = undefined;
+      btn151?.classList.remove('rsr-on');
+      app.dirty = true;
+      render151();
+    },
+  });
 }

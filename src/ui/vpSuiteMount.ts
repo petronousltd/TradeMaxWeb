@@ -50,6 +50,7 @@ import {
 import { AggOrder, DELTA_COLORS, deltaBucket, fmtK, OrderAggregator, OrderSizes, profileOf, rowOf, sessionKey, sizesInformative, TICKS_ONLY_FEEDS, valueArea, ValueArea, VpProfile } from '../indicators/vpSuite';
 import { fmtPrice, sendWebhook } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.vpSuite.v1';
 const C = {
@@ -1582,6 +1583,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     openPop();
   });
   item.classList.toggle('on', S.enabled);
+  registerChartLayer('vp-suite', { label: 'TM VP Suite', isOn: () => S.enabled && !dead, off: () => setEnabled(false) });
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
   const ofsGroup = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup.ofsGroup') ?? []).find((g) => g.querySelector(':scope > .rcap')?.textContent?.trim() === 'Order-flow suite');
   const menu = Array.from(document.querySelectorAll<HTMLElement>('.rdd-menu')).find((m) => m.querySelector(':scope > h5')?.textContent?.trim() === 'Order-flow suite');

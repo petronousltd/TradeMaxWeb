@@ -455,4 +455,29 @@ function registerViewsPart(app: OrderflowApp): void {
       app.dirty = true;
     },
   });
+  // Remember the overlay checkboxes across restarts (they used to reset to the HTML defaults on every launch).
+  const VIEWS_KEY = 'trademax.views.v1';
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEWS_KEY) ?? 'null') as Record<string, unknown> | null;
+    if (saved && typeof saved === 'object')
+      for (const id of VIEW_CHECKBOX_IDS) {
+        const el = input(id);
+        if (el && typeof saved[id] === 'boolean' && el.checked !== saved[id]) {
+          el.checked = saved[id] as boolean;
+          fire(el);
+        }
+      }
+  } catch {
+    /* corrupt / unavailable storage → HTML defaults */
+  }
+  const saveViews = () => {
+    const out: Record<string, boolean> = {};
+    for (const id of VIEW_CHECKBOX_IDS) out[id] = !!input(id)?.checked;
+    try {
+      localStorage.setItem(VIEWS_KEY, JSON.stringify(out));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  for (const id of VIEW_CHECKBOX_IDS) input(id)?.addEventListener('change', saveViews);
 }

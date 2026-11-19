@@ -13,6 +13,7 @@ import type { FootprintBar } from '../core/types';
 import { DEFAULT_XRAY, XRayParams, XRayZone, xrayZones } from '../indicators/xray';
 import { fmtPrice } from '../setups/notify';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.xray.v1';
 const SEL = '#f5c542';
@@ -474,6 +475,7 @@ export function mountXRay(ctx: { app: OrderflowApp; chart: ChartView }): { destr
   const ofsGroup = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup.ofsGroup') ?? []).find((g) => g.querySelector(':scope > .rcap')?.textContent?.trim() === 'Order-flow suite');
   const menu = Array.from(document.querySelectorAll<HTMLElement>('.rdd-menu')).find((m) => m.querySelector(':scope > h5')?.textContent?.trim() === 'Order-flow suite');
   (ofsGroup?.querySelector<HTMLElement>('.ofsGrid') ?? menu?.querySelector<HTMLElement>('.ofsGrid') ?? menu ?? pane)?.append(item);
+  registerChartLayer('xray', { label: 'TM XRay', isOn: () => enabled && !dead, off: () => setEnabled(false) });
 
   renderLegend();
   return {

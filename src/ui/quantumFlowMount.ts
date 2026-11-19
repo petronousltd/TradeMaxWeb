@@ -18,6 +18,7 @@ import type { BookSnapshot, Trade } from '../core/types';
 import { BookPressure, QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
 import { candleExpansion } from '../indicators/expansion';
 import type { KumoFlowBar } from '../ai/kumoRelational';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.quantumFlow.v1';
 
@@ -437,6 +438,16 @@ ${row('Flow → price info', d ? `${f(d.mi * 1000, 1)} mbit${d.miSign > 0 ? ' (c
       col.append(lab);
     }
   }
+  registerChartLayer('quantum-flow', {
+    label: 'TM Quantum Flow lanes',
+    isOn: () => !dead && LANES.some((l) => on[l.key]),
+    off: () => {
+      for (const l of LANES) on[l.key] = false;
+      save();
+      for (const el of Array.from(col?.querySelectorAll<HTMLInputElement>('input[data-qf]') ?? [])) el.checked = false;
+      app.dirty = true;
+    },
+  });
 
   return {
     /** Per-bar tape readings of every bar measured on this feed and timeframe (Kumo AI's Quantum Flow columns). */

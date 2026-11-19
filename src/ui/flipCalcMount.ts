@@ -24,6 +24,7 @@ import { futuresPointValue, futuresTick } from '../feeds/futuresSpecs';
 import { createCalcMiniChart, CalcMiniChart, MiniLine } from './calcMiniChart';
 import { instrumentKindFor } from './tradeCalcMount';
 import { loadMsnrSettings, msnrParamsOf } from './msnrMount';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.flipCalc.v1';
 
@@ -668,4 +669,13 @@ ${journeySvg(j, S.p.start, S.p.goal)}
     pane.append(group);
     group.querySelector('#flipCalcBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'flip-calc' } })));
   }
+  // The planned trade draws only while the window is open with "Show the plan on the main chart" ticked.
+  registerChartLayer('flip-calc', {
+    label: 'Flip calculator plan',
+    isOn: () => S.showOnChart && open,
+    off: () => {
+      S.showOnChart = false;
+      changed();
+    },
+  });
 }

@@ -16,6 +16,7 @@ import type { OrderflowApp } from '../app';
 import { DEFAULT_PF, PfBar, PfParams, PfResult, runPressureFlip } from '../indicators/pressureFlip';
 import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.pressureFlip.v1';
 const NAME = 'Pressure flip';
@@ -316,14 +317,16 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
   gear.title = `${NAME} settings`;
   item.append(tog, gear);
   const paint = () => item.classList.toggle('on', settings.enabled);
-  tog.addEventListener('click', () => {
-    settings.enabled = !settings.enabled;
+  const setEnabled = (on: boolean) => {
+    settings.enabled = on;
     paint();
     save();
     if (settings.enabled) compute(true);
     app.dirty = true;
-  });
+  };
+  tog.addEventListener('click', () => setEnabled(!settings.enabled));
   paint();
+  registerChartLayer('pressure-flip', { label: NAME, isOn: () => settings.enabled, off: () => setEnabled(false) });
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
   const group = document.createElement('div');
   group.className = 'rgroup ofsGroup';

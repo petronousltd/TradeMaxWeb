@@ -11,6 +11,7 @@ import { Notifier } from '../setups/notify';
 import { DEFAULT_SP, runStructurePro, SpBar, SpParams, SpResult, SpSlMode, SpTpMode, SpTrigger, TP_PLAN } from '../indicators/tmStructurePro';
 import study from '../indicators/tmStructureStudy.json';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.tmStructure.v1';
 const BULL = '#2f7cf6';
@@ -426,5 +427,6 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
   }
   btn.classList.toggle('active', S.enabled);
   renderLegend();
+  registerChartLayer('tm-structure', { label: 'TM Structure Pro', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };
 }

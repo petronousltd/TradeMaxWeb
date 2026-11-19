@@ -12,6 +12,7 @@ import { AlcEntry, AlcParams, AlcResult, ALC_DEFAULTS, ALC_ENTRY_NAMES, runAlche
 import { MSNR_COLORS, MSNR_NAMES, MsnrType } from '../indicators/msnr';
 import { AlFamily, AlParams, AlResult, AL_BOOK_DEFAULTS, AL_DEFAULTS, AL_FAMILIES, runAlchemy } from '../indicators/tradingAlchemy';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.alchemy.v1';
 
@@ -471,32 +472,58 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="alxStratBtn" title="Trading Alchemy Strategies Manual: TrendCatcher, MA cross / slope / pullback, opening-bar breakout, floor pivots, Donchian, overbought-oversold, Bollinger, Heikin-Ashi, divergence, Strong Trend, %D hook, candle trend, reversal patterns, stochastic, DPO, TSI, RCI, with the manual\'s exit layer."><span>⚗</span>Alchemy strategies</button>' +
-      '<button class="rbig" id="alxSmcBtn" title="Alchemist (Smart Money Abay FX): HTF MSNR POI → LTF liquidity sweep → shift → entry (RBS retest, FVG CE, 50 % wick) → SL in swept → target the opposite liquidity."><span>🜍</span>Alchemist SMC</button></div>' +
+      '<button class="rbig" id="alxSmcBtn" title="Alchemist (Smart Money Abay FX): HTF MSNR POI → LTF liquidity sweep → shift → entry (RBS retest, FVG CE, 50 % wick) → SL in swept → target the opposite liquidity. Click again to remove."><span>🜍</span>Alchemist SMC</button>' +
+      '<button class="rbig" id="alxSetBtn" title="Alchemy settings and results"><span>⚙️</span>Settings</button></div>' +
       '<div class="rcap">ALCHEMY</div>';
     pane.append(group);
     btnAl = group.querySelector('#alxStratBtn');
     btnAc = group.querySelector('#alxSmcBtn');
+    // Click = on (and open its window); click again = off.
     btnAl?.addEventListener('click', () => {
-      if (!S.al) {
-        S.al = true;
-        save();
-        alC = undefined;
-        app.dirty = true;
-      }
+      S.al = !S.al;
+      save();
+      alC = undefined;
+      app.dirty = true;
       btnAl?.classList.toggle('alx-on', S.al);
-      open('alchemy-strategies');
+      renderAl();
+      if (S.al) open('alchemy-strategies');
     });
     btnAc?.addEventListener('click', () => {
-      if (!S.alc) {
-        S.alc = true;
-        save();
-        acC = undefined;
-        app.dirty = true;
-      }
+      S.alc = !S.alc;
+      save();
+      acC = undefined;
+      app.dirty = true;
       btnAc?.classList.toggle('alx-on', S.alc);
-      open('alchemist-smc');
+      renderAc();
+      if (S.alc) open('alchemist-smc');
+    });
+    group.querySelector('#alxSetBtn')?.addEventListener('click', () => {
+      if (S.alc) open('alchemist-smc');
+      if (S.al || !S.alc) open('alchemy-strategies');
     });
     btnAl?.classList.toggle('alx-on', S.al);
     btnAc?.classList.toggle('alx-on', S.alc);
   }
+  registerChartLayer('alchemyStrategies', {
+    label: 'Alchemy strategies',
+    isOn: () => S.al,
+    off: () => {
+      S.al = false;
+      save();
+      btnAl?.classList.remove('alx-on');
+      app.dirty = true;
+      renderAl();
+    },
+  });
+  registerChartLayer('alchemistSmc', {
+    label: 'Alchemist SMC',
+    isOn: () => S.alc,
+    off: () => {
+      S.alc = false;
+      save();
+      btnAc?.classList.remove('alx-on');
+      app.dirty = true;
+      renderAc();
+    },
+  });
 }

@@ -17,6 +17,7 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DEFAULT_ORB, nyTime, OrbBar, OrbDay, runOrb } from '../indicators/nyOrbFvg';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.nyOrb.v1';
 interface S {
@@ -329,4 +330,5 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
     group.querySelector('#nyOrbScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ny-orb-scan' } })));
   }
   setEnabled(s.enabled);
+  registerChartLayer('ny-orb-fvg', { label: '9:00 FVG scalp', isOn: () => s.enabled, off: () => setEnabled(false) });
 }

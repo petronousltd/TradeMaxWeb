@@ -645,6 +645,21 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.58 — Clear chart, clean first launch, toggle-off buttons, remembered overlays
+
+- Clear chart (Indicators & Strategies → CHART, and View → Chart clarity): every indicator, overlay, analysis layer,
+  volume profile, VWAP and drawing off — candles only; offers to save the setup as "Before clean" first, Ctrl+Z
+  restores drawings.
+- Chart-layer registry (src/ui/chartLayers.ts): 30 chart-drawing tools register an on/off API (MSNR, DRT ×3, CDX, CRT,
+  APA, Liquidity Map, Double RSI, XRay, Pulse V2, Print Pro, VP Suite, Structure Pro, Pressure flip, Stops Tracker,
+  9:00 FVG, Quantum Flow, Kumo AI, MTF levels, setup lines, options walls, scanner plan, calculators, Book patterns,
+  Option tactics, 151 Strategies, Alchemy strategies, Alchemist SMC).
+- Brand-new install (src/ui/firstRun.ts): starts with candles only. Overlay checkboxes are remembered across restarts
+  (trademax.views.v1); new "Prev. value area" checkbox (pVAH / pVAL / pPOC were always drawn).
+- Alchemy strategies, Alchemist SMC and 151 Strategies: a second click turns the layer off (Alchemy ⚙ Settings,
+  151 right-click for settings). Setup-monitor absorption rings follow "On chart". Ribbon groups can be pinned
+  (data-rfit-pin) so Clear chart never folds into "More".
+
 ## v1.42.57 — BS Trading, RESEARCH (Global FX vol, HAR vol, 151 Strategies, Factor scan), ALCHEMY (Trading Alchemy strategies, Alchemist SMC)
 
 - Book patterns → BS Trading (src/indicators/bsTrading.ts): Kenneth Lee / Seiden supply & demand — RBD / DBR / RBR /

@@ -24,6 +24,7 @@ import type { FootprintBar } from '../core/types';
 import { autoLoupeTicks, barClock, bigValue, buildPrintBar, diagonalImbalance, fmtCompact, parseThreshold, PrintBar, PrintMode, PrintRow } from '../indicators/printPro';
 import { frameForZoom, frameFromRect, frameRange, followFrame, LoupeFrame, stepZoom, zoomFactor } from '../indicators/loupeFrame';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.printPro.v1';
 const RED = '#ff5c6c';
@@ -1379,6 +1380,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     set({ collapsed: false });
   });
   item.classList.toggle('on', enabled);
+  registerChartLayer('print-pro', { label: 'TM Print Pro', isOn: () => enabled && !dead, off: () => setEnabled(false) });
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
   const ofsGroup = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup.ofsGroup') ?? []).find((g) => g.querySelector(':scope > .rcap')?.textContent?.trim() === 'Order-flow suite');
   const menu = Array.from(document.querySelectorAll<HTMLElement>('.rdd-menu')).find((m) => m.querySelector(':scope > h5')?.textContent?.trim() === 'Order-flow suite');

@@ -32,7 +32,7 @@ export interface IndicatorTemplate {
 }
 
 /** Ids of the built-in overlay checkboxes in the Indicators ribbon (`.views` inputs). */
-export const VIEW_CHECKBOX_IDS = ['heatmap', 'nodes', 'cvd', 'vwap', 'prints', 'liqs', 'detMarks', 'markLabels', 'liqEst', 'patterns', 'newsLines', 'stratZone'] as const;
+export const VIEW_CHECKBOX_IDS = ['heatmap', 'nodes', 'cvd', 'vwap', 'prevVA', 'prints', 'liqs', 'detMarks', 'markLabels', 'liqEst', 'patterns', 'newsLines', 'stratZone'] as const;
 export const VIEW_PROFILES = ['volume', 'tpo', 'off'] as const;
 
 type Parts = () => ReadonlyMap<string, TemplatePart>;

@@ -21,6 +21,7 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, CdxResult, cdxStats, CdxStatus, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 /** v2 = the CDX Channel rebuild: v1 settings carry over except the engine (its default changed to CDX Channel). */
 const KEY = 'trademax.cdx.v2';
@@ -1290,4 +1291,5 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#cdxScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'cdx-scan' } })));
   }
   setEnabled(S.enabled);
+  registerChartLayer('cdx', { label: 'CDX', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

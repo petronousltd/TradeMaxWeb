@@ -15,6 +15,7 @@
  */
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { candleToBar, fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
@@ -224,13 +225,16 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
   const chip = document.createElement('div');
   chip.className = 'tm-plan-chip';
   chip.hidden = true;
+  const clearPlan = () => {
+    plan = undefined;
+    chip.hidden = true;
+    app.dirty = true;
+  };
   chip.addEventListener('click', (e) => {
-    if ((e.target as HTMLElement).closest('[data-tmplan="x"]')) {
-      plan = undefined;
-      chip.hidden = true;
-      app.dirty = true;
-    }
+    if ((e.target as HTMLElement).closest('[data-tmplan="x"]')) clearPlan();
   });
+  // The scanner's plan (memory only, set from a scan row): "Clear chart" removes it like the chip's ×.
+  if (chart) registerChartLayer('tm-scan-plan', { label: 'TM scanner plan', isOn: () => planShown(), off: clearPlan });
   document.getElementById('chart')?.parentElement?.append(chip);
   const syncChip = () => {
     const on = planShown();

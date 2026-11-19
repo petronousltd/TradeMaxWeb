@@ -21,6 +21,7 @@ import { MarketFeed } from '../feeds/feed';
 import { fetchAggregateDerivatives } from '../positioning/aggregateStats';
 import { LiqLevelModel } from '../positioning/liqLevels';
 import { ChartTransform, ChartView, fmt } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
 
 /**
@@ -69,6 +70,15 @@ export class AnalysisPanels {
     this.mountPayoff();
     $('liqEst').addEventListener('change', () => this.refreshLiqModel());
     setInterval(() => this.renderVenueDelta(), 1000);
+    // Liq levels (est.) and Patterns are template "views" checkboxes; only the GEX lines register here.
+    registerChartLayer('gexLines', {
+      label: 'Options walls / gamma flip',
+      isOn: () => this.gexLines().length > 0,
+      off: () => {
+        $<HTMLInputElement>('optLines').checked = false;
+        this.app.dirty = true;
+      },
+    });
   }
 
   onConnect(feed: MarketFeed): void {

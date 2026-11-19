@@ -17,6 +17,7 @@ import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrMssSignal, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
 
 const KEY = 'trademax.msnr.v1';
@@ -1000,4 +1001,6 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#msnrSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'msnr' } })));
   }
   onBtn?.classList.toggle('ms-on', S.enabled);
+  // The performance panel is part of this layer (drawn only while MSNR is on).
+  registerChartLayer('msnr', { label: 'MSNR levels', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

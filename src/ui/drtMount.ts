@@ -21,6 +21,7 @@ import {
 } from '../indicators/drt';
 import { drtTested } from '../setups/detectors/struct/smc';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 
 const KEY = 'trademax.drt.v1';
@@ -453,4 +454,5 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#drtScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-scan' } })));
   }
   setEnabled(S.enabled);
+  registerChartLayer('drt', { label: 'DRT', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

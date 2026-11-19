@@ -18,6 +18,7 @@ import type { FootprintBar } from '../core/types';
 import { ewAnalyze, ewFmt, EwResult, ewTenorText } from '../indicators/elliottOptions';
 import { pvOptionPlan, PvResult, runPristine } from '../indicators/pristineOptions';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.optionTactics.v1';
 
@@ -450,4 +451,12 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     btnP?.classList.toggle('ot-on', S.pristine);
     btnE?.classList.toggle('ot-on', S.elliott);
   }
+  registerChartLayer('optionTactics', {
+    label: 'Option tactics (Pristine, Elliott)',
+    isOn: () => S.pristine || S.elliott,
+    off: () => {
+      S.pristine = S.elliott = false;
+      changed();
+    },
+  });
 }

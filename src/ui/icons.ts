@@ -29,6 +29,7 @@ const P: Record<string, string> = {
   unlock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.8-1.2"/>',
   compass: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2z"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6M14 10v6"/>',
+  eraser: '<path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21z"/><path d="M22 21H7M5 11l9 9"/>',
   orb: '<circle cx="12" cy="11" r="7"/><path d="M8 21h8M9 9.5a3.2 3.2 0 0 1 3-2.3"/>',
   bank: '<path d="M3 10 12 4l9 6H3zM5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>',
   bars: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
@@ -158,7 +159,7 @@ const P: Record<string, string> = {
 const MAP: Record<string, string> = {
   '🔎': 'search', '🔍': 'search', '📈': 'trendUp', '💹': 'trendUp', '📉': 'trendDown', '🎯': 'target', '🕯': 'candle',
   '🔔': 'bell', '🔕': 'bellOff', '💧': 'droplet', '📐': 'setSquare', '📏': 'ruler', '📍': 'pin', '📌': 'pushpin',
-  '👁': 'eye', '🙈': 'eyeOff', '🔑': 'key', '🔒': 'lock', '🔓': 'unlock', '🧭': 'compass', '🗑': 'trash', '🔮': 'orb',
+  '👁': 'eye', '🙈': 'eyeOff', '🔑': 'key', '🔒': 'lock', '🔓': 'unlock', '🧭': 'compass', '🗑': 'trash', '🧹': 'eraser','🔮': 'orb',
   '🏦': 'bank', '📊': 'bars', '⚖': 'scale', '🧮': 'calculator', '🦋': 'harmonic', '🌊': 'waves', '🛡': 'shield',
   '🫧': 'bubbles', '🔴': 'dot', '🟡': 'dot', '🟢': 'dot', '⚫': 'dot', '⚪': 'ring', '🔹': 'diamond', '🥇': 'medal',
   '🏆': 'trophy', '🎲': 'dice', '🧲': 'magnet', '🌙': 'moon', '🤝': 'handshake', '🛢': 'barrel', '🕘': 'clock',

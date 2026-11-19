@@ -20,6 +20,7 @@ import { cashTargetPrice, existingLossAtStop, PositionLeg, positionPnlAt, qtyFor
 import { atrOf, CalcMiniChart, createCalcMiniChart, MiniLine } from './calcMiniChart';
 import { categoryOf } from '../setups/quantStudy';
 import { candleExpansion } from '../indicators/expansion';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.tradeCalc.v1';
 
@@ -744,6 +745,18 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
   };
   groupRow('[data-rpane="indicators"]', 'Trade manager')?.prepend(button());
   groupRow('[data-rpane="tradeR"]', 'Trade manager (paper)')?.append(button());
+  // The levels draw only while the window is open with "Show levels on the chart" ticked.
+  registerChartLayer('trade-calc', {
+    label: 'Trade calculator levels',
+    isOn: () => !dead && s.show && open,
+    off: () => {
+      s.show = false;
+      save();
+      renderForm();
+      recalc();
+      app.dirty = true;
+    },
+  });
 
   return {
     destroy() {

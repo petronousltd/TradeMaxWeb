@@ -23,6 +23,7 @@ import { HB_NAMES, HbResult, runHarmonics } from '../indicators/harmonicBook';
 import { runSevenPatterns, SP_NAMES, SP_PATTERNS, SP_SHORT, SpPattern, SpResult } from '../indicators/sevenPatterns';
 import { bsActiveZones, BsResult, runBsTrading, BS_TYPE_NAMES } from '../indicators/bsTrading';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.bookPatterns.v1';
 
@@ -627,4 +628,13 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     bH?.classList.toggle('bp-on', S.harm);
     bG?.classList.toggle('bp-on', S.g24);
   }
+  registerChartLayer('bookPatterns', {
+    label: 'Book patterns (7 Patterns, Harmonics, GUNNER24, BS Trading)',
+    isOn: () => S.seven || S.harm || S.g24 || S.bs,
+    off: () => {
+      S.seven = S.harm = S.g24 = S.bs = false;
+      frozenK.clear();
+      changed();
+    },
+  });
 }

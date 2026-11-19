@@ -45,6 +45,8 @@ export interface ChartOptions {
   markLabels: boolean;
   /** Creamer strategy's Fibonacci entry zone (0.705 / 0.786 / 0.886 of the current leg). */
   stratZone?: boolean;
+  /** Previous session's value area lines (pVAH / pVAL / pPOC); undefined = shown. */
+  prevVA?: boolean;
 }
 
 const C = {
@@ -1707,7 +1709,7 @@ export class ChartView {
     board: LabelBoard,
   ): void {
     const s = app.strategy;
-    if (s.prevVA) {
+    if (s.prevVA && this.opts.prevVA !== false) {
       g.setLineDash([2, 4]);
       g.strokeStyle = '#7986cb';
       g.fillStyle = '#7986cb';

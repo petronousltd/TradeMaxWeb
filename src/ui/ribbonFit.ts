@@ -88,7 +88,8 @@ export function mountRibbonFit(): void {
     st.more.hidden = true;
     if (!overflow(st.pane)) return;
     st.more.hidden = false;
-    let gs = groupsOf(st);
+    // Pinned groups (data-rfit-pin, e.g. Clear chart) always stay on the tab.
+    let gs = groupsOf(st).filter((g) => !g.dataset.rfitPin);
     while (overflow(st.pane) && gs.length > 1) {
       const g = gs[gs.length - 1];
       st.moved.unshift(g);

@@ -22,6 +22,7 @@ import type { DrawModel } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 type AiStatus = { hasKey: boolean; model: string; stored: string; error?: string };
 interface AiApi {
@@ -339,16 +340,23 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
 
   // ── Chart: arrow from the forecast candle to the target at the horizon, invalidation line, label ──
   let dead = false;
+  /** The forecast drawn on the chart for this market and timeframe, if any. */
+  const shown = (): KumoRecord | undefined => {
+    const feed = app.feed;
+    if (!feed) return undefined;
+    const tf = app.cfg.timeframeMs;
+    const r = [...records].reverse().find((x) => x.symbol === feed.symbol && x.kind === (feed.feedKind ?? '') && x.tfMs === tf);
+    // A resolved forecast stays visible for one more horizon so the result can be seen.
+    if (!r || (r.outcome && Date.now() - (r.resolvedAt ?? 0) > r.horizonBars * tf)) return undefined;
+    return r;
+  };
   const prev = chart.overlay;
   chart.overlay = (g, t) => {
     prev?.(g, t);
     if (dead || !showOnChart) return;
-    const feed = app.feed;
-    if (!feed) return;
     const tf = app.cfg.timeframeMs;
-    const r = [...records].reverse().find((x) => x.symbol === feed.symbol && x.kind === (feed.feedKind ?? '') && x.tfMs === tf);
-    // A resolved forecast stays visible for one more horizon so the result can be seen.
-    if (!r || (r.outcome && Date.now() - (r.resolvedAt ?? 0) > r.horizonBars * tf)) return;
+    const r = shown();
+    if (!r) return;
     // The forecast points into the future (right of the last candle) and its levels may lie outside the visible
     // price range: clamp into the plot so it is always visible, and say when a level is off-screen.
     const top = (t.priceTop ?? 0) + 14;
@@ -454,6 +462,16 @@ export function mountKumoAi(ctx: { app: OrderflowApp; chart: ChartView; flow?: (
     btn.addEventListener('click', open);
     col.append(btn);
   }
+  // "Draw on chart" is session-only (not persisted), as in the window.
+  registerChartLayer('kumo-ai', {
+    label: 'TM Kumo AI forecast',
+    isOn: () => !dead && showOnChart && !!shown(),
+    off: () => {
+      showOnChart = false;
+      render();
+      app.dirty = true;
+    },
+  });
 
   return {
     open,

@@ -11,6 +11,7 @@
 import './setupMonitor.css';
 import { FootprintBar, Trade } from '../core/types';
 import type { ChartTransform } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
 import { openSideTab } from './ribbon';
 import { DETECTORS } from '../setups/registry';
@@ -401,7 +402,8 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
   chart.overlay = (g, tr) => {
     prevOverlay?.(g, tr);
     drawLines(g, tr);
-    drawAbsorptionRings(g, tr);
+    // The absorption rings follow "On chart" too, so Clear chart / a fresh install leave nothing drawn.
+    if (autoChart) drawAbsorptionRings(g, tr);
   };
   /** Gold ring around each absorption print of the absorption detectors' live setups (forming / triggered / in trade). */
   const ringIds = new Set<string>(ABSORPTION_HVN_IDS);
@@ -1966,6 +1968,27 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
   watchlist.start(2000);
   tick();
 
+  const setAutoChart = (on: boolean) => {
+    autoChart = on;
+    try {
+      localStorage.setItem(K_AUTO_CHART, on ? '1' : '0');
+    } catch {
+      /* per-viewer convenience only */
+    }
+    app.dirty = true;
+  };
+  // Setup lines: "On chart" (auto) plus the setups pinned with "chart". The absorption rings follow the enabled strategies.
+  registerChartLayer('setupLines', {
+    label: 'Setup entry / stop / target lines',
+    isOn: () => autoChart || shown.size > 0,
+    off: () => {
+      setAutoChart(false);
+      shown.clear();
+      dirty.live = true;
+      schedule();
+    },
+  });
+
   return {
     engine,
     notifier,
@@ -1983,15 +2006,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     },
     autoChart: {
       get: () => autoChart,
-      set(on: boolean) {
-        autoChart = on;
-        try {
-          localStorage.setItem(K_AUTO_CHART, on ? '1' : '0');
-        } catch {
-          /* per-viewer convenience only */
-        }
-        app.dirty = true;
-      },
+      set: setAutoChart,
     },
     destroy() {
       clearInterval(timer);

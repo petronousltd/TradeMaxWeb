@@ -13,6 +13,7 @@ import type { FootprintBar } from '../core/types';
 import { fmtCompact } from '../indicators/printPro';
 import { areaStats, DEFAULT_PULSE, fmtDuration, linkClusters, pocColor, pocGlide, PulseCluster, PulseParams, PulseSegment, pulseWindow } from '../indicators/pulseV2';
 import type { ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.pulseV2.v1';
 const CSS = `
@@ -611,6 +612,7 @@ export function mountPulseV2(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const ofsGroup = Array.from(pane?.querySelectorAll<HTMLElement>('.rgroup.ofsGroup') ?? []).find((g) => g.querySelector(':scope > .rcap')?.textContent?.trim() === 'Order-flow suite');
   const menu = Array.from(document.querySelectorAll<HTMLElement>('.rdd-menu')).find((m) => m.querySelector(':scope > h5')?.textContent?.trim() === 'Order-flow suite');
   (ofsGroup?.querySelector<HTMLElement>('.ofsGrid') ?? menu?.querySelector<HTMLElement>('.ofsGrid') ?? menu ?? pane)?.append(item);
+  registerChartLayer('pulseV2', { label: 'TM Pulse V2', isOn: () => enabled && !dead, off: () => setEnabled(false) });
 
   renderLegend();
   return {

@@ -19,6 +19,7 @@ import { CE_DEFAULTS, CeBar, ceFibLevel, ceLegPos, CeParams, runConfEntry } from
 import { APA_DEFAULTS, apaHigherTf, ApaParams, ApaResult, runApa } from '../indicators/apa';
 import { fetchHistoryBars } from '../feeds/history';
 import type { ChartTransform, ChartView } from './chart';
+import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
 
 const KEY = 'trademax.confEntry.v1';
@@ -791,4 +792,15 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     });
     group.querySelector('#ceSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'conf-entry' } })));
   }
+  registerChartLayer('conf-entry', {
+    label: 'APA (incl. LE / FMD)',
+    isOn: () => S.enabled,
+    off: () => {
+      if (drawStep) stopDraw();
+      // The same end state as switching off with "LE / FMD on chart" (leOnly reset).
+      S.enabled = false;
+      S.leOnly = false;
+      changed();
+    },
+  });
 }
