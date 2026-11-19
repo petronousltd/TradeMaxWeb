@@ -11,6 +11,7 @@
  *  - ta.stdev is the population standard deviation (divisor N), as in Pine.
  */
 import { drsiParamsFromInputs, runDoubleRsi } from './doubleRsi';
+import { HAR_LAG_PRESETS, harVol } from './harVol';
 
 export interface Ohlcv {
   time: number[];
@@ -1182,6 +1183,50 @@ export const INDICATORS: IndicatorDef[] = [
         e1.map((x, i) => x / e2[i]),
         N(p, 'length'),
       ) };
+    },
+  },
+
+  {
+    id: 'harVol',
+    name: 'HAR Volatility Forecast',
+    short: 'HAR vol',
+    category: 'Volatility',
+    placement: 'pane',
+    doc:
+      'Djanga, Cucuringu & Zhang (SSRN 5048674): Garman–Klass variance per bar; HAR ridge regression of the next-h-bar variance on mean variance over several look-backs, refit on a rolling window with no look-ahead. Lines are annualised vol %. Dots mark |forecast − current| / current between the min and max filter (green = expansion expected, red = contraction). The paper filters against option-implied vol; here it is realised vol (proxy).',
+    inputs: [
+      sel('lags', 'HAR lags (bars)', Object.keys(HAR_LAG_PRESETS)),
+      int('horizon', 'Forecast horizon (bars)', 12, 1, 500),
+      int('train', 'Training window (bars)', 1500, 100, 20000),
+      int('retrain', 'Refit every (bars)', 24, 1, 2000),
+      int('annDays', 'Days per year', 365, 200, 366),
+      flt('dMin', 'Filter min', 0.1, 0, 5, 0.01),
+      flt('dMax', 'Filter max', 5, 0.1, 50, 0.1),
+    ],
+    outputs: [
+      line('rv', 'Realised vol %', BLUE, 1),
+      line('fc', 'HAR forecast vol %', ORANGE, 2),
+      { id: 'up', title: 'Expansion expected', kind: 'dots', color: GREEN, width: 3 },
+      { id: 'dn', title: 'Contraction expected', kind: 'dots', color: RED, width: 3 },
+    ],
+    levels: [],
+    fills: [],
+    compute: (d, p) => {
+      const r = harVol(d, {
+        lags: HAR_LAG_PRESETS[String(p.lags)] ?? HAR_LAG_PRESETS[Object.keys(HAR_LAG_PRESETS)[0]],
+        horizon: N(p, 'horizon'),
+        train: N(p, 'train'),
+        retrain: N(p, 'retrain'),
+        annDays: N(p, 'annDays'),
+        dMin: N(p, 'dMin'),
+        dMax: N(p, 'dMax'),
+      });
+      return {
+        rv: r.rv,
+        fc: r.fc,
+        up: r.signal.map((s, i) => (s > 0 && r.signal[i - 1] <= 0 ? r.fc[i] : NaN)),
+        dn: r.signal.map((s, i) => (s < 0 && r.signal[i - 1] >= 0 ? r.fc[i] : NaN)),
+      };
     },
   },
 

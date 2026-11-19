@@ -32,12 +32,12 @@ type Show = 'any' | 'opt' | 'book' | ToolId;
 const SHOWS: Array<[Show, string]> = [
   ['any', 'Fresh setups — any of the 5 tools'],
   ['opt', 'Fresh — OPTION TACTICS (Pristine + Elliott)'],
-  ['book', 'Fresh — BOOK PATTERNS (7 Patterns + Harmonics + GUNNER24)'],
+  ['book', 'Fresh — BOOK PATTERNS (7 Patterns + Harmonics + GUNNER24 + BS Trading)'],
   ...TOOL_IDS.map((t) => [t, `Fresh — ${TOOL_NAMES[t]} only`] as [Show, string]),
 ];
-const toolsOf = (s: Show): ToolId[] => (s === 'any' ? TOOL_IDS : s === 'opt' ? ['pristine', 'elliott'] : s === 'book' ? ['seven', 'harm', 'g24'] : [s]);
-const BTN: Record<ToolId, string> = { pristine: 'otPristineBtn', elliott: 'otElliottBtn', seven: 'bpSevenBtn', harm: 'bpHarmBtn', g24: 'bpG24Btn' };
-const ON_CLASS: Record<ToolId, string> = { pristine: 'ot-on', elliott: 'ot-on', seven: 'bp-on', harm: 'bp-on', g24: 'bp-on' };
+const toolsOf = (s: Show): ToolId[] => (s === 'any' ? TOOL_IDS : s === 'opt' ? ['pristine', 'elliott'] : s === 'book' ? ['seven', 'harm', 'g24', 'bs'] : [s]);
+const BTN: Record<ToolId, string> = { pristine: 'otPristineBtn', elliott: 'otElliottBtn', seven: 'bpSevenBtn', harm: 'bpHarmBtn', g24: 'bpG24Btn', bs: 'bpBsBtn' };
+const ON_CLASS: Record<ToolId, string> = { pristine: 'ot-on', elliott: 'ot-on', seven: 'bp-on', harm: 'bp-on', g24: 'bp-on', bs: 'bp-on' };
 
 interface ScanSettings {
   tf: number;

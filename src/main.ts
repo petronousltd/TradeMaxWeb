@@ -946,6 +946,12 @@ import { mountBookPatterns } from './ui/bookPatternsMount';
 mountBookPatterns({ app, chart });
 import { mountToolScan } from './ui/toolScanMount';
 mountToolScan({ app });
+// RESEARCH: Global FX vol (CTVOL), HAR vol forecast, 151 Strategies + factor scan.
+import { mountResearch } from './ui/researchMount';
+mountResearch({ app, chart, indicators: indicatorsHandle.manager });
+// ALCHEMY: Trading Alchemy strategies manual + the Alchemist SMC e-book.
+import { mountAlchemy } from './ui/alchemyMount';
+mountAlchemy({ app, chart });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';

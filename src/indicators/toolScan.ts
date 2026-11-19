@@ -12,6 +12,7 @@ import { runGunner24, G24_ARCS } from './gunner24';
 import { HB_NAMES, runHarmonics } from './harmonicBook';
 import { pvOptionPlan, PvParams, runPristine } from './pristineOptions';
 import { runSevenPatterns, SP_NAMES, SP_SHORT, SpParams } from './sevenPatterns';
+import { bsActiveZones, runBsTrading, BS_TYPE_NAMES } from './bsTrading';
 
 export interface TsBar {
   t: number;
@@ -21,14 +22,15 @@ export interface TsBar {
   c: number;
 }
 
-export type ToolId = 'pristine' | 'elliott' | 'seven' | 'harm' | 'g24';
-export const TOOL_IDS: ToolId[] = ['pristine', 'elliott', 'seven', 'harm', 'g24'];
+export type ToolId = 'pristine' | 'elliott' | 'seven' | 'harm' | 'g24' | 'bs';
+export const TOOL_IDS: ToolId[] = ['pristine', 'elliott', 'seven', 'harm', 'g24', 'bs'];
 export const TOOL_NAMES: Record<ToolId, string> = {
   pristine: '🕯 Pristine (Velez)',
   elliott: '🌊 Elliott options',
   seven: '🕯 7 Patterns',
   harm: '🦋 Harmonics',
   g24: '📐 GUNNER24',
+  bs: '⚖ BS Trading',
 };
 
 export interface ToolSummary {
@@ -171,6 +173,35 @@ export function scanTools(bars: readonly TsBar[], o: ToolScanOpts, tools: readon
         ],
         state: sg?.outcome ? `last ${rTxt(sg.outcome.r)} (${sg.outcome.how})` : sg ? 'open' : undefined,
         box: sg && !sg.outcome ? { entry: sg.entry, stop: sg.stop, target: sg.target, live: true } : undefined,
+      };
+    }
+  }
+  if (tools.includes('bs')) {
+    const r = runBsTrading(bars);
+    const live = bsActiveZones(r, bars);
+    const tr = r.trades[r.trades.length - 1];
+    const trAge = tr ? li - tr.i : 1e9;
+    const open = !!tr && !tr.outcome;
+    // The nearest FRESH zone that would be traded on its first return (graded then), else the nearest live one.
+    const z = live.find((x) => x.fresh) ?? live[0];
+    let atr = 0;
+    for (let i = Math.max(1, li - 13); i <= li; i++) atr += Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - bars[i - 1].c), Math.abs(bars[i].l - bars[i - 1].c));
+    atr = atr / Math.min(14, li) || c * 0.001;
+    if (!z && !tr) out.bs = NONE('no live zone that left at 2× its width');
+    else {
+      const dist = z ? Math.abs(c - z.proximal) / atr : Infinity;
+      const nearFresh = !!z && z.fresh && dist <= 1.5;
+      const lines: string[] = [];
+      if (z) lines.push(`${z.side === 1 ? 'demand' : 'supply'} ${f(z.proximal)}–${f(z.distal)} · stop ${f(z.stop)} · ${dist.toFixed(1)} ATR away · departure ${z.departure.toFixed(1)}× · ${z.fresh ? 'fresh' : `tested ${z.tests}×`}${z.score ? ` · score ${z.score.total}/10` : ''}`);
+      if (tr && (open || trAge <= o.recent)) lines.push(`${tr.side === 1 ? 'BUY' : 'SELL'} ${tr.mode} ${f(tr.entry)} · stop ${f(tr.stop)} · T1 ${f(tr.t1)} · score ${tr.score}/10`);
+      out.bs = {
+        fresh: nearFresh || open || trAge <= o.recent,
+        age: open || trAge <= o.recent ? trAge : Math.round(dist),
+        dir: open || trAge <= o.recent ? tr!.side : z ? z.side : 0,
+        head: z ? `${z.side === 1 ? 'DEMAND' : 'SUPPLY'} ${BS_TYPE_NAMES[z.type]}${nearFresh ? ' · price near a fresh zone' : ''}` : `${tr!.side === 1 ? 'BUY' : 'SELL'} at a zone`,
+        lines,
+        state: tr ? (tr.outcome ? `last ${rTxt(tr.outcome.r)} (${tr.outcome.how})` : 'open') : z?.fresh ? 'waiting for the first return' : undefined,
+        box: tr && open ? { entry: tr.entry, stop: tr.stop, target: tr.t1, live: true } : z ? { entry: z.proximal, stop: z.stop, target: z.proximal + z.side * 3 * Math.abs(z.proximal - z.stop), live: false } : undefined,
       };
     }
   }

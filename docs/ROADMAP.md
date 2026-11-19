@@ -645,6 +645,30 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.57 — BS Trading, RESEARCH (Global FX vol, HAR vol, 151 Strategies, Factor scan), ALCHEMY (Trading Alchemy strategies, Alchemist SMC)
+
+- Book patterns → BS Trading (src/indicators/bsTrading.ts): Kenneth Lee / Seiden supply & demand — RBD / DBR / RBR /
+  DBD zones (proximal / distal), the 10-point odds-enhancer score, limit or confirmation entries, zone-to-zone targets.
+- RESEARCH group (src/ui/researchMount.ts):
+  - Global FX vol (src/indicators/globalFxVol.ts; Menkhoff, Sarno, Schmeling & Schrimpf): σ^FX across the forex pairs,
+    the AR(1) shock (past periods only) and its quartile, rolling volatility betas with quintiles, the beta-sort
+    back-test (spot returns as a proxy for excess returns). Calendar months or blocks of N bars.
+  - HAR vol (src/indicators/harVol.ts; library pane 'harVol'; Djanga, Cucuringu & Zhang): Garman–Klass realised
+    variance, rolling ridge HAR forecast (no look-ahead), expansion / contraction dots against realised vol (proxy for
+    implied vol).
+  - 151 Strategies (src/indicators/strategies151.ts; Kakushadze & Serur): 1 / 2 / 3 moving averages (stop-loss),
+    pivot S/R, Donchian (fade / breakout), IBS, k-NN, HP filter — chart lines, trades, results; Factor scan ranks the
+    venue's symbols on momentum 12-1, risk-adjusted momentum, low vol, IBS, gap, MA200 trend, cluster mean reversion.
+- ALCHEMY group (src/ui/alchemyMount.ts):
+  - Alchemy strategies (src/indicators/tradingAlchemy.ts; Trading Alchemy Strategies Manual): 20 families
+    (TrendCatcher*, MA cross / slope / 2-line / 2–3-line pullback, opening-bar breakout, floor pivots, Donchian,
+    OVB-OVS, Bollinger, Heikin-Ashi, divergence*, Strong Trend*, %D hook, candle trend, reversal patterns*, stochastic,
+    DPO, TSI, RCI; * = approximation of an undefined proprietary indicator) with the manual's order semantics and a
+    shared exit layer (stop, breakeven, trail, 2 targets + partial, dynamic range target, end of day, max hold).
+  - Alchemist SMC (src/indicators/alchemist.ts; "Smart Money Abay FX — Alchemist"): HTF candle bias + premium /
+    discount → HTF MSNR POI → LTF liquidity sweep → shift → entry (RBS retest / FVG CE / 50 % wick / market / raw "high
+    risk") → SL in swept → target the opposite liquidity (BSL / SSL / ERL) or fixed R:R; optional ICT kill zones.
+
 ## v1.42.56 — Prop long / short position tools (Prop calc engine), Connect label, dropdown headers
 
 - Drawing → Prop long position / Prop short position (src/exec/propPosition.ts): a long / short box sized by the

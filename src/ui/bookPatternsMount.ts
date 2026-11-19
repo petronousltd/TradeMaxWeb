@@ -21,6 +21,7 @@ import type { FootprintBar } from '../core/types';
 import { G24_ANGLES, G24_ARCS, g24AngleAt, g24ArcAt, G24Result, runGunner24 } from '../indicators/gunner24';
 import { HB_NAMES, HbResult, runHarmonics } from '../indicators/harmonicBook';
 import { runSevenPatterns, SP_NAMES, SP_PATTERNS, SP_SHORT, SpPattern, SpResult } from '../indicators/sevenPatterns';
+import { bsActiveZones, BsResult, runBsTrading, BS_TYPE_NAMES } from '../indicators/bsTrading';
 import type { ChartTransform, ChartView } from './chart';
 
 const KEY = 'trademax.bookPatterns.v1';
@@ -37,6 +38,9 @@ interface BpUi {
   hbShow: number;
   g24Swing: number;
   g24Minor: boolean;
+  /** BS Trading (supply & demand): on, and how many live zones to draw (nearest to price). */
+  bs: boolean;
+  bsZones: number;
   cards: boolean;
   alerts: boolean;
 }
@@ -52,6 +56,8 @@ const UI_DEFAULTS: BpUi = {
   hbShow: 3,
   g24Swing: 3,
   g24Minor: false,
+  bs: false,
+  bsZones: 8,
   cards: true,
   alerts: true,
 };
@@ -88,7 +94,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
 
   /** GUNNER24 price-per-bar frozen per setup (symbol | timeframe | impulse end time). */
   const frozenK = new Map<string, number>();
-  type Cache = { key: string; bars: Bar[]; sp?: SpResult; hb?: HbResult; g?: G24Result };
+  type Cache = { key: string; bars: Bar[]; sp?: SpResult; hb?: HbResult; g?: G24Result; bs?: BsResult };
   let cache: Cache | undefined;
   let alertedT = 0;
   let lastG24 = '';
@@ -124,6 +130,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       sp: S.seven ? runSevenPatterns(bars, { enabled: S.sp, trendFilter: S.spTrend }) : undefined,
       hb: S.harm ? runHarmonics(bars, { swingK: S.hbSwing }) : undefined,
       g: S.g24 ? runGunner24(bars, { swingK: S.g24Swing, k: gk || kScreen }) : undefined,
+      bs: S.bs ? runBsTrading(bars) : undefined,
     };
     if (prev && prev.bars.length && last.t > prev.bars[prev.bars.length - 1].t) fireAlerts(cache);
     return cache;
@@ -143,6 +150,8 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       if (h.entryI === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `Harmonics · ${h.dir === 1 ? 'bullish' : 'bearish'} ${HB_NAMES[h.pat]} · ${sym} · entry ${f2(h.entry!)} · stop ${f2(h.stop!)} · T1 ${f2(h.t1!)} · T2 ${f2(h.t2!)} · score ${h.score}` });
     const g = cs.g;
     for (const s of g?.signals ?? []) if (s.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `GUNNER24 · ${s.dir === 1 ? 'LONG' : 'SHORT'} · ${sym} · ${s.text} · entry ${f2(s.entry)} · stop ${f2(s.stop)} · target ${f2(s.target)}` });
+    for (const t of cs.bs?.trades ?? [])
+      if (t.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `BS Trading · ${t.side === 1 ? 'BUY at demand' : 'SELL at supply'} · ${sym} · ${t.mode === 'limit' ? 'limit' : 'confirmation'} entry ${f2(t.entry)} · stop ${f2(t.stop)} · T1 ${f2(t.t1)} · score ${t.score}/10` });
     const gk = g?.setup ? `${g.setup.dir}|${g.setup.oi}` : '';
     if (S.g24 && g?.setup && gk !== lastG24 && lastG24) app.pushEvent({ ts: Date.now(), level: 'info', text: `GUNNER24 · new ${g.setup.dir === 1 ? 'Up' : 'Down'} setup on ${sym} (impulse ${g.setup.nFib} candles)` });
     lastG24 = gk;
@@ -152,7 +161,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
   const prevO = chart.overlay;
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
-    if ((!S.seven && !S.harm && !S.g24) || tr.priceBased) return;
+    if ((!S.seven && !S.harm && !S.g24 && !S.bs) || tr.priceBased) return;
     const fp = (app.fp?.bars ?? []) as FootprintBar[];
     if (fp.length < 3) return;
     // Screen scale: the price per bar that makes a square look square.
@@ -365,6 +374,46 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       }
     }
 
+    // ── BS Trading: live supply / demand zones (nearest to price), their score, and the trades ──
+    const bsr = cs.bs;
+    if (S.bs && bsr) {
+      const live = bsActiveZones(bsr, bars).slice(0, Math.max(1, S.bsZones));
+      for (const z of live) {
+        const col = z.side === 1 ? BUY : SELL;
+        const x0 = xT(z.baseStart);
+        const yP = yOf(z.proximal), yD = yOf(z.distal);
+        g.fillStyle = rgba(col, z.fresh ? 0.16 : 0.08);
+        g.fillRect(x0, Math.min(yP, yD), xR - x0, Math.max(2, Math.abs(yD - yP)));
+        line(x0, Math.round(yP) + 0.5, xR, Math.round(yP) + 0.5, rgba(col, 0.95), [], 1.5);
+        line(x0, Math.round(yD) + 0.5, xR, Math.round(yD) + 0.5, rgba(col, 0.6), [4, 3]);
+        const sc = z.score ? `${z.score.total}/10` : 'not tested yet';
+        const mode = z.entryMode === 'limit' ? ' · LIMIT' : z.entryMode === 'confirm' ? ' · confirm' : '';
+        tag(`${z.side === 1 ? 'DEMAND' : 'SUPPLY'} ${z.type}${z.fresh ? ' · fresh' : ` · tested ${z.tests}×`} · ${sc}${mode}`, xR - 4, z.side === 1 ? Math.max(yP, yD) + 9 : Math.min(yP, yD) - 9, col, '#0d1117', 'right');
+      }
+      const tr = bsr.trades[bsr.trades.length - 1];
+      if (tr && bars[Math.min(li, tr.outcome?.exitI ?? li)].t >= firstT) {
+        const [rt, rc] = resTxt(tr.outcome, true, tr.entry, tr.side, tr.stop);
+        tradeBox(xT(tr.i + 1), tr.outcome ? xT(tr.outcome.exitI + 1) : xR, tr.side, tr.entry, tr.stop, [[tr.t1, 'T1 zone'], ...(tr.withTrend ? ([[tr.t2, 'T2 zone']] as Array<[number, string]>) : [])], rt, rc);
+      }
+      if (S.cards) {
+        const c = bars[li].c;
+        const fresh = live.filter((z) => z.fresh);
+        const near = fresh[0] ?? live[0];
+        const rows: Array<[string, string]> = [];
+        if (near) {
+          const a = bsr.atr[li] || 1;
+          rows.push([`⚖ BS Trading · nearest ${near.side === 1 ? 'DEMAND' : 'SUPPLY'} (${BS_TYPE_NAMES[near.type]}) ${f2(near.proximal)}–${f2(near.distal)} · ${(Math.abs(c - near.proximal) / a).toFixed(1)} ATR away · ${near.fresh ? 'fresh' : `tested ${near.tests}×`} · departure ${near.departure.toFixed(1)}× width`, near.side === 1 ? BUY : SELL]);
+          if (near.score) {
+            const s = near.score;
+            rows.push([`   Score ${s.total}/10 — strength ${s.strength}/2 · R:R ${s.rr}/2 · big picture ${s.bigPicture}/2 · tests ${s.tests}/2 · time ${s.time}/1 · arrival ${s.arrival}/1 → ${near.entryMode === 'limit' ? 'LIMIT order at the proximal line' : near.entryMode === 'confirm' ? 'confirmation entry only' : 'no trade (< 7)'}`, '#c9d1d9']);
+          } else rows.push([`   Fresh: ${near.side === 1 ? 'buy limit' : 'sell limit'} at ${f2(near.proximal)}, stop ${f2(near.stop)} beyond the distal — graded (10-point odds enhancers) when price first returns`, GOLD]);
+        } else rows.push(['⚖ BS Trading: no live supply / demand zone that left at 2× its width — try a higher timeframe', '#9aa4b2']);
+        const done = bsr.trades.filter((t) => t.outcome);
+        if (done.length) rows.push([`   Trades on this chart: ${done.length} · win ${Math.round((done.filter((t) => t.outcome!.r > 0).length / done.length) * 100)}% · avg ${(done.reduce((s, t) => s + t.outcome!.r, 0) / done.length).toFixed(2)}R`, '#c9d1d9']);
+        cards.push({ rows, edge: '#26a69a' });
+      }
+    }
+
     // ── 7 Patterns ──
     const sp = cs.sp;
     if (S.seven && sp) {
@@ -459,7 +508,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
   };
 
   // ── Settings window ──
-  let bS: HTMLButtonElement | null = null, bH: HTMLButtonElement | null = null, bG: HTMLButtonElement | null = null;
+  let bS: HTMLButtonElement | null = null, bH: HTMLButtonElement | null = null, bG: HTMLButtonElement | null = null, bB: HTMLButtonElement | null = null;
   const bodies = new Set<HTMLElement>();
   const render = () => {
     const chk = (k: string, l: string, on: boolean) => `<label class="bp-row"><span>${esc(l)}</span><input type="checkbox" data-bp-f="${k}"${on ? ' checked' : ''}></label>`;
@@ -478,6 +527,9 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       `<div class="bp-h">📐 GUNNER24</div>${chk('g24', 'On', S.g24)}` +
       numr('g24Swing', 'Impulse swing size in ATRs', S.g24Swing, 1, 10, 0.5) +
       chk('g24Minor', 'Also draw the 1×4 and 1×8 angles', S.g24Minor) +
+      `<div class="bp-h">⚖ BS Trading (supply &amp; demand)</div>${chk('bs', 'On', S.bs)}` +
+      numr('bsZones', 'Draw the nearest N live zones', S.bsZones, 1, 40, 1) +
+      '<div class="bp-note">Base + leg-out zones that left at ≥ 2× their width; graded on the first return with the 10-point odds enhancers (9–10 limit, 7–8 confirmation, &lt; 7 no trade); T1 = the nearest opposing zone (≥ 3R). Its numbers are in Indicators → Settings.</div>' +
       '<div class="bp-note">The GUNNER24 square takes the chart scale when the setup is first drawn and keeps it (zooming does not move the squares). Turn GUNNER24 off and on to re-measure.</div>' +
       `<div class="bp-h">All</div>${chk('cards', 'Status cards (bottom left)', S.cards)}${chk('alerts', 'Alerts to the Signals & Trades log', S.alerts)}` +
       '</div>';
@@ -490,6 +542,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     bS?.classList.toggle('bp-on', S.seven);
     bH?.classList.toggle('bp-on', S.harm);
     bG?.classList.toggle('bp-on', S.g24);
+    bB?.classList.toggle('bp-on', S.bs);
     render();
   };
   const onWin = (e: Event) => {
@@ -543,6 +596,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       '<div class="rrow"><button class="rbig" id="bpSevenBtn" title="7 Trading Patterns (Floyd): pin bar, inside bar, 2-bar reversal, failure swing, reversed pivot, naked reversal, closing price reversal — with the book\'s entries and stops. Click again to remove."><span>🕯</span>7 Patterns</button>' +
       '<button class="rbig" id="bpHarmBtn" title="Harmonic Trading: AB=CD, Gartley, Bat, Crab, Deep Crab, Butterfly, 5-0, Three Drives (±3 % ratios) with the PRZ, entry, stop and targets. Click again to remove."><span>🦋</span>Harmonics</button>' +
       '<button class="rbig" id="bpG24Btn" title="GUNNER24 (Altmann): the setup from the last impulse — squares, time lines, Gann angles, the blue arc and the double arcs — with the arc / line signals. Click again to remove."><span>📐</span>GUNNER24</button>' +
+      '<button class="rbig" id="bpBsBtn" title="BS Trading (Kenneth Lee / Seiden supply &amp; demand): RBD / DBR / RBR / DBD zones with proximal and distal lines, the 10-point odds-enhancer score, limit or confirmation entries and zone-to-zone targets. Click again to remove."><span>⚖</span>BS Trading</button>' +
       '<button class="rbig" id="bpSettingsBtn" title="Book patterns — settings"><span>⚙️</span>Settings</button></div>' +
       '<div class="rcap">BOOK PATTERNS</div>';
     pane.append(group);
@@ -562,6 +616,12 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       if (!S.g24) frozenK.clear();
       changed();
     });
+    bB = group.querySelector<HTMLButtonElement>('#bpBsBtn');
+    bB?.addEventListener('click', () => {
+      S.bs = !S.bs;
+      changed();
+    });
+    bB?.classList.toggle('bp-on', S.bs);
     group.querySelector('#bpSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'book-patterns' } })));
     bS?.classList.toggle('bp-on', S.seven);
     bH?.classList.toggle('bp-on', S.harm);
