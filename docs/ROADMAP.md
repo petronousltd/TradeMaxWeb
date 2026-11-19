@@ -645,6 +645,14 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.56 — Prop long / short position tools (Prop calc engine), Connect label, dropdown headers
+
+- Drawing → Prop long position / Prop short position (src/exec/propPosition.ts): a long / short box sized by the
+  Prop calc engine on the Prop calc account (trademax.propCalc.v1) — remaining drawdown ÷ N (daily-limit capped) →
+  lots for the asset at the drawn stop (forex / metals / synthetics; no futures logic) → $ at stop and target, the
+  plan headline, WIN / LOSS branches, trades left today, wins to the target, warnings. Long / Short unchanged.
+- Home → Connect shows just "Connect" (+ status dot); dropdown group headers: black text on the white fill.
+
 ## v1.42.55 — Glass redesign, animated brand, monochrome icons, Indicator settings, no ribbon scrolling
 
 - Glass theme (src/ui/glass.css): frosted translucent surfaces with backdrop blur, hairline borders, depth shadows,

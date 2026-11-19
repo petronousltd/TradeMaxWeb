@@ -108,6 +108,9 @@ select, input, button {
 select:hover, input:hover { border-color: rgba(255, 255, 255, 0.16); }
 select:focus, input:focus { outline: none; border-color: rgba(245, 179, 1, 0.65); box-shadow: 0 0 0 3px rgba(245, 179, 1, 0.15); }
 select option { background: #11131a; color: var(--text); }
+/* Dropdown group headers ("Offline", "Free live crypto" …) are drawn on a white fill: black text, everywhere. */
+select optgroup { background: #ffffff; color: #0b0d12; font-weight: 700; font-style: normal; }
+select optgroup option { font-weight: 400; }
 button.primary { background: linear-gradient(180deg, #ffc93a, #f0a500); border-color: transparent; color: #1a1000; }
 button:hover { filter: brightness(1.12); }
 kbd { background: rgba(255, 255, 255, 0.06); border-color: var(--glass-line); }
@@ -118,6 +121,9 @@ kbd { background: rgba(255, 255, 255, 0.06); border-color: var(--glass-line); }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 .rpane { overflow: hidden !important; }
+
+/* Home → Connect: just the word (plus its status dot); the symbol / "off" line is in the status badge instead. */
+#cxBtn .cx-cur { display: none !important; }
 
 /* ── Status badge (top right): ● SYMBOL STATE ─────────────────────────────────────────────── */
 .ribbonTop .status.sbadge {

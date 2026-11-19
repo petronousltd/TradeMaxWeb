@@ -26,6 +26,7 @@ import {
 import { Dash, DObj } from './model';
 import { maxOf } from '../core/arrayStats';
 import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
+import { propAccountNow, propPosition, propPositionLines } from '../exec/propPosition';
 
 /** Subset of ChartTransform the drawing layer needs. */
 export interface Proj {
@@ -96,7 +97,14 @@ function extendSeg(x0: number, y0: number, x1: number, y1: number, left: boolean
 const lbl = (x: number, y: number, text: string, c: string, extra: Partial<Extract<Prim, { k: 'text' }>> = {}): Prim => ({ k: 'text', x, y, text, c, hit: false, size: 10, ...extra });
 
 /** Builds the primitives of `d`. `pts` overrides d.pts (creation preview). */
-export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
+/** A "Prop long / short" object is a long / short position sized by the Prop calc engine. */
+function asPosition(d: DObj): DObj {
+  if (d.kind !== 'proplong' && d.kind !== 'propshort') return d;
+  return { ...d, kind: d.kind === 'proplong' ? 'long' : 'short', pos: { ...(d.pos ?? { account: 10_000, riskPct: 1 }), prop: true } };
+}
+
+export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
+  const d = asPosition(d0);
   const s = d.style;
   const C = s.color;
   const out: Prim[] = [];
@@ -478,12 +486,25 @@ export function primitives(d: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       out.push(lbl(xm, yt + (tUp ? -4 : 4), `Target ${fmtP(tgt.p)} (${st.pctTarget.toFixed(2)}%) ${st.pnlTarget >= 0 ? '+' : ''}${fmtNum(st.pnlTarget)}`, '#fff', { align: 'center', base: tUp ? 'bottom' : 'top', bg: '#1b5e20' }));
       out.push(lbl(xm, ys + (tUp ? 4 : -4), `Stop ${fmtP(stop.p)} (${st.pctStop.toFixed(2)}%) ${fmtNum(st.pnlStop)}`, '#fff', { align: 'center', base: tUp ? 'top' : 'bottom', bg: '#7f1d1d' }));
       out.push(
-        lbl(xm, ye + (tUp ? 4 : -4), `${d.kind === 'long' ? 'Long' : 'Short'} ${fmtP(entry.p)} · Qty ${fmtNum(st.qty)} · R:R ${st.valid ? st.rr.toFixed(2) : 'invalid'} · risk ${fmtNum(st.riskAmount)}`, '#fff', {
+        lbl(xm, ye + (tUp ? 4 : -4), pos.prop ? `Prop ${d.kind === 'long' ? 'long' : 'short'} ${fmtP(entry.p)} · R:R ${st.valid ? st.rr.toFixed(2) : 'invalid'}` : `${d.kind === 'long' ? 'Long' : 'Short'} ${fmtP(entry.p)} · Qty ${fmtNum(st.qty)} · R:R ${st.valid ? st.rr.toFixed(2) : 'invalid'} · risk ${fmtNum(st.riskAmount)}`, '#fff', {
           align: 'center',
           base: tUp ? 'top' : 'bottom',
           bg: '#37474f',
         }),
       );
+      // Prop position: sized by the Prop calc engine (drawdown ÷ N on the Prop calc account) — the plan under the stop.
+      if (pos.prop) {
+        const acct = propAccountNow();
+        const pp = propPosition(d.kind, entry.p, stop.p, tgt.p, ctx.symbol ?? '', acct);
+        const PL = propPositionLines(pp, acct);
+        const yb = ys + (tUp ? 22 : -22);
+        const base = tUp ? 'top' : 'bottom';
+        const step = tUp ? 16 : -16;
+        const sc = PL.status === 'trade' ? '#0d47a1' : PL.status === 'defensive' ? '#8d6e00' : PL.status === 'target' ? '#1b5e20' : '#7f1d1d';
+        const rows: Array<[string, string]> = [[PL.size, sc], ...(PL.account ? ([[PL.account, '#263238']] as Array<[string, string]>) : []), ...(PL.plan ? ([[PL.plan, sc]] as Array<[string, string]>) : []), ...PL.branches.map((b): [string, string] => [b, b.startsWith('⚠') ? '#8d6e00' : '#263238'])];
+        rows.forEach(([txt, bg], k) => out.push(lbl(xl, yb + k * step, txt, '#ffffff', { base, bg, size: 10 })));
+        break;
+      }
       // Small-move size calculator: risk mode and goal mode side by side, under the stop label.
       if (pos.calc !== false && st.valid) {
         const cfg = calcCfgOf(pos, ctx.symbol ?? '', entry.p);
@@ -974,7 +995,8 @@ export function hitTopmost(list: DObj[], x: number, y: number, pr: Proj, ctx: Pr
 // ── Handles ──────────────────────────────────────────────────────────────────
 
 /** Screen positions of the editable control points (index = handle id). */
-export function handlePoints(d: DObj, pr: Proj): Array<{ x: number; y: number }> {
+export function handlePoints(d0: DObj, pr: Proj): Array<{ x: number; y: number }> {
+  const d = asPosition(d0);
   const P = d.pts.map((q) => ({ x: pr.tsToX(q.t), y: pr.pToY(q.p) }));
   const clampX = (x: number) => Math.max(12, Math.min(pr.plotRight - 12, x));
   switch (d.kind) {
@@ -1004,7 +1026,7 @@ export function hitHandle(d: DObj, x: number, y: number, pr: Proj, tol = 7): num
 /** Returns a copy with handle `i` moved to q (handles of position tools keep their shared edges aligned). */
 export function applyHandle(d: DObj, i: number, q: TP): DObj {
   const pts = d.pts.map((p) => ({ ...p }));
-  if (d.kind === 'long' || d.kind === 'short') {
+  if (d.kind === 'long' || d.kind === 'short' || d.kind === 'proplong' || d.kind === 'propshort') {
     if (i === 0) pts[0] = { ...q };
     else if (i === 1) pts[1] = { ...q };
     else pts[2] = { t: pts[2].t, p: q.p };
@@ -1022,8 +1044,8 @@ export function moveObj(d: DObj, dt: number, dp: number): DObj {
 
 /** Initial points for one-click tools that need more than one anchor (position tools). */
 export function expandSingleClick(kind: DObj['kind'], q: TP, pr: { msPerPx: number; pricePerPx: number }): TP[] {
-  if (kind === 'long' || kind === 'short') {
-    const dir = kind === 'long' ? 1 : -1;
+  if (kind === 'long' || kind === 'short' || kind === 'proplong' || kind === 'propshort') {
+    const dir = kind === 'long' || kind === 'proplong' ? 1 : -1;
     const risk = 40 * pr.pricePerPx;
     const right = q.t + 160 * pr.msPerPx;
     return [{ ...q }, { t: right, p: q.p + dir * 2 * risk }, { t: q.t, p: q.p - dir * risk }];

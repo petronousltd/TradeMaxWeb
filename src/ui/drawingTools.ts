@@ -20,6 +20,7 @@ import {
 } from '../drawing/alerts';
 import { constrainAngle, magnetSnap, MagnetMode, positionStats } from '../drawing/geometry';
 import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
+import { propAccountNow, propPosition, propPositionLines } from '../exec/propPosition';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -425,8 +426,11 @@ export class DrawingTools {
     if (def.n === 0 && pts.length < 2) return;
     if (def.n === -1 && pts.length < 2) return;
     const st = store();
-    const look = st ? getDefault(st, kind) : undefined;
-    const d = look ? applyTemplate(makeObj(kind, pts), look) : makeObj(kind, pts);
+    // Prop long / short are long / short positions sized by the Prop calc engine (pos.prop).
+    const real = kind === 'proplong' ? 'long' : kind === 'propshort' ? 'short' : kind;
+    const look = st ? getDefault(st, real) : undefined;
+    let d = look ? applyTemplate(makeObj(real, pts), look) : makeObj(real, pts);
+    if (real !== kind) d = { ...d, pos: { ...(d.pos ?? { account: 10_000, riskPct: 1 }), prop: true } };
     this.commit(`Create ${def.label}`, [...this.objs, d]);
     if (!this.keepDrawing) {
       this.setTool(undefined);
@@ -1032,6 +1036,14 @@ export class DrawingTools {
       const el = p.querySelector('[data-stats]');
       const d = this.objs.find((x) => x.id === id);
       if (!el || !d?.pos || (d.kind !== 'long' && d.kind !== 'short')) return;
+      if (d.pos.prop) {
+        // Prop position: the Prop calc engine on the Prop calc account (rules / divisor / trade log live there).
+        const acct = propAccountNow();
+        const pp = propPosition(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, this.app.feed?.symbol ?? this.symbol, acct);
+        const PL = propPositionLines(pp, acct);
+        el.innerHTML = `<b>${esc(PL.size)}</b><br>${esc(PL.account)}<br><b>${esc(PL.plan)}</b>${PL.branches.map((b) => `<div${b.startsWith('⚠') ? ' style="color:#f2b705"' : ''}>${esc(b)}</div>`).join('')}<div class="dt-hint">The account, the max loss / daily limit / target, the divisor and the trade log are the Prop calc's (Trade → Trade manager → Prop calc) — change them there; this box follows.</div>`;
+        return;
+      }
       const st = positionStats(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, d.pos.riskPct, d.pos.qty);
       el.innerHTML = `Qty <b>${fmtNum(st.qty)}</b> · R:R <b>${st.valid ? st.rr.toFixed(2) : 'invalid'}</b><br>Target ${fmtNum(st.pnlTarget)} · Stop ${fmtNum(st.pnlStop)} · Risk ${fmtNum(st.riskAmount)}`;
       if (st.valid) {

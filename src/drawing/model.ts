@@ -47,7 +47,7 @@ export type ToolKind =
   | 'xabcd' | 'abcd' | 'hs' | 'tripattern' | 'elliott5' | 'elliott3' | 'cycles' | 'sine'
   | 'cypher' | 'threedrives' | 'elliotttri' | 'elliottdbl' | 'elliotttpl'
   // projection / measure
-  | 'long' | 'short' | 'pricerange' | 'daterange' | 'dprange' | 'avwap' | 'frvp'
+  | 'long' | 'short' | 'proplong' | 'propshort' | 'pricerange' | 'daterange' | 'dprange' | 'avwap' | 'frvp'
   | 'forecast' | 'barspattern'
   // shapes
   | 'rect' | 'rotrect' | 'circle' | 'ellipse' | 'triangle' | 'polyline' | 'path' | 'arc'
@@ -90,6 +90,8 @@ export interface PositionProps {
    *  moves the other so the stop always loses slAmt and the target always makes tpAmt. */
   slAmt?: number;
   tpAmt?: number;
+  /** Prop position: sized by the Prop calc engine (drawdown ÷ N, the Prop calc account) — src/exec/propPosition.ts. */
+  prop?: boolean;
 }
 
 /** Numeric calculator fields kept when drawings are loaded. */
@@ -174,6 +176,9 @@ export const TOOLS: ToolDef[] = [
   { kind: 'sine', label: 'Sine line', icon: '∿', group: 'patterns', n: 2, drag: true },
   { kind: 'long', label: 'Long position', icon: '⬆', group: 'measure', n: 1 },
   { kind: 'short', label: 'Short position', icon: '⬇', group: 'measure', n: 1 },
+  // Created as a long / short with pos.prop (sized by the Prop calc engine); listed here so they can be picked.
+  { kind: 'proplong', label: 'Prop long position', icon: '⇈', group: 'measure', n: 1 },
+  { kind: 'propshort', label: 'Prop short position', icon: '⇊', group: 'measure', n: 1 },
   { kind: 'pricerange', label: 'Price range', icon: '↕', group: 'measure', n: 2, drag: true, alert: 'zone' },
   { kind: 'daterange', label: 'Date range', icon: '↔', group: 'measure', n: 2, drag: true },
   { kind: 'dprange', label: 'Date & price range', icon: '⤡', group: 'measure', n: 2, drag: true, alert: 'zone' },
@@ -335,8 +340,10 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       break;
     case 'long':
     case 'short':
-      out.pos = { account: 10_000, riskPct: 1 };
-      style.color = kind === 'long' ? '#26a69a' : '#ef5350';
+    case 'proplong':
+    case 'propshort':
+      out.pos = { account: 10_000, riskPct: 1, ...(kind === 'proplong' || kind === 'propshort' ? { prop: true } : {}) };
+      style.color = kind === 'long' || kind === 'proplong' ? '#26a69a' : '#ef5350';
       style.fillAlpha = 0.2;
       break;
     case 'text':
@@ -454,6 +461,7 @@ export function validateObj(x: unknown): DObj | undefined {
   if (pos && isNum(pos.account) && isNum(pos.riskPct)) {
     out.pos = { account: pos.account, riskPct: pos.riskPct, ...(isNum(pos.qty) ? { qty: pos.qty } : {}) };
     if (typeof pos.calc === 'boolean') out.pos.calc = pos.calc;
+    if (pos.prop === true) out.pos.prop = true;
     if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult' || pos.market === 'fut') out.pos.market = pos.market;
     for (const k of POS_CALC_NUMS) {
       const v = pos[k];
