@@ -1,7 +1,7 @@
 import { OrderflowApp } from '../app';
 import { CHART_TYPES, ChartType, ChartTypeParams, DEFAULT_TYPE_PARAMS, ScaleMode } from '../core/chartTypes';
 import { MarketFeed } from '../feeds/feed';
-import { ChartView, CompareLine, CrosshairMode, tfLabel } from './chart';
+import { chartTz, ChartView, CompareLine, CrosshairMode, tfLabel, tzShort } from './chart';
 import { parseBarSpec } from '../core/footprint';
 import { registerTemplatePart } from './templateRegistry';
 
@@ -30,7 +30,26 @@ interface Persisted {
   legend: boolean;
   /** Empty bars kept right of the live bar (future space). */
   futureBars: number;
+  /** Time-axis zone ('' = this computer's). */
+  displayTz: string;
 }
+const TZ_CHOICES: Array<[string, string]> = [
+  ['', 'Your computer'],
+  ['UTC', 'UTC'],
+  ['Africa/Lagos', 'Lagos'],
+  ['Africa/Johannesburg', 'Johannesburg'],
+  ['Europe/London', 'London'],
+  ['Europe/Berlin', 'Frankfurt'],
+  ['America/New_York', 'New York'],
+  ['America/Chicago', 'Chicago'],
+  ['America/Los_Angeles', 'Los Angeles'],
+  ['Asia/Dubai', 'Dubai'],
+  ['Asia/Kolkata', 'Mumbai'],
+  ['Asia/Singapore', 'Singapore'],
+  ['Asia/Hong_Kong', 'Hong Kong'],
+  ['Asia/Tokyo', 'Tokyo'],
+  ['Australia/Sydney', 'Sydney'],
+];
 const FUTURE_CHOICES = [0, 5, 10, 20, 40, 80, 150];
 
 const KEY = 'trademax.chartEngine';
@@ -80,6 +99,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   chart.crosshair = saved.crosshair;
   chart.legend = saved.legend;
   chart.futureBars = saved.futureBars;
+  chart.displayTz = saved.displayTz;
   const persist = () =>
     store({
       chartType: chart.chartType,
@@ -90,6 +110,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
       crosshair: chart.crosshair,
       legend: chart.legend,
       futureBars: chart.futureBars,
+      displayTz: chart.displayTz,
     });
 
   // ── Markup ──────────────────────────────────────────────────────────────
@@ -328,6 +349,43 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   };
   fut.addEventListener('change', applyFuture);
   futN.addEventListener('change', applyFuture);
+  // Time-zone dropdown: the "UTC+1 ▾" label at the right end of the time axis opens it (above the corner).
+  let tzMenu: HTMLDivElement | undefined;
+  const closeTz = () => {
+    tzMenu?.remove();
+    tzMenu = undefined;
+  };
+  chart.onTzClick = (cx, cy) => {
+    if (tzMenu) return closeTz();
+    const m = document.createElement('div');
+    m.className = 'ce-tzmenu';
+    m.innerHTML = TZ_CHOICES.map(([z, name]) => {
+      const zone = chartTz(z);
+      const on = chart.displayTz === z;
+      return `<button data-tz="${z}" class="${on ? 'on' : ''}"><span>${on ? '✓ ' : ''}${name}${z ? '' : ` (${zone})`}</span><span class="ce-tzoff">${tzShort(zone)}</span></button>`;
+    }).join('');
+    Object.assign(m.style, { position: 'fixed', zIndex: '9999', right: `${Math.max(4, window.innerWidth - cx)}px`, bottom: `${Math.max(4, window.innerHeight - cy + 2)}px` });
+    m.addEventListener('mousedown', (e) => e.stopPropagation());
+    m.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-tz]');
+      if (!b) return;
+      chart.displayTz = b.dataset.tz ?? '';
+      persist();
+      dirty();
+      closeTz();
+    });
+    document.body.appendChild(m);
+    tzMenu = m;
+    setTimeout(() => document.addEventListener('mousedown', closeTz, { once: true }), 0);
+  };
+  if (!document.getElementById('ce-tz-style')) {
+    const st = document.createElement('style');
+    st.id = 'ce-tz-style';
+    st.textContent = `.ce-tzmenu{background:#1b1f24;border:1px solid #3a4250;border-radius:6px;padding:4px;display:flex;flex-direction:column;max-height:70vh;overflow:auto;box-shadow:0 6px 18px rgba(0,0,0,.5);min-width:220px}
+.ce-tzmenu button{display:flex;justify-content:space-between;gap:14px;background:none;border:0;color:#d0d6de;padding:5px 8px;text-align:left;cursor:pointer;font-size:12px;border-radius:4px}
+.ce-tzmenu button:hover{background:#2a313a}.ce-tzmenu button.on{color:#f2b705;font-weight:600}.ce-tzoff{color:#8b95a3}`;
+    document.head.append(st);
+  }
   // Price-axis A / L / % buttons drawn by the chart.
   chart.onSettingsChange = () => {
     syncScale();
@@ -594,7 +652,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
 }
 
 function load(): Persisted {
-  const d: Persisted = { chartType: 'candles', params: { ...DEFAULT_TYPE_PARAMS }, scaleMode: 'auto', invert: false, lockRatio: false, crosshair: 'normal', legend: true, futureBars: 20 };
+  const d: Persisted = { chartType: 'candles', params: { ...DEFAULT_TYPE_PARAMS }, scaleMode: 'auto', invert: false, lockRatio: false, crosshair: 'normal', legend: true, futureBars: 20, displayTz: '' };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return d;
@@ -608,6 +666,7 @@ function load(): Persisted {
       crosshair: (['normal', 'dot', 'magnet', 'off'] as const).includes(v.crosshair as CrosshairMode) ? v.crosshair! : d.crosshair,
       legend: v.legend !== false,
       futureBars: typeof v.futureBars === 'number' && FUTURE_CHOICES.includes(v.futureBars) ? v.futureBars : d.futureBars,
+      displayTz: typeof v.displayTz === 'string' && TZ_CHOICES.some(([z]) => z === v.displayTz) ? v.displayTz : d.displayTz,
     };
   } catch {
     return d;

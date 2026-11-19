@@ -27,7 +27,7 @@ import { fxRowSize } from './feeds/venue/venueProfiles';
 import { localTime } from './core/session';
 import { CreamerConfig, DEFAULT_CREAMER } from './strategy/creamer';
 import { DEFAULT_RISK, RiskConfig } from './strategy/risk';
-import { ChartView, fmt } from './ui/chart';
+import { chartTz, ChartView, fmt } from './ui/chart';
 import { DomView } from './ui/domView';
 import { DomSurfaceView } from './ui/domSurface';
 import { DtcPublisher } from './feeds/dtcPublisher';
@@ -650,7 +650,8 @@ for (const el of document.querySelectorAll('.views input, .views select'))
 app.onEvent((e) => {
   const li = document.createElement('li');
   li.className = e.level;
-  const lt = localTime(e.ts, app.cfg.strategy.tz);
+  // The log's clock follows the chart's time zone (your computer's unless changed at the time axis).
+  const lt = localTime(e.ts, chartTz(chart.displayTz));
   const t = document.createElement('time');
   t.textContent = `${String(Math.floor(lt.minutes / 60)).padStart(2, '0')}:${String(lt.minutes % 60).padStart(2, '0')}`;
   li.append(t, e.text);

@@ -229,6 +229,12 @@ export class ChartView {
   legend = true;
   /** Empty bar slots kept after the live bar (future space; the time axis keeps counting into it). */
   futureBars = 0;
+  /** Time zone of the time axis and the crosshair time ('' = this computer's zone). Sessions keep the strategy zone. */
+  displayTz = '';
+  /** Click on the time-zone label at the right end of the time axis (client coords of the corner's top-right). */
+  onTzClick?: (clientX: number, clientY: number) => void;
+  /** That label's box (CSS px), set on each draw. */
+  private tzBox?: { x0: number; x1: number; y0: number; y1: number };
   /** Lowest scroll offset allowed (negative = dragged past the live bar into the future), from the last render. */
   private minOffset = 0;
   /** Crosshair sync (multi-chart): called with the hovered bar's open time when it changes (undefined = left). */
@@ -342,6 +348,13 @@ export class ChartView {
     // Drag the chart freely (time and price); drag the price scale to stretch / squeeze it.
     canvas.addEventListener('mousedown', (e) => {
       if (this.toolActive || e.button !== 0) return;
+      // The time-zone label at the right end of the time axis opens the zone dropdown.
+      const z = this.tzBox;
+      if (z && this.onTzClick && e.offsetX >= z.x0 && e.offsetX <= z.x1 && e.offsetY >= z.y0 && e.offsetY <= z.y1) {
+        const r = canvas.getBoundingClientRect();
+        this.onTzClick(r.left + z.x1, r.top + z.y0);
+        return;
+      }
       this.dragX = e.clientX;
       this.dragY = e.clientY;
       this.dragAxis = e.offsetX > canvas.clientWidth - AXIS_W;
@@ -1213,8 +1226,8 @@ export class ChartView {
       }
     }
 
-    // Time axis (dates once the view spans more than a day or the bars are daily).
-    const tz = app.cfg.strategy.tz;
+    // Time axis (dates once the view spans more than a day or the bars are daily), in the chart's display zone.
+    const tz = chartTz(this.displayTz);
     const showDate = tf >= 86_400_000 || bars[last].start - bars[first].start > 86_400_000;
     g.fillStyle = C.text;
     g.font = '10px system-ui, sans-serif';
@@ -1226,6 +1239,21 @@ export class ChartView {
       if (i % every) continue;
       const ts = i <= lastI ? bars[i].start : bars[lastI].start + (i - lastI) * tf;
       g.fillText(timeLabel(ts, tz, showDate, tf < 60_000 && !showDate), xLeft(i) + 2, H - 7);
+    }
+    // The zone at the right end of the time axis (under the price scale), e.g. "UTC+1 ▾" — click for the dropdown.
+    {
+      const zl = `${tzShort(tz)} ▾`;
+      g.save();
+      g.font = '600 10px system-ui, sans-serif';
+      const w = Math.min(AXIS_W - 4, g.measureText(zl).width + 12);
+      const x0 = W - AXIS_W + (AXIS_W - w) / 2, y0 = H - TIME_H + 2;
+      g.fillStyle = 'rgba(55,71,79,0.55)';
+      g.fillRect(x0, y0, w, TIME_H - 4);
+      g.fillStyle = C.textBright;
+      g.textAlign = 'center';
+      g.fillText(zl, x0 + w / 2, H - 7);
+      g.restore();
+      this.tzBox = { x0, x1: x0 + w, y0, y1: H };
     }
 
     // Crosshair axis labels.
@@ -1985,6 +2013,34 @@ export class ChartView {
 }
 
 /** "14:35", "14:35:20", "Oct 29 14:35" or "2026-10-29" (daily bars). */
+/** This computer's IANA time zone (falls back to UTC). */
+export function localTz(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+/** The zone the chart shows: the chosen one, or this computer's ('' / 'local'). */
+export function chartTz(choice: string): string {
+  return !choice || choice === 'local' ? localTz() : choice;
+}
+const tzShortCache = new Map<string, string>();
+/** "UTC+1", "UTC−5", "UTC" for a zone right now. */
+export function tzShort(tz: string): string {
+  const hit = tzShortCache.get(tz);
+  if (hit) return hit;
+  let s = 'UTC';
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName');
+    s = (part?.value ?? 'GMT').replace('GMT', 'UTC').replace('-', '−').replace(/^UTC[+−]0$/, 'UTC');
+  } catch {
+    /* unknown zone */
+  }
+  tzShortCache.set(tz, s);
+  return s;
+}
+
 function timeLabel(ts: number, tz: string, withDate: boolean, withSec: boolean): string {
   const lt = localTime(ts, tz);
   const hhmm = `${String(Math.floor(lt.minutes / 60)).padStart(2, '0')}:${String(lt.minutes % 60).padStart(2, '0')}`;

@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.54 — Chart: future space right of the live candle, time axis into the future, your time zone
+
+- The time axis, crosshair time and the Signals & Trades log now show YOUR computer's time zone (they used the
+  strategy's New York zone); the "UTC+1 ▾" label at the right end of the time axis opens a dropdown (your computer,
+  UTC, Lagos, Johannesburg, London, Frankfurt, New York, Chicago, Los Angeles, Dubai, Mumbai, Singapore, Hong Kong,
+  Tokyo, Sydney). Sessions (VWAP days, session levels) keep the strategy zone.
+
+- Chart → Time ▾ → Future space (on by default, 20 bars; 5–150): empty bars after the live candle, the time axis
+  keeps counting into them (live open + k × timeframe; time-based bars). The chart also drags past the live candle
+  into the future (≥ 5 real bars stay on screen); double-click returns to the live edge with the chosen space.
+  src/ui/chart.ts (futureBars, lastSlot), src/ui/chartEngineMount.ts (switch + saved setting).
+
 ## v1.42.53 — 🔎 Tool scan for Pristine, Elliott options, 7 Patterns, Harmonics and GUNNER24
 
 - OPTION TACTICS → 🔎 Scan and BOOK PATTERNS → 🔎 Scan open one scanner (src/ui/toolScanMount.ts; math
