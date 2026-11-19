@@ -227,6 +227,10 @@ export class ChartView {
   crosshair: CrosshairMode = 'normal';
   /** Show the top-left OHLC legend. */
   legend = true;
+  /** Empty bar slots kept after the live bar (future space; the time axis keeps counting into it). */
+  futureBars = 0;
+  /** Lowest scroll offset allowed (negative = dragged past the live bar into the future), from the last render. */
+  private minOffset = 0;
   /** Crosshair sync (multi-chart): called with the hovered bar's open time when it changes (undefined = left). */
   onCursorTs?: (ts: number | undefined) => void;
   /** Crosshair sync: time line drawn when the mouse is on ANOTHER chart. */
@@ -366,8 +370,9 @@ export class ChartView {
       this.dragX = e.clientX;
       let dBars = Math.floor(acc / this.barW);
       let rest = acc - dBars * this.barW;
-      if (this.offset + dBars < 0) {
-        dBars = -this.offset;
+      // Past the live bar into the future space, down to the last render's limit.
+      if (this.offset + dBars < this.minOffset) {
+        dBars = this.minOffset - this.offset;
         rest = 0;
       }
       this.offset += dBars;
@@ -538,18 +543,24 @@ export class ChartView {
     const paneH = priceBottom - priceTop;
 
     // Visible bars.
-    // Room for the price-label column right of the live bar (only at the live edge; sized from the last frame).
-    this.offset = Math.min(this.offset, Math.max(0, bars.length - 1));
     // The same right margin at the live edge and scrolled back: returning to the live bar no longer shifts every bar.
     this.padR = PAD_RIGHT + this.gutter;
     const padR = this.padR;
     const count = Math.max(1, Math.floor((plotR - padR) / this.barW));
     this.visibleCount = count;
-    const last = bars.length - 1 - this.offset;
+    // Future space: `futureBars` empty slots after the live bar at the live edge (offset 0); dragging further left
+    // (negative offset) shows more, keeping at least 5 real bars on screen.
+    const maxFuture = Math.max(0, count - 5);
+    const fb = Math.min(Math.max(0, Math.round(this.futureBars)), maxFuture);
+    this.minOffset = fb - maxFuture;
+    this.offset = Math.max(this.minOffset, Math.min(this.offset, Math.max(0, bars.length - 1)));
+    /** The rightmost slot on screen (may be past the last bar = future). */
+    const lastSlot = bars.length - 1 - (this.offset - fb);
+    const last = Math.min(bars.length - 1, lastSlot);
     if (this.offset === 0 && this.panPx > 0 && this.dragX === undefined) this.panPx = 0;
     const panPx = Math.min(this.panPx, this.barW);
-    const first = Math.max(0, last - count + 1 - (panPx > 0 ? 1 : 0));
-    const xLeft = (i: number) => plotR - padR - (last - i + 1) * this.barW + panPx;
+    const first = Math.max(0, Math.min(last, lastSlot - count + 1 - (panPx > 0 ? 1 : 0)));
+    const xLeft = (i: number) => plotR - padR - (lastSlot - i + 1) * this.barW + panPx;
 
     // Compare symbols, normalised to the main close at the first bar where both exist.
     const cmpVals: Array<Array<number | undefined>> = [];
@@ -1208,9 +1219,13 @@ export class ChartView {
     g.fillStyle = C.text;
     g.font = '10px system-ui, sans-serif';
     const every = Math.max(1, Math.ceil((showDate ? 90 : 70) / this.barW));
-    for (let i = first; i <= last; i++) {
+    // Real bars, then the future slots (live bar's open + k × timeframe; time-based bars only).
+    const lastI = bars.length - 1;
+    const slotEnd = priceBased ? last : lastSlot;
+    for (let i = first; i <= slotEnd; i++) {
       if (i % every) continue;
-      g.fillText(timeLabel(bars[i].start, tz, showDate, tf < 60_000 && !showDate), xLeft(i) + 2, H - 7);
+      const ts = i <= lastI ? bars[i].start : bars[lastI].start + (i - lastI) * tf;
+      g.fillText(timeLabel(ts, tz, showDate, tf < 60_000 && !showDate), xLeft(i) + 2, H - 7);
     }
 
     // Crosshair axis labels.

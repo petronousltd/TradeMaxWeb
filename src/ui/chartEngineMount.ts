@@ -28,7 +28,10 @@ interface Persisted {
   lockRatio: boolean;
   crosshair: CrosshairMode;
   legend: boolean;
+  /** Empty bars kept right of the live bar (future space). */
+  futureBars: number;
 }
+const FUTURE_CHOICES = [0, 5, 10, 20, 40, 80, 150];
 
 const KEY = 'trademax.chartEngine';
 const CMP_COLORS = ['#ffb74d', '#4fc3f7', '#ba68c8', '#aed581', '#f06292'];
@@ -76,6 +79,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   chart.lockRatio = saved.lockRatio;
   chart.crosshair = saved.crosshair;
   chart.legend = saved.legend;
+  chart.futureBars = saved.futureBars;
   const persist = () =>
     store({
       chartType: chart.chartType,
@@ -85,6 +89,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
       lockRatio: chart.lockRatio,
       crosshair: chart.crosshair,
       legend: chart.legend,
+      futureBars: chart.futureBars,
     });
 
   // ── Markup ──────────────────────────────────────────────────────────────
@@ -143,6 +148,8 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   group(
     'Time',
     `<div class="rcol"><input id="ceDate" type="datetime-local" step="1" style="width:170px" /><button id="ceGo">Go to date</button></div>
+     <div class="rcol"><label title="Empty space right of the live candle — the time axis keeps counting into the future. You can also drag the chart left past the live candle."><input type="checkbox" id="ceFuture" /> Future space</label>
+      <select id="ceFutureBars" title="How many empty bars to keep right of the live candle">${FUTURE_CHOICES.filter((n) => n > 0).map((n) => `<option value="${n}">${n} bars</option>`).join('')}</select></div>
      <button class="rbig" id="ceRealtime" title="Scroll to the latest bar"><span>⇥</span>Realtime</button>
      <button class="rbig" id="ceReset" title="Reset zoom and scroll"><span>⟲</span>Reset</button>`,
   );
@@ -305,6 +312,22 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
     persist();
     dirty();
   });
+  // Future space: the switch keeps the last chosen size (default 20 bars).
+  const fut = q<HTMLInputElement>('ceFuture');
+  const futN = q<HTMLSelectElement>('ceFutureBars');
+  let lastFuture = chart.futureBars > 0 ? chart.futureBars : 20;
+  fut.checked = chart.futureBars > 0;
+  futN.value = String(lastFuture);
+  futN.disabled = !fut.checked;
+  const applyFuture = () => {
+    lastFuture = Number(futN.value) || 20;
+    chart.futureBars = fut.checked ? lastFuture : 0;
+    futN.disabled = !fut.checked;
+    persist();
+    dirty();
+  };
+  fut.addEventListener('change', applyFuture);
+  futN.addEventListener('change', applyFuture);
   // Price-axis A / L / % buttons drawn by the chart.
   chart.onSettingsChange = () => {
     syncScale();
@@ -571,7 +594,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
 }
 
 function load(): Persisted {
-  const d: Persisted = { chartType: 'candles', params: { ...DEFAULT_TYPE_PARAMS }, scaleMode: 'auto', invert: false, lockRatio: false, crosshair: 'normal', legend: true };
+  const d: Persisted = { chartType: 'candles', params: { ...DEFAULT_TYPE_PARAMS }, scaleMode: 'auto', invert: false, lockRatio: false, crosshair: 'normal', legend: true, futureBars: 20 };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return d;
@@ -584,6 +607,7 @@ function load(): Persisted {
       lockRatio: !!v.lockRatio,
       crosshair: (['normal', 'dot', 'magnet', 'off'] as const).includes(v.crosshair as CrosshairMode) ? v.crosshair! : d.crosshair,
       legend: v.legend !== false,
+      futureBars: typeof v.futureBars === 'number' && FUTURE_CHOICES.includes(v.futureBars) ? v.futureBars : d.futureBars,
     };
   } catch {
     return d;
