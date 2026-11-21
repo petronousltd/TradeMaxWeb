@@ -1,4 +1,5 @@
 import { ChartView } from './chart';
+import { askText } from './askText';
 
 /**
  * Office-style ribbon: a tab row (File · Home · Chart · Indicators · Drawing · Trade · Analysis · Tools · View
@@ -115,7 +116,7 @@ export class Ribbon {
   // ── Workspaces ──────────────────────────────────────────────────────────
   private mountWorkspaces(): void {
     this.refreshWorkspaceList();
-    $('wsSave').addEventListener('click', () => this.saveWorkspace());
+    $('wsSave').addEventListener('click', () => void this.saveWorkspace());
     $('wsLoad').addEventListener('click', () => {
       const ws = this.workspaces().find((w) => w.name === $<HTMLSelectElement>('wsList').value);
       if (ws) applyWorkspace(ws);
@@ -143,9 +144,10 @@ export class Ribbon {
     });
   }
 
-  saveWorkspace(): void {
+  async saveWorkspace(): Promise<void> {
     const current = $<HTMLSelectElement>('wsList').value || 'Default';
-    const name = prompt('Workspace name', current)?.trim();
+    // In-app dialog: window.prompt() does nothing in the desktop app, so Save never stored anything.
+    const name = (await askText('Save workspace as', current, { okLabel: 'Save' }))?.trim();
     if (!name) return;
     this.writeWorkspaces([...this.workspaces().filter((w) => w.name !== name), captureWorkspace(name)]);
     $<HTMLSelectElement>('wsList').value = name;

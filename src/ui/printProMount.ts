@@ -25,6 +25,7 @@ import { autoLoupeTicks, barClock, bigValue, buildPrintBar, diagonalImbalance, f
 import { frameForZoom, frameFromRect, frameRange, followFrame, LoupeFrame, stepZoom, zoomFactor } from '../indicators/loupeFrame';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { askText } from './askText';
 
 const KEY = 'trademax.printPro.v1';
 const RED = '#ff5c6c';
@@ -1256,7 +1257,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   leg.addEventListener('click', (ev) => {
     const k = (ev.target as HTMLElement).dataset.pp;
     if (k === 'off') setEnabled(false);
-    else if (k === 'gear') openGear();
+    else if (k === 'gear') void openGear();
   });
   // ── Floating card: drag it by its header anywhere on the chart (double-click the header to dock it back) ──
   const placeCard = () => {
@@ -1324,13 +1325,13 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   };
   watch();
   // ⚙: lookback, row size, units.
-  const openGear = () => {
+  const openGear = async () => {
     const s = S();
-    const lb = prompt('TM Print Pro — bars to draw (lookback)', String(s.lookback));
+    const lb = await askText('TM Print Pro — bars to draw (lookback)', String(s.lookback));
     if (lb === null) return;
-    const rt = prompt('TM Print Pro — tick rows per label', String(s.rowTicks));
+    const rt = await askText('TM Print Pro — tick rows per label', String(s.rowTicks));
     if (rt === null) return;
-    const un = prompt(`TM Print Pro — units label (blank = auto: ${unitsLabel()})`, s.units);
+    const un = await askText(`TM Print Pro — units label (blank = auto: ${unitsLabel()})`, s.units);
     set({ lookback: Math.max(10, Math.min(2000, Math.round(Number(lb)) || s.lookback)), rowTicks: Math.max(1, Math.min(500, Math.round(Number(rt)) || s.rowTicks)), units: (un ?? '').trim().slice(0, 12) });
   };
   // Settings follow the symbol.

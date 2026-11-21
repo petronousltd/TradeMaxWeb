@@ -39,6 +39,7 @@ import {
 import { darvasBoxes, DEFAULT_DARVAS, DEFAULT_FA, DEFAULT_FIB, DEFAULT_UNTESTED, failedAuctions, timeRangeFib, UntestedSessionDef, untestedSessionLevels } from '../indicators/profilePackStructure';
 import { Notifier } from '../setups/notify';
 import { ChartView, fmt } from './chart';
+import { revealedBars } from '../replay/replayCore';
 import { drawProfilePack, PpDrawState } from './profilePackLayer';
 import { registerTemplatePart } from './templateRegistry';
 import { dockPanels } from './infoDock';
@@ -684,7 +685,7 @@ export function mountProfilePack(ctx: { app: OrderflowApp; chart: ChartView }): 
       panelsEl.replaceChildren();
     }
     const all = fp?.bars ?? [];
-    const bars: FootprintBar[] = chart.replayIndex !== undefined && all.length ? all.slice(0, Math.max(1, Math.min(all.length, chart.replayIndex + 1))) : all;
+    const bars: FootprintBar[] = revealedBars(all, chart.replayIndex, chart.replayPartial);
     if (!bars.length || !app.grid) {
       state = undefined;
       return;

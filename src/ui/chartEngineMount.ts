@@ -4,6 +4,7 @@ import { MarketFeed } from '../feeds/feed';
 import { chartTz, ChartView, CompareLine, CrosshairMode, tfLabel, tzShort } from './chart';
 import { parseBarSpec } from '../core/footprint';
 import { registerTemplatePart } from './templateRegistry';
+import { mountReplay } from './replayMount';
 
 /**
  * TradingView-style chart engine controls, injected into the Chart ribbon pane:
@@ -163,8 +164,9 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   );
   group(
     'Bar replay',
-    `<button class="rbig" id="ceReplay" title="Click a bar on the chart to start replay from it"><span>⏪</span>Replay</button>
-     <button class="rbig" id="ceReplayExit"><span>⏹</span>Exit</button>`,
+    `<button class="rbig" id="ceReplay" title="Select bar: click a bar on the chart to start replay from it. Then play / step (Shift+→ step, Shift+↓ play / pause), pick the speed and how bars form, and practise trades."><span>⏪</span>Replay</button>
+     <button class="rbig" id="ceReplayJump" title="Jump to a date, the first available bar or a random bar"><span>📅</span>Jump to</button>
+     <button class="rbig" id="ceReplayExit" title="Exit replay and go back to real time"><span>⏹</span>Exit</button>`,
   );
   group(
     'Time',
@@ -461,86 +463,8 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   };
   q('ceCmpClear').addEventListener('click', clearCompares);
 
-  // ── Bar replay ──────────────────────────────────────────────────────────
-  const host = (document.getElementById('chart') as HTMLCanvasElement).parentElement!;
-  const bar = document.createElement('div');
-  bar.className = 'ceReplayBar';
-  bar.hidden = true;
-  bar.style.cssText =
-    'position:absolute;left:50%;bottom:30px;transform:translateX(-50%);z-index:5;display:flex;gap:4px;align-items:center;' +
-    'background:rgba(14,21,32,0.92);border:1px solid #2a3446;border-radius:6px;padding:4px 8px;font-size:12px;color:#f1e6d6';
-  bar.innerHTML = `<span style="color:#42a5f5;font-weight:600">REPLAY</span>
-    <button data-r="back" title="Step back">◀</button><button data-r="play" title="Play / pause">⏯</button><button data-r="fwd" title="Step forward">▶</button>
-    <select data-r="speed" title="Bars per second"><option value="1">1×</option><option value="3">3×</option><option value="10">10×</option></select>
-    <span data-r="pos" style="min-width:90px;text-align:center"></span><button data-r="exit" title="Exit replay">✕</button>`;
-  host.appendChild(bar);
-  const rq = <T extends HTMLElement>(r: string) => bar.querySelector<T>(`[data-r="${r}"]`)!;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const total = () => app.fp?.bars.length ?? 0;
-  const showPos = () => {
-    rq('pos').textContent = chart.replayIndex === undefined ? '' : `bar ${chart.replayIndex + 1} / ${total()}`;
-    rq('play').textContent = timer ? '⏸' : '⏯';
-  };
-  const pause = () => {
-    clearInterval(timer);
-    timer = undefined;
-    showPos();
-  };
-  const step = (d: number) => {
-    if (chart.replayIndex === undefined) return;
-    const n = total();
-    const next = Math.max(0, Math.min(n - 1, chart.replayIndex + d));
-    if (next === chart.replayIndex && d > 0) pause();
-    chart.replayIndex = next;
-    chart.offset = 0;
-    showPos();
-    dirty();
-  };
-  const play = () => {
-    if (timer) return pause();
-    if (chart.replayIndex === undefined) return;
-    timer = setInterval(() => step(1), 1000 / Number(rq<HTMLSelectElement>('speed').value));
-    showPos();
-  };
-  const exitReplay = () => {
-    pause();
-    chart.pickHandler = undefined;
-    chart.replayIndex = undefined;
-    bar.hidden = true;
-    dirty();
-  };
-  rq('back').addEventListener('click', () => step(-1));
-  rq('fwd').addEventListener('click', () => step(1));
-  rq('play').addEventListener('click', play);
-  rq('exit').addEventListener('click', exitReplay);
-  rq('speed').addEventListener('change', () => {
-    if (timer) {
-      pause();
-      play();
-    }
-  });
-  q('ceReplay').addEventListener('click', () => {
-    if (!total()) return alert('Start a feed first — replay runs over the loaded bars.');
-    pause();
-    chart.replayIndex = undefined;
-    chart.pickHandler = (ts) => {
-      const bars = app.fp.bars;
-      let lo = 0;
-      let hi = bars.length - 1;
-      while (lo < hi) {
-        const m = (lo + hi + 1) >> 1;
-        if (bars[m].start <= ts) lo = m;
-        else hi = m - 1;
-      }
-      chart.replayIndex = lo;
-      chart.offset = 0;
-      bar.hidden = false;
-      showPos();
-      dirty();
-    };
-    dirty();
-  });
-  q('ceReplayExit').addEventListener('click', exitReplay);
+  // ── Bar replay (TradingView style: select bar, jump to, play / step / speed, intrabar forming, practice trading) ──
+  const replay = mountReplay({ app, chart, startBtn: q('ceReplay'), jumpBtn: q('ceReplayJump'), exitBtn: q('ceReplayExit') });
 
   // ── Time navigation ─────────────────────────────────────────────────────
   q('ceGo').addEventListener('click', () => {
@@ -583,8 +507,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
       homeTf.dispatchEvent(new Event('change', { bubbles: true }));
       applying = false;
     }
-    exitReplay();
-    ctx.setTimeframe(ms);
+    ctx.setTimeframe(ms); // a running replay keeps its date (replayMount re-finds it in the new bars)
     dirty();
   };
   tfSel.addEventListener('change', () => {
@@ -607,8 +530,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
     // (it used to take effect only on the next Connect).
     const sameBars = JSON.stringify(bars ?? null) === JSON.stringify(app.cfg.bars ?? null);
     if (!applying && app.feed && ms > 0 && (ms !== app.cfg.timeframeMs || !sameBars)) {
-      exitReplay();
-      ctx.setTimeframe(ms);
+      ctx.setTimeframe(ms); // a running replay keeps its date (replayMount re-finds it in the new bars)
       dirty();
     }
   });
@@ -637,15 +559,13 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   // Keep the timeframe selector in step with reconnects done elsewhere.
   const tfPoll = setInterval(() => {
     if (document.activeElement !== tfSel) syncTf();
-    if (chart.replayIndex !== undefined && !bar.hidden) showPos();
   }, 1000);
 
   return {
     dispose() {
-      exitReplay();
+      replay.dispose();
       clearCompares();
       clearInterval(tfPoll);
-      bar.remove();
       for (const g of pane.querySelectorAll('.rgroup.ce')) g.remove();
     },
   };

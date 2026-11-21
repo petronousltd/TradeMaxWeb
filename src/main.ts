@@ -955,6 +955,12 @@ mountJournalDashboard({ app, drawings: drawingHandle.tools });
 // Built-in web browser (Home / Tools → Browser): docked over the chart area, ⧉ Pop out into its own window.
 import { mountBrowser } from './ui/browserMount';
 mountBrowser();
+// Webcam for livestreaming (Home / Tools → Webcam): camera overlay, pop-out, recording. Off until turned on.
+import { mountWebcam } from './ui/webcamMount';
+mountWebcam();
+// Live Studio (Home / Tools → Studio): scenes, layers, transitions, program output and recording.
+import { mountStudio } from './ui/studioMount';
+mountStudio({ app });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 lazyMounts.push(import('./ui/drtCdxScanMount').then((m) => m.mountDrtCdxScan({ app })));
@@ -975,6 +981,7 @@ import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
 mountKumoAi({ app, chart, flow: () => quantumFlow.history() });
+lazyMounts.push(import('./ui/iccScanMount').then((m) => m.mountIccScan({ app })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

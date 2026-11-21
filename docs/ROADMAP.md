@@ -645,6 +645,30 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.62 — Live Studio, webcam for streaming, TradingView-style bar replay, ICC scanner, workspace fix
+
+- Live Studio (Home / Tools → Studio; src/studio/*, src/ui/studioMount.ts): scenes built from layers — camera (circle,
+  mirror, zoom, green screen), main chart / DOM ladder, text, image / logo, live price ticker, lower third (slides in),
+  countdown / stopwatch / clock, colour / gradient. Preview / program monitors, Go live with cut / fade / slide /
+  zoom / wipe, scene templates, drag / resize with snapping, layer list (show, lock, order, duplicate), inspector.
+  Output 1080p / 1440p / 4K / vertical 9:16 / square at 24–60 fps; clean output window for OBS / Streamlabs /
+  TikTok LIVE Studio; program recording to MP4 with the mic; PNG snapshot. Full undo / redo (live scene untouched),
+  autosave, export / import. Hotkeys: 1–9 preview, Enter go live, Ctrl+Alt+1–9 straight on air (Studio closed too).
+- Webcam (Home / Tools → Webcam; src/ui/webcamMount.ts): floating camera overlay (drag, resize, rectangle / rounded /
+  circle, border, shadow, opacity, picture controls, green screen, name tag, ON AIR timer), pop-out camera window,
+  recording of the TradeMax window or chart + camera with the microphone (MP4 H.264 when available, bitrate scaled to
+  resolution), snapshot. Quality 480p → 4K / 8K / Max (camera's best) with a live readout of what the camera
+  delivers; studio sound (no voice-call processing), stereo, up to 320 kbps. Settings undo / redo, Reset all, presets.
+  Electron: camera / microphone allowed for TradeMax's own page only; window capture limited to TradeMax's window.
+- Bar replay (Chart → Bar replay; src/replay/replayCore.ts, src/ui/replayMount.ts): select bar with shaded future,
+  Jump to date / first bar / random bar / replay start, play / pause / step back and forward, 0.1×–10× (clock-paced),
+  "Update every" whole bar → tick by tick (the bar forms along open → near extreme → far extreme → close with its real
+  per-price volume and delta), scrubber, practice trading with position line and P&L, timeframe change keeps the date.
+  Shift+→ / Shift+← / Shift+↓.
+- ICC scanner (src/indicators/iccScan.ts, src/ui/iccScanMount.ts): scans a symbol list for ICC setups.
+- Fix: Save workspace (and drawing-template names, drawing rename, Print Pro settings) did nothing in the desktop app —
+  window.prompt() is not supported in Electron; replaced by an in-app dialog (src/ui/askText.ts).
+
 ## v1.42.61 — Built-in web browser (dock / pop out), detachable journal, journal auto-fill
 
 - Browser (Home / Tools → Browser; electron/browser.cjs, browser.html, src/browser/browserUi.ts): Chromium tabs

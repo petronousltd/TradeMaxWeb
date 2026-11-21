@@ -73,6 +73,7 @@ import { dayKey } from '../indicators/marketplaceSuite';
 import { fetchDvol } from '../quant/arb/venues';
 import { Notifier } from '../setups/notify';
 import { ChartView, fmt } from './chart';
+import { revealedBars } from '../replay/replayCore';
 import { drawCvdPaneDivergences, drawFlowPack, FlowDrawState } from './flowPackLayer';
 import './flowPack.css';
 import { registerTemplatePart } from './templateRegistry';
@@ -678,7 +679,7 @@ export function mountFlowPack(ctx: { app: OrderflowApp; chart: ChartView }): Flo
     if (settings.pressure.on) ingestPressure();
     manageTrade();
     const all = fp?.bars ?? [];
-    const bars: FootprintBar[] = chart.replayIndex !== undefined && all.length ? all.slice(0, Math.max(1, Math.min(all.length, chart.replayIndex + 1))) : all;
+    const bars: FootprintBar[] = revealedBars(all, chart.replayIndex, chart.replayPartial);
     if (!bars.length || !app.grid) {
       state = undefined;
       return;

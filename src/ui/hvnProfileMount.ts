@@ -22,6 +22,7 @@ import { FootprintBar, PriceGrid } from '../core/types';
 import { DEFAULT_HVN_PARAMS, HVN_TIMEFRAMES, HvnEngine, HvnParams, HvnTouch } from '../indicators/hvnProfile';
 import { Notifier } from '../setups/notify';
 import { ChartView, fmt } from './chart';
+import { revealedBars } from '../replay/replayCore';
 import { DEFAULT_HVN_STYLE, drawHvnProfile, HvnStyle } from './hvnProfileLayer';
 import { registerTemplatePart } from './templateRegistry';
 
@@ -137,8 +138,7 @@ export function mountHvnProfile(ctx: { app: OrderflowApp; chart: ChartView }): H
 
   const barsNow = (): readonly FootprintBar[] => {
     const all = app.fp?.bars ?? [];
-    const ri = chart.replayIndex;
-    return ri !== undefined && all.length ? all.slice(0, Math.max(1, Math.min(all.length, ri + 1))) : all;
+    return revealedBars(all, chart.replayIndex, chart.replayPartial);
   };
 
   const fire = (touches: HvnTouch[]) => {

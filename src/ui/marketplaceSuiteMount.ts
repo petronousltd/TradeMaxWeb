@@ -51,6 +51,7 @@ import {
   wickPoc,
 } from '../indicators/marketplaceSuite';
 import { ChartView, fmt } from './chart';
+import { revealedBars } from '../replay/replayCore';
 import { drawMarketplaceSuite, MpDrawState } from './marketplaceSuiteLayer';
 import { registerTemplatePart } from './templateRegistry';
 import { dockPanels } from './infoDock';
@@ -555,7 +556,7 @@ export function mountMarketplaceSuite(ctx: { app: OrderflowApp; chart: ChartView
       panelsEl.replaceChildren();
     }
     const all = fp?.bars ?? [];
-    const bars: FootprintBar[] = chart.replayIndex !== undefined && all.length ? all.slice(0, Math.max(1, Math.min(all.length, chart.replayIndex + 1))) : all;
+    const bars: FootprintBar[] = revealedBars(all, chart.replayIndex, chart.replayPartial);
     if (!bars.length || !app.grid) {
       state = undefined;
       return;

@@ -58,6 +58,7 @@ import {
 import { applyHandle, expandSingleClick, fmtNum, handlePoints, hitHandle, hitTopmost, moveObj, Prim, PrimCtx, primitives, textBox } from '../drawing/primitives';
 import type { ChartTransform, ChartView } from './chart';
 import type { GannOverlay } from './gannOverlay';
+import { askText } from './askText';
 
 const CLIP_KEY = 'trademax.drawings.clipboard';
 const PREFS_KEY = 'trademax.drawings.prefs';
@@ -1281,11 +1282,13 @@ export class DrawingTools {
         deleteTemplate(st, cur.kind, b.dataset.tdel);
         this.o.notify(`Template "${b.dataset.tdel}" deleted`);
       } else if (b.dataset.act === 'save') {
-        const name = prompt(`Template name for ${TOOL_BY_KIND.get(cur.kind)!.label}`, '');
-        if (name?.trim()) {
-          saveTemplate(st, cur.kind, name.trim(), templateOf(cur));
+        const look = templateOf(cur);
+        const kind = cur.kind;
+        void askText(`Template name for ${TOOL_BY_KIND.get(kind)!.label}`, '', { okLabel: 'Save' }).then((name) => {
+          if (!name?.trim()) return;
+          saveTemplate(st, kind, name.trim(), look);
           this.o.notify(`Template "${name.trim()}" saved`);
-        }
+        });
       } else if (b.dataset.act === 'default') {
         setDefault(st, cur.kind, templateOf(cur));
         this.o.notify(`New ${TOOL_BY_KIND.get(cur.kind)!.label} drawings will use this look`);
@@ -1797,7 +1800,7 @@ export class DrawingTools {
     el.addEventListener('click', (e) => this.onTreeClick(e));
     el.addEventListener('dblclick', (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('[data-row]');
-      if (row && (e.target as HTMLElement).closest('.dt-name')) this.rename(row.dataset.row!, row.dataset.src as 'd' | 'g');
+      if (row && (e.target as HTMLElement).closest('.dt-name')) void this.rename(row.dataset.row!, row.dataset.src as 'd' | 'g');
     });
     this.renderTree();
     this.renderToolbarState();
@@ -1915,9 +1918,9 @@ export class DrawingTools {
     this.dirty();
   }
 
-  private rename(id: string, src: 'd' | 'g'): void {
+  private async rename(id: string, src: 'd' | 'g'): Promise<void> {
     const cur = src === 'd' ? this.objs.find((d) => d.id === id)?.name : this.gannItems().find((g) => g.id === id)?.name;
-    const name = prompt('Name', cur ?? '');
+    const name = await askText('Name', cur ?? '', { okLabel: 'Rename' });
     if (name === null) return;
     if (src === 'd') this.update(id, (d) => ({ ...d, name: name || undefined }), 'Rename');
     else if (this.o.gann) {

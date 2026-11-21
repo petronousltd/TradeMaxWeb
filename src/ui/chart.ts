@@ -19,6 +19,7 @@ import {
   SeriesBar,
 } from '../core/chartTypes';
 import { maxOf } from '../core/arrayStats';
+import { revealedBars } from '../replay/replayCore';
 
 export type CrosshairMode = 'normal' | 'dot' | 'magnet' | 'off';
 
@@ -249,6 +250,10 @@ export class ChartView {
   legendBox?: { x0: number; x1: number; y0: number; y1: number };
   /** Bar replay: index into the footprint bars of the last revealed bar (undefined = live). */
   replayIndex?: number;
+  /** Bar replay: the forming bar at `replayIndex` as it stands mid-bar (intrabar replay); undefined = whole bar. */
+  replayPartial?: FootprintBar;
+  /** Bar replay practice trading: price lines (position entry) drawn across the price pane. */
+  replayLines: Array<{ price: number; color: string; label: string }> = [];
   compares: CompareLine[] = [];
   /** One-shot click handler on the price pane (replay start picking). Receives the bar start time under the click. */
   pickHandler?: (ts: number) => void;
@@ -509,8 +514,9 @@ export class ChartView {
     g.fillRect(0, 0, W, H);
 
     const allRaw = app.fp?.bars ?? [];
-    // Bar replay: only bars up to replayIndex exist (synthetic types are rebuilt from revealed data only).
-    const raw = this.replayIndex !== undefined && allRaw.length ? allRaw.slice(0, clamp(this.replayIndex + 1, 1, allRaw.length)) : allRaw;
+    // Bar replay: only bars up to replayIndex exist, the last one possibly still forming (synthetic types are
+    // rebuilt from revealed data only).
+    const raw = revealedBars(allRaw, this.replayIndex, this.replayPartial);
     const tf = app.cfg.timeframeMs;
     const type = this.chartType;
     const priceBased = isPriceBased(type);
@@ -1155,6 +1161,32 @@ export class ChartView {
         g.stroke();
         g.setLineDash([]);
       }
+    }
+    // Replay practice position: entry line(s) with a label at the right edge.
+    if (this.replayIndex !== undefined && this.replayLines.length) {
+      g.font = '10px system-ui, sans-serif';
+      for (const ln of this.replayLines) {
+        const ly = Math.round(y(ln.price)) + 0.5;
+        if (!(ly >= priceTop && ly <= priceBottom)) continue;
+        g.strokeStyle = ln.color;
+        g.setLineDash([6, 3]);
+        g.beginPath();
+        g.moveTo(0, ly);
+        g.lineTo(plotR, ly);
+        g.stroke();
+        g.setLineDash([]);
+        const tw = g.measureText(ln.label).width + 10;
+        g.fillStyle = ln.color;
+        g.fillRect(plotR - tw - 4, ly - 8, tw, 16);
+        g.fillStyle = '#0b1018';
+        g.fillText(ln.label, plotR - tw + 1, ly + 4);
+      }
+    }
+    // Picking the replay start: everything right of the cursor is "the future" (TradingView's shaded area).
+    if (this.pickHandler && inPlot && hov !== undefined) {
+      const fx = Math.round(xLeft(hov) + this.barW);
+      g.fillStyle = 'rgba(66,165,245,0.10)';
+      g.fillRect(fx, priceTop, Math.max(0, plotR - fx), priceBottom - priceTop);
     }
     let cross: { x: number; y: number } | undefined;
     if (inPlot && hov !== undefined && (this.crosshair !== 'off' || this.pickHandler)) {

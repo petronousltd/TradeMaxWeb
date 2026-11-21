@@ -1,6 +1,6 @@
 {
   "name": "trademax",
-  "version": "1.42.61",
+  "version": "1.42.62",
   "private": true,
   "type": "module",
   "description": "Open-source order-flow and volume-analysis platform (footprint, profiles, CVD, heatmap, DOM, absorption, Creamer-style strategy engine).",

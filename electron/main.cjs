@@ -45,6 +45,17 @@ function senderOk(e, channel) {
     });
 }
 
+/** A file: URL of TradeMax's own page (main or chart window, any query string). */
+function isAppPageUrl(u) {
+  try {
+    if (typeof u !== 'string' || !u.startsWith('file:')) return false;
+    const file = decodeURIComponent(new URL(u).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+    return path.normalize(file).toLowerCase() === path.normalize(APP_PAGE).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 /** Sites the app may open in the user's browser (window.open and the open-external IPC share this list). */
 function externalAllowed(url) {
   return (
@@ -619,10 +630,32 @@ function registerTvSignals() {
 Menu.setApplicationMenu(null);
 app.setAppUserModelId('com.trademax.app');
 app.whenReady().then(() => {
-  // No web permissions (camera, microphone, location, notifications prompts…) for any page: TradeMax needs none of
-  // them; desktop notifications go through the Notification API, which is not a permission request in Electron.
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'notifications'));
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'notifications');
+  // Web permissions: notifications, plus camera / microphone for TradeMax's own page only (the Webcam overlay for
+  // livestreaming and recording). Location, MIDI, USB … and any other page (a navigated or injected frame) get nothing;
+  // the built-in browser's tabs have their own session with their own rules.
+  const mediaOk = (wc, details) => {
+    const u = (details && (details.requestingUrl || details.securityOrigin)) || (wc && wc.getURL()) || '';
+    return isAppPageUrl(u) || (wc && isAppPageUrl(wc.getURL()));
+  };
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => cb(permission === 'notifications' || (permission === 'media' && mediaOk(wc, details))));
+  session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => permission === 'notifications' || (permission === 'media' && mediaOk(wc, details)));
+  // Webcam → "Record": TradeMax records its own window (chart + camera overlay), never another app or the screen.
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      const frame = request.frame;
+      if (!frame || !isAppPageUrl(frame.url)) return callback({});
+      const owner = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.mainFrame === frame.top);
+      if (!owner) return callback({});
+      const { desktopCapturer } = require('electron');
+      const id = owner.getMediaSourceId();
+      const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+      const src = sources.find((s) => s.id === id);
+      callback(src ? { video: src } : {});
+    } catch (e) {
+      console.error('display media:', e && e.message);
+      callback({});
+    }
+  });
   // Before the window loads, so the first feed reachability check already uses the user's DNS choice.
   registerSecureDns(ipcMain);
   // Kumo AI: NVIDIA-hosted model; the user's key stays encrypted in this process.
