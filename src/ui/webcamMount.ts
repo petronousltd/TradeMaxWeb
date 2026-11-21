@@ -171,6 +171,10 @@ const CSS = `
 .wc-badge{background:#d32f2f;color:#fff;font:700 11px 'Segoe UI',system-ui,sans-serif;padding:2px 7px;border-radius:3px;letter-spacing:.4px}
 .wc-badge.rec{background:#b71c1c}.wc-badge[hidden]{display:none}
 .wc.wc-hide{opacity:0!important;pointer-events:none}
+.wc-meter{position:absolute;right:8px;bottom:8px;display:flex;align-items:center;gap:4px;background:rgba(11,16,24,.75);border-radius:4px;padding:2px 5px;font-size:11px;pointer-events:none}
+.wc-meter[hidden]{display:none}
+.wc-meter b{display:block;width:46px;height:6px;background:#26324a;border-radius:3px;overflow:hidden}
+.wc-meter i{display:block;height:100%;width:0;background:#4caf50;transition:width .06s linear}
 .wc-msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:12px;color:#cfd8e6;font:12px 'Segoe UI',system-ui,sans-serif;background:#0b1018}
 .wc-msg[hidden]{display:none}
 .wc-bar{position:absolute;right:0;bottom:calc(100% + 4px);display:flex;gap:3px;opacity:0;transition:opacity .15s}
@@ -258,12 +262,13 @@ export function mountWebcam(): void {
       <video muted playsinline autoplay></video>
       <canvas hidden></canvas>
       <div class="wc-badges"><span class="wc-badge" data-w="live" hidden>● ON AIR</span><span class="wc-badge rec" data-w="rec" hidden>⏺ REC</span></div>
+      <div class="wc-meter" data-w="meter" title="Microphone level" hidden>🎤<b><i></i></b></div>
       <div class="wc-name" data-w="name" hidden><b></b><span></span></div>
       <div class="wc-msg" data-w="msg">Starting the camera…</div>
     </div>
     <div class="wc-bar">
       <button data-w="set" title="Camera settings">⚙</button>
-      <button data-w="studio" title="Live Studio: scenes, layers, transitions">🎬</button>
+      <button data-w="studio" title="Live Studio: scenes, layers, transitions">Studio</button>
       <button data-w="air" title="ON AIR badge with a stream timer">● Live</button>
       <button data-w="recbtn" title="Record a video (MP4 / WebM)">⏺ Rec</button>
       <button data-w="snap" title="Save a snapshot (PNG)">📷</button>
@@ -322,6 +327,7 @@ export function mountWebcam(): void {
     <label>Record<select data-p="recSource"><option value="window">TradeMax window</option><option value="chart">Chart + camera</option></select></label>
     <label>Microphone<input type="checkbox" data-p="recMic" /></label>
     <label>Mic<select data-p="micId"></select></label>
+    <p class="wc-note" data-info="mic">Microphone off.</p>
     <label title="No echo cancellation, noise suppression or auto gain: the microphone exactly as it sounds. Use headphones.">Studio sound<input type="checkbox" data-p="studio" /></label>
     <label>Stereo<input type="checkbox" data-p="stereo" /></label>
     <label>Audio quality<select data-p="audioKbps"><option value="128">128 kbps</option><option value="192">192 kbps</option><option value="256">256 kbps</option><option value="320">320 kbps (studio)</option></select></label>
@@ -419,54 +425,193 @@ export function mountWebcam(): void {
       /* no device list: the defaults still work */
     }
   };
-  const start = async () => {
-    if (!media?.getUserMedia) {
-      msg.textContent = 'This build has no camera support.';
-      msg.hidden = false;
-      return;
+  /** Shows a message over the camera, optionally with a Retry button. */
+  const showMsg = (text: string, retry = false) => {
+    msg.textContent = text;
+    if (retry) {
+      const b = document.createElement('button');
+      b.textContent = 'Retry';
+      b.dataset.w = 'retry';
+      b.style.cssText = 'display:block;margin:8px auto 0;height:26px;padding:0 14px;border-radius:6px;border:1px solid #42a5f5;background:#1e4f8a;color:#fff;cursor:pointer';
+      b.addEventListener('click', () => {
+        reconnects = 0;
+        void start();
+      });
+      msg.append(b);
     }
-    stopStream();
-    msg.textContent = 'Starting the camera…';
     msg.hidden = false;
-    // Max: ask for 8K; the camera answers with its best mode, in native frames (no rescaling = sharpest, least lag).
-    const resH = prefs.res || 4320;
-    const resW = Math.round((resH * 16) / 9);
-    try {
-      stream = await media.getUserMedia({
+  };
+  let startSeq = 0;
+  let reconnects = 0;
+  /**
+   * Opens the camera. Laptop cameras often cannot hold a mode they advertise (4K / 8K / "Max", or a frame rate the
+   * light does not allow): the quality steps down 1080p → 720p → 480p until one works, a remembered camera that is
+   * gone falls back to the default one, and a stream that Windows drops reconnects by itself.
+   */
+  const start = async () => {
+    if (!media?.getUserMedia) return showMsg('This build has no camera support.');
+    const seq = ++startSeq;
+    stopStream();
+    showMsg(reconnects ? `Camera stopped — reconnecting (${reconnects}/3)…` : 'Starting the camera…');
+    const want = prefs.res || 4320;
+    const ladder = [want, ...[1080, 720, 480].filter((h) => h < want)];
+    const open = (h: number) =>
+      media.getUserMedia({
         audio: false,
         video: {
           ...(prefs.deviceId ? { deviceId: { exact: prefs.deviceId } } : {}),
-          width: { ideal: resW },
-          height: { ideal: resH },
+          width: { ideal: Math.round((h * 16) / 9) },
+          height: { ideal: h },
           frameRate: { ideal: prefs.fps },
-          ...(prefs.res === 0 ? { resizeMode: 'none' } : {}),
+          // Max: native frames (no rescaling = sharpest, least lag) — only on the first try.
+          ...(prefs.res === 0 && h === want ? { resizeMode: 'none' } : {}),
         } as MediaTrackConstraints,
       });
-    } catch (e) {
-      // A remembered camera that is gone: fall back to the default one once.
-      if (prefs.deviceId && (e as { name?: string })?.name === 'OverconstrainedError') {
-        prefs.deviceId = '';
-        save();
-        return start();
+    let s: MediaStream | undefined;
+    let lastErr: unknown;
+    for (const h of ladder) {
+      try {
+        s = await open(h);
+        break;
+      } catch (e) {
+        lastErr = e;
+        const n = (e as { name?: string })?.name;
+        if (n === 'NotAllowedError' || n === 'SecurityError') break; // blocked: lower quality will not help
+        if (n === 'OverconstrainedError' && prefs.deviceId) {
+          prefs.deviceId = ''; // a remembered camera that is gone
+          save();
+          try {
+            s = await open(h);
+            break;
+          } catch (e2) {
+            lastErr = e2;
+          }
+        }
       }
-      msg.textContent = explain(e);
+      if (seq !== startSeq) return;
+    }
+    // A newer start (setting changed meanwhile) or the camera was turned off: drop this one.
+    if (seq !== startSeq || root.hidden) {
+      for (const t of s?.getTracks() ?? []) t.stop();
       return;
     }
-    if (root.hidden) return stopStream(); // turned off while starting
-    const track = stream.getVideoTracks()[0];
+    if (!s) return showMsg(explain(lastErr), true);
+    stream = s;
+    const track = s.getVideoTracks()[0];
     // A talking head moves: favour smooth motion over per-frame sharpness when the encoder has to choose.
     if (track) track.contentHint = 'motion';
-    video.srcObject = stream;
-    void video.play().catch(() => undefined);
+    video.srcObject = s;
+    if (popVideo) popVideo.srcObject = s;
+    void live().play().catch(() => undefined);
     msg.hidden = true;
     showCamInfo();
-    stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-      msg.textContent = 'The camera was disconnected.';
-      msg.hidden = false;
+    track?.addEventListener('ended', () => {
+      if (stream !== s || root.hidden) return;
+      // Windows closed the camera (another app took it, privacy switch, driver reset, sleep): reconnect.
+      if (reconnects >= 3) {
+        stream = undefined;
+        return showMsg('The camera stopped and could not reconnect. Another app may be using it, or the camera privacy switch / Windows camera access is off.', true);
+      }
+      reconnects++;
+      setTimeout(() => {
+        if (stream === s && !root.hidden) void start();
+      }, 700 * reconnects);
     });
+    // Stable for 15 s: later drops get a fresh set of reconnect attempts.
+    setTimeout(() => {
+      if (stream === s) reconnects = 0;
+    }, 15_000);
     void listDevices();
+    void startMic();
     runKey();
   };
+
+  // ── Microphone (kept open with the camera so you can see it picks you up; recordings use it) ──
+  let micStream: MediaStream | undefined;
+  let audioCtx: AudioContext | undefined;
+  let meterRaf = 0;
+  const micConstraints = (): MediaTrackConstraints => {
+    // 48 kHz, stereo when the mic has it; "Studio sound" turns the voice-call processing off.
+    const clean = !prefs.studio;
+    return {
+      ...(prefs.micId ? { deviceId: { exact: prefs.micId } } : {}),
+      sampleRate: { ideal: 48_000 },
+      channelCount: { ideal: prefs.stereo ? 2 : 1 },
+      echoCancellation: clean,
+      noiseSuppression: clean,
+      autoGainControl: clean,
+    };
+  };
+  function stopMic() {
+    cancelAnimationFrame(meterRaf);
+    for (const t of micStream?.getTracks() ?? []) t.stop();
+    micStream = undefined;
+    void audioCtx?.close().catch(() => undefined);
+    audioCtx = undefined;
+    const m = w('meter');
+    m.hidden = true;
+  }
+  async function startMic(): Promise<void> {
+    stopMic();
+    const info = panel.querySelector<HTMLElement>('[data-info="mic"]');
+    if (!prefs.recMic || root.hidden) {
+      if (info) info.textContent = 'Microphone off.';
+      return;
+    }
+    try {
+      micStream = await media.getUserMedia({ audio: micConstraints() });
+    } catch (e) {
+      const n = (e as { name?: string })?.name;
+      // A remembered mic that is gone: the default one.
+      if (prefs.micId && n === 'OverconstrainedError') {
+        prefs.micId = '';
+        save();
+        return startMic();
+      }
+      if (info)
+        info.textContent =
+          n === 'NotAllowedError' ? 'Microphone blocked: allow it in Windows Settings → Privacy & security → Microphone.' : n === 'NotFoundError' ? 'No microphone found.' : `Microphone could not start (${n || 'error'}).`;
+      return;
+    }
+    if (root.hidden) return stopMic();
+    const tr = micStream.getAudioTracks()[0];
+    const st = tr?.getSettings();
+    if (info) info.textContent = `Mic: ${tr?.label || 'default'} · ${st?.sampleRate ? `${Math.round(st.sampleRate / 1000)} kHz` : ''} ${st?.channelCount === 2 ? 'stereo' : 'mono'}`;
+    // Level meter (the preview stays muted so your speakers do not echo).
+    try {
+      audioCtx = new AudioContext();
+      const an = audioCtx.createAnalyser();
+      an.fftSize = 512;
+      audioCtx.createMediaStreamSource(micStream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      const m = w('meter');
+      const bar = m.querySelector<HTMLElement>('i')!;
+      m.hidden = false;
+      let peak = 0;
+      const tick = () => {
+        meterRaf = requestAnimationFrame(tick);
+        an.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (const v of buf) sum += v * v;
+        const db = 20 * Math.log10(Math.sqrt(sum / buf.length) || 1e-6);
+        const lvl = Math.max(0, Math.min(1, (db + 60) / 60));
+        peak = Math.max(lvl, peak - 0.02);
+        bar.style.width = `${Math.round(peak * 100)}%`;
+        bar.style.background = peak > 0.9 ? '#ef5350' : peak > 0.7 ? '#ffb74d' : '#4caf50';
+      };
+      tick();
+    } catch {
+      /* no meter: recording still works */
+    }
+  }
+  media?.addEventListener?.('devicechange', () => {
+    void listDevices();
+    // A camera plugged back in while it was lost: pick it up again.
+    if (!root.hidden && (!stream || stream.getVideoTracks()[0]?.readyState === 'ended')) {
+      reconnects = 0;
+      void start();
+    }
+  });
 
   /** What the camera actually delivers (a 4K / 8K choice gives the camera's best when it cannot do more). */
   const showCamInfo = () => {
@@ -532,7 +677,9 @@ export function mountWebcam(): void {
     closePop();
     cancelAnimationFrame(keyRaf);
     keyGen++;
+    startSeq++; // a start still in progress is dropped
     stopStream();
+    stopMic();
     root.hidden = true;
     panel.hidden = true;
     root.classList.remove('wc-open');
@@ -545,7 +692,7 @@ export function mountWebcam(): void {
 
   // ── Drag / resize ──
   const drag = (e: PointerEvent, resize: boolean) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
     e.preventDefault();
     const sx = e.clientX;
     const sy = e.clientY;
@@ -605,7 +752,11 @@ export function mountWebcam(): void {
     else p[k] = el.value;
     save();
     look();
-    if (k === 'deviceId' || k === 'res' || k === 'fps') void start();
+    if (k === 'deviceId' || k === 'res' || k === 'fps') {
+      reconnects = 0;
+      void start();
+    }
+    if (k === 'recMic' || k === 'micId' || k === 'studio' || k === 'stereo') void startMic();
     if (k === 'key') runKey();
   });
   // ── Undo / redo, reset, presets: every setting, move and resize can be taken back ──
@@ -936,25 +1087,10 @@ export function mountWebcam(): void {
       return;
     }
     const tracks = [...cap.getVideoTracks()];
-    let mic: MediaStream | undefined;
     if (prefs.recMic) {
-      try {
-        // 48 kHz, stereo when the mic has it; "Studio sound" turns the voice-call processing off.
-        const clean = !prefs.studio;
-        mic = await media.getUserMedia({
-          audio: {
-            ...(prefs.micId ? { deviceId: { exact: prefs.micId } } : {}),
-            sampleRate: { ideal: 48_000 },
-            channelCount: { ideal: prefs.stereo ? 2 : 1 },
-            echoCancellation: clean,
-            noiseSuppression: clean,
-            autoGainControl: clean,
-          },
-        });
-        tracks.push(...mic.getAudioTracks());
-      } catch {
-        /* no microphone: record without sound */
-      }
+      // The microphone already open with the camera (a copy, so stopping the recording leaves it running).
+      if (!micStream) await startMic();
+      if (micStream) tracks.push(...micStream.getAudioTracks().map((t) => t.clone()));
     }
     const mixed = new MediaStream(tracks);
     const mime = pickMime();

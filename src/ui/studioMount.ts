@@ -61,7 +61,8 @@ const CSS = `
 .lvs-top{display:flex;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid #1f2836;flex-wrap:wrap}
 .lvs-top .lvs-title{font-weight:700;font-size:14px;margin-right:6px}
 .lvs-sep{width:1px;height:22px;background:#2a3446;margin:0 2px}
-.lvs-body{flex:1;min-height:0;display:grid;grid-template-columns:220px 1fr 300px}
+.lvs-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(180px,220px) minmax(0,1fr) minmax(230px,300px)}
+@media (max-width:1300px){.lvs-body{grid-template-columns:180px minmax(0,1fr) 240px}}
 .lvs-col{border-right:1px solid #1f2836;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
 .lvs-col:last-child{border-right:0;border-left:1px solid #1f2836}
 .lvs-col h4{margin:6px 0 2px;font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#8d96aa}
@@ -74,12 +75,14 @@ const CSS = `
 .lvs-row button{height:20px;min-width:20px;padding:0 4px;font-size:11px;background:transparent;border-color:transparent}
 .lvs-row button:hover{border-color:#2f3b50}
 .lvs-row.dim .nm{opacity:.45}
-.lvs-row [data-sa]{display:none}.lvs-row:hover [data-sa],.lvs-row.sel [data-sa]{display:inline-block}
+.lvs-row [data-sa]{display:none}.lvs-row:hover [data-sa]{display:inline-block}
 .lvs-adds button{white-space:normal;height:auto;min-height:26px;line-height:1.2;padding:4px 6px}
 .lvs-adds{display:grid;grid-template-columns:1fr 1fr;gap:4px}
-.lvs-center{display:flex;flex-direction:column;min-width:0;padding:10px;gap:8px;overflow:auto}
-.lvs-mons{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
-.lvs-mon{display:flex;flex-direction:column;gap:4px;flex:1 1 320px;min-width:260px;max-width:760px}
+.lvs-center{display:flex;flex-direction:column;min-width:0;min-height:0;padding:10px;gap:8px;overflow:hidden}
+.lvs-mons{flex:1;min-height:0;display:flex;gap:12px;align-items:center;justify-content:center}
+.lvs-mons.col{flex-direction:column}
+.lvs-mons.col .lvs-go{flex-direction:row}
+.lvs-mon{display:flex;flex-direction:column;gap:4px;flex:0 0 auto}
 .lvs-mon .lab{display:flex;justify-content:space-between;color:#8d96aa;font-size:11px;letter-spacing:.5px}
 .lvs-mon .lab b{color:#e8edf5}.lvs-mon.prog .lab b{color:#ef5350}
 .lvs-screen{position:relative;width:100%;background:#000;border:2px solid #2a3446;border-radius:6px;overflow:hidden;box-sizing:border-box}
@@ -465,12 +468,35 @@ export function mountStudio(o: { app: OrderflowApp }): void {
     root.querySelector<HTMLButtonElement>('[data-a="undo"]')!.disabled = !history.canUndo;
     root.querySelector<HTMLButtonElement>('[data-a="redo"]')!.disabled = !history.canRedo;
   }
+  /**
+   * Fits preview and program into the space there is: side by side or stacked, whichever gives bigger monitors
+   * for this output shape and window size (16:9 on a wide window → side by side; 9:16 or a narrow window → stacked
+   * when that is larger).
+   */
   const sizeScreens = () => {
     const { w, h } = outSize();
+    const a = w / h;
     for (const k of ['editscreen', 'progscreen']) q(k).style.aspectRatio = `${w} / ${h}`;
-    // Vertical output: narrower monitors so preview and program still sit side by side.
-    for (const m of root.querySelectorAll<HTMLElement>('.lvs-mon')) m.style.maxWidth = h > w ? '340px' : '760px';
+    const mons = root.querySelector<HTMLElement>('.lvs-mons')!;
+    const go = root.querySelector<HTMLElement>('.lvs-go')!;
+    const hint = root.querySelector<HTMLElement>('.lvs-center > .lvs-hint');
+    const W = mons.parentElement!.clientWidth - 20;
+    const H = mons.parentElement!.clientHeight - 20 - (hint?.offsetHeight ?? 0) - 8;
+    if (W <= 0 || H <= 0) return;
+    const LAB = 22; // monitor label row
+    const GAP = 12;
+    // Side by side: the Go-live column in the middle (~120 px).
+    const rowW = Math.max(0, Math.min((W - 120 - GAP * 2) / 2, (H - LAB) * a));
+    // Stacked: the Go-live row in the middle (~44 px).
+    const colW = Math.max(0, Math.min(W, ((H - 44 - GAP * 2) / 2 - LAB) * a));
+    const stacked = colW > rowW * 1.05;
+    mons.classList.toggle('col', stacked);
+    go.style.flexDirection = stacked ? 'row' : 'column';
+    const mw = Math.floor(stacked ? colW : rowW);
+    for (const m of root.querySelectorAll<HTMLElement>('.lvs-mon')) m.style.width = `${Math.max(160, mw)}px`;
   };
+  // The centre column changes size with the window and the side columns: refit then.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => !root.hidden && sizeScreens()).observe(root.querySelector('.lvs-center')!);
   const renderScenes = () => {
     q('scenes').innerHTML = doc.scenes
       .map(

@@ -666,6 +666,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   per-price volume and delta), scrubber, practice trading with position line and P&L, timeframe change keeps the date.
   Shift+→ / Shift+← / Shift+↓.
 - ICC scanner (src/indicators/iccScan.ts, src/ui/iccScanMount.ts): scans a symbol list for ICC setups.
+- Sniper Demand 50% (src/indicators/sniperDemand*.ts, src/ui/sniperDemand*.ts): demand candle before the impulse,
+  Fib 50% entry (+1 pip, +5), SL at the key low, TP at the higher high; chart overlay (🎯 Sniper 50%) and a scanner.
+- Webcam reliability: a camera Windows drops (another app, privacy switch, driver reset) reconnects by itself, a
+  quality the camera cannot hold steps down 1080p → 720p → 480p, Retry button; microphone level meter on the camera
+  and mic status in settings (recordings use that microphone).
+- Studio layout: preview and program monitors size themselves to the window (side by side or stacked).
 - Fix: Save workspace (and drawing-template names, drawing rename, Print Pro settings) did nothing in the desktop app —
   window.prompt() is not supported in Electron; replaced by an in-app dialog (src/ui/askText.ts).
 
