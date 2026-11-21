@@ -9,6 +9,24 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
       symbol: String(opts?.symbol ?? '').slice(0, 64),
       tf: String(opts?.tf ?? '').slice(0, 40),
     }),
+  /** Opens a detached tool window ('journal'). */
+  openToolWindow: (tool) => ipcRenderer.invoke('tool-window-open', { tool: String(tool ?? '').slice(0, 20) }),
+  /** Built-in web browser: docked in the main window (`rect` = the dock area in CSS px) or in its own window. */
+  browser: {
+    open: (opts) => {
+      const r = opts?.rect;
+      const rect = r ? { x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height) } : undefined;
+      return ipcRenderer.invoke('browser-open', { rect, detached: !!opts?.detached, url: typeof opts?.url === 'string' ? opts.url.slice(0, 2000) : undefined });
+    },
+    dockRect: (r) => ipcRenderer.invoke('browser-dock-rect', { x: Number(r?.x), y: Number(r?.y), width: Number(r?.width), height: Number(r?.height) }),
+    close: () => ipcRenderer.invoke('browser-close'),
+    /** The browser was docked into / taken out of this window ({docked, closed}). Returns an unsubscribe function. */
+    onDock(cb) {
+      const l = (_e, ev) => cb({ docked: !!(ev && ev.docked), closed: !!(ev && ev.closed) });
+      ipcRenderer.on('browser-dock', l);
+      return () => ipcRenderer.removeListener('browser-dock', l);
+    },
+  },
   /** Subscribe to MT5 bridge lines (JSON strings). Returns an unsubscribe function. */
   onMt5(cb) {
     const listener = (_e, line) => cb(String(line));

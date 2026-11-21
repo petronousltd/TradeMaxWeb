@@ -951,7 +951,10 @@ import { mountIcc } from './ui/iccMount';
 mountIcc({ app, chart });
 // Trading journal dashboard (Home / Trade → Journal, Ctrl+J): calendar, analytics, PDF / Excel export.
 import { mountJournalDashboard } from './ui/journalDashboard';
-mountJournalDashboard({ app });
+mountJournalDashboard({ app, drawings: drawingHandle.tools });
+// Built-in web browser (Home / Tools → Browser): docked over the chart area, ⧉ Pop out into its own window.
+import { mountBrowser } from './ui/browserMount';
+mountBrowser();
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 lazyMounts.push(import('./ui/drtCdxScanMount').then((m) => m.mountDrtCdxScan({ app })));

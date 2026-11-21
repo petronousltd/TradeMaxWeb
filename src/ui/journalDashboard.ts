@@ -12,6 +12,7 @@
  * Everything rendered from user / file data is escaped.
  */
 import type { OrderflowApp } from '../app';
+import { canvasSnapshot, CHANNEL, collectContext, JournalContext, prefillFrom, publishContext, readContext, requestSnapshot } from '../journal/context';
 import { coerce, DEFAULT_FIELDS, FIELD_TYPES, FieldDef, FIELDS_KEY, fmtValue, groupKey, sanitizeFields } from '../journal/fields';
 import { importCsv, parseBackup, toBackup, toCsv, workbookSheets } from '../journal/journalIo';
 import { applyFilter, autoCalc, breakdown, daily, dayKey, equity, hourOf, JEntry, JFilter, kpis, monthGrid, net, rangeOf, rHistogram, sessionOf, WEEKDAYS, weekdayOf } from '../journal/journalStats';
@@ -36,6 +37,13 @@ interface Prefs {
   currency: string;
   startBalance: number;
   pointValues: Record<string, number>;
+  /** Fees last used per symbol (pre-filled on the next trade). */
+  feesBySymbol: Record<string, number>;
+  /** Attach a chart snapshot to new trades automatically. */
+  autoSnap: boolean;
+  /** Fill new trades from the open position / Long-Short drawing / chart. */
+  autoFill: boolean;
+  lastSetup: string;
 }
 const PREFS_KEY = 'trademax.journal.ui.v1';
 const now0 = new Date();
@@ -53,6 +61,10 @@ const DEF_PREFS: Prefs = {
   currency: '$',
   startBalance: 0,
   pointValues: {},
+  feesBySymbol: {},
+  autoSnap: true,
+  autoFill: true,
+  lastSetup: '',
 };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -72,16 +84,34 @@ export function guessPointValue(symbol: string): number {
   return 1;
 }
 
-export function mountJournalDashboard(ctx: { app: OrderflowApp }): { open: () => void } {
-  const { app } = ctx;
-  const P: Prefs = (() => {
+interface DrawingsLike {
+  objs: ReadonlyArray<{ kind: string; pts: ReadonlyArray<{ t: number; p: number }>; pos?: { qty?: number } }>;
+  symbol?: string;
+}
+
+/**
+ * Mounts the journal. In the main window pass `app` (+ `drawings`) for auto-fill; a detached journal window passes
+ * `standalone: true` and reads the context the main window publishes.
+ */
+export function mountJournalDashboard(ctx: { app?: OrderflowApp; drawings?: DrawingsLike; standalone?: boolean }): { open: () => void } {
+  const { app, drawings, standalone = false } = ctx;
+  const readPrefs = (): Prefs => {
     try {
       const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<Prefs>;
-      return { ...DEF_PREFS, ...raw, f: { ...DEF_PREFS.f, ...(raw.f ?? {}), custom: { ...(raw.f?.custom ?? {}) } }, pointValues: { ...(raw.pointValues ?? {}) } };
+      return { ...DEF_PREFS, ...raw, f: { ...DEF_PREFS.f, ...(raw.f ?? {}), custom: { ...(raw.f?.custom ?? {}) } }, pointValues: { ...(raw.pointValues ?? {}) }, feesBySymbol: { ...(raw.feesBySymbol ?? {}) } };
     } catch {
-      return { ...DEF_PREFS, f: { ...DEF_PREFS.f, custom: {} }, pointValues: {} };
+      return { ...DEF_PREFS, f: { ...DEF_PREFS.f, custom: {} }, pointValues: {}, feesBySymbol: {} };
     }
-  })();
+  };
+  const P: Prefs = readPrefs();
+  // ── Live context (auto-fill) and cross-window sync ──
+  const chartCanvas = () => document.getElementById('chart') as HTMLCanvasElement | null;
+  const ctxNow = (): JournalContext | undefined => (app ? collectContext(app as unknown as Parameters<typeof collectContext>[0], drawings) : readContext());
+  const snapshot = async (): Promise<string | undefined> => (app ? canvasSnapshot(chartCanvas()) : requestSnapshot());
+  if (app && !standalone) publishContext(() => collectContext(app as unknown as Parameters<typeof collectContext>[0], drawings), () => canvasSnapshot(chartCanvas()));
+  const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL) : undefined;
+  /** Tell the other journal window(s) to reload. */
+  const changed = (what: 'entries' | 'fields' | 'prefs' = 'entries') => bc?.postMessage({ type: 'changed', what });
   const savePrefs = () => {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify(P));
@@ -102,6 +132,7 @@ export function mountJournalDashboard(ctx: { app: OrderflowApp }): { open: () =>
     } catch {
       /* storage unavailable */
     }
+    changed('fields');
   };
 
   let J: TradeJournal | undefined;
@@ -174,8 +205,9 @@ export function mountJournalDashboard(ctx: { app: OrderflowApp }): { open: () =>
   <button class="jd-btn" data-act="import" title="Import CSV or a JSON backup">⇪ Import</button>
   <button class="jd-btn" data-act="export" title="PDF report, Excel, CSV, JSON backup">⇩ Export ▾</button>
   <button class="jd-btn icon" data-act="fields" title="Customise the fields you record">⚙ Fields</button>
-  <button class="jd-btn icon" data-act="settings" title="Currency, starting balance">⋯</button>
-  <button class="jd-btn icon" data-act="close" title="Close (Esc)">✕</button>
+  <button class="jd-btn icon" data-act="settings" title="Currency, starting balance, auto-fill">⋯</button>
+  ${standalone ? '' : '<button class="jd-btn icon" data-act="popout" title="Open the journal in its own window">⧉ Pop out</button>'}
+  <button class="jd-btn icon" data-act="close" title="${standalone ? 'Close this window' : 'Close (Esc)'}">✕</button>
 </div>
 <div class="jd-filters">
   <input class="jd-search" type="search" placeholder="Search notes, tags, symbols…" data-k="text" value="${esc(P.f.text)}">
@@ -441,12 +473,47 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
     const isNew = !e || !e.id;
     const base = Date.now();
     const ts0 = presetDay ? new Date(`${presetDay}T${new Date(base).toTimeString().slice(0, 5)}`).getTime() : base;
-    const lastSym = [...all()].sort((a, b) => b.ts - a.ts)[0]?.symbol ?? app.feed?.symbol?.replace(/^frx/i, '') ?? '';
+    const lastSym = [...all()].sort((a, b) => b.ts - a.ts)[0]?.symbol ?? app?.feed?.symbol?.replace(/^frx/i, '') ?? '';
     const d: JEntry = e
       ? { ...e, tags: [...e.tags], mistakes: [...e.mistakes], custom: { ...(e.custom ?? {}) }, images: [...(e.images ?? [])] }
       : { id: '', ts: ts0, exitTs: ts0, symbol: lastSym, side: 'long', qty: 1, entry: NaN, exit: NaN, pnl: 0, r: 0, tags: [], grade: 'B', notes: '', mistakes: [], custom: {}, images: [], fees: 0, source: 'manual' };
+    // ── Auto-fill a brand-new trade from what is happening in the app (not for edits / duplicates / a chosen day) ──
+    const blank: JEntry = { ...d, custom: { ...d.custom }, images: [...(d.images ?? [])] };
+    let filledFrom = '';
+    const applyPrefill = () => {
+      const pf = prefillFrom(ctxNow());
+      if (pf.symbol) d.symbol = pf.symbol;
+      if (pf.side) d.side = pf.side;
+      if (pf.qty && pf.qty > 0) d.qty = pf.qty;
+      if (pf.entry !== undefined) d.entry = pf.entry;
+      if (pf.exit !== undefined) d.exit = pf.exit;
+      if (pf.stop !== undefined) d.stop = pf.stop;
+      if (pf.target !== undefined) d.target = pf.target;
+      if (pf.ts) d.ts = pf.ts;
+      if (pf.exitTs) d.exitTs = pf.exitTs;
+      if (pf.account && !d.account) d.account = pf.account;
+      // The chart's point value applies to the chart's symbol only; a remembered per-symbol value wins.
+      if (pf.pointValue && P.pointValues[d.symbol.toUpperCase()] === undefined && pf.symbol === d.symbol) d.pointValue = pf.pointValue;
+      const tfField = fields.find((f) => f.id === 'timeframe' && f.type === 'select');
+      if (tfField && pf.timeframe && (tfField.options ?? []).includes(pf.timeframe)) d.custom!.timeframe = pf.timeframe;
+      const setupField = fields.find((f) => f.id === 'setup' && f.type === 'select');
+      if (setupField && P.lastSetup && (setupField.options ?? []).includes(P.lastSetup) && d.custom!.setup === undefined) d.custom!.setup = P.lastSetup;
+      const fee = P.feesBySymbol[d.symbol.toUpperCase()];
+      if (fee !== undefined && !(d.fees && d.fees > 0)) d.fees = fee;
+      filledFrom =
+        pf.source === 'position' ? 'your open position' : pf.source === 'drawing' ? 'your newest Long / Short drawing' : pf.source === 'chart' ? `the chart (${d.symbol} @ ${pf.entry})` : pf.symbol ? 'the chart symbol' : '';
+    };
+    if (isNew && !e && !presetDay && P.autoFill) applyPrefill();
     // Automatic P&L for manual trades; trades from fills keep their recorded P&L unless the user ticks "auto".
     let autoPnl = isNew || (d.source === 'manual' && d.pointValue !== undefined);
+    // Chart snapshot for a new trade (removable).
+    if (isNew && !e && P.autoSnap && (d.images?.length ?? 0) < 6)
+      void snapshot().then((img) => {
+        if (img && overlay.includes(dr) && (d.images?.length ?? 0) < 6 && !d.images!.includes(img)) {
+          d.images!.unshift(img);
+          render();
+        }
+      });
     const dr = openLayer('drawer');
     const pv = () => d.pointValue ?? P.pointValues[d.symbol.toUpperCase()] ?? guessPointValue(d.symbol);
     const recalc = () => {
@@ -491,6 +558,7 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
       dr.innerHTML = `<header>${isNew ? 'New trade' : 'Edit trade'}<span class="jd-mute" style="font-weight:400;font-size:12px">${d.source && d.source !== 'manual' ? `· from ${esc(d.source)}` : ''}</span><div class="jd-spacer"></div><button class="jd-btn icon" data-x="close" title="Close (Esc)">✕</button></header>
 <div class="content">
  <div class="jd-preview">${previewHtml()}</div>
+ ${filledFrom ? `<div class="jd-autofill">✨ Filled from ${esc(filledFrom)} — check the numbers before saving.<button type="button" class="jd-btn" data-x="clearfill">Start blank</button></div>` : ''}
  <div class="jd-sec" style="margin-top:14px"><div class="h">Trade</div><div class="jd-form">
   <label class="jd-f"><span>Symbol</span><input list="jdSyms" data-f="symbol" value="${esc(d.symbol)}" placeholder="e.g. XAUUSD"><datalist id="jdSyms">${symbols.map((s) => `<option value="${esc(s)}">`).join('')}</datalist></label>
   <div class="jd-f"><span>Side</span><div class="jd-seg"><button type="button" class="${d.side === 'long' ? 'on long' : ''}" data-side="long">▲ Long</button><button type="button" class="${d.side === 'short' ? 'on short' : ''}" data-side="short">▼ Short</button></div></div>
@@ -519,7 +587,7 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
     .filter((src) => /^data:image\/(png|jpe?g|webp|gif);base64,/.test(src))
     .map((src, i) => `<div class="jd-shot"><img src="${esc(src)}" alt="Screenshot ${i + 1}" data-zoom="${i}"><button type="button" data-delimg="${i}" title="Remove">✕</button></div>`)
     .join('')}</div>
-  ${(d.images?.length ?? 0) < 6 ? `<div class="jd-drop" data-x="pick" style="margin-top:8px">Paste (Ctrl+V), drop an image here, or click to choose · up to 6</div><input type="file" accept="image/*" multiple hidden data-file>` : ''}
+  ${(d.images?.length ?? 0) < 6 ? `<div style="display:flex;gap:8px;margin-top:8px"><div class="jd-drop" data-x="pick" style="flex:1">Paste (Ctrl+V), drop an image here, or click to choose · up to 6</div><button type="button" class="jd-btn" data-x="snap" title="Attach a snapshot of the chart as it is now">📷 Chart snapshot</button></div><input type="file" accept="image/*" multiple hidden data-file>` : ''}
  </div>
 </div>
 <footer><button class="jd-btn primary" data-x="save" title="Ctrl+Enter">Save</button>${isNew ? '<button class="jd-btn" data-x="saveNew">Save & add another</button>' : '<button class="jd-btn" data-x="dup">Duplicate</button>'}<div class="jd-spacer"></div>${isNew ? '' : '<button class="jd-btn danger" data-x="del">Delete</button>'}<button class="jd-btn" data-x="close">Cancel</button></footer>`;
@@ -649,6 +717,18 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
         img.alt = 'Screenshot';
         img.addEventListener('click', () => img.remove());
         document.body.append(img);
+      } else if (t.dataset.x === 'clearfill') {
+        // Back to an empty form (keeps any screenshot the user added).
+        const imgs = d.images;
+        Object.assign(d, { ...blank, custom: { ...blank.custom }, images: imgs, stop: undefined, target: undefined, account: undefined, pointValue: undefined });
+        filledFrom = '';
+        render();
+      } else if (t.dataset.x === 'snap') {
+        void snapshot().then((img) => {
+          if (!img) return toast(app ? 'No chart to capture.' : 'Open TradeMax’s main window to capture its chart.');
+          if ((d.images?.length ?? 0) < 6) d.images!.push(img);
+          render();
+        });
       } else if (t.dataset.x === 'pick') dr.querySelector<HTMLInputElement>('[data-file]')?.click();
       else if (t.dataset.x === 'close') closeOverlays();
       else if (t.dataset.x === 'fields') openFields();
@@ -699,10 +779,10 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
       if (!Number.isFinite(d.ts)) return toast('Enter the open time.');
       if (!Number.isFinite(d.pnl)) return toast('Enter the P&L, or the entry and exit prices.');
       if (d.exitTs !== undefined && d.exitTs < d.ts) return toast('The close time is before the open time.');
-      if (d.symbol && (autoPnl || d.pointValue !== undefined)) {
-        P.pointValues[d.symbol.toUpperCase()] = pv();
-        savePrefs();
-      }
+      if (d.symbol && (autoPnl || d.pointValue !== undefined)) P.pointValues[d.symbol.toUpperCase()] = pv();
+      if (d.symbol && d.fees !== undefined && Number.isFinite(d.fees)) P.feesBySymbol[d.symbol.toUpperCase()] = d.fees;
+      if (typeof d.custom?.setup === 'string' && d.custom.setup) P.lastSetup = d.custom.setup;
+      savePrefs();
       const clean: JEntry = { ...d, entry: Number.isFinite(d.entry) ? d.entry : 0, exit: Number.isFinite(d.exit) ? d.exit : 0, qty: d.qty > 0 ? d.qty : 1, r: Number.isFinite(d.r) ? d.r : 0, fees: d.fees && d.fees > 0 ? d.fees : 0, pointValue: autoPnl ? pv() : d.pointValue };
       if (!J) await loading;
       if (!J) return toast('The journal store is not available.');
@@ -711,6 +791,7 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
         void _drop;
         await J.add(rest);
       } else await J.update(clean.id, clean);
+      changed();
       toast(isNew ? 'Trade recorded.' : 'Trade updated.');
       closeOverlays();
       shell();
@@ -720,6 +801,7 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
       if (!d.id || !J) return;
       if (!confirm(`Delete this ${d.symbol} trade (${net(d).toFixed(2)})? This cannot be undone.`)) return;
       await J.remove(d.id);
+      changed();
       toast('Trade deleted.');
       closeOverlays();
       shell();
@@ -795,6 +877,7 @@ ${groups.map(([t, rows]) => `<div class="jd-card"><h3>${esc(t)}</h3>${groupTable
       else if (t.dataset.x === 'saveday') {
         const notes = dr.querySelector<HTMLTextAreaElement>('[data-dnotes]')?.value ?? '';
         void J?.reviewSession(day, grade, notes, plan).then(() => {
+          changed();
           toast('Day journal saved.');
           closeOverlays();
           body();
@@ -933,6 +1016,7 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
         fields = p.fields;
         saveFields();
       }
+      changed();
       toast(`Imported ${p.entries.length} trades${notes ? ` and ${notes} day notes` : ''}.`);
       closeOverlays();
       shell();
@@ -1003,7 +1087,9 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
 <div class="content"><div class="jd-form">
 <label class="jd-f"><span>Currency symbol</span><input data-s="currency" value="${esc(P.currency)}" maxlength="4"></label>
 <label class="jd-f"><span>Starting balance (for drawdown %)</span><input type="number" step="any" min="0" data-s="startBalance" value="${P.startBalance || ''}"></label>
-</div><div class="jd-mute" style="margin-top:10px;font-size:12px">Point values are remembered per symbol from the trade form.</div></div>
+<label class="jd-f full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" data-s="autoFill" ${P.autoFill ? 'checked' : ''} style="width:auto"><span style="font-size:13px;color:var(--jd-ink)">Auto-fill new trades from the open position, the newest Long / Short drawing, or the chart (symbol, side, size, prices, timeframe, account, point value, fees, last setup)</span></label>
+<label class="jd-f full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" data-s="autoSnap" ${P.autoSnap ? 'checked' : ''} style="width:auto"><span style="font-size:13px;color:var(--jd-ink)">Attach a chart snapshot to new trades</span></label>
+</div><div class="jd-mute" style="margin-top:10px;font-size:12px">Point values and fees are remembered per symbol from the trade form.</div></div>
 <footer><button class="jd-btn primary" data-x="save">Save</button><div class="jd-spacer"></div><button class="jd-btn" data-x="close">Cancel</button></footer>`;
     md.addEventListener('click', (ev) => {
       const t = (ev.target as HTMLElement).closest<HTMLElement>('[data-x]');
@@ -1012,7 +1098,10 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
         P.currency = (md.querySelector<HTMLInputElement>('[data-s="currency"]')?.value ?? '$').slice(0, 4);
         const sb = Number(md.querySelector<HTMLInputElement>('[data-s="startBalance"]')?.value);
         P.startBalance = Number.isFinite(sb) && sb > 0 ? sb : 0;
+        P.autoFill = !!md.querySelector<HTMLInputElement>('[data-s="autoFill"]')?.checked;
+        P.autoSnap = !!md.querySelector<HTMLInputElement>('[data-s="autoSnap"]')?.checked;
         savePrefs();
+        changed('prefs');
         shell();
       }
       closeOverlays();
@@ -1109,8 +1198,12 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
         case 'settings':
           openSettings();
           break;
+        case 'popout':
+          popOut();
+          break;
         case 'close':
-          close();
+          if (standalone) window.close();
+          else close();
           break;
         case 'more':
           showRows += 500;
@@ -1121,6 +1214,7 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
             void (async () => {
               const n = selected.size;
               for (const id of selected) await J!.remove(id);
+              changed();
               toast(`Deleted ${n} trades.`);
               selected = new Set();
               shell();
@@ -1197,6 +1291,52 @@ ${pending ? `<div class="jd-preview" style="margin-top:12px">${esc(pending.note)
     closeMenu();
     root.hidden = true;
   };
+  /** Opens the journal in its own window (desktop app) or a browser tab, and closes this overlay. */
+  const popOut = () => {
+    const desk = (window as unknown as { trademaxDesktop?: { openToolWindow?: (t: string) => Promise<{ ok?: boolean; error?: string }> } }).trademaxDesktop;
+    if (desk?.openToolWindow) {
+      void desk.openToolWindow('journal').then((r) => {
+        if (r?.error) toast(r.error);
+        else close();
+      });
+      return;
+    }
+    const w = window.open('./journal.html', 'tm-journal', 'width=1280,height=860');
+    if (w) close();
+    else toast('Pop-ups are blocked for this page.');
+  };
+
+  // Another journal window changed something → reload what is shown here.
+  if (bc)
+    bc.addEventListener('message', (ev: MessageEvent) => {
+      const m = ev.data as { type?: string; what?: string };
+      if (m?.type !== 'changed') return;
+      if (m.what === 'fields') {
+        try {
+          fields = sanitizeFields(JSON.parse(localStorage.getItem(FIELDS_KEY) ?? 'null'));
+        } catch {
+          /* keep the current list */
+        }
+      }
+      if (m.what === 'prefs') Object.assign(P, { ...readPrefs(), tab: P.tab, preset: P.preset, f: P.f, calY: P.calY, calM: P.calM, calView: P.calView });
+      if (!root.hidden)
+        void load().then(() => {
+          if (!root.hidden && !overlay.length) shell();
+        });
+    });
+
+  if (standalone) {
+    // A detached journal window: always open; refresh when it regains focus (trades recorded in the main window).
+    open();
+    window.addEventListener('focus', () => {
+      if (!overlay.length)
+        void load().then(() => {
+          if (!overlay.length) shell();
+        });
+    });
+    bc?.postMessage({ type: 'ctx-req' });
+    return { open };
+  }
 
   // ── Ribbon buttons: Home and Trade ──
   const addButton = (paneSel: string) => {

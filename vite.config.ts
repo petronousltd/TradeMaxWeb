@@ -18,7 +18,13 @@ export default defineConfig({
   // Relative asset paths so the same build runs from a web server or from file:// inside the desktop shell.
   base: './',
   // No source maps in the build: they would ship the full readable source inside the installer.
-  build: { target: 'es2022', outDir: 'dist', sourcemap: false },
+  // Pages: the app, the detached Trading Journal window and the built-in web browser's toolbar.
+  build: {
+    target: 'es2022',
+    outDir: 'dist',
+    sourcemap: false,
+    rollupOptions: { input: { main: 'index.html', journal: 'journal.html', browser: 'browser.html' } },
+  },
   server: { port: 5173, proxy },
   preview: { proxy },
   // The end-to-end simulations take a few seconds each; under a full parallel run they need more than 5 s.

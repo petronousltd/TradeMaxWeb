@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- The detached Trading Journal window: no remote or inline scripts (same policy as the main window). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+    <title>TradeMax — Trading Journal</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0e15; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./src/journalWindow.ts"></script>
+  </body>
+</html>

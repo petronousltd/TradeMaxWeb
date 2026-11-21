@@ -26,6 +26,8 @@ function senderOk(e, channel) {
   }
   const same = (a, b) => path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase();
   if (channel.startsWith('sso-') && same(file, LOGIN_PAGE)) return true;
+  // The built-in browser's toolbar page may use only its own "tmb:" channels (website tabs have no IPC at all).
+  if (channel.startsWith('tmb:')) return same(file, BROWSER_PAGE) && (SSO_OFF || !!(sso && sso.currentUser()));
   if (!same(file, APP_PAGE)) return false;
   return channel.startsWith('sso-') || SSO_OFF || !!(sso && sso.currentUser());
 }
@@ -80,6 +82,10 @@ let sso;
 let ssoTimer;
 const LOGIN_PAGE = path.join(__dirname, 'login.html');
 const APP_PAGE = path.join(__dirname, '..', 'dist', 'index.html');
+const BROWSER_PAGE = path.join(__dirname, '..', 'dist', 'browser.html');
+const JOURNAL_PAGE = path.join(__dirname, '..', 'dist', 'journal.html');
+let browserMgr;
+let journalWin;
 /** Developer escape hatch: unpackaged builds only (the installed app always requires sign-in). */
 const SSO_OFF = !app.isPackaged && process.env.TRADEMAX_SSO === 'off';
 // Unpackaged builds only: a separate profile folder (end-to-end tests), so a dev run never touches the installed
@@ -215,7 +221,11 @@ function createWindow() {
   if (glass) win.webContents.on('dom-ready', () => win && !win.isDestroyed() && win.webContents.executeJavaScript("document.documentElement.classList.add('tm-acrylic')").catch(() => {}));
   secureAppWindow(win);
   // Closing the main window closes the chart windows too (they reopen where they were on the next start).
-  win.on('close', () => closeChartWindows(true));
+  win.on('close', () => {
+    closeChartWindows(true);
+    browserMgr?.mainClosing(); // a docked browser goes with the window; popped-out browsers stay open
+    if (journalWin && !journalWin.isDestroyed()) journalWin.close();
+  });
   if (SSO_OFF) showApp();
   else win.loadFile(LOGIN_PAGE);
 }
@@ -623,6 +633,54 @@ app.whenReady().then(() => {
   registerUserStore(ipcMain, app.getPath('userData'));
   registerSso();
   ipcMain.handle('chart-window-open', (_e, q) => openChartWindow(q && typeof q === 'object' ? q : {}));
+  // ── Built-in web browser (electron/browser.cjs) and the detached Trading Journal window ──
+  const { createBrowserManager, registerBrowserIpc } = require('./browser.cjs');
+  browserMgr = createBrowserManager({
+    uiPage: BROWSER_PAGE,
+    preload: path.join(__dirname, 'browserPreload.cjs'),
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    mainWindow: () => (win && !win.isDestroyed() ? win : undefined),
+    signedIn: () => SSO_OFF || !!(sso && sso.currentUser()),
+  });
+  registerBrowserIpc(ipcMain, browserMgr);
+  /** The app page reports its dock rectangle in CSS pixels; the views are laid out in window DIPs. */
+  const dipRect = (e, r) => {
+    if (!r || ![r.x, r.y, r.width, r.height].every(Number.isFinite)) return undefined;
+    const z = e.sender.getZoomFactor() || 1;
+    return { x: r.x * z, y: r.y * z, width: Math.max(0, r.width * z), height: Math.max(0, r.height * z) };
+  };
+  ipcMain.handle('browser-open', (e, a) => browserMgr.open({ rect: dipRect(e, a && a.rect), detached: !!(a && a.detached), url: a && typeof a.url === 'string' ? a.url.slice(0, 2000) : undefined }));
+  ipcMain.handle('browser-dock-rect', (e, r) => browserMgr.setDockRect(dipRect(e, r)));
+  ipcMain.handle('browser-close', () => browserMgr.closeDocked());
+  ipcMain.handle('tool-window-open', (_e, a) => {
+    if (!a || a.tool !== 'journal') return { error: 'Unknown window.' };
+    if (!SSO_OFF && !(sso && sso.currentUser())) return { error: 'Sign in first.' };
+    if (journalWin && !journalWin.isDestroyed()) {
+      if (journalWin.isMinimized()) journalWin.restore();
+      journalWin.focus();
+      return { ok: true };
+    }
+    journalWin = new BrowserWindow({
+      width: 1320,
+      height: 880,
+      minWidth: 720,
+      minHeight: 480,
+      title: 'TradeMax — Trading Journal',
+      icon: path.join(__dirname, '..', 'build', 'icon.png'),
+      backgroundColor: '#0b0e15',
+      autoHideMenuBar: true,
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    journalWin.setMenu(null);
+    secureAppWindow(journalWin);
+    journalWin.loadFile(JOURNAL_PAGE);
+    journalWin.on('closed', () => (journalWin = undefined));
+    return { ok: true };
+  });
+  app.on('before-quit', () => {
+    browserMgr?.flush();
+    browserMgr?.closeAll();
+  });
   // Backtests: free Binance Data Vision / Bybit trade archives → exact footprint bars (cached in userData/archives).
   registerTradeArchive(ipcMain, { cacheDir: path.join(app.getPath('userData'), 'archives'), send: (ch, p) => sendToWin(ch, p) });
   registerCcxt(ipcMain, { send: (ch, p) => sendToWin(ch, p), fxArchiveDir: path.join(app.getPath('userData'), 'fx-archive'), resolveHost: (h) => require('electron').net.resolveHost(h) });

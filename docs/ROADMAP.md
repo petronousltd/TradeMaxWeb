@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.61 — Built-in web browser (dock / pop out), detachable journal, journal auto-fill
+
+- Browser (Home / Tools → Browser; electron/browser.cjs, browser.html, src/browser/browserUi.ts): Chromium tabs
+  (drag, mute, reopen closed), address bar with Google search + history / bookmark suggestions, back / forward /
+  reload / home, bookmarks bar + panel, history, downloads, find in page, zoom, print, developer tools, incognito
+  windows, context menu, Chrome shortcuts. Opens docked over the chart area; ⧉ Pop out / ⇲ Dock move the same tabs
+  between the TradeMax window and their own window without reloading. Tabs: isolated session "persist:tm-browser",
+  sandboxed, no preload / IPC, http(s) only; camera / mic / location / notifications refused; plain Chrome UA.
+- Journal ⧉ Pop out (journal.html, src/journalWindow.ts): its own window on the same store; the windows refresh each
+  other (BroadcastChannel "trademax-journal").
+- Journal auto-fill (src/journal/context.ts): new trades start from the open paper position, else the newest Long /
+  Short drawing, else the chart (symbol, side, qty, entry / exit, stop, target, times, timeframe, account, point
+  value, fees per symbol, last setup) + a chart snapshot; "Start blank", 📷 Chart snapshot; settings toggles.
+
 ## v1.42.60 — Full audit: speed, live-trading fixes, credential hardening; Trade journal dashboard
 
 - Speed: market-data redraws capped at ~30 fps (interaction immediate), no every-frame redraw when scrolled back

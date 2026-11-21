@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- TradeMax Browser toolbar (tabs, address bar, menus). Site icons are remote images; no remote scripts. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TradeMax Browser</title>
+  </head>
+  <body>
+    <div id="bar"></div>
+    <div id="layer"></div>
+    <script type="module" src="./src/browser/browserUi.ts"></script>
+  </body>
+</html>
