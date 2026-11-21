@@ -93,15 +93,24 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
 
   // ── Data + caches ──
   const closed = () => ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-3000);
-  const sig = (fp: FootprintBar[]) => `${app.feed?.symbol ?? ''}|${fp.length}|${fp[0]?.start}|${fp[fp.length - 1]?.start}|${fp[fp.length - 1]?.close}`;
+  /** Signature of the closed bars without copying them (the copy is only made when the cache misses). */
+  const rawSig = (): { n: number; s: string } => {
+    const all = (app.fp?.bars ?? []) as FootprintBar[];
+    const nClosed = all.length - 1;
+    const n = Math.max(0, Math.min(3000, nClosed));
+    if (!n) return { n: 0, s: '' };
+    const first = all[nClosed - n], last = all[nClosed - 1];
+    return { n, s: `${app.feed?.symbol ?? ''}|${n}|${first.start}|${last.start}|${last.close}` };
+  };
   let alC: { key: string; t: number[]; r: AlResult } | undefined;
   let acC: { key: string; t: number[]; r: AlcResult } | undefined;
   let alertedAl = 0, alertedAc = 0;
   const alRes = () => {
-    const fp = closed();
-    if (fp.length < 40) return undefined;
-    const key = `${S.fam}|${JSON.stringify(S.p)}|${sig(fp)}`;
+    const rs = rawSig();
+    if (rs.n < 40) return undefined;
+    const key = `${S.fam}|${JSON.stringify(S.p)}|${rs.s}`;
     if (alC?.key === key) return alC;
+    const fp = closed();
     const t = fp.map((b) => b.start);
     const r = runAlchemy(S.fam, { time: t, open: fp.map((b) => b.open), high: fp.map((b) => b.high), low: fp.map((b) => b.low), close: fp.map((b) => b.close) }, S.p);
     const prevLast = alC?.t[alC.t.length - 1] ?? 0;
@@ -118,10 +127,11 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
     return alC;
   };
   const acRes = () => {
-    const fp = closed();
-    if (fp.length < 60) return undefined;
-    const key = `${JSON.stringify(S.q)}|${sig(fp)}`;
+    const rs = rawSig();
+    if (rs.n < 60) return undefined;
+    const key = `${JSON.stringify(S.q)}|${rs.s}`;
     if (acC?.key === key) return acC;
+    const fp = closed();
     const t = fp.map((b) => b.start);
     const r = runAlchemist(fp.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close })), S.q);
     const prevLast = acC?.t[acC.t.length - 1] ?? 0;

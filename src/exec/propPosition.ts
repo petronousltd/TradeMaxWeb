@@ -104,7 +104,11 @@ export function propPosition(side: 'long' | 'short', entry: number, stop: number
     lots = 0;
     if (!base.breached) warnings.push(`the ÷${Math.round(a.divisor)} budget $${base.budget.toFixed(2)} is under the minimum ${spec.minLot} lot ($${(spec.minLot * perLot).toFixed(2)}) — tighten the stop or stand aside`);
   }
-  if (spec.crossWarn) warnings.push('cross pair: the $ per pip is approximate (quote not in USD)');
+  // Cross pair (quote not in USD, no rate): the $ per pip is unknown, so no size rather than a wrong one.
+  if (spec.crossWarn) {
+    lots = 0;
+    warnings.push('cross pair: the $ per pip is unknown (quote not in USD) — no size; use a USD-quoted pair');
+  }
   out.lots = lots;
   out.risk = lots * perLot;
   out.profit = lots * (tgtDist * spec.usdPerPoint - a.commission);

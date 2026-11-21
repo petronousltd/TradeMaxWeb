@@ -55,8 +55,13 @@ export interface FootprintBar {
 
 /** Converts between prices and integer row indexes so floating-point prices never key a Map. */
 export class PriceGrid {
+  /** 10^decimals of the row size (≤ 10): price() rounds with arithmetic instead of a toFixed string per call. */
+  private readonly scale: number;
   constructor(readonly rowSize: number) {
     if (!(rowSize > 0)) throw new Error('rowSize must be > 0');
+    let d = 0;
+    while (d < 10 && Math.abs(rowSize * 10 ** d - Math.round(rowSize * 10 ** d)) > 1e-9 * 10 ** d) d++;
+    this.scale = 10 ** d;
   }
 
   row(price: number): number {
@@ -67,7 +72,8 @@ export class PriceGrid {
   }
 
   price(row: number): number {
-    // Round to kill binary noise like 0.1 + 0.2.
-    return Number((row * this.rowSize).toFixed(10));
+    // Round to the row size's decimals to kill binary noise like 0.1 + 0.2 (same result as toFixed, no string).
+    const s = this.scale;
+    return Math.round(row * this.rowSize * s) / s;
   }
 }

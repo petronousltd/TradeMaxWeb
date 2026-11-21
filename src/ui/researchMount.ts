@@ -79,12 +79,14 @@ export function mountResearch(ctx: { app: OrderflowApp; chart: ChartView; indica
   // ── 151 Strategies: chart layer + results window ──
   let cache: { key: string; bars: S151Bars; res: S151Result } | undefined;
   const result151 = () => {
-    const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1);
-    if (fp.length < 30) return undefined;
-    const last = fp[fp.length - 1];
-    const key = `${S.rule}|${JSON.stringify(S.p)}|${app.feed?.symbol ?? ''}|${fp.length}|${fp[0].start}|${last.start}|${last.close}`;
+    // Key from the raw bars (no copy per frame); the bars are only copied when the cache misses.
+    const all = (app.fp?.bars ?? []) as FootprintBar[];
+    const nClosed = all.length - 1;
+    if (nClosed < 30) return undefined;
+    const last = all[nClosed - 1];
+    const key = `${S.rule}|${JSON.stringify(S.p)}|${app.feed?.symbol ?? ''}|${nClosed}|${all[0].start}|${last.start}|${last.close}`;
     if (cache?.key === key) return cache;
-    const src = fp.slice(-3000);
+    const src = all.slice(Math.max(0, nClosed - 3000), nClosed);
     const bars: S151Bars = {
       time: src.map((b) => b.start),
       open: src.map((b) => b.open),

@@ -645,6 +645,24 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.60 — Full audit: speed, live-trading fixes, credential hardening; Trade journal dashboard
+
+- Speed: market-data redraws capped at ~30 fps (interaction immediate), no every-frame redraw when scrolled back
+  (wheel / double-click now invalidate), cached overlay keys (no per-frame bar copies), indicators not rebuilt for
+  identical replay / Heikin-Ashi series, icon observer only processes touched buttons, SVG icons cloned from parsed
+  templates, 3D depth surface created on first use, PriceGrid.price without toFixed, 16 rarely used windows /
+  scanners as separate chunks (main bundle 3.54 → 3.15 MB). Startup main-thread work −28 %, frame cost −57 %.
+- Live trading: multi-fill exits after a flat snapshot all booked; consecutive losses per trade, not per fill;
+  partial-exit P&L no longer double-counted; a broker-floored entry no longer stays pending; paper fills go to the
+  source that opened the paper position; no live entry on top of the source's own open paper position / order;
+  position audit lines only on size / price changes; cross pairs without a quote rate are not sized.
+- Correctness: SuperTrend flips like TradingView; Harmonics no longer drops patterns using later prices; Renko /
+  Range box sizes guarded (no freeze); APA / MSNR numeric settings clamped (a bad swing length crashed every frame).
+- Security: NinjaTrader / ATAS bridges refuse browser Origins; Finnhub / Alpaca keys encrypted with the OS keychain
+  (plain-text copies migrated + wiped); leftover MT5 startup ini swept at launch; IQFeed login fill with literal
+  passwords; ccxt trade paging keeps the boundary millisecond; IV-walls status escaped.
+- Trade journal dashboard (src/journal, src/ui/journalDashboard.ts): records trades, P&L calendar, exports.
+
 ## v1.42.59 — ICC (Indication · Correction · Continuation)
 
 - Indicators & Strategies → ICC (src/indicators/icc.ts, src/ui/iccMount.ts): the Trades By Sci method as taught in

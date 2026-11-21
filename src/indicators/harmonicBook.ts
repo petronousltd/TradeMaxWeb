@@ -264,8 +264,9 @@ export function runHarmonics(bars: readonly HbBar[], params: Partial<HbParams> =
       const d = HB_DEFS[pat];
       const xa = Math.abs(A.p - X.p), ab = Math.abs(B.p - A.p), bc = Math.abs(C.p - B.p);
       const reached = dPiv ? (dir === 1 ? dPiv.p <= prz[1] : dPiv.p >= prz[0]) : false;
-      // Too far past the PRZ = not this pattern.
-      if (dPiv && (dir === 1 ? dPiv.p < prz[0] - Math.max(prz[1] - prz[0], HB_TOL * xa) * 1.5 : dPiv.p > prz[1] + Math.max(prz[1] - prz[0], HB_TOL * xa) * 1.5)) continue;
+      // No "ran too far past the PRZ → not this pattern" filter: the D leg's final extreme is only known afterwards,
+      // so dropping those would delete exactly the losing trades (survivorship + repaint). A PRZ that was reached is
+      // traded, and running through the stop is booked as the loss it was.
       const pts: HbPoint[] = pat === 'abcd' ? [{ i: A.i, p: A.p, label: 'A' }, { i: B.i, p: B.p, label: 'B' }, { i: C.i, p: C.p, label: 'C' }] : [{ i: X.i, p: X.p, label: 'X' }, { i: A.i, p: A.p, label: 'A' }, { i: B.i, p: B.p, label: 'B' }, { i: C.i, p: C.p, label: 'C' }];
       const dP = (prz[0] + prz[1]) / 2;
       const ideal: Array<[number, number]> = [[bc / ab, d.ideal.c]];
@@ -300,8 +301,9 @@ export function runHarmonics(bars: readonly HbBar[], params: Partial<HbParams> =
         const w = HB_TOL * bc;
         const prz: [number, number] = Math.abs(recip - d50) <= w ? [Math.min(d50, recip) - w / 2, Math.max(d50, recip) + w / 2] : [d50 - w, d50 + w];
         const reached = dPiv ? (s === 1 ? dPiv.p <= prz[1] : dPiv.p >= prz[0]) : false;
-        // Failed: the leg turned before the PRZ, or ran past the .618 BC level (the stop).
-        const failed = (!reached && !!dPiv?.confirmed) || (!!dPiv && (s === 1 ? dPiv.p < C.p - 0.618 * bc : dPiv.p > C.p + 0.618 * bc));
+        // Failed = the leg turned before the PRZ (no trade). Running past the .618 BC stop afterwards is a LOSS, booked by
+        // the trade simulation — never a reason to drop the pattern (that used the future and hid the losers).
+        const failed = !reached && !!dPiv?.confirmed;
         if (!failed) {
           const sg: HbSignal = {
             pat: 'fiveo',

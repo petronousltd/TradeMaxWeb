@@ -358,6 +358,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
   const fmt = (x: number) => (Math.abs(x) >= 1000 ? x.toLocaleString(undefined, { maximumFractionDigits: 2 }) : Number(x.toPrecision(6)).toString());
   const money = (x: number) => `${x >= 0 ? '+' : '−'}$${Math.abs(x).toFixed(2)}`;
 
+  let lastMonitorSig = '';
   const renderMonitor = () => {
     const pos = app.broker?.position;
     const px = app.lastTrade?.price;
@@ -377,6 +378,13 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
     }
     const day0 = new Date();
     day0.setHours(0, 0, 0, 0);
+    // The day summary, equity curve and fills table only change with the ledger / gate / size: skip the redraw (and
+    // its forced layout) on the ticks where nothing changed.
+    const eqEl = $<HTMLCanvasElement>('lsEq')!;
+    const lastE = ledger[ledger.length - 1];
+    const sig = `${day0.getTime()}|${ledger.length}|${lastE?.ts ?? 0}|${lastE?.pnl ?? ''}|${app.risk?.blocked() ?? 'open'}|${eqEl.clientWidth}x${eqEl.clientHeight}`;
+    if (sig === lastMonitorSig) return;
+    lastMonitorSig = sig;
     const s = dayStats(ledger.filter((e) => e.ts >= day0.getTime()));
     $('lsDay')!.innerHTML =
       `Today: <b>${s.trades}</b> trades · win ${s.trades ? Math.round((s.wins / s.trades) * 100) : 0}% · ` +

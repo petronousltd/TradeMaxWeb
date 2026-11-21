@@ -42,6 +42,25 @@ describe('ATR', () => {
   });
 });
 
+describe('price-based safety (audit fix)', () => {
+  it('a microscopic or string box size cannot hang the renderer', async () => {
+    const { renko: rk, rangeBars: rb } = await import('../src/core/chartTypes');
+    const pts = [
+      { ts: 1, price: 60_000, volume: 1 },
+      { ts: 2, price: 61_000, volume: 1 },
+      { ts: 3, price: 59_000, volume: 1 },
+    ];
+    const t0 = Date.now();
+    const a = rk(pts, 1e-12);
+    const b = rb(pts, 1e-12);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(a.length).toBeLessThanOrEqual(200_000);
+    expect(b.length).toBeLessThanOrEqual(200_001);
+    // A string from a settings field is a number, not concatenated ("60000" + "10").
+    expect(rk(pts, '1000' as unknown as number).length).toBe(rk(pts, 1000).length);
+  });
+});
+
 describe('Renko', () => {
   it('builds trend bricks and needs two boxes to reverse', () => {
     const r = renko(pts(10, 11, 12, 11.5, 10, 9), 1);

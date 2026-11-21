@@ -146,6 +146,8 @@ export class LiveTrading {
   confirmFn: (text: string) => boolean = () => false;
   readonly gate: LiveRiskGate;
   readonly audit: AuditLog;
+  /** Last logged position (qty @ avg) per account | symbol: P&L-only updates are not logged. */
+  private readonly lastPosLog = new Map<string, string>();
   broker?: LiveBroker;
   link?: BridgeLink;
   account?: string;
@@ -415,7 +417,16 @@ export class LiveTrading {
     if (ev.t === 'order-ack') this.audit.add(now, 'ack', `ACK ${ev.id} ${ev.status}${ev.brokerId ? ` #${ev.brokerId}` : ''}`);
     else if (ev.t === 'order-reject') this.audit.add(now, 'reject', `REJECT ${ev.id}: ${ev.reason}`);
     else if (ev.t === 'fill') this.audit.add(now, 'fill', `FILL ${ev.side} ${ev.qty} ${ev.symbol} @ ${ev.price} (${ev.role}) ${ev.account}`);
-    else if (ev.t === 'position') this.audit.add(now, 'position', `POSITION ${ev.symbol} ${ev.qty} @ ${ev.avg}${ev.upnl !== undefined ? ` uPnL ${ev.upnl}` : ''}`);
+    else if (ev.t === 'position') {
+      // Polled brokers re-send the position every ~2 s with a new open P&L: log only when size / price changes, or
+      // the 2000-entry audit log fills with P&L noise and real events scroll away.
+      const key = `${ev.account}|${ev.symbol}`;
+      const sig = `${ev.qty}@${ev.avg}`;
+      if (this.lastPosLog.get(key) !== sig) {
+        this.lastPosLog.set(key, sig);
+        this.audit.add(now, 'position', `POSITION ${ev.symbol} ${ev.qty} @ ${ev.avg}${ev.upnl !== undefined ? ` uPnL ${ev.upnl}` : ''}`);
+      }
+    }
     this.broker?.onExec(ev);
     if (ev.t === 'position' && ev.account === this.account && ev.symbol === this.symbol && ev.upnl !== undefined) this.checkLoss(this.gate.setUnrealized(ev.upnl, now));
     this.changed();
@@ -427,9 +438,13 @@ export class LiveTrading {
     for (const cb of this.fillCbs) cb({ fill: f, source, pnl, account: this.account ?? '', symbol: this.symbol });
     for (const cb of this.sourceFillCbs.get(source) ?? []) cb(f);
     if (pnl === undefined) return;
-    // Flat after this exit: the open P&L last reported was for the closed position (already inside `pnl`).
-    if (!this.broker?.netQty) this.gate.unrealized = 0;
-    this.checkLoss(this.gate.onExit(pnl, f.qty, this.now()));
+    const left = Math.abs(this.broker?.netQty ?? 0);
+    // The open P&L last reported covered the lots this exit just closed (now inside `pnl`): drop that share so the
+    // closed part is not counted twice (flat → all of it).
+    if (!left) this.gate.unrealized = 0;
+    else this.gate.unrealized *= left / (left + f.qty);
+    const closesTrade = !left && !this.broker?.closingPending;
+    this.checkLoss(this.gate.onExit(pnl, f.qty, this.now(), closesTrade));
   }
 
   /**
@@ -466,6 +481,13 @@ export class LiveTrading {
  * The broker an order source uses. Same interface as the paper broker; routes to the live broker while
  * LiveTrading routes this source live, to the paper broker otherwise.
  */
+/**
+ * Which source opened the shared paper position (one PaperBroker per connect serves every source). Paper fills go only
+ * to that source's listeners, so e.g. a manual paper stop no longer drives Creamer's session lock / trade management.
+ * Unknown owner (direct PaperBroker use, two sources in one position) → every listener, as before.
+ */
+const paperOwner = new WeakMap<PaperBroker, string>();
+
 export class SourceBroker implements Broker {
   private readonly offs: Array<() => void> = [];
   private disposed = false;
@@ -493,10 +515,24 @@ export class SourceBroker implements Broker {
   /** Like enter, but returns why a live order was refused. */
   enterChecked(side: 'long' | 'short', qty: number, stop: number | undefined, target: number | undefined, tag: string, limit?: number): string | undefined {
     const lb = this.lb();
-    if (lb) return lb.enterFor(this.source, side, qty, stop, target, tag, limit);
+    if (lb) {
+      // Switched to LIVE while this source's PAPER position / order is still open: it would look flat and a real
+      // position would open on top of the paper one. Close the paper position first.
+      const owner = paperOwner.get(this.paper);
+      if ((this.paper.position || this.paper.hasPending) && (owner === this.source || owner === undefined))
+        return 'a PAPER position / order of this source is still open — flatten it before trading live';
+      return lb.enterFor(this.source, side, qty, stop, target, tag, limit);
+    }
     if (stop === undefined) return 'stop required';
+    this.claimPaper();
     this.paper.enter(side, qty, stop, target, tag);
     return undefined;
+  }
+  /** Flat → this source owns the coming paper position; joining another source's open position → owner unknown. */
+  private claimPaper(): void {
+    // A pending entry of another source makes this enter() a no-op in PaperBroker: ownership stays as it is.
+    if (!this.paper.position && !this.paper.hasPending) paperOwner.set(this.paper, this.source);
+    else if (paperOwner.get(this.paper) !== this.source && this.paper.position) paperOwner.delete(this.paper);
   }
   moveStop(price: number): void {
     const lb = this.lb();
@@ -517,7 +553,10 @@ export class SourceBroker implements Broker {
     this.paper.flatten(reason);
   }
   onFill(cb: (f: Fill) => void): void {
-    this.paper.onFill(cb);
+    this.paper.onFill((f) => {
+      const owner = paperOwner.get(this.paper);
+      if (owner === undefined || owner === this.source) cb(f);
+    });
     if (!this.disposed) this.offs.push(this.live.onSourceFill(this.source, cb));
   }
   /** Stops live-fill delivery (the connect this broker belonged to is over). */
@@ -527,7 +566,9 @@ export class SourceBroker implements Broker {
   }
   marketChild(side: 'long' | 'short', qty: number, tag: string): boolean {
     const lb = this.lb();
-    return lb ? lb.marketChildFor(this.source, side, qty, tag) : this.paper.marketChild(side, qty, tag);
+    if (lb) return lb.marketChildFor(this.source, side, qty, tag);
+    this.claimPaper();
+    return this.paper.marketChild(side, qty, tag);
   }
 }
 

@@ -345,6 +345,7 @@ export class ChartView {
           this.barW = clamp(this.barW * f, 3, 240);
           this.panPx = Math.min(this.barW * 0.999, (this.panPx * this.barW) / w0);
         }
+        this.invalidate();
       },
       { passive: false },
     );
@@ -407,6 +408,7 @@ export class ChartView {
       this.vZoom = 1;
       this.vShift = 0;
       this.autoFit = false;
+      this.invalidate();
     });
   }
 

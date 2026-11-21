@@ -233,6 +233,12 @@ export function sizeCalc(side: 'long' | 'short', entry: number, stop: number, ta
   }
 
   // MT5 lots (forex and synthetics): $ per 1.0 price unit per lot = contract × quote rate.
+  // Cross pair with no quote → USD rate: sizing at a rate of 1 is badly wrong (EURGBP ~27 % over the risk budget,
+  // EURJPY ~150× too small), so no size until the rate is set — never a wrong number with only a warning.
+  if (!(cfg.quoteRate > 0) && cfg.market === 'fx') {
+    const need = ['cross pair: set the quote → USD rate to size this trade'];
+    return { risk: { ...empty(), warn: [...need] }, goal: { ...empty(), warn: [...need] }, stopPct, targetPct, valid };
+  }
   const q = cfg.quoteRate > 0 ? cfg.quoteRate : 1;
   const v = Math.max(1e-12, cfg.contract * q);
   const lossPerLot = (dStop + cfg.spread) * v;

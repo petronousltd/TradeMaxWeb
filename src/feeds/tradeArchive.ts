@@ -66,12 +66,20 @@ export async function loadArchiveHistory(
   rowSize: number,
   onProgress?: (p: ArchiveProgress) => void,
   bars?: BarSpec,
+  signal?: AbortSignal,
 ): Promise<{ bars: SBar[]; fp: FootprintBar[]; tick: number; days: ArchiveDay[]; trades: number; barSize?: number }> {
   const a = api();
   if (!a) throw new Error('Trade archives need the TradeMax desktop app.');
+  if (signal?.aborted) throw new Error('stopped');
   const off = onProgress ? a.onProgress(onProgress) : undefined;
   try {
-    const r = await a.load({ venue, symbol, tfMs, rowSize, days, bars });
+    // Stop: give up waiting at once (the main process finishes its download in the background; the result is ignored).
+    const r = await (signal
+      ? Promise.race([
+          a.load({ venue, symbol, tfMs, rowSize, days, bars }),
+          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })),
+        ])
+      : a.load({ venue, symbol, tfMs, rowSize, days, bars }));
     if (r.error) throw new Error(r.error);
     const fp = (r.bars ?? []).map(wireToFootprint);
     if (!fp.length) throw new Error(`No archive trades: ${(r.days ?? []).map((d) => `${d.date} ${d.error ?? ''}`).join(', ')}`);

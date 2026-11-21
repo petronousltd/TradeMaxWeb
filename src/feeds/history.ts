@@ -13,6 +13,7 @@ import { publicFetch } from './publicRest';
 import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
 import { AlpacaIexFeed } from './alpaca';
 import { FinnhubFeed } from './finnhub';
+import { feedKey } from './keyStore';
 
 /**
  * Chart history backfill. Live feeds only stream trades from the moment they connect, so without this
@@ -198,15 +199,11 @@ export async function alpacaBars(symbol: string, ms: number, n: number, key: str
 
 const FINNHUB_RES: Record<number, string> = { [M]: '1', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [D]: 'D' };
 
-/** The user's Alpaca keys (typed for the Alpaca feed, kept in this browser's localStorage), if any. */
+/** The user's Alpaca keys (typed for the Alpaca feed; encrypted at rest in the desktop app), if any. */
 function savedAlpacaKeys(): { key: string; secret: string } | undefined {
-  try {
-    const key = localStorage.getItem('trademax.alpacaKey') ?? '';
-    const secret = localStorage.getItem('trademax.alpacaSecret') ?? '';
-    return key && secret ? { key, secret } : undefined;
-  } catch {
-    return undefined;
-  }
+  const key = feedKey('alpacaKey');
+  const secret = feedKey('alpacaSecret');
+  return key && secret ? { key, secret } : undefined;
 }
 
 /**

@@ -442,6 +442,18 @@ const gateOf = (l = {}) => {
 };
 
 describe('live risk gate fixes', () => {
+  it('consecutive losses count trades, not fills: a 3-fill stop is one loss (audit fix)', () => {
+    const g = gateOf({ maxConsecLosses: 3, maxDailyLoss: 0 });
+    expect(g.onExit(-50, 1, NOON, false)).toBeUndefined();
+    expect(g.onExit(-50, 1, NOON, false)).toBeUndefined();
+    expect(g.onExit(-50, 1, NOON, true)).toBeUndefined();
+    expect(g.consecLosses).toBe(1);
+    expect(g.check(intent(), NOON).ok).toBe(true);
+    // A winning partial then a losing close: the trade's net P&L decides (+30 − 10 = win → streak resets).
+    g.onExit(30, 1, NOON, false);
+    g.onExit(-10, 1, NOON, true);
+    expect(g.consecLosses).toBe(0);
+  });
   it('maxDailyLoss 0 = no daily-loss limit (at 0 P&L and in a loss)', () => {
     const g = gateOf({ maxDailyLoss: 0 });
     expect(g.check(intent(), NOON).ok).toBe(true);

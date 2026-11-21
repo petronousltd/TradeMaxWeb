@@ -107,6 +107,8 @@ export class LiveRiskGate {
   realizedToday = 0;
   unrealized = 0;
   consecLosses = 0;
+  /** P&L of the trade being closed (partial exits add up until the position is flat). */
+  private tradePnl = 0;
   lock?: { day: string; reason: string };
   prop?: PropGuard;
   private propLive: PropTracker['trades'] = [];
@@ -210,10 +212,15 @@ export class LiveRiskGate {
    * A closed (exit) fill with its P&L in account currency. Returns a lock reason when this exit trips the
    * daily-loss or consecutive-loss limit (the controller then flattens and locks).
    */
-  onExit(pnl: number, contracts: number, now: number): string | undefined {
+  onExit(pnl: number, contracts: number, now: number, closesTrade = true): string | undefined {
     this.roll(now);
     this.realizedToday += pnl;
-    this.consecLosses = pnl < 0 ? this.consecLosses + 1 : 0;
+    // One win / loss per TRADE: a 3-lot stop filled as 3 prints is one loss, not three in a row.
+    this.tradePnl += pnl;
+    if (closesTrade) {
+      this.consecLosses = this.tradePnl < 0 ? this.consecLosses + 1 : 0;
+      this.tradePnl = 0;
+    }
     if (this.prop) this.propLive.push({ ts: now, day: new Date(now).toISOString().slice(0, 10), pnl, contracts });
     return this.evaluate(now);
   }

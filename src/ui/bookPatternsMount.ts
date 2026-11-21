@@ -105,12 +105,19 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     return closed.slice(-1500).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
   };
   const state = (kScreen: number): Cache | undefined => {
+    // Cheap signature from the raw bars first: the 1500-bar copy is only built when something changed.
+    const fp = (app.fp?.bars ?? []) as FootprintBar[];
+    const nClosed = fp.length - 1;
+    if (nClosed < 40) return undefined;
+    const lastRaw = fp[nClosed - 1];
+    const firstRaw = fp[Math.max(0, nClosed - 1500)];
+    const sym = app.feed?.symbol ?? '';
+    const tf = app.cfg.timeframeMs;
+    const base = `${JSON.stringify(S)}|${sym}|${tf}|${Math.min(1500, nClosed)}|${firstRaw.start}|${lastRaw.start}|${lastRaw.close}`;
+    if (!S.g24 && cache?.key === `${base}|0`) return cache;
     const bars = closedBars();
     if (!bars) return undefined;
     const last = bars[bars.length - 1];
-    const sym = app.feed?.symbol ?? '';
-    const tf = app.cfg.timeframeMs;
-    const base = `${JSON.stringify(S)}|${sym}|${tf}|${bars.length}|${bars[0].t}|${last.t}|${last.c}`;
     // GUNNER24's k: the frozen value for the current impulse if any, else the screen scale now.
     let gk = 0;
     if (S.g24) {

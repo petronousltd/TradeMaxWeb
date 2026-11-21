@@ -23,6 +23,9 @@ import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 
+/** Status text can carry server error messages (history fetch): never inserted as HTML. */
+const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
 const KEY = 'trademax.ivWalls.v1';
 
 interface Settings {
@@ -320,7 +323,7 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
       <p class="muted">Walls = session open × e<sup>±z·σ·√(1/${yearDays()})</sup>. ${ccy ? `σ = Deribit ${ccy} at-the-money implied vol (nearest expiry); ceiling / floor = call / put gamma walls.` : 'No options chain for this market in TradeMax: σ = realised volatility of the loaded bars (estimate); ceiling / floor unavailable.'}</p>
       <label>Probability inside <select id="ivProb">${[0.68, 0.8, 0.9, 0.95].map((p) => `<option value="${p}"${p === settings.prob ? ' selected' : ''}>${Math.round(p * 100)}%</option>`).join('')}</select></label>
       <label><input type="checkbox" id="ivAligned"${settings.alignedOnly ? ' checked' : ''}> Alert only when the ceiling / floor lines up with the wall</label>
-      <p>${st}</p>
+      <p>${escHtml(st)}</p>
       <p class="muted">Reversal rule: a closed bar reaches the wall and closes back inside → entry at the close, stop beyond the bar's extreme, targets halfway to the session open and the open. Not a guarantee — the percentage assumes the volatility estimate is right.</p>
       <button id="ivRefresh">Refresh now</button>`;
     pop.querySelector<HTMLSelectElement>('#ivProb')!.onchange = (e) => {

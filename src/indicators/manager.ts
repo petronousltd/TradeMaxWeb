@@ -225,6 +225,12 @@ export class IndicatorManager {
     const last = bars[n - 1];
     const sig = last ? `${n}|${bars[0].start}|${last.start}|${last.open}|${last.high}|${last.low}|${last.close}|${last.volume ?? 0}|${last.delta ?? 0}` : '0';
     if (sig === this.dataSig && bars === this.dataRef) return;
+    // Same content in a new array (replay slices, Heikin-Ashi / Renko series rebuilt every render): keep the data and
+    // every cached result — rebuilding would recompute all indicators over the whole history on every frame.
+    if (sig === this.dataSig && n === d.close.length && n > 0 && d.time[0] === bars[0].start && d.close[n - 1] === last.close) {
+      this.dataRef = bars;
+      return;
+    }
     const rebuild = bars !== this.dataRef || n < d.close.length || (n > 0 && d.time.length > 0 && d.time[0] !== bars[0].start);
     const from = rebuild ? 0 : Math.max(0, d.close.length - 1);
     if (rebuild) for (const k of Object.keys(d) as Array<keyof Ohlcv>) d[k].length = 0;

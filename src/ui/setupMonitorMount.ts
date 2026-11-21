@@ -1087,6 +1087,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
             schedule();
           },
           spec,
+          ac.signal,
         );
         bars = h.bars;
         flowFp = h.fp;

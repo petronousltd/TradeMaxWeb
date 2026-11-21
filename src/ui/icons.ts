@@ -184,13 +184,21 @@ const EMOJI_RE = /\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|\uD83E[\uDC00-\uDF
 const QUICK = /[\uD83C-\uD83E⌀-⏿☀-➿⬀-⯿]/;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/** Parsed icon templates: each icon's markup is parsed once, then cloned (innerHTML parsing per icon was a startup hotspot). */
+const TEMPLATES = new Map<string, SVGSVGElement>();
 /** An inline SVG element for an icon name. */
 export function iconSvg(name: string, cls = 'tmi'): SVGSVGElement {
-  const s = document.createElementNS(SVG_NS, 'svg');
-  s.setAttribute('viewBox', '0 0 24 24');
+  const key = P[name] ? name : 'dot';
+  let tpl = TEMPLATES.get(key);
+  if (!tpl) {
+    tpl = document.createElementNS(SVG_NS, 'svg');
+    tpl.setAttribute('viewBox', '0 0 24 24');
+    tpl.setAttribute('aria-hidden', 'true');
+    tpl.innerHTML = P[key];
+    TEMPLATES.set(key, tpl);
+  }
+  const s = tpl.cloneNode(true) as SVGSVGElement;
   s.setAttribute('class', cls);
-  s.setAttribute('aria-hidden', 'true');
-  s.innerHTML = P[name] ?? P.dot;
   return s;
 }
 /** The same icon as an HTML string (for templates). */

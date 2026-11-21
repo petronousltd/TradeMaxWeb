@@ -157,6 +157,27 @@ describe('LIVE controller: arming', () => {
   });
 });
 
+describe('paper fills go to the source that opened the paper position (audit fix)', () => {
+  it("a manual paper stop does not reach the strategy's fill listener", () => {
+    const { live } = controller();
+    const paper = new PaperBroker();
+    const router = new OrderRouter(paper, live);
+    const manualFills: string[] = [], creamerFills: string[] = [];
+    router.for('manual').onFill((f) => manualFills.push(f.kind));
+    router.for('creamer').onFill((f) => creamerFills.push(f.kind));
+    expect(router.for('manual').enterChecked('long', 1, 99, 105, 'ATM')).toBeUndefined();
+    paper.onTrade({ ts: 1, price: 100, size: 1, side: 'buy' });
+    paper.onTrade({ ts: 2, price: 98, size: 1, side: 'sell' }); // stop
+    expect(manualFills).toEqual(['entry', 'stop']);
+    expect(creamerFills).toEqual([]);
+    // Next, the strategy trades: only its listener hears it.
+    expect(router.for('creamer').enterChecked('short', 1, 101, 95, 'S')).toBeUndefined();
+    paper.onTrade({ ts: 3, price: 100, size: 1, side: 'sell' });
+    expect(creamerFills).toEqual(['entry']);
+    expect(manualFills).toEqual(['entry', 'stop']);
+  });
+});
+
 describe('LIVE controller: orders, confirmation, routing', () => {
   it('manual live order needs the confirmation dialog (unless skipped for the session)', () => {
     const { live } = controller();
@@ -212,6 +233,10 @@ describe('LIVE controller: orders, confirmation, routing', () => {
     expect(router.for('creamer').isLive).toBe(true);
     expect(router.for('tm').isLive).toBe(false);
     expect(router.for('setups:rsiDiv').isLive).toBe(false);
+    // Its PAPER order c2 is still pending: going live now would stack a real position on top of it (audit fix).
+    expect(creamer.enterChecked('long', 1, 19_990, undefined, 'c3')).toMatch(/PAPER position \/ order of this source is still open/);
+    expect(sent.some((c) => c.t === 'order')).toBe(false);
+    paper.flatten('switching to live');
     creamer.enter('long', 1, 19_990, undefined, 'c3');
     expect(sent.filter((c) => c.t === 'order')).toHaveLength(1);
     // live-manual: auto sources can't be enabled

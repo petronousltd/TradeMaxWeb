@@ -98,9 +98,15 @@ const KEY_SVG: Record<string, string> = {
   minimize: 'minimize', dock: 'dock', lessons: 'cap', shortcuts: 'keyboard', about: 'info',
 };
 
+/** Label last checked per button without an icon: unchanged → skip (no label recomputation on every DOM change). */
+const checked = new WeakMap<HTMLElement, string>();
+
 function apply(btn: HTMLElement): void {
   const glyph = btn.querySelector<HTMLElement>(':scope > span');
   if (!glyph || glyph.querySelector('img.rico, svg.rico-svg')) return;
+  const raw = btn.textContent ?? '';
+  if (checked.get(btn) === raw) return;
+  checked.set(btn, raw);
   const key = iconKeyFor(btn);
   if (!key) return;
   const svgName = KEY_SVG[key];
@@ -139,16 +145,29 @@ export function mountCommandIcons(): void {
       '.rbig:disabled img.rico,.rbig[disabled] img.rico{opacity:.45;filter:grayscale(1)}';
     document.head.append(st);
   }
-  const scan = () => document.querySelectorAll<HTMLElement>('.rbig').forEach(apply);
-  scan();
-  // Late mounts, dropdown menus and relabelled buttons (e.g. "Secure DNS: On").
+  document.querySelectorAll<HTMLElement>('.rbig').forEach(apply);
+  // Late mounts, dropdown menus and relabelled buttons (e.g. "Secure DNS: On"): only the buttons a change touched
+  // (a full-document rescan on every DOM change used to run on each panel refresh).
+  const pending = new Set<HTMLElement>();
   let queued = false;
-  new MutationObserver(() => {
-    if (queued) return;
+  new MutationObserver((recs) => {
+    for (const r of recs) {
+      const t = r.target instanceof Element ? r.target : r.target.parentElement;
+      const own = t?.closest<HTMLElement>('.rbig');
+      if (own) pending.add(own);
+      for (const n of Array.from(r.addedNodes)) {
+        if (!(n instanceof Element)) continue;
+        if (n.matches('.rbig')) pending.add(n as HTMLElement);
+        n.querySelectorAll<HTMLElement>('.rbig').forEach((b) => pending.add(b));
+      }
+    }
+    if (!pending.size || queued) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      scan();
+      const list = [...pending];
+      pending.clear();
+      for (const b of list) if (b.isConnected) apply(b);
     });
   }).observe(document.body, { childList: true, subtree: true });
 }

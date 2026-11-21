@@ -617,6 +617,8 @@ app.whenReady().then(() => {
   registerSecureDns(ipcMain);
   // Kumo AI: NVIDIA-hosted model; the user's key stays encrypted in this process.
   require('./aiForecast.cjs').registerAiForecast({ ipcMain, net: require('electron').net, safeStorage, userData: app.getPath('userData') });
+  // Finnhub / Alpaca API keys: encrypted with the OS keychain (they used to be plain text in localStorage).
+  require('./secretVault.cjs').registerSecretVault({ ipcMain, safeStorage, userData: app.getPath('userData') });
   registerPublicRest(ipcMain);
   registerUserStore(ipcMain, app.getPath('userData'));
   registerSso();

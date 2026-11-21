@@ -72,6 +72,9 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
     launchMt5: (id) => ipcRenderer.invoke('bridge-mt5-launch', String(id)),
     revealMt5: (id) => ipcRenderer.invoke('bridge-mt5-reveal', String(id)),
     mt5Accounts: () => ipcRenderer.invoke('mt5-accounts-list'),
+    // Feed API keys (Finnhub / Alpaca), encrypted with the OS keychain in the main process.
+    secretGet: (name) => ipcRenderer.invoke('secret-get', String(name)),
+    secretSet: (name, value) => ipcRenderer.invoke('secret-set', String(name), String(value ?? '')),
     mt5Login: (req) => ipcRenderer.invoke('mt5-account-login', req),
     mt5Forget: (login, server) => ipcRenderer.invoke('mt5-account-forget', String(login), String(server)),
     installNt8: () => ipcRenderer.invoke('bridge-nt8-install'),

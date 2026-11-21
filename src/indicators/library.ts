@@ -482,8 +482,9 @@ export function supertrend(d: Ohlcv, factor: number, period: number): { up: numb
     if (ok(upPrev) && c1 > upPrev) u = Math.max(u, upPrev);
     if (ok(dnPrev) && c1 < dnPrev) dd = Math.min(dd, dnPrev);
     if (ok(upPrev)) {
-      if (trend === -1 && d.close[i] > dnPrev) trend = 1;
-      else if (trend === 1 && d.close[i] < upPrev) trend = -1;
+      // As TradingView's ta.supertrend: the close is compared with this bar's FINAL bands (not the previous bar's).
+      if (trend === -1 && d.close[i] > dd) trend = 1;
+      else if (trend === 1 && d.close[i] < u) trend = -1;
     }
     dir[i] = trend;
     if (trend === 1) up[i] = u;

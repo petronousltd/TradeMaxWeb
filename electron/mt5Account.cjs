@@ -71,6 +71,13 @@ function registerMt5Account({ ipcMain, app, safeStorage, userData, findTerm }) {
   app.on('will-quit', () => {
     for (const f of [...pending]) cleanup(f);
   });
+  // A crash / kill inside the 20 s window leaves the startup ini (with the password) in %TEMP%: sweep our own
+  // leftovers (tm-mt5-<16 hex>.ini, created below) at every start.
+  try {
+    for (const name of fs.readdirSync(os.tmpdir())) if (/^tm-mt5-[0-9a-f]{16}\.ini$/.test(name)) cleanup(path.join(os.tmpdir(), name));
+  } catch {
+    /* temp dir not readable */
+  }
   const read = () => {
     try {
       const a = JSON.parse(fs.readFileSync(file, 'utf8'));

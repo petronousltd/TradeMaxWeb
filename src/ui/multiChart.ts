@@ -148,6 +148,8 @@ export class MultiChart {
     for (const p of this.visiblePanes()) if (p.link.checked) this.startPane(p);
   }
 
+  private readonly lastDraw = new WeakMap<Pane, number>();
+
   /** Forces a redraw of every pane (window resize, layout change). */
   markDirty(): void {
     for (const p of this.panes) p.app.dirty = true;
@@ -159,9 +161,14 @@ export class MultiChart {
 
   /** Called from the main render loop. */
   render(opts: ChartOptions): void {
+    const now = performance.now();
     for (const p of this.visiblePanes()) {
-      if (!p.app.dirty && p.chart.offset === 0) continue;
+      // Market data redraws at most ~30 fps per pane; interaction / settings (dirty) redraw at once.
+      const due = p.app.dataDirty && now - (this.lastDraw.get(p) ?? 0) >= 33;
+      if (!p.app.dirty && !due) continue;
       p.app.dirty = false;
+      p.app.dataDirty = false;
+      this.lastDraw.set(p, now);
       p.chart.opts = { ...opts, profile: 'off', cvd: false };
       p.chart.render(p.app);
     }

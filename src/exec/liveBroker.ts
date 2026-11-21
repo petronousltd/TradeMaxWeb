@@ -54,9 +54,13 @@ export class LiveBroker implements Broker {
   private initialStop?: number;
   /** Signed qty of market child orders sent but not filled yet (max-position check of the next child). */
   private inFlight = 0;
-  private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number };
+  private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number; filledAck?: boolean };
   /** The position a flat position snapshot just closed (for a protective fill that arrives after the snapshot). */
   private lastClosed?: { netQty: number; avg: number; risk: number; owner?: string; at: number };
+  /** True while late exit fills of a position the broker already reported flat are still being booked. */
+  get closingPending(): boolean {
+    return !!this.lastClosed;
+  }
   private readonly fillCbs: Array<(f: Fill, source: string | undefined) => void> = [];
   private readonly rejectCbs: Array<(id: string, reason: string) => void> = [];
 
@@ -254,6 +258,12 @@ export class LiveBroker implements Broker {
       // An entry that ended without (completely) filling — expired DAY / FOK order, cancelled at the broker — is no
       // longer working; otherwise every later entry would be refused as "already open". Fills arrive as fill events.
       if (this.pending && ev.id === this.pending.id && TERMINAL_ACK.has(ev.status.toLowerCase())) this.pending = undefined;
+      // "filled": the broker filled what it accepted — possibly less than asked (the adapter rounded the size down to
+      // the lot step), so the filled-qty check alone would leave the entry pending forever and refuse every later one.
+      else if (this.pending && ev.id === this.pending.id && ev.status.toLowerCase() === 'filled') {
+        if (this.netQty !== 0) this.pending = undefined; // the fill was already booked (with its stop / target)
+        else this.pending.filledAck = true; // the fill follows: it clears the entry after using its stop / target
+      }
       return;
     }
     if (ev.t === 'fill') {
@@ -295,16 +305,19 @@ export class LiveBroker implements Broker {
     // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
     if (this.netQty === 0 && ev.role !== 'entry') {
       const lc = this.lastClosed;
-      this.lastClosed = undefined;
       if (lc && Math.sign(lc.netQty) !== Math.sign(delta) && this.d.now() - lc.at < 120_000) {
         const dir = lc.netQty > 0 ? 1 : -1;
         const closed = Math.min(ev.qty, Math.abs(lc.netQty));
+        // A multi-lot exit can arrive as several fills: book each against what is left, clear only when all closed.
+        const left = Math.abs(lc.netQty) - closed;
+        if (left > 1e-9) lc.netQty = dir * left;
+        else this.lastClosed = undefined;
         const kind: Fill['kind'] = ev.role === 'sl' ? 'stop' : ev.role === 'tp' ? 'target' : 'flatten';
         this.emit(
           { kind, side: dir > 0 ? 'long' : 'short', price: ev.price, qty: closed, ts: ev.ts, points: (ev.price - lc.avg) * dir * closed, r: lc.risk > 0 ? ((ev.price - lc.avg) * dir) / lc.risk : 0, reason: ev.role === 'exit' ? 'bridge exit' : undefined },
           lc.owner ?? this.pending?.source,
         );
-      }
+      } else this.lastClosed = undefined;
       return;
     }
     const prev = this.netQty;
@@ -325,7 +338,7 @@ export class LiveBroker implements Broker {
         this.position.entry = this.avg;
         this.position.risk = Math.abs(this.avg - (this.initialStop ?? this.position.stop));
       }
-      if (p && Math.abs(next) >= p.qty) this.pending = undefined;
+      if (p && (Math.abs(next) >= p.qty || p.filledAck)) this.pending = undefined;
       this.emit({ kind: 'entry', side, price: ev.price, qty: ev.qty, ts: ev.ts, reason: p?.tag }, source ?? this.owner);
       return;
     }

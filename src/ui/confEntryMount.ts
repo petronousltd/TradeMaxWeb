@@ -116,6 +116,15 @@ export const CE_UI_DEFAULTS: ConfEntrySettings = {
 };
 
 /** Saved settings (also read by the scan). */
+/** A number field's value clamped to its min / max, rounded when the field steps in whole numbers. */
+function clampCe(f: { min?: number; max?: number; step?: number }, n: number): number {
+  let v = n;
+  if (f.min !== undefined) v = Math.max(f.min, v);
+  if (f.max !== undefined) v = Math.min(f.max, v);
+  if (f.step !== undefined && Number.isInteger(f.step)) v = Math.round(v);
+  return v;
+}
+
 export function loadConfEntrySettings(): ConfEntrySettings {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ConfEntrySettings>;
@@ -219,6 +228,13 @@ const FORM: Array<[string, Field[]]> = [
 export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
   const S = loadConfEntrySettings();
+  // Saved numbers back inside each field's range (an out-of-range swing length threw on every frame and was saved).
+  for (const f of FORM.flatMap(([, fs]) => fs)) {
+    if (f.t !== 'num') continue;
+    const rec = S as unknown as Record<string, unknown>;
+    const v = rec[f.k];
+    if (typeof v === 'number') rec[f.k] = Number.isFinite(v) ? clampCe(f, v) : (f.min ?? 0);
+  }
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -717,7 +733,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     if (f.t === 'bool') rec[k] = inp.checked;
     else if (f.t === 'num') {
       const n = Number(inp.value);
-      if (Number.isFinite(n)) rec[k] = n;
+      if (Number.isFinite(n)) rec[k] = clampCe(f, n);
     } else rec[k] = typeof S[k] === 'number' ? Number(inp.value) : inp.value;
     changed();
   };

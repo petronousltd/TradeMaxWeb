@@ -745,7 +745,11 @@ function createVendorNet(opts) {
       for (const l of lines) if (/\{\{/.test(l) && !/^S,SET (LOGINID,\{\{login\}\}|PASSWORD,\{\{password\}\})\r?$/.test(l)) return undefined;
       const login = secret('iqfeed', 'login');
       const password = secret('iqfeed', 'password');
-      return lines.map((l) => l.replace('{{login}}', login ?? '').replace('{{password}}', password ?? '')).join('\n');
+      // Replacer functions: a "$&", "$'" or "$$" in a password must stay literal (a replacement STRING expands them),
+      // and each line only gets its own placeholder (a login containing "{{password}}" must never receive it).
+      return lines
+        .map((l) => (/^S,SET LOGINID,/.test(l) ? l.replace('{{login}}', () => login ?? '') : /^S,SET PASSWORD,/.test(l) ? l.replace('{{password}}', () => password ?? '') : l))
+        .join('\n');
     }
     if (DX_PRESETS.includes(c.vendor)) {
       let j;

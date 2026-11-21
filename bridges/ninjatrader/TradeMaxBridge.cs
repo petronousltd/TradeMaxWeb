@@ -425,6 +425,23 @@ namespace NinjaTrader.NinjaScript.Indicators
             int sp1 = req.IndexOf(' ');
             int sp2 = sp1 >= 0 ? req.IndexOf(' ', sp1 + 1) : -1;
             if (sp1 > 0 && sp2 > sp1) path = req.Substring(sp1 + 1, sp2 - sp1 - 1);
+            // Only TradeMax may connect: browsers always send Origin, so a web page (any http/https site open in the
+            // user's browser) is refused. Allowed: no Origin (native clients), "null" / file:// (the desktop app),
+            // and localhost (the dev preview).
+            const string originHeader = "Origin:";
+            int oi = req.IndexOf("\r\n" + originHeader, StringComparison.OrdinalIgnoreCase);
+            if (oi >= 0)
+            {
+                string origin = req.Substring(oi + 2 + originHeader.Length).Split('\r')[0].Trim().ToLowerInvariant();
+                bool okOrigin = origin == "null" || origin.StartsWith("file://")
+                    || origin.StartsWith("http://localhost") || origin.StartsWith("http://127.0.0.1");
+                if (!okOrigin)
+                {
+                    byte[] deny = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    stream.Write(deny, 0, deny.Length);
+                    return false;
+                }
+            }
             const string keyHeader = "Sec-WebSocket-Key:";
             int i = req.IndexOf(keyHeader, StringComparison.OrdinalIgnoreCase);
             if (i < 0) return false;

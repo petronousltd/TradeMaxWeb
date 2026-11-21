@@ -159,8 +159,10 @@ export class OrderflowApp {
   status: { state: FeedStatus; detail?: string } = { state: 'stopped' };
   tradeCount = 0;
   lastTrade?: Trade;
-  /** Set whenever something visible changed; the render loop clears it. */
+  /** Set whenever something visible changed (interaction, settings); the render loop redraws at once and clears it. */
   dirty = true;
+  /** Set by market data (trades, book updates); the render loop redraws for it at most ~30 times a second. */
+  dataDirty = false;
 
   private derivedCache?: { at: number; bars: number; value: Derived };
   /** Off-thread analytics for derived(); undefined in node (tests keep the sync path). */
@@ -829,7 +831,7 @@ export class OrderflowApp {
       this.pushEvent({ ts: t.ts, level: 'signal', text: `Book absorption (${bookSignal.kind}) ${bookSignal.volume} @ ${t.price}` });
     }
     if (this.absorptions.length > 500) this.absorptions.splice(0, this.absorptions.length - 500);
-    this.dirty = true;
+    this.dataDirty = true;
   }
 
   private onBook(b: BookSnapshot): void {
@@ -850,7 +852,7 @@ export class OrderflowApp {
       if (w.kind === 'spoof') this.detectorMark(w.ts, w.price, w.side === 'bid' ? '#ff8a80' : '#69f0ae', `spoof? ${what} ${+w.peak.toPrecision(3)} pulled ${w.distanceRows} rows away (${Math.round(w.ageMs / 1000)}s)`, 'warn');
       else this.detectorMark(w.ts, w.price, '#9e9e9e', `${what} ${+w.peak.toPrecision(3)} pulled`, undefined);
     }
-    this.dirty = true;
+    this.dataDirty = true;
   }
 
   pushEvent(e: StrategyEvent): void {

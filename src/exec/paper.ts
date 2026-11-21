@@ -47,6 +47,10 @@ export interface Fill {
 export class PaperBroker implements Broker {
   position?: Position;
   private pending?: { side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; child?: boolean };
+  /** An entry is waiting for the next trade to fill (enter() is ignored meanwhile). */
+  get hasPending(): boolean {
+    return !!this.pending;
+  }
   private flattenReason?: string;
   private readonly listeners: Array<(f: Fill) => void> = [];
 

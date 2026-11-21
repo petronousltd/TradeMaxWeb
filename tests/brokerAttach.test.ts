@@ -175,4 +175,30 @@ describe('review fixes: broker links in LIVE', () => {
     expect(fills).toEqual(['entry long 1', 'stop long 1']);
     expect(manual.enterChecked('long', 1, 59_800, 60_400, 'ATM')).toBeUndefined(); // no phantom position blocks a new entry
   });
+
+  it('a multi-lot stop split into several fills after the flat snapshot books every fill (audit fix)', () => {
+    const feed = new FakeFeed();
+    const adapter = new FakeAdapter();
+    const kind: BrokerKind = { broker: 'fakebroker', label: 'Fake broker', feedKinds: ['fakevenue'], setup: '', create: () => adapter };
+    attachBroker(feed, kind, transport({}), { now: () => NOON });
+    feed.start();
+    const link = (feed as unknown as { bridge: import('../src/feeds/bridgeProtocol').BridgeLink }).bridge;
+    const live = new LiveTrading(memoryKV(), () => NOON);
+    live.setLimits({ maxQtyPerOrder: 5, maxPosition: 5, maxRiskPerTrade: 1000, maxDailyLoss: 3000 });
+    live.arm({ mode: 'live-manual', link, account: 'ACC-1', typed: 'ACC-1', symbol: 'BTCUSDT', feedKind: 'fakevenue', pointValue: 1, tick: 0.1, lastPrice: () => 60_000 });
+    live.confirmFn = () => true;
+    const fills: string[] = [];
+    live.onLiveFill((e) => fills.push(`${e.fill.kind} ${e.fill.side} ${e.fill.qty}`));
+    const manual = new OrderRouter(new PaperBroker(), live).for('manual');
+    expect(manual.enterChecked('long', 3, 59_900, 60_400, 'ATM')).toBeUndefined();
+    const ctx = adapter.ctx!;
+    ctx.emit({ t: 'fill', id: 'x', account: 'ACC-1', symbol: 'BTCUSDT', side: 'buy', qty: 3, price: 60_000, ts: NOON, role: 'entry' });
+    ctx.emit({ t: 'position', account: 'ACC-1', symbol: 'BTCUSDT', qty: 3, avg: 60_000 });
+    ctx.emit({ t: 'position', account: 'ACC-1', symbol: 'BTCUSDT', qty: 0, avg: 0 });
+    for (let k = 0; k < 3; k++) ctx.emit({ t: 'fill', id: `y${k}`, account: 'ACC-1', symbol: 'BTCUSDT', side: 'sell', qty: 1, price: 59_900, ts: NOON + 1000 + k, role: 'sl' });
+    expect(fills).toEqual(['entry long 3', 'stop long 1', 'stop long 1', 'stop long 1']);
+    // A 4th stray fill after all 3 lots were booked is dropped (nothing left to close).
+    ctx.emit({ t: 'fill', id: 'y9', account: 'ACC-1', symbol: 'BTCUSDT', side: 'sell', qty: 1, price: 59_900, ts: NOON + 2000, role: 'sl' });
+    expect(fills.length).toBe(4);
+  });
 });

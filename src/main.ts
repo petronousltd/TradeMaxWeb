@@ -5,6 +5,7 @@ import './ui/winScope';
 // Second: the user's indicator settings go into the tools' defaults before any tool module copies them.
 import { mountIndicatorSettings } from './ui/indicatorSettings';
 import { AppConfig, fmtUsd, OrderflowApp } from './app';
+import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
@@ -107,42 +108,39 @@ function isAroundTheClock(kind: string): boolean {
   return isCrypto(kind) || isCryptoComposite(kind) || kind === 'deriv';
 }
 
-// API keys for the free keyed feeds: typed by the user, kept in this browser's localStorage only,
-// sent only to the vendor's own endpoint by the feed adapter. Never logged.
-const KEY_FIELDS = ['finnhubKey', 'alpacaKey', 'alpacaSecret'] as const;
+// API keys for the free keyed feeds: typed by the user, sent only to the vendor's own endpoint by the feed adapter,
+// never logged. Desktop app: stored encrypted with the OS keychain (src/feeds/keyStore.ts → electron/secretVault.cjs);
+// old plain-text localStorage copies are migrated once and wiped.
 function readKeys(): FeedKeys {
   const v = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value.trim() ?? '';
   return { finnhubKey: v('finnhubKey'), alpacaKey: v('alpacaKey'), alpacaSecret: v('alpacaSecret') };
 }
-for (const id of KEY_FIELDS) {
-  const el = document.getElementById(id) as HTMLInputElement | null;
-  if (!el) continue;
-  try {
-    el.value = localStorage.getItem(`trademax.${id}`) ?? '';
-  } catch {
-    /* storage unavailable */
+void loadFeedKeys().then(() => {
+  for (const id of FEED_KEY_NAMES) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el && !el.value) el.value = feedKey(id);
   }
-  el.addEventListener('change', () => {
-    try {
-      if (el.value.trim()) localStorage.setItem(`trademax.${id}`, el.value.trim());
-      else localStorage.removeItem(`trademax.${id}`);
-    } catch {
-      /* storage unavailable */
-    }
-  });
+});
+for (const id of FEED_KEY_NAMES) {
+  const el = document.getElementById(id) as HTMLInputElement | null;
+  if (el) el.addEventListener('change', () => void setFeedKey(id, el.value));
 }
 /** Crypto-like feeds that are not a single venue/symbol. */
 function isCryptoComposite(kind: string): boolean {
   return kind === 'multi' || kind === 'multi-open' || kind === 'spread';
 }
 
+/** Rarely used windows / scanners load as separate chunks right after startup (smaller main bundle). */
+const lazyMounts: Array<Promise<unknown>> = [];
 const app = new OrderflowApp(makeConfig());
 const chart = new ChartView($<HTMLCanvasElement>('chart'), readViewOpts());
 const dom = new DomView($<HTMLCanvasElement>('dom'));
-const surface = new DomSurfaceView($<HTMLCanvasElement>('domSurface'));
+// The 3D depth surface (WebGL context + shader compile) is created on first use, not at startup.
+let surface: DomSurfaceView | undefined;
 let surfaceOn = false;
 $('domMode').addEventListener('click', () => {
   surfaceOn = !surfaceOn;
+  if (surfaceOn) surface ??= new DomSurfaceView($<HTMLCanvasElement>('domSurface'));
   $('dom').hidden = surfaceOn;
   $('domSurface').hidden = !surfaceOn;
   $('domMode').textContent = surfaceOn ? 'Ladder' : '3D surface';
@@ -679,12 +677,17 @@ function frame(now: number): void {
     if (frameErrors++ < 5) console.error('render frame failed', e);
   }
 }
+/** Market-data redraws are capped (~30 fps); interaction and settings redraw on the next frame. */
+const DATA_FRAME_MS = 33;
+let lastDraw = 0;
 function drawFrame(now: number): void {
-  if (app.dirty || chart.offset > 0) {
+  if (app.dirty || (app.dataDirty && now - lastDraw >= DATA_FRAME_MS)) {
     app.dirty = false;
+    app.dataDirty = false;
+    lastDraw = now;
     chart.render(app);
     if (surfaceOn) {
-      if (app.heatmap && app.grid) surface.render(app.heatmap, app.grid, { rowsEachSide: 60, columns: 240 });
+      if (app.heatmap && app.grid) surface?.render(app.heatmap, app.grid, { rowsEachSide: 60, columns: 240 });
     } else if (app.feed instanceof AggregateFeed) mbView.render(app.feed.multibook(), app.feed.venues());
     else dom.render(app);
   }
@@ -843,21 +846,17 @@ mountOrderflowSuite({ app, chart });
 import { mountMarketplaceSuite } from './ui/marketplaceSuiteMount';
 mountMarketplaceSuite({ app, chart });
 import { mountRibbonDropdowns } from './ui/ribbonDropdowns';
-import { mountQuantLab } from './ui/quantLabMount';
-mountQuantLab({ app });
-import { mountArbDesk } from './ui/arbDeskMount';
-mountArbDesk({ app });
+lazyMounts.push(import('./ui/quantLabMount').then((m) => m.mountQuantLab({ app })));
+lazyMounts.push(import('./ui/arbDeskMount').then((m) => m.mountArbDesk({ app })));
 import { mountMiniScreens } from './ui/miniScreens';
 mountMiniScreens({ app });
 // Home → Connection (status light, Connections mini screen, Recent ▾, Auto-connect) + Panels.
-import { mountConnectionsHub } from './ui/connectionsHubMount';
-mountConnectionsHub({ app, indicators: indicatorsHandle.manager });
+lazyMounts.push(import('./ui/connectionsHubMount').then((m) => m.mountConnectionsHub({ app, indicators: indicatorsHandle.manager })));
 import { mountFeedBridges } from './ui/feedBridgesMount';
 mountFeedBridges({ app, feedKind: () => $<HTMLSelectElement>('feed').value, symbol: () => val('symbol') });
 import { mountBridgeSetup } from './ui/bridgeSetupMount';
 mountBridgeSetup({ app, feedKind: () => $<HTMLSelectElement>('feed').value });
-import { mountVendorConnections } from './ui/vendorConnectionsMount';
-mountVendorConnections();
+lazyMounts.push(import('./ui/vendorConnectionsMount').then((m) => m.mountVendorConnections()));
 import { mountTvSignals } from './ui/tvSignalsMount';
 mountTvSignals({ app });
 import { mountLiveTrading } from './ui/liveTradingMount';
@@ -866,8 +865,7 @@ mountLiveTrading({ app });
 import { mountTradeRoute } from './ui/tradeRouteMount';
 mountTradeRoute({ app });
 // Indicators & Strategies → Reversal scan (after mountMiniScreens: it registers a mini window).
-import { mountReversalScan } from './ui/reversalScanMount';
-mountReversalScan({ app });
+lazyMounts.push(import('./ui/reversalScanMount').then((m) => m.mountReversalScan({ app })));
 // File → Account: Petronous SSO user + Sign out (desktop app).
 import { mountSsoAccount } from './ui/ssoAccountMount';
 mountSsoAccount();
@@ -916,20 +914,16 @@ mountFlowPack({ app, chart });
 // Indicators → Trade manager ▾ (and Trade → Trade manager): the professional trade calculator. Before the dropdowns fold the group.
 import { mountTradeCalc } from './ui/tradeCalcMount';
 mountTradeCalc({ app, chart });
-import { mountPropCalc } from './ui/propCalcMount';
-mountPropCalc({ app });
+lazyMounts.push(import('./ui/propCalcMount').then((m) => m.mountPropCalc({ app })));
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
 const quantumFlow = mountQuantumFlow({ app, chart });
 // Indicators → Institutional ▾ → ⚛ Cross-exchange lead-lag window.
-import { mountLeadLag } from './ui/leadLagMount';
-mountLeadLag({ app });
-import { mountFxVenues } from './ui/fxVenuesMount';
-mountFxVenues({ app });
+lazyMounts.push(import('./ui/leadLagMount').then((m) => m.mountLeadLag({ app })));
+lazyMounts.push(import('./ui/fxVenuesMount').then((m) => m.mountFxVenues({ app })));
 import { mountLiquidityMap } from './ui/liquidityMapMount';
 mountLiquidityMap({ app, chart });
-import { mountLiquidityScan } from './ui/liquidityScanMount';
-mountLiquidityScan({ app });
+lazyMounts.push(import('./ui/liquidityScanMount').then((m) => m.mountLiquidityScan({ app })));
 import { mountTmScanners } from './ui/tmScannerMount';
 mountTmScanners({ app, chart });
 import { mountDrt } from './ui/drtMount';
@@ -947,35 +941,31 @@ import { mountOptionTactics } from './ui/optionTacticsMount';
 mountOptionTactics({ app, chart });
 import { mountBookPatterns } from './ui/bookPatternsMount';
 mountBookPatterns({ app, chart });
-import { mountToolScan } from './ui/toolScanMount';
-mountToolScan({ app });
+lazyMounts.push(import('./ui/toolScanMount').then((m) => m.mountToolScan({ app })));
 // RESEARCH: Global FX vol (CTVOL), HAR vol forecast, 151 Strategies + factor scan.
-import { mountResearch } from './ui/researchMount';
-mountResearch({ app, chart, indicators: indicatorsHandle.manager });
+lazyMounts.push(import('./ui/researchMount').then((m) => m.mountResearch({ app, chart, indicators: indicatorsHandle.manager })));
 // ALCHEMY: Trading Alchemy strategies manual + the Alchemist SMC e-book.
-import { mountAlchemy } from './ui/alchemyMount';
-mountAlchemy({ app, chart });
+lazyMounts.push(import('./ui/alchemyMount').then((m) => m.mountAlchemy({ app, chart })));
 // ICC (Trades By Sci): Indication → Correction → Continuation.
 import { mountIcc } from './ui/iccMount';
 mountIcc({ app, chart });
+// Trading journal dashboard (Home / Trade → Journal, Ctrl+J): calendar, analytics, PDF / Excel export.
+import { mountJournalDashboard } from './ui/journalDashboard';
+mountJournalDashboard({ app });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
-import { mountDrtCdxScan } from './ui/drtCdxScanMount';
-mountDrtCdxScan({ app });
+lazyMounts.push(import('./ui/drtCdxScanMount').then((m) => m.mountDrtCdxScan({ app })));
 import { mountCrt } from './ui/crtMount';
 mountCrt({ app, chart });
-import { mountCrtScan } from './ui/crtScanMount';
-mountCrtScan({ app });
+lazyMounts.push(import('./ui/crtScanMount').then((m) => m.mountCrtScan({ app })));
 import { mountMsnr } from './ui/msnrMount';
 mountMsnr({ app, chart });
-import { mountMsnrScan } from './ui/msnrScanMount';
-mountMsnrScan({ app });
+lazyMounts.push(import('./ui/msnrScanMount').then((m) => m.mountMsnrScan({ app })));
 import { mountFlipCalc } from './ui/flipCalcMount';
 mountFlipCalc({ app, chart });
 import { mountConfEntry } from './ui/confEntryMount';
 mountConfEntry({ app, chart });
-import { mountConfEntryScan } from './ui/confEntryScanMount';
-mountConfEntryScan({ app });
+lazyMounts.push(import('./ui/confEntryScanMount').then((m) => m.mountConfEntryScan({ app })));
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';
@@ -992,23 +982,25 @@ import { clearChartAll, mountChartViewControls } from './ui/chartViewControls';
 mountChartViewControls({ app, chart, templates: templatesHandle, drawings: drawingHandle.tools });
 
 // Last: collapse every Indicators-ribbon group (including ones added by the mounts above) into dropdowns.
-mountRibbonDropdowns();
-// Chart ribbon: chart type, profile, zoom and snapshot stay as buttons; the settings groups become dropdowns.
-mountRibbonDropdowns('[data-rpane="chartR"]', { keep: ['Chart type', 'Profile', 'Navigate', 'Snapshot'], caption: 'Chart settings', plain: true });
-// Command icons — monochrome line icons (after the dropdowns so menu items are covered too).
 import { mountCommandIcons } from './ui/commandIcons';
-// One Indicators & Strategies tab: moves every indicator / level / signal / strategy group into named groups.
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
-mountRibbonOrganize();
-// The hidden indicator values window; its Settings button joins the organised Indicators group.
-mountIndicatorSettings({ app });
-mountCommandIcons();
-// Monochrome line icons instead of colour emoji everywhere else (DOM and canvas text).
 import { installIcons } from './ui/icons';
-installIcons();
-// Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
 import { mountRibbonFit } from './ui/ribbonFit';
-mountRibbonFit();
+void Promise.allSettled(lazyMounts).then(() => {
+  mountRibbonDropdowns();
+  // Chart ribbon: chart type, profile, zoom and snapshot stay as buttons; the settings groups become dropdowns.
+  mountRibbonDropdowns('[data-rpane="chartR"]', { keep: ['Chart type', 'Profile', 'Navigate', 'Snapshot'], caption: 'Chart settings', plain: true });
+  // Command icons — monochrome line icons (after the dropdowns so menu items are covered too).
+  // One Indicators & Strategies tab: moves every indicator / level / signal / strategy group into named groups.
+  mountRibbonOrganize();
+  // The hidden indicator values window; its Settings button joins the organised Indicators group.
+  mountIndicatorSettings({ app });
+  mountCommandIcons();
+  // Monochrome line icons instead of colour emoji everywhere else (DOM and canvas text).
+  installIcons();
+  // Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
+  mountRibbonFit();
+});
 // A brand-new install starts with a clean chart: candles only — no indicators, overlays, analysis layers or drawings.
 if (FRESH_INSTALL) {
   // The calculators' levels only draw while their window is open: keep their "show on chart" default.

@@ -890,6 +890,19 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const o = parts.reduce<Record<string, unknown>>((acc, p) => acc[p] as Record<string, unknown>, S as unknown as Record<string, unknown>);
     o[last] = v;
   };
+  // Numbers stay inside each field's range (an out-of-range swing length used to throw on every frame and was saved).
+  const clampNum = (f: Extract<Field, { t: 'num' }>, n: number): number => {
+    let v = n;
+    if (f.min !== undefined) v = Math.max(f.min, v);
+    if (f.max !== undefined) v = Math.min(f.max, v);
+    if (f.step !== undefined && Number.isInteger(f.step)) v = Math.round(v);
+    return v;
+  };
+  for (const f of FORM.flatMap(([, fs]) => fs)) {
+    if (f.t !== 'num') continue;
+    const v = get(f.k);
+    if (typeof v === 'number') set(f.k, Number.isFinite(v) ? clampNum(f, v) : (f.min ?? 0));
+  }
   const fieldHtml = (f: Field): string => {
     const v = get(f.k);
     const id = `data-msnr="${f.k}"`;
@@ -947,7 +960,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (f.t === 'bool') set(k, inp.checked);
     else if (f.t === 'num') {
       const n = Number(inp.value);
-      if (Number.isFinite(n)) set(k, n);
+      if (Number.isFinite(n)) set(k, clampNum(f, n));
     } else if (f.t === 'sel') set(k, typeof get(k) === 'number' ? Number(inp.value) : inp.value);
     else set(k, inp.value);
     changed();

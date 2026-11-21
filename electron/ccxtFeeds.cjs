@@ -271,6 +271,7 @@ async function recentTrades(id, raw, since, maxTrades, deadlineMs) {
   const cs = contractSize(market);
   const inv = isInverse(market);
   const out = [];
+  const seen = new Set();
   let until;
   for (let page = 0; page < 200 && Date.now() < end && out.length < maxTrades; page++) {
     let rows;
@@ -283,11 +284,15 @@ async function recentTrades(id, raw, since, maxTrades, deadlineMs) {
       break; // the venue rejects paging back (e.g. `until` unsupported): keep the contiguous part
     }
     if (!rows) break;
-    const older = until === undefined ? rows : rows.filter((t) => t.timestamp < until);
+    // Keep the boundary millisecond (<=): a 1000-trade page can end in the middle of one, and `< until` dropped the
+    // rest of that millisecond's trades. Trade ids de-duplicate the overlap; a page with nothing new ends paging.
+    const older = (until === undefined ? rows : rows.filter((t) => t.timestamp <= until)).filter((t) => !seen.has(String(t.id ?? `${t.timestamp}:${t.price}:${t.amount}`)));
     if (!older.length) break; // the venue does not page back (or nothing older): keep what is contiguous
     for (const t of older) {
+      const id = String(t.id ?? `${t.timestamp}:${t.price}:${t.amount}`);
+      seen.add(id);
       const w = wireTrade(t, cs, inv);
-      if (w) out.push([...w, String(t.id ?? `${t.timestamp}:${t.price}:${t.amount}`)]);
+      if (w) out.push([...w, id]);
     }
     const oldest = Math.min(...older.map((t) => t.timestamp));
     if (oldest <= since) break;

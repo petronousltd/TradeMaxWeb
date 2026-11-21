@@ -163,21 +163,31 @@ export function barsToPath(bars: readonly OhlcBar[], timeframeMs: number): Price
  * Classic Renko: a new brick in the trend direction needs one box beyond the last brick, a reversal needs one
  * box beyond the far side of the last brick (two boxes from its extreme).
  */
-export function renko(points: readonly PricePoint[], box: number): SeriesBar[] {
+/** Hard cap on generated bricks / range bars: a too-small box can never freeze the renderer. */
+const MAX_PRICE_BARS = 200_000;
+/** A box size as a finite number of at least one millionth of the price (strings / tiny values from settings). */
+function safeBox(points: readonly PricePoint[], box: number): number {
+  const b = Number(box);
+  if (!(b > 0) || !Number.isFinite(b)) return NaN;
+  return Math.max(b, Math.abs(points[0]?.price ?? 0) * 1e-6);
+}
+
+export function renko(points: readonly PricePoint[], boxIn: number): SeriesBar[] {
   const out: SeriesBar[] = [];
+  const box = safeBox(points, boxIn);
   if (!points.length || !(box > 0)) return out;
   let hi = points[0].price;
   let lo = hi;
   let vol = 0;
   for (const p of points) {
     vol += p.volume;
-    while (p.price >= hi + box - 1e-12) {
+    while (p.price >= hi + box - 1e-12 && out.length < MAX_PRICE_BARS) {
       out.push({ start: p.ts, open: hi, close: hi + box, high: hi + box, low: hi, volume: vol });
       vol = 0;
       lo = hi;
       hi += box;
     }
-    while (p.price <= lo - box + 1e-12) {
+    while (p.price <= lo - box + 1e-12 && out.length < MAX_PRICE_BARS) {
       out.push({ start: p.ts, open: lo, close: lo - box, high: lo, low: lo - box, volume: vol });
       vol = 0;
       hi = lo;
@@ -188,12 +198,14 @@ export function renko(points: readonly PricePoint[], box: number): SeriesBar[] {
 }
 
 /** Range bars: every bar spans exactly `range` (the last one may be forming). Gaps produce several bars. */
-export function rangeBars(points: readonly PricePoint[], range: number): SeriesBar[] {
+export function rangeBars(points: readonly PricePoint[], rangeIn: number): SeriesBar[] {
   const out: SeriesBar[] = [];
+  const range = safeBox(points, rangeIn);
   if (!points.length || !(range > 0)) return out;
   let cur: SeriesBar = { start: points[0].ts, open: points[0].price, high: points[0].price, low: points[0].price, close: points[0].price, volume: 0 };
   for (const p of points) {
     for (;;) {
+      if (out.length >= MAX_PRICE_BARS) break;
       if (p.price > cur.low + range + 1e-12) {
         const top = cur.low + range;
         cur.high = cur.close = top;
