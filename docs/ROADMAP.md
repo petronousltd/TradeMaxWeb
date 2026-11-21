@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.59 — ICC (Indication · Correction · Continuation)
+
+- Indicators & Strategies → ICC (src/indicators/icc.ts, src/ui/iccMount.ts): the Trades By Sci method as taught in
+  "Master ICC Trading: The A-Z Guide" (Taps Trades). 4H + 1H trends must agree; Indication = low → high → higher low →
+  close beyond the high (level of interest on the candle body or wick); Correction = close back through the level while
+  the higher low holds; the chart timeframe's break of structure after the correction; Continuation entry on the break
+  back through the level (no candle close needed) in the London (03:00 NY) or New York (09:30 NY) session only; target
+  = the indication extreme with half off at the halfway point; stop below the correction swing (or halfway); no entries
+  ±10 min around high-impact USD news (economic calendar); a break that comes past halfway to the target is "missed",
+  not chased. Shorts mirror. Chart layer (level, higher low, I / C markers, shift, trade box, R), trend-alignment card,
+  alerts on indication / correction / continuation; click again to remove, right-click for settings; Clear chart aware.
+
 ## v1.42.58 — Clear chart, clean first launch, toggle-off buttons, remembered overlays
 
 - Clear chart (Indicators & Strategies → CHART, and View → Chart clarity): every indicator, overlay, analysis layer,

@@ -955,6 +955,9 @@ mountResearch({ app, chart, indicators: indicatorsHandle.manager });
 // ALCHEMY: Trading Alchemy strategies manual + the Alchemist SMC e-book.
 import { mountAlchemy } from './ui/alchemyMount';
 mountAlchemy({ app, chart });
+// ICC (Trades By Sci): Indication → Correction → Continuation.
+import { mountIcc } from './ui/iccMount';
+mountIcc({ app, chart });
 import { mountCdx } from './ui/cdxMount';
 mountCdx({ app, chart });
 import { mountDrtCdxScan } from './ui/drtCdxScanMount';
