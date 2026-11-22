@@ -16,26 +16,14 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CrtBar, CrtEntry, CrtSetup, crtState, CrtState, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import { CRT_UI_DEFAULTS, crtParamsOf, CrtSettings } from './crtMount';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.crtScan.v1';
 const M = 60_000;
 const H = 3_600_000;
-const CRT_TFS: Array<[number, string]> = [
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [30 * M, '30m'],
-  [H, '1H'],
-  [4 * H, '4H'],
-  [24 * H, '1D'],
-];
+const CRT_TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** Entries run on a lower timeframe than the CRT candle (1m is the lowest: a 1m CRT candle has none below it). */
-const ENTRY_TFS: Array<[number, string]> = [
-  [M, '1m'],
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [30 * M, '30m'],
-  [H, '1H'],
-];
+const ENTRY_TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 const MODEL_TXT: Record<CrtEntry['model'], string> = { fibo: 'CRT Fibo', ifvg: 'iFVG', demand: 'Demand / Supply', golden: 'Golden Zone' };
 /** Lower = more actionable. */
 const RANK: Record<CrtState, number> = { Unconfirmed: 0, Confirmed: 1, 'Entry hit': 2, TP1: 3, TP2: 4, TP3: 6, SL: 7, Waiting: 9 };

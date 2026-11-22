@@ -1,0 +1,381 @@
+/**
+ * Sweeps + IFVG scan — Indicators & Strategies → Sweeps+IFVG → 🔎 IFVG scan: the Liquidity Sweeps + Inverse FVGs engine
+ * (src/indicators/sweepsIfvg.ts, glue in src/indicators/sweepsIfvgScan.ts) on many assets at once, with the user's
+ * saved Sweeps + IFVG settings (trademax.sweepsIfvg.v1). Per asset: the most actionable state (filled and in trade → an
+ * IFVG after a sweep with its limit waiting → a fresh sweep waiting for its IFVG → last finished), entry / stop / target /
+ * RR, how far price is from the entry in ticks, and the asset's own record. Auto refresh + alerts on stage changes.
+ * 📈 opens the asset on the chart with Sweeps + IFVG on. Signals only.
+ *
+ * Usage (main.ts, after mountSweepsIfvg): mountSweepsIfvgScan({ app });
+ */
+import type { OrderflowApp } from '../app';
+import type { FootprintBar } from '../core/types';
+import { PriceGrid } from '../core/types';
+import { TIMEFRAMES } from '../core/timeframes';
+import { fetchHistoryBars } from '../feeds/history';
+import { createFeed } from '../feeds/registry';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { AlcBar } from '../indicators/alchemist';
+import { parseWatchlist } from '../indicators/iccScan';
+import { tickDecimals } from '../indicators/sweepsIfvg';
+import { SWEEPS_STAGE_RANK, SWEEPS_STAGE_TEXT, SweepsScanHit, sweepsScanBars, sweepsStageAlerts } from '../indicators/sweepsIfvgScan';
+import { loadSweepsIfvgUi, sweepsIfvgParamsFor } from './sweepsIfvgMount';
+
+const KEY = 'trademax.sweepsIfvgScan.v1';
+const M = 60_000;
+const H = 3_600_000;
+const TFS = TIMEFRAMES;
+type Filter = 'live' | 'open' | 'all';
+const FILTERS: Array<[Filter, string]> = [
+  ['live', 'Armed sweeps + signals + in trade'],
+  ['open', 'In trade only'],
+  ['all', 'Every asset'],
+];
+const AUTOS: Array<[number, string]> = [
+  [0, 'Off'],
+  [1, '1 min'],
+  [5, '5 min'],
+  [15, '15 min'],
+];
+interface ScanSettings {
+  tf: number;
+  source: 'market' | 'list';
+  list: string;
+  max: number;
+  filter: Filter;
+  auto: number;
+  alerts: boolean;
+  entriesOnly: boolean;
+}
+const DEFAULTS: ScanSettings = { tf: 5 * M, source: 'market', list: '', max: 80, filter: 'all', auto: 0, alerts: true, entriesOnly: false };
+interface Row {
+  info: SymbolInfo;
+  hit?: SweepsScanHit;
+  err?: string;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? (ms % H === 0 ? `${ms / H}H` : ms % M === 0 ? `${ms / M}m` : `${ms / 1000}s`);
+const fmtTime = (t: number | undefined) => {
+  if (t === undefined) return '';
+  const d = new Date(t);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`;
+};
+const fR = (r: number | undefined) => (r === undefined ? '' : ` ${r >= 0 ? '+' : ''}${r.toFixed(2)}R`);
+
+export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  const S: ScanSettings = (() => {
+    try {
+      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>) };
+    } catch {
+      return { ...DEFAULTS };
+    }
+  })();
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(S));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  let rows: Row[] = [];
+  let scanKind = '';
+  let running: AbortController | undefined;
+  let progress = '';
+  let lastScan = 0;
+  let seen = new Map<string, string>();
+  const bodies = new Set<HTMLElement>();
+  const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const toBars = (bs: readonly FootprintBar[]): AlcBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
+  const reset = (why: string) => {
+    rows = [];
+    seen = new Map();
+    progress = why;
+  };
+  const pass = (r: Row) => {
+    const st = r.hit?.stage;
+    if (S.filter === 'all') return true;
+    if (!st) return false;
+    return S.filter === 'open' ? st === 'open' : st === 'open' || st === 'pending' || st === 'armed';
+  };
+  const stageCell = (r: Row) => {
+    if (r.err) return `<span class="sis-muted">${esc(r.err)}</span>`;
+    const h = r.hit;
+    if (!h) return '<span class="sis-muted">…</span>';
+    const dir = h.signal?.dir ?? h.sweep?.dir;
+    if (dir === undefined) return `<span class="sis-muted">${SWEEPS_STAGE_TEXT.none}</span>`;
+    const side = dir === 1 ? '<b class="sis-buy">LONG</b>' : '<b class="sis-sell">SHORT</b>';
+    const s = h.signal;
+    const txt = h.stage === 'done' && s ? `${SWEEPS_STAGE_TEXT.done} (${s.status}${fR(s.r)})` : SWEEPS_STAGE_TEXT[h.stage];
+    const cls = h.stage === 'open' ? 'sis-open' : h.stage === 'pending' ? 'sis-ready' : h.stage === 'armed' ? 'sis-armed' : '';
+    const age = h.barsAgo !== undefined ? (h.barsAgo === 0 ? 'last bar' : `${h.barsAgo} bar${h.barsAgo === 1 ? '' : 's'} ago`) : '';
+    return `${side} <span class="${cls}">${esc(txt)}</span><div class="sis-muted">${esc(fmtTime(h.at))}${age ? ` · ${age}` : ''}</div>`;
+  };
+  const levelsCell = (r: Row) => {
+    const h = r.hit;
+    if (!h) return '<span class="sis-muted">—</span>';
+    const d = tickDecimals(h.tick);
+    if (h.sweep && !h.signal) return `<div class="sis-muted">swept ${h.sweep.level.toFixed(d)} · wick ${h.sweep.extreme.toFixed(d)}</div>`;
+    const s = h.signal;
+    if (!s) return '<span class="sis-muted">—</span>';
+    const box = `<div class="sis-muted">IFVG ${s.ifvg.bottom.toFixed(d)}–${s.ifvg.top.toFixed(d)}</div>`;
+    if (h.stage === 'done') return box;
+    return `Entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)}<div>TP ${s.target.toFixed(d)} · RR ${s.rr.toFixed(2)}</div>${box}`;
+  };
+  const recordCell = (r: Row) => {
+    const st = r.hit?.stats;
+    if (!st || !(st.sweeps || st.ifvgs)) return '<span class="sis-muted">—</span>';
+    return `${st.sweeps} sweeps · ${st.ifvgs} IFVGs<div class="sis-muted">${st.trades ? `${st.trades} trades · ${st.winRate.toFixed(0)} % win · ${st.totalR >= 0 ? '+' : ''}${st.totalR.toFixed(1)}R` : 'no trades'}</div>`;
+  };
+
+  const render = () => {
+    if (!bodies.size) return;
+    const done = rows.filter((r) => r.hit);
+    const rank = (r: Row) => (r.hit ? SWEEPS_STAGE_RANK[r.hit.stage] : r.err ? 20 : 10);
+    const shown = [...rows].sort((a, b) => rank(a) - rank(b) || (a.hit?.distTicks ?? 1e9) - (b.hit?.distTicks ?? 1e9)).filter(pass);
+    const n = (st: SweepsScanHit['stage']) => done.filter((r) => r.hit!.stage === st).length;
+    const html = `<div class="sis-win">
+      <div class="sis-bar"><b>${esc(scanKind || kindNow())}</b>
+        <label>TF <select data-sis="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Assets <select data-sis="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
+        ${S.source === 'market' ? `<select data-sis="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        <label>Show <select data-sis="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        ${running ? '<button data-sis="stop">■ Stop</button>' : '<button data-sis="scan" class="sis-go">Scan</button>'}
+      </div>
+      ${S.source === 'list' ? `<textarea data-sis="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. NQ, ES, BTCUSDT">${esc(S.list)}</textarea>` : ''}
+      <div class="sis-bar">
+        <label>Auto refresh <select data-sis="auto">${AUTOS.map(([v, l]) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label><input type="checkbox" data-sis="alerts"${S.alerts ? ' checked' : ''}> Alerts on</label>
+        <label><input type="checkbox" data-sis="entriesOnly"${S.entriesOnly ? ' checked' : ''}> fills only</label>
+        ${lastScan ? `<span class="sis-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
+      </div>
+      <div class="sis-muted">${esc(progress)}${done.length && !running ? ` · ${n('open')} in trade · ${n('pending')} signals · ${n('armed')} armed sweeps · ${shown.length} shown` : ''}</div>
+      <div class="sis-note">Your Sweeps + IFVG settings apply (right-click the Sweeps+IFVG button). "Armed" = a sweep in the look-back still waiting for its inverse FVG. Closed bars only; nothing is traded.</div>
+      <table class="sis-table"><thead><tr><th>Asset</th><th>Price</th><th>Sweeps + IFVG (${esc(tfLabel(S.tf))})</th><th>Entry / SL / TP</th><th>Record</th><th></th></tr></thead><tbody>
+      ${
+        shown.length
+          ? shown
+              .map(
+                (r) =>
+                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="sis-muted">${esc(r.info.name)}</div>` : ''}</td><td>${r.hit && Number.isFinite(r.hit.price) ? r.hit.price.toFixed(tickDecimals(r.hit.tick)) : '—'}${r.hit?.distTicks !== undefined && r.hit.stage === 'pending' ? `<div class="sis-muted">${r.hit.distTicks.toFixed(0)} ticks from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${recordCell(r)}</td><td><button data-sis="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with Sweeps + IFVG on">📈</button></td></tr>`,
+              )
+              .join('')
+          : `<tr><td colspan="6" class="sis-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
+      }
+      </tbody></table></div>`;
+    for (const b of bodies) b.innerHTML = html;
+  };
+
+  const scan = async (auto = false) => {
+    running?.abort();
+    const ac = new AbortController();
+    running = ac;
+    const kind = kindNow();
+    if (kind !== scanKind) seen = new Map();
+    scanKind = kind;
+    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    progress = auto ? 'Refreshing…' : 'Loading…';
+    render();
+    try {
+      let infos: SymbolInfo[];
+      if (S.source === 'list') {
+        const syms = parseWatchlist(S.list);
+        if (!syms.length) throw new Error('the watchlist is empty');
+        let known: SymbolInfo[] = [];
+        try {
+          known = (await fetchSymbols(scanKind)).symbols;
+        } catch {
+          known = [];
+        }
+        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
+      } else {
+        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
+        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
+      }
+      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      const ui = loadSweepsIfvgUi();
+      const { tf } = S;
+      const grid = new PriceGrid(1);
+      let done = 0;
+      let next = 0;
+      const found: Array<{ symbol: string; hit: SweepsScanHit }> = [];
+      const worker = async () => {
+        while (!ac.signal.aborted && next < rows.length) {
+          const idx = next++;
+          const info = rows[idx].info;
+          const r: Row = { info };
+          try {
+            const feed = createFeed(scanKind, info.symbol);
+            if (!feed) throw new Error('not available');
+            const fp = await fetchHistoryBars(feed, tf, grid, 1500, ac.signal);
+            const bars = toBars(fp.slice(0, -1));
+            if (bars.length < 20) throw new Error('not enough history');
+            r.hit = sweepsScanBars(bars, sweepsIfvgParamsFor(ui, info.symbol, tf));
+            r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
+            if (r.hit.signal && Number.isFinite(r.hit.price)) r.hit.distTicks = Math.abs(r.hit.price - r.hit.signal.entry) / r.hit.tick;
+            found.push({ symbol: info.symbol, hit: r.hit });
+          } catch (e) {
+            if (ac.signal.aborted) return;
+            r.err = String((e as Error)?.message ?? e).slice(0, 60);
+          }
+          rows[idx] = r;
+          done++;
+          progress = `${done}/${rows.length}`;
+          render();
+          await new Promise((res) => setTimeout(res, 120));
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        const changes = sweepsStageAlerts(seen, found, S.entriesOnly);
+        if (S.alerts && !app.replaying)
+          for (const c of changes) {
+            const h = c.hit;
+            const d = tickDecimals(h.tick);
+            const s = h.signal;
+            const what = s
+              ? `${s.dir === 1 ? 'LONG' : 'SHORT'} ${h.stage === 'done' ? `${s.status}${fR(s.r)}` : SWEEPS_STAGE_TEXT[h.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`
+              : h.sweep
+                ? `${h.sweep.dir === 1 ? 'Bullish' : 'Bearish'} sweep of ${h.sweep.level.toFixed(d)} · waiting for an IFVG`
+                : SWEEPS_STAGE_TEXT[h.stage];
+            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${c.symbol} ${tfLabel(tf)} · ${what}` });
+          }
+        lastScan = Date.now();
+      }
+      const failed = rows.filter((r) => r.err).length;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+    } catch (e) {
+      progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
+    }
+    if (running === ac) running = undefined;
+    render();
+  };
+
+  setInterval(() => {
+    if (!S.auto || running || !lastScan) return;
+    if (Date.now() - lastScan >= S.auto * M) void scan(true);
+  }, 15_000);
+
+  const view = (symbol: string) => {
+    const fs = document.getElementById('feed') as HTMLSelectElement | null;
+    if (fs && scanKind && fs.value !== scanKind) {
+      fs.value = scanKind;
+      fs.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
+    if (tfSel) {
+      if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
+        const o = document.createElement('option');
+        o.value = String(S.tf);
+        o.textContent = tfLabel(S.tf);
+        tfSel.appendChild(o);
+      }
+      tfSel.value = String(S.tf);
+    }
+    const b = document.getElementById('sweepsIfvgBtn');
+    if (b && !b.classList.contains('sif-on')) b.click();
+    const s = document.getElementById('symbol') as HTMLInputElement | null;
+    if (!s) return;
+    s.value = symbol;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    if (app.feed) document.getElementById('stop')?.click();
+    document.getElementById('start')?.click();
+  };
+
+  const onWin = (e: Event) => {
+    const t = e.target as HTMLElement;
+    const act = t.closest<HTMLElement>('[data-sis]')?.dataset.sis;
+    if (act === 'list') {
+      if (e.type === 'input' || e.type === 'change') {
+        S.list = (t as HTMLTextAreaElement).value;
+        save();
+      }
+      return;
+    }
+    if (e.type === 'input') return;
+    if (e.type === 'change') {
+      const val = (t as HTMLSelectElement).value;
+      if (act === 'tf') {
+        S.tf = Number(val);
+        reset('Timeframe changed — press Scan.');
+      } else if (act === 'source') {
+        S.source = val === 'list' ? 'list' : 'market';
+        reset('');
+      } else if (act === 'max') S.max = Number(val);
+      else if (act === 'filter') S.filter = val as Filter;
+      else if (act === 'auto') S.auto = Number(val);
+      else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
+      else if (act === 'entriesOnly') S.entriesOnly = (t as HTMLInputElement).checked;
+      else return;
+      save();
+      render();
+      return;
+    }
+    if (act === 'scan') void scan();
+    else if (act === 'stop') {
+      running?.abort();
+      running = undefined;
+      render();
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+  };
+
+  if (!document.getElementById('sis-style')) {
+    const st = document.createElement('style');
+    st.id = 'sis-style';
+    st.textContent = `.sis-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0}
+.sis-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.sis-bar label{display:flex;gap:4px;align-items:center}
+.sis-win textarea{width:100%;box-sizing:border-box;font:inherit;resize:vertical}
+.sis-go{background:#9c27b0;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:600;cursor:pointer}
+.sis-note{color:var(--muted,#a8957d);font-size:11px;line-height:1.35}
+.sis-table{width:100%;border-collapse:collapse}.sis-table th{text-align:left;color:var(--muted,#a8957d);font-weight:500;border-bottom:1px solid var(--border,#3a2a20);padding:3px 6px}
+.sis-table td{border-bottom:1px solid #2c1d14;padding:4px 6px;vertical-align:top}.sis-table td:last-child{width:1%}.sis-table button{cursor:pointer;padding:2px 6px}
+.sis-buy{color:#26a69a}.sis-sell{color:#ef5350}.sis-open{color:#26a69a;font-weight:600}.sis-ready{color:#f2b705;font-weight:600}.sis-armed{color:#ce93d8;font-weight:600}.sis-muted{color:var(--muted,#a8957d);font-size:11px}`;
+    document.head.append(st);
+  }
+  document.dispatchEvent(
+    new CustomEvent('trademax:mini-register', {
+      detail: {
+        key: 'sweeps-ifvg-scan',
+        title: '🔎 Sweeps + IFVG scan',
+        build: (body: HTMLElement) => {
+          bodies.add(body);
+          render();
+          body.addEventListener('click', onWin);
+          body.addEventListener('change', onWin);
+          body.addEventListener('input', onWin);
+          return () => {
+            bodies.delete(body);
+            body.removeEventListener('click', onWin);
+            body.removeEventListener('change', onWin);
+            body.removeEventListener('input', onWin);
+          };
+        },
+      },
+    }),
+  );
+  let shownKind = kindNow();
+  setInterval(() => {
+    const k = kindNow();
+    if (!running && k !== shownKind) {
+      shownKind = k;
+      if (k !== scanKind) {
+        scanKind = '';
+        reset('');
+        lastScan = 0;
+      }
+      render();
+    }
+  }, 1000);
+
+  // ── Ribbon: "IFVG scan" next to the Sweeps+IFVG button (mountSweepsIfvg made the group) ──
+  const main = document.getElementById('sweepsIfvgBtn');
+  const btn = document.createElement('button');
+  btn.className = 'rbig';
+  btn.id = 'sweepsIfvgScanBtn';
+  btn.title = 'Liquidity Sweeps + Inverse FVGs on many assets: armed sweeps, sweep → IFVG signals with the limit waiting, filled trades, entry / SL / TP and each asset’s record; auto refresh and alerts';
+  btn.innerHTML = '<span>🔎</span>IFVG scan';
+  btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'sweeps-ifvg-scan' } })));
+  if (main) main.after(btn);
+}

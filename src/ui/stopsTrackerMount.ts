@@ -30,6 +30,7 @@ import {
   MboStopClassifier,
   perBar,
   PoolBar,
+  poolFired,
   RunFilters,
   stopHuntSignals,
   stopPools,
@@ -42,6 +43,8 @@ import study from '../indicators/stopsTrackerStudy.json';
 import type { ChartTransform, ChartView } from './chart';
 import { registerIndicatorLauncher } from './indicatorDialog';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.stopsTracker.v1';
 const GOLD = '#f2b705';
@@ -388,12 +391,14 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
     // Stop pools.
     if (S.pools) {
       const ps = pools();
+      const st = bs.map((b) => b.start);
       g.font = 'italic 600 11px system-ui, sans-serif';
       for (const p of ps) {
         const x0 = xOf(bs[p.i]?.start ?? 0);
         const x1 = p.sweptAt !== undefined ? xOf(bs[p.sweptAt]?.start ?? 0) : right;
         if (x1 < 0 || x0 > right) continue;
-        const swept = p.sweptAt !== undefined;
+        // Dim only once the level was swept AND a stop run fired there (pack §5).
+        const swept = poolFired(p, runsAll, st);
         const y = Math.round(tr.pToY(p.price)) + 0.5;
         g.globalAlpha = swept ? 0.35 : 0.85;
         g.strokeStyle = '#d9dde6';
@@ -765,7 +770,7 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
       <div class="stk-sec">Stop pools</div>
       ${chk('pools', 'Show swing High / Low (where stops rest)')}<label>Pivot length ${sel('pivot', [[3, '3 bars'], [5, '5 bars'], [8, '8 bars']])}</label>
       <div class="stk-sec">Signal — stop-hunt reversal</div>
-      ${chk('signal', 'Show the stop-hunt reversal signal')}<label>Target ${sel('targetR', [[1.5, '1.5 R'], [2, '2 R']])}</label>
+      ${chk('signal', 'Show the stop-hunt reversal signal')}<label>Target ${sel('targetR', [[1.5, '1.5 R'], [2, '2 R']])}</label>${perfPanelSettingsHtml('stops-tracker')}
       <div class="stk-note">${esc(testedText())}</div>
       <div class="stk-sec">Alerts</div>
       ${chk('alertRuns', 'New stop run (once per run)')}${chk('alertHunt', 'Stop-hunt reversal')}
@@ -883,6 +888,15 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
   }
   btn.classList.toggle('active', S.enabled);
   renderLegend();
+  // Performance panel over the stop-hunt reversal signals on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('stops-tracker', { label: 'Stops Tracker', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    if (!S.enabled || !S.signal || tr.priceBased) return;
+    const closed = hunts.flatMap((h) => (h.result && !h.result.open ? [{ dir: h.dir, r: h.result.r }] : []));
+    drawPerfPanel(g, tr, 'stops-tracker', 'STOP-HUNT SIGNAL', perfStats(closed), { visible: () => S.enabled && S.signal });
+  };
   registerChartLayer('stops-tracker', { label: 'Stops Tracker', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };
 }

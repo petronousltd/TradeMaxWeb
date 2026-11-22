@@ -16,20 +16,11 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CeBar, CeLeg, ceLegPos, CeOB, runConfEntry } from '../indicators/confEntry';
 import { ApaAol, ApaLe, runApa } from '../indicators/apa';
 import { apaBiasTf, apaParamsOf, ceParamsOf, loadConfEntrySettings } from './confEntryMount';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.confEntryScan.v1';
 const M = 60_000;
-const H = 3_600_000;
-const TFS: Array<[number, string]> = [
-  [M, '1m'],
-  [3 * M, '3m'],
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [30 * M, '30m'],
-  [H, '1H'],
-  [4 * H, '4H'],
-  [24 * H, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type Filter = 'any' | 'waiting' | 'near' | 'touched' | 'zone' | 'aol' | 'le' | 'leNear' | 'leNew' | 'leIn';
 const FILTERS: Array<[Filter, string]> = [
   ['any', 'Anything in play (an APA setup waiting or in trade)'],

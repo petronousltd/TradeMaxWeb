@@ -5,6 +5,7 @@ import { chartTz, ChartView, CompareLine, CrosshairMode, tfLabel, tzShort } from
 import { parseBarSpec } from '../core/footprint';
 import { registerTemplatePart } from './templateRegistry';
 import { mountReplay } from './replayMount';
+import { parseTimeframe as parseTf, TIMEFRAMES } from '../core/timeframes';
 
 /**
  * TradingView-style chart engine controls, injected into the Chart ribbon pane:
@@ -55,28 +56,11 @@ const FUTURE_CHOICES = [0, 5, 10, 20, 40, 80, 150];
 
 const KEY = 'trademax.chartEngine';
 const CMP_COLORS = ['#ffb74d', '#4fc3f7', '#ba68c8', '#aed581', '#f06292'];
-const TF_PRESETS: Array<[number, string]> = [
-  [10_000, '10s'],
-  [30_000, '30s'],
-  [60_000, '1m'],
-  [180_000, '3m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+/** Every timeframe (core/timeframes): 1s … 1D, 3D, 1W, 1M. */
+const TF_PRESETS = TIMEFRAMES;
 
-/** Parses "45s", "2m", "4h", "1d" (or plain minutes) → ms; undefined if invalid. */
-export function parseTimeframe(s: string): number | undefined {
-  const m = /^\s*(\d+(?:\.\d+)?)\s*([smhdSMHD]?)\s*$/.exec(s);
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  const unit = (m[2] || 'm').toLowerCase();
-  const ms = n * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[unit];
-  return ms >= 1000 ? Math.round(ms) : undefined;
-}
+/** Parses "45s", "2m", "4h", "1d", "1W", "1M" (or plain minutes) → ms; undefined if invalid. */
+export const parseTimeframe = parseTf;
 
 export interface ChartEngineHandle {
   dispose(): void;
@@ -516,7 +500,7 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   });
   q('ceTfApply').addEventListener('click', () => {
     const ms = parseTimeframe(q<HTMLInputElement>('ceTfCustom').value);
-    if (ms === undefined) return alert('Timeframe like 10s, 45s, 2m, 4h or 1d');
+    if (ms === undefined) return alert('Timeframe like 10s, 45s, 2m, 4h, 1d, 1W (week) or 1M (month)');
     tfSel.value = 'custom';
     applyTf(ms);
   });

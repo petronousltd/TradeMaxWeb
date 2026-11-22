@@ -23,6 +23,7 @@ import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { tfLabel as coreTfLabel } from '../core/timeframes';
 
 type AiStatus = { hasKey: boolean; model: string; stored: string; error?: string };
 interface AiApi {
@@ -38,7 +39,7 @@ const MODELS = (study as unknown as { classes: Record<string, { model: DrawModel
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
 const pct = (x: number | undefined, d = 0) => (x === undefined || !Number.isFinite(x) ? '—' : `${(x * 100).toFixed(d)} %`);
-const tfLabel = (ms: number) => (ms >= 86_400_000 ? `${ms / 86_400_000}D` : ms >= 3_600_000 ? `${ms / 3_600_000}H` : ms >= 60_000 ? `${ms / 60_000}m` : `${ms / 1000}s`);
+const tfLabel = coreTfLabel;
 const toExp = (b: FootprintBar): ExpBar => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume });
 
 const CSS = `

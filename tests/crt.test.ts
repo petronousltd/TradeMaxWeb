@@ -15,6 +15,8 @@ function path(t0: number, open: number, closes: number[]): CrtBar[] {
   });
 }
 const fill = (n: number, v: number) => new Array(n).fill(v) as number[];
+/** The CRT Fibo zone as the sweep-leg retrace (the default is now the band beneath CRL; see tests/audit_crt.test.ts). */
+const RET = { ...CRT_DEFAULTS, fibMode: 'retrace' as const };
 
 /**
  * Hour 0 (mother): range 100–110. Hour 1 (sweep): down to 97, closes back inside at 101 → bull CRT.
@@ -62,7 +64,7 @@ describe('CRT detection and levels', () => {
 describe('CRT tracking and entry models on the chart candles', () => {
   it('tracks TP1 → TP2 before the SL; the CRT Fibo entry takes 50 % at TP1 and the rest at TP2', () => {
     const { bars, tfBars } = scenario([100, 99, 98.5, 100, 102, 104, 106, 108, 109.5, ...fill(20, 109)]);
-    const r = runCrtTf(H, tfBars, bars);
+    const r = runCrtTf(H, tfBars, bars, RET);
     expect(r.setups).toHaveLength(1);
     const s = r.setups[0];
     expect(s).toMatchObject({ dir: 1, crl: 100, crh: 110, sweep: 97, c2c: 101, tracked: true });
@@ -88,12 +90,12 @@ describe('CRT tracking and entry models on the chart candles', () => {
 
   it('back to the entry after TP1 = break-even with half the TP1 profit; straight to the stop = −1R', () => {
     const be = scenario([100, 99, 98.5, 100, 103, 105.5, 102, 99, 98.4, ...fill(10, 98.4)]);
-    const s = runCrtTf(H, be.tfBars, be.bars).setups[0];
+    const s = runCrtTf(H, be.tfBars, be.bars, RET).setups[0];
     const f = s.entries.find((e) => e.model === 'fibo')!;
     expect(f.how).toBe('be');
     expect(f.r).toBeCloseTo(0.5 * ((105 - f.limit) / (f.limit - s.sl)), 9);
     const sl = scenario([100, 99, 98.5, 97.5, 96.5, ...fill(10, 96.5)]);
-    const r2 = runCrtTf(H, sl.tfBars, sl.bars);
+    const r2 = runCrtTf(H, sl.tfBars, sl.bars, RET);
     expect(r2.setups[0].hit.sl).toBe(T0 + 2 * H + 4 * M);
     expect(r2.setups[0].endHow).toBe('sl');
     expect(r2.setups[0].entries.find((e) => e.model === 'fibo')!).toMatchObject({ how: 'sl', r: -1 });

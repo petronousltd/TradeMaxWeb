@@ -14,6 +14,7 @@ import { emaOf, ScanRule, scanVpEntries, sessionVwap, simulateScan } from '../in
 import study from '../indicators/vpScannerStudy.json';
 import { AggOrder, OrderAggregator, OrderSizes, TICKS_ONLY_FEEDS } from '../indicators/vpSuite';
 import type { ScanIdea } from './tmScannerMount';
+import { tfBucketStart } from '../core/timeframes';
 
 type Stat = { n: number; win: number | null; avgR: number | null; t: number | null; grossR?: number | null };
 const STUDY = study as unknown as { rule: ScanRule & { label: string; description: string }; test: Stat; grade: string; symbols: string[]; days: number };
@@ -59,7 +60,7 @@ export function barsFromTrades(trades: readonly Trade[], tfMs: number, grid: Pri
     sizes.push(o.size);
   };
   for (const tr of trades) {
-    const start = Math.floor(tr.ts / tfMs) * tfMs;
+    const start = tfBucketStart(tr.ts, tfMs);
     if (!cur || start !== cur.start) {
       if (cur) bars.push(cur);
       th.set(start, sizes.count >= 2000 ? sizes.threshold(BUBBLE_PCT) : Infinity);

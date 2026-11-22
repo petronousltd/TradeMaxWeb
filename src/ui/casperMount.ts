@@ -18,6 +18,8 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DEFAULT_ORB, nyTime, OrbBar, OrbDay, runOrb } from '../indicators/nyOrbFvg';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats, PerfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.nyOrb.v1';
 interface S {
@@ -63,7 +65,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
   const params = () => ({ ...DEFAULT_ORB, bounce: s.bounce });
 
   // ── Chart layer ──
-  let cache: { key: string; d?: OrbDay; bars: OrbBar[] } | undefined;
+  let cache: { key: string; d?: OrbDay; bars: OrbBar[]; perf: PerfStats; days: number } | undefined;
   const latest = () => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
     const closed = all.slice(0, -1);
@@ -73,7 +75,9 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
     if (cache?.key !== key) {
       const bars = toOrb(closed);
       const days = runOrb(bars, params());
-      cache = { key, d: days[days.length - 1], bars };
+      // Every closed day's trade on this chart feeds the performance panel.
+      const done = days.flatMap((x) => (x.trade && x.trade.r !== undefined && x.trade.how ? [{ dir: x.trade.dir, r: x.trade.r }] : []));
+      cache = { key, d: days[days.length - 1], bars, perf: perfStats(done), days: days.length };
     }
     return cache;
   };
@@ -193,7 +197,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
         <select data-no="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === s.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
         ${running ? '<button data-no="stop">■ Stop</button>' : '<button data-no="scan" class="no-go">Scan</button>'}
         <label><input type="checkbox" data-no="all"${s.showAll ? ' checked' : ''}> All</label></div>
-        <div class="no-m">${esc(progress)} · 1-minute bars · today's New York session</div><div class="no-m">${esc(NOTE)}</div>
+        <div class="no-m">${esc(progress)} · 1-minute bars · today's New York session</div><div class="no-m">${esc(NOTE)}</div>${perfPanelSettingsHtml('ny-orb-fvg')}
         <table class="no-t"><tr><th>Asset</th><th>Price</th><th>9:00 FVG scalp</th><th></th></tr>${
           shown.length ? shown.map((r) => `<tr><td><b>${esc(r.info.symbol)}</b></td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-no="view" data-sym="${esc(r.info.symbol)}">📈</button></td></tr>`).join('') : `<tr><td colspan="4" class="no-m">${!rows.length ? 'Press Scan.' : rows.some((r) => r.d) ? 'Nothing in play today.' : esc(`No 9:00 session in the 1-minute history yet — ${nextRange()}.`)}</td></tr>`
         }</table></div>`;
@@ -330,5 +334,14 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
     group.querySelector('#nyOrbScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ny-orb-scan' } })));
   }
   setEnabled(s.enabled);
+  // Performance panel over every 9:00 FVG trade on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('ny-orb-fvg', { label: '9:00 FVG scalp', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    const c = s.enabled && !tr.priceBased ? latest() : undefined;
+    if (!c) return;
+    drawPerfPanel(g, tr, 'ny-orb-fvg', '9:00 FVG SCALP', c.perf, { visible: () => s.enabled, extra: [['NY SESSIONS', String(c.days)]] });
+  };
   registerChartLayer('ny-orb-fvg', { label: '9:00 FVG scalp', isOn: () => s.enabled, off: () => setEnabled(false) });
 }

@@ -16,18 +16,12 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { SpPattern } from '../indicators/sevenPatterns';
 import { scanTools, TOOL_IDS, TOOL_NAMES, ToolId, ToolScanOpts, ToolSummary } from '../indicators/toolScan';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.toolScan.v1';
 const M = 60_000;
 const H = 3_600_000;
-const TFS: Array<[number, string]> = [
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [30 * M, '30m'],
-  [H, '1H'],
-  [4 * H, '4H'],
-  [24 * H, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type Show = 'any' | 'opt' | 'book' | ToolId;
 const SHOWS: Array<[Show, string]> = [
   ['any', 'Fresh setups — any of the 5 tools'],

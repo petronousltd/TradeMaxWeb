@@ -18,6 +18,7 @@ import type { IndicatorManager } from '../indicators/manager';
 import { FACTOR_NOTES, FactorRow, factors151, FactorSeries, run151, S151Bars, S151Params, S151Result, S151Rule, S151_DEFAULTS, S151_RULES } from '../indicators/strategies151';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.research.v1';
 
@@ -35,11 +36,7 @@ interface RsUi {
 }
 const DEFAULTS: RsUi = { s151: false, rule: 'ma2', p: { ...S151_DEFAULTS }, gfvTf: 86_400_000, gfvBars: 1500, gfvMax: 20, gfvGroup: 'month', gfvWin: 21, facTf: 86_400_000, facMax: 30 };
 
-const TFS: Array<[number, string]> = [
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${Math.round(ms / 60_000)}m`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const fx = (v: number, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '–');

@@ -11,6 +11,13 @@ import type { FootprintBar } from '../core/types';
 import { fibLevel, priceDecimals, runSniper, SNIPER_DEFAULTS, SNIPER_FIB, sniperAlertJson, sniperEventOf, SniperParams, sniperPipFor, SniperResult, SniperSetup, SniperStatus } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats, PerfTrade } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+
+/** Closed Sniper trades (TP, SL or timeout) for the performance panel. */
+export function sniperPerfTrades(setups: readonly SniperSetup[]): PerfTrade[] {
+  return setups.filter((s) => (s.status === 'win' || s.status === 'loss' || s.status === 'timeout') && s.r !== undefined).map((s) => ({ dir: s.dir, r: s.r }));
+}
 
 const KEY = 'trademax.sniper.v1';
 interface SniperUi {
@@ -101,7 +108,9 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
         ev === 'NEW_SETUP'
           ? `${side} limit ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)} · ${s.rr.toFixed(2)}R`
           : ev === 'LIMIT_FILLED'
-            ? `${side} limit filled ${s.entry.toFixed(d)}`
+            ? s.entryType === 'market'
+              ? `${side} at market ${s.entry.toFixed(d)} (no pullback) · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)} · ${s.rr.toFixed(2)}R`
+              : `${side} limit filled ${s.entry.toFixed(d)}`
             : ev === 'TP_HIT'
               ? `TP hit ${fR(s.r)} · MAE ${f1(s.maePips)} pips`
               : ev === 'SL_HIT'
@@ -140,6 +149,8 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, t: number[], r: SniperResult) => {
     const top = tr.priceTop ?? 0;
     const half = Math.max(2, (tr.barW ?? 8) / 2);
+    // Bar centre: tsToX(bar start) is the bar's left edge.
+    const xOf = (i: number) => tr.tsToX(t[i]) + (tr.barW ?? 8) / 2;
     g.save();
     g.beginPath();
     g.rect(0, top, tr.plotRight, tr.priceBottom - top);
@@ -147,17 +158,17 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
     g.font = '10px Inter, system-ui, sans-serif';
     for (const s of r.setups.slice(-8)) {
       const d = priceDecimals(s.pip);
-      const xS = tr.tsToX(t[s.waveStart.i]);
-      const xEnd = s.iExit !== undefined ? tr.tsToX(t[s.iExit]) + half : tr.plotRight;
+      const xS = xOf(s.waveStart.i);
+      const xEnd = s.iExit !== undefined ? xOf(s.iExit) + half : tr.plotRight;
       if (xEnd < -20 || xS > tr.plotRight + 40) continue;
       const bullish = s.dir === 1;
       const col = bullish ? '#26a69a' : '#ef5350';
       // 1–2. The wave's low and high (thin grey, as in frame 02).
       line(g, xS, xEnd, tr.pToY(s.waveStart.p), 'rgba(160,168,184,.55)');
-      line(g, tr.tsToX(t[s.waveEnd.i]) - half, xEnd, tr.pToY(s.waveEnd.p), 'rgba(160,168,184,.55)');
+      line(g, xOf(s.waveEnd.i) - half, xEnd, tr.pToY(s.waveEnd.p), 'rgba(160,168,184,.55)');
       // 3. Demand / supply candle.
-      const zx0 = tr.tsToX(t[s.zone.i0]) - half - 2;
-      const zx1 = tr.tsToX(t[s.zone.i1]) + half + 2;
+      const zx0 = xOf(s.zone.i0) - half - 2;
+      const zx1 = xOf(s.zone.i1) + half + 2;
       const zyH = tr.pToY(s.zone.hi), zyL = tr.pToY(s.zone.lo);
       g.strokeStyle = '#4fc3f7';
       g.lineWidth = 1.5;
@@ -166,7 +177,7 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
       g.fillStyle = '#4fc3f7';
       g.fillText(bullish ? 'Demand' : 'Supply', zx0, bullish ? zyL + 13 : zyH - 6);
       // 4. Fib on the candle.
-      const fx1 = tr.tsToX(t[Math.min(t.length - 1, s.iPub)]) + half;
+      const fx1 = xOf(Math.min(t.length - 1, s.iPub)) + half;
       if (S.fib) {
         for (const f of SNIPER_FIB) {
           const p = fibLevel(s.zone.hi, s.zone.lo, f, s.dir);
@@ -181,19 +192,33 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
         g.fillStyle = '#f2a93b';
         g.fillText(`50% ${s.p50.toFixed(d)}`, fx1 + 3, y + 3);
       }
-      // 5–6. Sniper entry ray (to the fill / exit, or to the right edge while waiting).
+      // 5–6. Sniper entry ray (to the fill / exit, or to the right edge while waiting). A market entry (no pullback)
+      // keeps the sniper ray faint for reference and marks its own fill price.
+      const mkt = s.entryType === 'market';
       const ye = tr.pToY(s.entry);
-      const rayEnd = s.iFill !== undefined ? tr.tsToX(t[s.iFill]) : xEnd;
-      line(g, zx0, rayEnd, ye, '#2ea8ff', [6, 3]);
-      g.fillStyle = '#2ea8ff';
-      g.fillText(`Sniper ${s.entry.toFixed(d)}`, zx1 + 3, ye + (bullish ? -3 : 11));
+      const ySn = tr.pToY(s.sniper);
+      const rayEnd = !mkt && s.iFill !== undefined ? xOf(s.iFill) : xEnd;
+      line(g, zx0, rayEnd, ySn, mkt ? 'rgba(46,168,255,.4)' : '#2ea8ff', [6, 3]);
+      g.fillStyle = mkt ? 'rgba(46,168,255,.6)' : '#2ea8ff';
+      g.fillText(`Sniper ${s.sniper.toFixed(d)}`, zx1 + 3, ySn + (bullish ? -3 : 11));
+      if (mkt && s.iFill !== undefined) {
+        const xf = xOf(s.iFill);
+        g.fillStyle = '#f2b705';
+        g.beginPath();
+        g.moveTo(xf, ye);
+        g.lineTo(xf - 5, ye + (bullish ? 8 : -8));
+        g.lineTo(xf + 5, ye + (bullish ? 8 : -8));
+        g.closePath();
+        g.fill();
+        g.fillText(`Market ${s.entry.toFixed(d)}`, xf + 7, ye + (bullish ? 12 : -5));
+      }
       if (s.status === 'missed') {
         g.fillStyle = '#8a93a6';
         g.fillText('Missed', xEnd - 36, ye + (bullish ? 12 : -4));
         continue;
       }
       // 7–8. Position box: limit at the entry, SL at the key low, TP at the higher high.
-      const xp = tr.tsToX(t[Math.min(t.length - 1, s.iPub)]);
+      const xp = xOf(Math.min(t.length - 1, s.iPub));
       const w = Math.max(4, xEnd - xp);
       const ys = tr.pToY(s.stop), yt = tr.pToY(s.target);
       const faded = s.status === 'cancelled' || s.status === 'expired';
@@ -209,7 +234,7 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
       tag(g, tTxt, xp + 2, bullish ? yt - 4 : yt + 14, faded ? 'rgba(38,166,154,.45)' : '#26a69a');
       tag(g, sTxt, xp + 2, bullish ? ys + 14 : ys - 4, faded ? 'rgba(239,83,80,.45)' : '#ef5350');
       g.fillStyle = '#eef1f6';
-      g.fillText(`${bullish ? 'Buy' : 'Sell'} limit · RR ${s.rr.toFixed(2)}`, xp + 3, (ye + yt) / 2 + 3);
+      g.fillText(`${bullish ? 'Buy' : 'Sell'} ${mkt ? 'market (no pullback)' : 'limit'} · RR ${s.rr.toFixed(2)}`, xp + 3, (ye + yt) / 2 + 3);
       // 9–10. Result + max adverse excursion.
       const res =
         s.status === 'win'
@@ -225,26 +250,18 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
                   : SNIPER_STATUS_TEXT[s.status];
       tag(g, res, Math.max(xp + 2, xEnd - g.measureText(res).width - 12), bullish ? Math.min(ye, yt) - 18 : Math.max(ye, yt) + 26, s.status === 'win' ? '#1b7a70' : s.status === 'loss' ? '#a83a38' : 'rgba(40,46,60,.92)');
     }
-    // Stats card.
-    const st = r.stats;
-    const lines = [
-      `Sniper Demand 50% · pip ${r.pip} · ${S.p.dir === 'both' ? 'long + short' : S.p.dir === 'long' ? 'long only' : 'short only'}`,
-      `${st.setups} setups · filled ${f1(st.filledPct, 0)} % · win ${f1(st.winRate, 0)} % · avg ${fR(st.avgR)} · total ${fR(st.totalR)}`,
-      `Avg MAE ${f1(st.avgMaePips)} pips · ${f1(st.zeroDdPct, 0)} % of trades with MAE ≤ 1 pip ("zero drawdown")`,
-    ];
-    const cw = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
-    const cy = top + 10;
-    g.fillStyle = 'rgba(10,12,19,.84)';
-    g.strokeStyle = 'rgba(46,168,255,.55)';
-    g.beginPath();
-    g.roundRect?.(10, cy, cw, lines.length * 14 + 8, 6);
-    g.fill();
-    g.stroke();
-    lines.forEach((l, i) => {
-      g.fillStyle = i === 0 ? '#eef1f6' : '#cfd6e4';
-      g.fillText(l, 17, cy + 15 + i * 14);
-    });
     g.restore();
+    // Performance panel (shared with every signal indicator; × hides it, the title folds it).
+    const st = r.stats;
+    drawPerfPanel(g, tr, 'sniper', 'SNIPER 50%', perfStats(sniperPerfTrades(r.setups)), {
+      visible: () => S.on,
+      extra: [
+        ['SETUPS · FILLED', `${st.setups} · ${f1(st.filledPct, 0)}%`],
+        ['AVG MAE', `${f1(st.avgMaePips)} pips`],
+        ['MAE ≤ 1 PIP', `${f1(st.zeroDdPct, 0)}%`],
+        ['PIP · SIDE', `${r.pip} · ${S.p.dir === 'both' ? 'long + short' : S.p.dir === 'long' ? 'long only' : 'short only'}`],
+      ],
+    });
   };
 
   // ── Settings / results window ──
@@ -261,9 +278,11 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
     const d = c ? priceDecimals(c.r.pip) : 5;
     const html = `<div class="snp-win">
 <div class="snp-row"><label><input type="checkbox" data-snp="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-snp="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label><label><input type="checkbox" data-snp="fib" ${S.fib ? 'checked' : ''}> Every Fib level</label></div>
+${perfPanelSettingsHtml('sniper')}
 <div class="snp-note">Mark the low and the high → the demand candle is the opposite-colour candle right before the green candle that started the move → Fib wick to wick, take the 50 % → go one pip above with a five on the end (1.83792 → 1.83805) → buy limit there, stop at the key low, target the higher high. Shorts mirror it.</div>
 <label class="snp-row"><span>Direction</span>${sel('dir', [['both', 'Long + short'], ['long', 'Long only (demand)'], ['short', 'Short only (supply)']])}</label>
-<label class="snp-row"><span>Entry</span>${sel('rounding', [['creator', 'Creator: +1 pip, +5'], ['plain', 'Plain 50 %'], ['offset', 'Custom offset (pips)']])}</label>
+<label class="snp-row"><span>Get in</span>${sel('entryMode', [['limit', 'Limit at the sniper, wait for the pullback (video)'], ['limitOrMarket', 'Limit, or market if the pullback was missed'], ['market', 'Market on the confirmed high (no pullback)'], ['breakout', 'Market on the break of structure (earliest, TP in R)']])}</label>
+<label class="snp-row"><span>Sniper price</span>${sel('rounding', [['creator', 'Creator: +1 pip, +5'], ['plain', 'Plain 50 %'], ['offset', 'Custom offset (pips)']])}</label>
 ${num('offsetPips', 'Custom offset, pips')}
 ${num('pip', 'Pip size (0 = auto from the symbol)')}
 <label class="snp-row"><span>Stop</span>${sel('slMode', [['keyLow', 'Key low / high (video)'], ['candle', 'Demand-candle wick'], ['swing', 'Swing low / high']])}</label>
@@ -371,6 +390,7 @@ ${
     });
     btn?.classList.toggle('snp-on', S.on);
   }
+  registerPerfPanel('sniper', { label: 'Sniper 50%', defPos: 'Top Left', redraw: () => (app.dirty = true) });
   registerChartLayer('sniper', {
     label: 'Sniper 50%',
     isOn: () => S.on,

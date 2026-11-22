@@ -25,6 +25,7 @@ import type { Fill, Position } from '../exec/paper';
 import type { StrategyEvent } from '../strategy/creamer';
 import { Notifier } from '../setups/notify';
 import type { EngineEventType } from '../setups/engine';
+import { tfLabel as coreTfLabel } from '../core/timeframes';
 
 // ── Pure helpers (tested) ───────────────────────────────────────────────────
 
@@ -313,7 +314,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
   // ── Strategy events → alerts; broker fills → ledger (re-bound when Start rebuilds them) ──
   let boundStrategy: unknown;
   let boundBroker: unknown;
-  const label = () => `${app.feed?.symbol ?? '—'} ${Math.round(app.cfg.timeframeMs / 60000)}m`;
+  const label = () => `${app.feed?.symbol ?? '—'} ${coreTfLabel(app.cfg.timeframeMs)}`;
 
   const rebind = () => {
     if (app.strategy && app.strategy !== boundStrategy) {

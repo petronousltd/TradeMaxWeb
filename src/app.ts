@@ -27,6 +27,8 @@ import { RiskConfig, RiskManager } from './strategy/risk';
 import { DerivedClient } from './workers/derivedClient';
 import { BridgeFeedLike, bridgeHistoryToBars, BridgeHello, clustersExactFor, isBridgeFeed } from './feeds/bridgeProtocol';
 import { LiveTrading, OrderRouter } from './exec/routing';
+import { tfBarsBetween, tfBucketStart, tfLabel } from './core/timeframes';
+import { rawFp } from './replay/replayCore';
 
 export interface AppConfig {
   timeframeMs: number;
@@ -311,7 +313,7 @@ export class OrderflowApp {
         this.pushEvent({
           ts: Date.now(),
           level: 'warn',
-          text: `Bridge chart candles (${hist.clusterTfMs ? `${hist.clusterTfMs / 1000}s` : 'tick/range/volume'}) do not divide the ${this.cfg.timeframeMs / 1000}s timeframe — history bars are marked ≈. Use a time chart in ATAS whose period divides this timeframe for exact bars.`,
+          text: `Bridge chart candles (${hist.clusterTfMs ? `${hist.clusterTfMs / 1000}s` : 'tick/range/volume'}) do not divide the ${tfLabel(this.cfg.timeframeMs)} timeframe — history bars are marked ≈. Use a time chart in ATAS whose period divides this timeframe for exact bars.`,
         });
       void this.finishBackfill(bars, trades, { fetchMs: helloAt ? Date.now() - helloAt : 0 });
     });
@@ -422,12 +424,12 @@ export class OrderflowApp {
     const t0 = performance.now();
 
     // Candle-only fallback = the old behaviour: candles fill the time before the first live bar.
-    const firstLive = bf.buffer.length ? Math.floor(bf.buffer[0].ts / tf) * tf : undefined;
+    const firstLive = bf.buffer.length ? tfBucketStart(bf.buffer[0].ts, tf) : undefined;
     // An exact history bar (bridge footprint clusters) for the live bar's period stays: live prints add to it.
     const approx =
       plan.exactFrom !== undefined ? plan.approx : plan.approx.filter((b) => firstLive === undefined || b.start < firstLive || (b.start === firstLive && !b.approx));
     const exactStart = plan.exactFrom ?? firstLive;
-    const exactBars = exactStart !== undefined ? Math.ceil((Date.now() - exactStart) / tf) + 1 : 1;
+    const exactBars = exactStart !== undefined ? tfBarsBetween(exactStart, Date.now(), tf) + 1 : 1;
     const fp = this.newFp(this.grid, tf);
     fp.bars.push(...approx.slice(-Math.max(0, 3000 - exactBars)));
     // Replay into a private aggregator; app.fp keeps the candle bars until the swap below, so pollers (chart,
@@ -559,7 +561,7 @@ export class OrderflowApp {
 
   /** Gives the strategy the prior bars, so it can trade now instead of after the next session start. */
   private warmupStrategy(): void {
-    const bars = this.fp.bars;
+    const bars = rawFp(this.fp).bars;
     if (bars.length < 2 || !this.strategy.warmup(bars.slice(0, -1))) return;
     this.pushEvent({
       ts: Date.now(),
@@ -593,7 +595,8 @@ export class OrderflowApp {
       .then((hist) => {
         // Empty = the venue has no candles for this timeframe (not a failure): nothing to retry.
         if (ac.signal.aborted || this.feed !== feed || !hist.length) return;
-        const live = this.fp.bars;
+        // The real store, also while bar replay shows only part of it (a replay view must never cut history).
+        const live = rawFp(this.fp).bars;
         const first = live[0];
         if (first) {
           const same = hist.find((b) => b.start === first.start);
@@ -636,10 +639,11 @@ export class OrderflowApp {
     for (let round = 0; round < o.rounds; round++) {
       const live = () => !signal.aborted && this.feed === feed && this.cfg.timeframeMs === tf && !this.cfg.bars;
       if (!live()) break;
-      const first = this.fp.bars[0];
-      if (!first || this.fp.bars.length >= CHART_HISTORY_BARS) break;
+      const real = rawFp(this.fp);
+      const first = real.bars[0];
+      if (!first || real.bars.length >= CHART_HISTORY_BARS) break;
       const before = first.start;
-      const want = CHART_HISTORY_BARS - this.fp.bars.length;
+      const want = CHART_HISTORY_BARS - real.bars.length;
       let older = await fetchHistoryBarsBefore(feed, tf, this.grid, before, want, signal, o.deadlineMs).catch(() => [] as FootprintBar[]);
       if (!live()) break;
       let last = false;
@@ -657,9 +661,9 @@ export class OrderflowApp {
         older = agg.bars.filter((b) => b.start < before).slice(1);
       }
       // The chart was rebuilt meanwhile (reconnect / candle retry): stop; a new connect starts its own pass.
-      if (!older.length || this.fp.bars[0]?.start !== before) break;
+      if (!older.length || rawFp(this.fp).bars[0]?.start !== before) break;
       const fp = this.newFp(this.grid, tf);
-      fp.bars.push(...older, ...this.fp.bars);
+      fp.bars.push(...older, ...rawFp(this.fp).bars);
       if (fp.bars.length > 3000) fp.bars.splice(0, fp.bars.length - 3000);
       fp.fillGaps();
       this.fp = fp;
@@ -668,7 +672,7 @@ export class OrderflowApp {
       added += older.length;
       if (last) break;
     }
-    if (added) this.pushEvent({ ts: Date.now(), level: 'info', text: `History: ${added} older ${tf / 1000}s bars (${this.fp.bars.length} bars)` });
+    if (added) this.pushEvent({ ts: Date.now(), level: 'info', text: `History: ${added} older ${tf / 1000}s bars (${rawFp(this.fp).bars.length} bars)` });
     return added;
   }
 
@@ -706,7 +710,7 @@ export class OrderflowApp {
     const tf = this.cfg.timeframeMs;
     if (!feed || this.backfill || this.replaying || this.cfg.bars || tf < 60_000 || this.status.state !== 'live' || !hasHistory(feed)) return 0;
     if (this.candleSyncing || now - this.candleSyncAt < CANDLE_SYNC_MS) return 0;
-    const fp = this.fp;
+    const fp = rawFp(this.fp);
     const recent = fp.bars.slice(-QUIET_BARS);
     const quiet = recent.some(isEmptyBar) || !this.lastTrade || now - this.lastTrade.ts > tf;
     if (!quiet || !recent.length) return 0;
@@ -716,8 +720,8 @@ export class OrderflowApp {
     const timer = setTimeout(() => ac.abort(), 15_000);
     try {
       const candles = await fetchBars(feed, tf, this.grid, QUIET_BARS * 2, ac.signal);
-      if (this.feed !== feed || this.fp !== fp || this.backfill || this.cfg.timeframeMs !== tf || !candles.length) return 0;
-      const changed = reconcileBars(fp.bars, candles, Math.floor(now / tf) * tf);
+      if (this.feed !== feed || rawFp(this.fp) !== fp || this.backfill || this.cfg.timeframeMs !== tf || !candles.length) return 0;
+      const changed = reconcileBars(fp.bars, candles, tfBucketStart(now, tf));
       if (changed) {
         this.derivedCache = undefined;
         this.dirty = true;

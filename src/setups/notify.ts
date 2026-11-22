@@ -5,6 +5,7 @@
  * credentials stay in this browser's localStorage. Rate limiting and quiet hours apply to sound, desktop and outbound.
  */
 import { EngineEvent, EngineEventType, KV, browserKV } from './engine';
+import { isCalendarTf, tfLabel as coreTfLabel } from '../core/timeframes';
 
 export interface NotifySettings {
   inApp: boolean;
@@ -55,6 +56,7 @@ export function fmtPrice(p: number, tick: number): string {
 }
 
 export function tfLabel(ms: number): string {
+  if (isCalendarTf(ms)) return coreTfLabel(ms);
   const m = Math.round(ms / 60000);
   if (m < 1) return `${Math.round(ms / 1000)}s`;
   if (m < 60) return `${m}m`;

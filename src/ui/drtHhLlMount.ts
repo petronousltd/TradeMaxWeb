@@ -19,18 +19,13 @@ import { DrtBar, DrtStatus, drtStatus } from '../indicators/drt';
 import { DEFAULT_HHLL, hhllEntryLine, HhLlRange, HhLlResult, hhllHtfBlocked, hhllHtfMults, HhLlTrade, runDrtHhLl } from '../indicators/drtHhLl';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.drtHhLl.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type HtfSel = 'off' | '4h' | '1d' | 'both';
 const HTF_LABEL: Record<HtfSel, string> = { off: 'No HTF filter', '4h': 'HTF 4h agrees', '1d': 'HTF 1D agrees', both: 'HTF 4h + 1D agree' };
 
@@ -285,6 +280,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
           <label class="dhl-chk"><input type="checkbox" data-dhl="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="dhl-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
+        ${perfPanelSettingsHtml('drt-hhll')}
         <div class="dhl-note">Range from the HL to a new HH (buy the discount) or from the LH to a new LL (sell the premium); HTF trend = HH+HL up / LH+LL down on completed 4h / 1D candles built from the scanned bars. Backtest (84 markets, newest 30 % unseen, after costs): 4h with the HTF filter ≈ +0.04R per trade (not significant), 1h −0.05R, 15m −0.30R, 5m −0.31R; exit on the opposite LL / HH did not improve it. Unproven — paper trade it first.</div>
         <table class="dhl-table"><thead><tr><th>Asset</th><th>Price</th><th>DRT HH/LL ${esc(tfLabel(S.tf))}</th><th></th></tr></thead><tbody>
         ${
@@ -488,5 +484,14 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     host.querySelector('#drtHhLlScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-hhll-scan' } })));
   }
   setEnabled(S.enabled);
+  // Performance panel over every HH/LL trade on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('drt-hhll', { label: 'DRT HH/LL', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    const c = S.enabled && !tr.priceBased ? chartState() : undefined;
+    if (!c) return;
+    drawPerfPanel(g, tr, 'drt-hhll', 'DRT HH/LL', perfStats(c.res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))), { visible: () => S.enabled });
+  };
   registerChartLayer('drt-hhll', { label: 'DRT HH/LL', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

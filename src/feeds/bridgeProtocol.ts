@@ -2,6 +2,7 @@ import { BookLevel, BookSnapshot, FootprintBar, PriceGrid, Side, Trade } from '.
 import { applyTrade, newBar } from '../core/footprint';
 import { Candle, candleToBar, resample } from './history';
 import { futuresTick } from './futuresSpecs';
+import { DAY, isCalendarTf, tfBucketStart, tfDivides } from '../core/timeframes';
 
 /**
  * TradeMax bridge protocol v2 (NinjaTrader 8 indicator ↔ TradeMax, MetaTrader 5 EA ↔ TradeMax, ATAS indicator ↔ TradeMax).
@@ -463,12 +464,12 @@ export function bridgeCandlesToBars(h: Pick<BridgeHistory, 'candles' | 'candleTf
   if (!h.candles.length) return [];
   const shift = h.stamp === 'close' && h.candleTfMs > 0 ? h.candleTfMs : 0;
   const ks: Candle[] = h.candles.map((c) => ({ t: c.t - shift, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v })).sort((a, b) => a.t - b.t);
-  return resample(ks, tfMs).map((k) => candleToBar(k, grid));
+  return resample(ks, tfMs, h.candleTfMs).map((k) => candleToBar(k, grid));
 }
 
 /** Can clusters of `clusterTfMs` be merged into app bars of `tfMs` without splitting a candle? */
 export function clustersExactFor(clusterTfMs: number, tfMs: number): boolean {
-  return clusterTfMs > 0 && tfMs > 0 && tfMs % clusterTfMs === 0;
+  return tfDivides(clusterTfMs, tfMs);
 }
 
 /**
@@ -502,7 +503,8 @@ export function bridgeClustersToBars(
   const sorted = [...h.clusters].sort((a, b) => a.t - b.t);
   for (const c of sorted) {
     const open = c.t - shift;
-    const start = Math.floor(open / tfMs) * tfMs;
+    // 1W / 1M: by the cluster's midpoint, so a broker-time daily cluster lands in its UTC week / month.
+    const start = isCalendarTf(tfMs) ? tfBucketStart(open + Math.min(h.clusterTfMs, DAY) / 2, tfMs) : Math.floor(open / tfMs) * tfMs;
     let bar = out[out.length - 1];
     if (!bar || bar.start !== start) {
       finish(bar);
@@ -576,7 +578,7 @@ export function bridgeHistoryToBars(hist: BridgeHistory, tfMs: number, grid: Pri
   const cutoff = hist.clusterTfMs > 0 ? last.t - shift + hist.clusterTfMs : last.t - shift + 1;
   for (const t of hist.trades) {
     if (t.ts < cutoff) continue;
-    const start = Math.floor(t.ts / tfMs) * tfMs;
+    const start = tfBucketStart(t.ts, tfMs);
     let bar = bars[bars.length - 1];
     if (!bar || start > bar.start) {
       bar = newBar(start, t.price);

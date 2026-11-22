@@ -1,3 +1,4 @@
+import { isCalendarTf, tfLabel as coreTfLabel } from '../core/timeframes';
 /**
  * Trading context for the journal's auto-fill: what is on the chart right now (symbol, price, timeframe), the open
  * paper position, the most recent Long / Short position drawing, the account mode and the point value.
@@ -76,6 +77,7 @@ export function cleanSymbol(s: string): string {
 /** Timeframe → the journal's default Timeframe options. */
 export function tfLabel(ms?: number): string | undefined {
   if (!ok(ms)) return undefined;
+  if (isCalendarTf(ms)) return coreTfLabel(ms);
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${m}m`;
   if (m < 1440) return `${Math.round(m / 60)}H`;

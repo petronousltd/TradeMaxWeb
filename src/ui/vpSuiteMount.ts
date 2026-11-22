@@ -51,6 +51,7 @@ import { AggOrder, DELTA_COLORS, deltaBucket, fmtK, OrderAggregator, OrderSizes,
 import { fmtPrice, sendWebhook } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { tfLabel as coreTfLabel } from '../core/timeframes';
 
 const KEY = 'trademax.vpSuite.v1';
 const C = {
@@ -1455,7 +1456,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
         <label style="display:flex;gap:4px;align-items:center" title="Lock these settings against accidental edits"><input type="checkbox" data-path="protected" data-kind="bool"${draft.protected ? ' checked' : ''}> Protected</label>
         <button class="btn apply" data-vps="apply">Apply</button><button class="btn save" data-vps="save">Save</button></div>`;
   };
-  const tfLabel = (ms: number) => (ms >= 86_400_000 ? `${ms / 86_400_000}D` : ms >= 3_600_000 ? `${ms / 3_600_000}H` : ms >= 60_000 ? `${ms / 60_000}m` : `${ms / 1000}s`);
+  const tfLabel = coreTfLabel;
   const openPop = () => {
     draft = cleanSettings(S);
     renderPop();

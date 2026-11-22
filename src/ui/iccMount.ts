@@ -11,6 +11,9 @@ import { blackoutWindows, fetchCalendar, filterEvents } from '../analysis/calend
 import { ICC_DEFAULTS, iccSession, IccParams, IccResult, IccSetup, runIcc } from '../indicators/icc';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.icc.v1';
 type Saved = Omit<IccParams, 'blackouts'>;
@@ -232,14 +235,14 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
       g.fillText(l, 17, cy + 15 + i * 14);
     });
     g.restore();
+    // Performance panel (shared; × hides it, the title folds it).
+    const closed = r.setups.filter((x) => (x.phase === 'win' || x.phase === 'loss' || x.phase === 'timeout') && x.r !== undefined);
+    drawPerfPanel(g, tr, 'icc', 'ICC', perfStats(closed.map((x) => ({ dir: x.dir, r: x.r }))), { visible: () => S.on, extra: [['SETUPS', String(r.stats.setups)]] });
   };
 
   // ── Settings / results window ──
   const bodies = new Set<HTMLElement>();
-  const TFS: Array<[number, string]> = [
-    [3_600_000, '1H'],
-    [14_400_000, '4H'],
-  ];
+  const TFS = TIMEFRAMES; // every timeframe (core/timeframes)
   const render = () => {
     if (!bodies.size) return;
     const c = S.on ? result() : undefined;
@@ -251,6 +254,7 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const recent = (c?.r.setups ?? []).slice(-10).reverse();
     const html = `<div class="icc-win">
 <div class="icc-row"><label><input type="checkbox" data-icc="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-icc="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
+${perfPanelSettingsHtml('icc')}
 <div class="icc-note">Indication (higher high / lower low) → Correction (back through the level of interest while the higher low holds) → Continuation (break back through the level after the 15m / 5m shift). Target = the indication extreme, half off at the halfway point, stop below the correction low.</div>
 <label class="icc-row"><span>Mark the phases on</span>${sel('structMs', TFS)}</label>
 <label class="icc-row"><span>Must agree with</span>${sel('htfMs', TFS)}</label>
@@ -366,6 +370,7 @@ ${
     });
     btn?.classList.toggle('icc-on', S.on);
   }
+  registerPerfPanel('icc', { label: 'ICC', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('icc', {
     label: 'ICC',
     isOn: () => S.on,

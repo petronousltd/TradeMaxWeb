@@ -617,6 +617,17 @@ export function livePools(pools: readonly StopPool[], i: number): { highs: numbe
   return { highs, lows };
 }
 
+/**
+ * A pool is spent (drawn dimmed) once price has swept it AND a stop run fired there: a SELL run trading at / below a
+ * swept low (BUY run at / above a swept high) that started on the sweep bar or later.
+ */
+export function poolFired(p: StopPool, runs: readonly StopRun[], starts: readonly number[]): boolean {
+  if (p.sweptAt === undefined) return false;
+  const from = starts[p.sweptAt];
+  if (from === undefined) return false;
+  return runs.some((r) => r.startTs >= from && (p.kind === 'low' ? r.side === 'SELL' && r.low <= p.price : r.side === 'BUY' && r.high >= p.price));
+}
+
 // ───────────────────────────── Stop-hunt reversal signal ─────────────────────────────
 
 export interface HuntOptions {

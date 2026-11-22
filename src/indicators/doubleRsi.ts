@@ -258,6 +258,11 @@ export function runDoubleRsi(b: readonly DrsiBar[], pIn: Partial<DrsiParams> = {
     if (p.htfMin && htfBias[i] !== d) return;
     const entry = b[i].c;
     const a = Number.isFinite(atr[i]) ? atr[i] : 0;
+    // The pullback's extreme "since red dropped below 50" includes the trigger candle (its wick can make the low).
+    if (d === 1 ? b[i].l < x.ext : b[i].h > x.ext) {
+      x.ext = d === 1 ? b[i].l : b[i].h;
+      x.extI = i;
+    }
     const stop = d === 1 ? x.ext - p.slAtr * a : x.ext + p.slAtr * a;
     const risk = (entry - stop) * d;
     if (!(risk > 0)) return;

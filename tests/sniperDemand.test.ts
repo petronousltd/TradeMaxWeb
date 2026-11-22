@@ -119,6 +119,48 @@ describe('Sniper Demand 50% — detector', () => {
     expect(r.setups.find((x) => x.zone.i1 === 21)).toBeUndefined();
     expect(r.stats.skippedRR).toBeGreaterThan(0);
   });
+  it('market: enters on the confirmation close without waiting for the pullback', () => {
+    const s = runSniper(mk(BASE), { ...P, entryMode: 'market', minRR: 1 }).setups.find((x) => x.zone.i1 === 21)!;
+    expect(s.entryType).toBe('market');
+    expect(s.entry).toBe(1.8405); // close of bar 27
+    expect(s.sniper).toBe(1.83805);
+    expect(s.iFill).toBe(27);
+    expect(s.maePips).toBeCloseTo(24.5, 6); // the pullback to 1.83805 is now drawdown
+    expect(s.status).toBe('win');
+    expect(s.iExit).toBe(31);
+  });
+  it('market: no market entry once price is already past the sniper price (stop a pip away)', () => {
+    const rows = swap(swap(BASE, 26, [1.846, 1.847, 1.838, 1.8435]), 27, [1.8435, 1.8445, 1.8375, 1.8379]);
+    for (const entryMode of ['market', 'limitOrMarket'] as const) {
+      const s = runSniper(mk(rows), { ...P, entryMode, minRR: 1 }).setups.find((x) => x.zone.i1 === 21)!;
+      expect(s.status).toBe('missed');
+      expect(s.entryType).toBe('limit');
+    }
+  });
+  it('limit or market: takes a missed limit at market instead', () => {
+    const rows = swap(BASE, 26, [1.846, 1.847, 1.838, 1.8435]);
+    expect(runSniper(mk(rows), { ...P, minRR: 1 }).setups.find((x) => x.zone.i1 === 21)!.status).toBe('missed');
+    const s = runSniper(mk(rows), { ...P, entryMode: 'limitOrMarket', minRR: 1 }).setups.find((x) => x.zone.i1 === 21)!;
+    expect(s.entryType).toBe('market');
+    expect(s.entry).toBe(1.8405);
+    expect(s.status).toBe('win');
+    // A normal fill stays a limit at the sniper price.
+    const l = runSniper(mk(BASE), { ...P, entryMode: 'limitOrMarket' }).setups.find((x) => x.zone.i1 === 21)!;
+    expect(l.entryType).toBe('limit');
+    expect(l.entry).toBe(1.83805);
+  });
+  it('breakout: enters on the close that breaks the previous high, target in R', () => {
+    const s = runSniper(mk(BASE), { ...P, entryMode: 'breakout', rMult: 0.3, minRR: 0.3 }).setups.find((x) => x.zone.i1 === 21)!;
+    expect(s.entryType).toBe('market');
+    expect(s.iFill).toBe(23); // bar 23 closes 1.8445 above the 1.8440 high
+    expect(s.entry).toBe(1.8445);
+    expect(s.stop).toBe(1.83454);
+    expect(s.waveEnd.p).toBe(1.844); // the broken high
+    expect(s.target).toBe(1.84749);
+    expect(s.status).toBe('win');
+    expect(s.iExit).toBe(25);
+    expect(s.maePips).toBeCloseTo(5, 6);
+  });
   it('mirrors for supply / shorts', () => {
     const r = runSniper(mk(mirror(BASE)), { ...P, dir: 'short' });
     const s = r.setups.find((x) => x.zone.i1 === 21)!;

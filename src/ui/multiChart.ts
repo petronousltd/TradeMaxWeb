@@ -1,6 +1,7 @@
 import { AppConfig, OrderflowApp } from '../app';
 import { MarketFeed } from '../feeds/feed';
 import { ChartOptions, ChartView } from './chart';
+import { TIMEFRAMES } from '../core/timeframes';
 
 /**
  * Multi-chart layouts (1 / 2 / 3 / 4 / 6 / 8 / 9 panes). Pane 0 is the main chart (strategy, panels, DOM).
@@ -48,14 +49,7 @@ interface Pane {
   running: boolean;
 }
 
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** Default timeframe of pane i (a classic stack: 1m, 15m, 1h, 5m, 4h, 1D, …). */
 const DEFAULT_TF = [60_000, 900_000, 3_600_000, 300_000, 14_400_000, 86_400_000, 60_000, 900_000];
 

@@ -16,19 +16,12 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, MsnrPlan, MsnrQmEarly, msnrQmEarly, MsnrQmEntry, msnrQmEntry, MsnrQmEntryMode, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import { loadMsnrSettings, MsnrDirSrc, msnrOnly, msnrParamsOf, msnrSignalPlan } from './msnrMount';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.msnrScan.v1';
 const M = 60_000;
 const H = 3_600_000;
-const TFS: Array<[number, string]> = [
-  [M, '1m'],
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [30 * M, '30m'],
-  [H, '1H'],
-  [4 * H, '4H'],
-  [24 * H, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** The guide's direction timeframe for each scan timeframe. */
 const HTF_OF: Record<number, number> = { [M]: 15 * M, [5 * M]: H, [15 * M]: H, [30 * M]: 4 * H, [H]: 4 * H, [4 * H]: 24 * H };
 type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence' | 'qm' | 'qmForming' | 'qmNew' | 'qmEntry';

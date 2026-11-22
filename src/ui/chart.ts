@@ -20,6 +20,7 @@ import {
 } from '../core/chartTypes';
 import { maxOf } from '../core/arrayStats';
 import { revealedBars } from '../replay/replayCore';
+import { barAfter, isCalendarTf, TF_MONTH, tfBarLength, tfLabel as coreTfLabel } from '../core/timeframes';
 
 export type CrosshairMode = 'normal' | 'dot' | 'magnet' | 'off';
 
@@ -549,7 +550,7 @@ export class ChartView {
       return;
     }
     /** Duration of displayed bar i (synthetic bars last until the next one starts). */
-    const dur = (i: number): number => (priceBased && i + 1 < bars.length ? Math.max(1, bars[i + 1].start - bars[i].start) : tf);
+    const dur = (i: number): number => (priceBased && i + 1 < bars.length ? Math.max(1, bars[i + 1].start - bars[i].start) : isCalendarTf(tf) && !priceBased ? tfBarLength(bars[i].start, tf) : tf);
 
     const d = app.derived();
     const grid = app.grid;
@@ -767,7 +768,7 @@ export class ChartView {
         app.heatHi,
         {
           t0: bars[first].start,
-          t1: bars[last].start + app.cfg.timeframeMs,
+          t1: barAfter(bars[last].start, app.cfg.timeframeMs),
           x0: xLeft(first),
           x1: xLeft(last) + this.barW,
           rowLo,
@@ -1274,8 +1275,13 @@ export class ChartView {
     const slotEnd = priceBased ? last : lastSlot;
     for (let i = first; i <= slotEnd; i++) {
       if (i % every) continue;
-      const ts = i <= lastI ? bars[i].start : bars[lastI].start + (i - lastI) * tf;
-      g.fillText(timeLabel(ts, tz, showDate, tf < 60_000 && !showDate), xLeft(i) + 2, H - 7);
+      let ts = bars[Math.min(i, lastI)].start;
+      if (i > lastI) {
+        if (isCalendarTf(tf)) for (let k = lastI; k < i; k++) ts = barAfter(ts, tf);
+        else ts += (i - lastI) * tf;
+      }
+      // 1W / 1M bars start at 00:00 UTC: label them by their UTC date ("Mar '25" / "03 Mar '25"), not the display zone.
+      g.fillText(isCalendarTf(tf) && !priceBased ? calendarLabel(ts, tf) : timeLabel(ts, tz, showDate, tf < 60_000 && !showDate), xLeft(i) + 2, H - 7);
     }
     // The zone at the right end of the time axis (under the price scale), e.g. "UTC+1 ▾" — click for the dropdown.
     {
@@ -2088,12 +2094,15 @@ function timeLabel(ts: number, tz: string, withDate: boolean, withSec: boolean):
   return lt.minutes === 0 && !ss ? `${dd} ${mon} '${yy.slice(2)}` : `${dd} ${mon} ${hhmm}${ss}`;
 }
 
-/** 10000 → "10s", 300000 → "5m", 3600000 → "1h", 86400000 → "1D". */
-export function tfLabel(ms: number): string {
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
-  if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)}h`;
-  return `${Math.round(ms / 86_400_000)}D`;
+/** 10000 → "10s", 300000 → "5m", 3600000 → "1h", 86400000 → "1D", 1W, 1M (core/timeframes). */
+export const tfLabel = coreTfLabel;
+
+/** Time-axis label of a 1W / 1M bar, by its UTC date: "Mar '25" (month), "03 Mar '25" (week). */
+export function calendarLabel(ts: number, tf: number): string {
+  const d = new Date(ts);
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+  const yy = String(d.getUTCFullYear()).slice(2);
+  return tf === TF_MONTH ? `${mon} '${yy}` : `${String(d.getUTCDate()).padStart(2, '0')} ${mon} '${yy}`;
 }
 
 function barIndexAt(bars: readonly { start: number }[], ts: number, lo: number, hi: number): number | undefined {

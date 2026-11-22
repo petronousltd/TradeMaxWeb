@@ -1,6 +1,51 @@
 import { describe, expect, it } from 'vitest';
 import type { FootprintBar, LevelVolume } from '../src/core/types';
-import { barIndexAtTs, intrabarRows, partialBar, planIntrabar, ReplayAccount, revealedBars, stepCount } from '../src/replay/replayCore';
+import { barIndexAtTs, intrabarRows, isReplayView, partialBar, planIntrabar, rawFp, ReplayAccount, replayView, revealedBars, stepCount } from '../src/replay/replayCore';
+import { FootprintAggregator } from '../src/core/footprint';
+import { PriceGrid } from '../src/core/types';
+
+describe('replay view of the bar store (every indicator replays)', () => {
+  const agg = () => {
+    const a = new FootprintAggregator(new PriceGrid(0.25), 60_000, 100);
+    for (let i = 0; i < 10; i++) a.add({ ts: i * 60_000 + 1, price: 100 + i, size: 1, side: 'buy' });
+    return a;
+  };
+
+  it('readers see only the replayed bars; trades keep building the real store', () => {
+    const real = agg();
+    let idx = 3;
+    const v = replayView(real, (bars) => revealedBars(bars, idx));
+    expect(isReplayView(v)).toBe(true);
+    expect(isReplayView(real)).toBe(false);
+    expect(rawFp(v)).toBe(real);
+    expect(rawFp(real)).toBe(real);
+    expect(v.bars).toHaveLength(4);
+    expect(v.last!.close).toBe(103);
+    // A live trade goes to the real store (method bound to it), not to the 4-bar view.
+    const u = v.add({ ts: 10 * 60_000 + 1, price: 120, size: 1, side: 'sell' });
+    expect(u.index).toBe(10);
+    expect(real.bars).toHaveLength(11);
+    expect(v.bars).toHaveLength(4);
+    // Properties read / write through.
+    v.fillGapMs = 1234;
+    expect(real.fillGapMs).toBe(1234);
+    expect(v.timeframeMs).toBe(60_000);
+    expect(v instanceof FootprintAggregator).toBe(true);
+    idx = 7;
+    expect(v.bars).toHaveLength(8);
+  });
+
+  it('the forming bar is the partial one', () => {
+    const real = agg();
+    const plan = planIntrabar(real.bars[5], 0.25);
+    const p = { ...real.bars[5], close: 999 };
+    void plan;
+    const v = replayView(real, (bars) => revealedBars(bars, 5, p));
+    expect(v.bars[5]).toBe(p);
+    expect(v.last).toBe(p);
+    expect(real.bars[5].close).toBe(105);
+  });
+});
 
 /** Bar on a 0.25 grid: levels given as row → [bid, ask]. */
 function mk(start: number, o: number, h: number, l: number, c: number, lv: Record<number, [number, number]>): FootprintBar {

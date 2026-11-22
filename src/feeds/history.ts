@@ -14,6 +14,7 @@ import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
 import { AlpacaIexFeed } from './alpaca';
 import { FinnhubFeed } from './finnhub';
 import { feedKey } from './keyStore';
+import { isCalendarTf, TF_MONTH, TF_WEEK, tfBucketStart } from '../core/timeframes';
 
 /**
  * Chart history backfill. Live feeds only stream trades from the moment they connect, so without this
@@ -176,7 +177,7 @@ export function databentoAvailableEnd(body: string): number | undefined {
 
 // ───────────────────────────── US stocks (Alpaca IEX, Finnhub) ─────────────────────────────
 
-const ALPACA_TF: Record<number, string> = { [M]: '1Min', [5 * M]: '5Min', [15 * M]: '15Min', [30 * M]: '30Min', [H]: '1Hour', [4 * H]: '4Hour', [D]: '1Day' };
+const ALPACA_TF: Record<number, string> = { [M]: '1Min', [5 * M]: '5Min', [15 * M]: '15Min', [30 * M]: '30Min', [H]: '1Hour', [4 * H]: '4Hour', [D]: '1Day', [TF_WEEK]: '1Week', [TF_MONTH]: '1Month' };
 
 /**
  * Alpaca Market Data v2 stock bars, IEX feed (free with the user's own key; the API sends CORS headers, so the app
@@ -197,7 +198,7 @@ export async function alpacaBars(symbol: string, ms: number, n: number, key: str
   return (body.bars ?? []).map((b) => ({ t: Date.parse(b.t), o: num(b.o), h: num(b.h), l: num(b.l), c: num(b.c), v: num(b.v), trades: b.n })).reverse();
 }
 
-const FINNHUB_RES: Record<number, string> = { [M]: '1', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [D]: 'D' };
+const FINNHUB_RES: Record<number, string> = { [M]: '1', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [D]: 'D', [TF_WEEK]: 'W', [TF_MONTH]: 'M' };
 
 /** The user's Alpaca keys (typed for the Alpaca feed; encrypted at rest in the desktop app), if any. */
 function savedAlpacaKeys(): { key: string; secret: string } | undefined {
@@ -271,7 +272,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   const sym = encodeURIComponent(feed.symbol);
   if (feed instanceof BinanceFuturesFeed) {
-    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1d' };
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1d', [TF_WEEK]: '1w', [TF_MONTH]: '1M' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 1500,
@@ -283,7 +284,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
   }
   if (feed instanceof BybitLinearFeed) {
     // '1s' = 1-second candles (≥ 12 h back, verified 2026-11-10): the seconds charts (1s … 30s) are built from them.
-    const map: Record<number, string> = { [S]: '1s', [M]: '1', [3 * M]: '3', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [4 * H]: '240', [6 * H]: '360', [12 * H]: '720', [D]: 'D' };
+    const map: Record<number, string> = { [S]: '1s', [M]: '1', [3 * M]: '3', [5 * M]: '5', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [4 * H]: '240', [6 * H]: '360', [12 * H]: '720', [D]: 'D', [TF_WEEK]: 'W', [TF_MONTH]: 'M' };
     const rows = async (url: string, s: AbortSignal) =>
       (await getJson<{ result: { list: string[][] } }>(url, s)).result.list.map((k) => ({
         t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
@@ -298,7 +299,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
   }
   if (feed instanceof OkxFeed) {
     // '1s' = 1-second candles (≥ 12 h back via history-candles, verified 2026-11-10) for the seconds charts.
-    const map: Record<number, string> = { [S]: '1s', [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [2 * H]: '2H', [4 * H]: '4H', [D]: '1Dutc' };
+    const map: Record<number, string> = { [S]: '1s', [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [2 * H]: '2H', [4 * H]: '4H', [D]: '1Dutc', [TF_WEEK]: '1Wutc', [TF_MONTH]: '1Mutc' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 300,
@@ -316,7 +317,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof BitgetFeed) {
-    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [4 * H]: '4H', [6 * H]: '6H', [12 * H]: '12H', [D]: '1D' };
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [4 * H]: '4H', [6 * H]: '6H', [12 * H]: '12H', [D]: '1D', [TF_WEEK]: '1Wutc', [TF_MONTH]: '1Mutc' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 1000,
@@ -347,7 +348,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof KrakenFuturesFeed) {
-    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [4 * H]: '4h', [12 * H]: '12h', [D]: '1d' };
+    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [4 * H]: '4h', [12 * H]: '12h', [D]: '1d', [TF_WEEK]: '1w' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 2000,
@@ -381,7 +382,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof HyperliquidFeed) {
-    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [8 * H]: '8h', [12 * H]: '12h', [D]: '1d' };
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [8 * H]: '8h', [12 * H]: '12h', [D]: '1d', [TF_WEEK]: '1w', [TF_MONTH]: '1M' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 5000,
@@ -409,7 +410,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof BitfinexFeed) {
-    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [3 * H]: '3h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1D' };
+    const map: Record<number, string> = { [M]: '1m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [3 * H]: '3h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1D', [TF_WEEK]: '1W', [TF_MONTH]: '1M' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 10_000,
@@ -612,11 +613,18 @@ async function derivCandles(symbol: string, granularity: number, count: number, 
   return candles.map((k) => ({ t: k.epoch * 1000, o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: granularity }));
 }
 
-/** Merges native candles into `tfMs` buckets (open of first, close of last). Input must be ascending. */
-export function resample(candles: Candle[], tfMs: number): Candle[] {
+/**
+ * Merges native candles into `tfMs` buckets (open of first, close of last). Input must be ascending.
+ * 1W / 1M: calendar buckets (Monday / 1st, 00:00 UTC), each candle placed by its midpoint (`nativeMs` / 2 after its
+ * open), so daily candles in broker time (MT5 at UTC+2/+3) or a venue's Sunday-start weekly candle still land in
+ * the right week / month.
+ */
+export function resample(candles: Candle[], tfMs: number, nativeMs = 0): Candle[] {
   const out: Candle[] = [];
+  const cal = isCalendarTf(tfMs);
+  const mid = cal ? Math.max(0, Math.min(nativeMs, tfMs)) / 2 : 0;
   for (const k of candles) {
-    const t = Math.floor(k.t / tfMs) * tfMs;
+    const t = cal ? tfBucketStart(k.t + mid, tfMs) : Math.floor(k.t / tfMs) * tfMs;
     const last = out[out.length - 1];
     if (last && last.t === t) {
       last.h = Math.max(last.h, k.h);
@@ -714,12 +722,19 @@ export async function fetchHistoryBarsBefore(feed: MarketFeed, tfMs: number, gri
 
 const okCandle = (k: Candle) => Number.isFinite(k.t) && Number.isFinite(k.c) && k.h >= k.l && k.v >= 0;
 
-function nativeFor(src: Source, tfMs: number): number | undefined {
-  return [...src.intervals].sort((a, b) => b - a).find((iv) => iv <= tfMs && tfMs % iv === 0);
+/**
+ * The venue interval to build `tfMs` from: the largest native interval that divides it. 1W / 1M: the venue's own
+ * weekly / monthly candle when it has one, else the largest interval that divides a day (daily candles).
+ */
+export function nativeFor(src: Pick<Source, 'intervals'>, tfMs: number): number | undefined {
+  const desc = [...src.intervals].sort((a, b) => b - a);
+  if (isCalendarTf(tfMs)) return desc.includes(tfMs) ? tfMs : desc.find((iv) => iv <= D && D % iv === 0);
+  return desc.find((iv) => iv <= tfMs && tfMs % iv === 0 && !isCalendarTf(iv));
 }
 
 function toBars(raw: Candle[], native: number, tfMs: number, grid: PriceGrid): FootprintBar[] {
-  const candles = native === tfMs ? raw : resample(raw, tfMs);
+  // Calendar candles are always re-bucketed: the bar starts on Monday / the 1st UTC whatever the venue's anchor.
+  const candles = native === tfMs && !isCalendarTf(tfMs) ? raw : resample(raw, tfMs, native);
   return candles.map((k) => candleToBar(k, grid));
 }
 

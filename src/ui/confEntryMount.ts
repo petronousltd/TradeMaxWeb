@@ -21,6 +21,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.confEntry.v1';
 
@@ -215,7 +216,7 @@ const FORM: Array<[string, Field[]]> = [
   ]],
   ['Timeframe coordination', [
     { k: 'coordination', label: 'Trade only when the higher timeframe agrees (two timeframes, same language)', t: 'bool' },
-    { k: 'htfTf', label: 'Higher timeframe', t: 'sel', opts: [[0, "The book's cycle (3m→15m, 15m→1H, 1H→1D, 5m→30m, 30m→4H, 4H→1W)"], [900_000, '15m'], [3_600_000, '1H'], [14_400_000, '4H'], [86_400_000, '1D']] },
+    { k: 'htfTf', label: 'Higher timeframe', t: 'sel', opts: [[0, "The book's cycle (3m→15m, 15m→1H, 1H→1D, 5m→30m, 30m→4H, 4H→1W)"], ...TIMEFRAMES] },
   ]],
   ['Display & alerts', [
     { k: 'showTrades', label: 'Position boxes (stop red · target green · result)', t: 'bool' },

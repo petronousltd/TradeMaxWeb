@@ -22,18 +22,13 @@ import {
 import { drtTested } from '../setups/detectors/struct/smc';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats, PerfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.drt.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 
 export interface DrtSettings {
   enabled: boolean;
@@ -84,7 +79,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   // ── Chart layer ──
-  let cache: { key: string; st: DrtStatus; bars: DrtBar[] } | undefined;
+  let cache: { key: string; st: DrtStatus; bars: DrtBar[]; perf: PerfStats } | undefined;
   const chartStatus = (): { st: DrtStatus; bars: DrtBar[] } | undefined => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
     const closed = all.slice(0, -1); // the forming bar is left out: nothing repaints
@@ -97,7 +92,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       let st = drtStatus(res, bars.length, res.expiry, 30);
       // Nothing live: still show the newest confirmed range (dimmed) so the levels are visible.
       if (st.kind === 'none' && res.ranges.length) st = { kind: 'none', range: res.ranges[res.ranges.length - 1] };
-      cache = { key, st, bars };
+      cache = { key, st, bars, perf: perfStats(res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))) };
     }
     return { st: cache.st, bars: cache.bars };
   };
@@ -263,6 +258,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
           <label class="drt-chk"><input type="checkbox" data-drt="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="drt-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
+        ${perfPanelSettingsHtml('drt')}
         <div class="drt-note">${esc(tested)}${S.tf !== 14_400_000 ? ' · Best tested timeframe: 4h.' : ''}</div>
         <table class="drt-table"><thead><tr><th>Asset</th><th>Price</th><th>DRT ${esc(tfLabel(S.tf))}</th><th></th></tr></thead><tbody>
         ${
@@ -454,5 +450,13 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#drtScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-scan' } })));
   }
   setEnabled(S.enabled);
+  // Performance panel over every DRT trade on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('drt', { label: 'DRT', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    if (!S.enabled || tr.priceBased || !chartStatus() || !cache) return;
+    drawPerfPanel(g, tr, 'drt', `DRT ${S.profile === 'continuation' ? 'CONT' : 'REV'}`, cache.perf, { visible: () => S.enabled });
+  };
   registerChartLayer('drt', { label: 'DRT', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

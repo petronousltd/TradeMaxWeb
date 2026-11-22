@@ -10,6 +10,7 @@ import type { OrderflowApp } from '../app';
 import { Candle, fetchHistoryBars, resample } from '../feeds/history';
 import { fillBarGaps } from '../core/footprint';
 import { gapFillMs } from '../feeds/gapPolicy';
+import { barAfter, tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
 export interface MiniLine {
   /** 'entry' | 'stop' | 'tp0' … — handed back to onDrag. */
@@ -20,15 +21,7 @@ export interface MiniLine {
   drag: boolean;
   dashed?: boolean;
 }
-export const MINI_TFS: Array<[number, string]> = [
-  [0, 'Chart'],
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+export const MINI_TFS: ReadonlyArray<readonly [number, string]> = [[0, 'Chart'], ...TIMEFRAMES];
 
 // ── Pure helpers (tests/calcMiniChart.test.ts) ──
 
@@ -203,14 +196,14 @@ export function createCalcMiniChart(o: { app: OrderflowApp; storeKey: string; on
     if (fetched.length && fetchedKey === keyNow()) out = fetched.map((k) => ({ ...k }));
     else {
       const ct = chartTf();
-      out = tf >= ct && tf % ct === 0 ? resample(chartCandles(), tf) : chartCandles();
+      out = tf >= ct && tfDivides(ct, tf) ? resample(chartCandles(), tf, ct) : chartCandles();
     }
     // The live price moves the newest candle (or opens the next one).
     const p = app.lastTrade?.price;
     const lastK = out[out.length - 1];
     if (p !== undefined && Number.isFinite(p) && lastK) {
       const now = Date.now();
-      if (now >= lastK.t + tf) out.push({ t: Math.floor(now / tf) * tf, o: lastK.c, h: Math.max(lastK.c, p), l: Math.min(lastK.c, p), c: p, v: 0 });
+      if (now >= barAfter(lastK.t, tf)) out.push({ t: tfBucketStart(now, tf), o: lastK.c, h: Math.max(lastK.c, p), l: Math.min(lastK.c, p), c: p, v: 0 });
       else Object.assign(lastK, { c: p, h: Math.max(lastK.h, p), l: Math.min(lastK.l, p) });
     }
     return out;

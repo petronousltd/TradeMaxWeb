@@ -1,3 +1,4 @@
+import { tfBucketStart } from '../core/timeframes';
 /**
  * CRT Pro — multi-timeframe Candle Range Theory with four entry models. A clean-room build from the visible behaviour
  * of a commercial CRT indicator (the user's "Pack 10" spec: research frames + a written spec); no vendor code or name.
@@ -13,15 +14,17 @@
  *     counts the SL first); ends at TP3, the SL, or the next confirmed CRT on the same TF.
  *  4. Entry models on the chart's candles (each a limit order; stop = the CRT's SL; 50 % off at TP1 and the stop to
  *     break-even, the rest at TP2):
- *     - CRT Fibo: the fibA–fibB retrace band of C2's sweep leg (sweep extreme → C2 close); limit at the band's near edge;
+ *     - CRT Fibo: by default the fibA–fibB retrace band of C2's sweep leg (sweep extreme → C2 close); optionally
+ *       (fibMode 'ext') the fibExtA–fibExtB × range band beyond the swept end (below CRL, bull); limit at the band's
+ *       near edge;
  *     - iFVG: an opposite fair-value gap formed after C2 opened that price CLOSED THROUGH; limit at its edge once price
  *       moved away from it;
  *     - Demand / Supply: the first fair-value gap in the CRT's direction after the sweep (≥ dzMinAtr × ATR); limit at its
  *       outer edge; dropped when closed through or when TP2 trades first;
  *     - Golden Zone: gzA–gzB retrace of the swing from the sweep extreme to the best price since; follows the swing,
  *       locks when price touches it (limit at its near edge).
- *  5. The forming TF candle: an UNCONFIRMED CRT when it has swept the last closed candle and is back inside now
- *     (never counted in stats).
+ *  5. The forming TF candle: an UNCONFIRMED CRT as soon as it has swept one side of the last closed candle (before
+ *     its close; never counted in stats).
  */
 
 export interface CrtBar {
@@ -43,6 +46,12 @@ export interface CrtParams {
   qMaxSweep: number;
   qMinCloseBack: number;
   qCloseHalf: boolean;
+  /** CRT Fibo zone: 'ext' = a band beneath CRL / above CRH at fibExtA–fibExtB × range (reproduces the reference
+   *  `1H Entry 3989.21 – 3991.19` = CRL 3996.40 − 0.21…0.29 × 24.80, below the swept low); 'retrace' = fibA–fibB of
+   *  the sweep leg. */
+  fibMode: 'ext' | 'retrace' | 'both';
+  fibExtA: number;
+  fibExtB: number;
   fibA: number;
   fibB: number;
   ifvgMinAtr: number;
@@ -62,6 +71,11 @@ export const CRT_DEFAULTS: CrtParams = {
   qMaxSweep: 0.5,
   qMinCloseBack: 0.1,
   qCloseHalf: true,
+  // The user kept the original retrace zone as the default; the band below the swept low ('ext', fitted to the one
+  // labelled example) is also built: alone, or both zones together ('both').
+  fibMode: 'retrace',
+  fibExtA: 0.21,
+  fibExtB: 0.29,
   fibA: 0.618,
   fibB: 0.705,
   ifvgMinAtr: 0.05,
@@ -83,6 +97,8 @@ export interface CrtEntry {
   tShown: number;
   /** Golden Zone swing (for drawing). */
   swing?: { from: number; to: number };
+  /** CRT Fibo: this is the zone beyond the swept end (fibMode 'ext' / 'both'), not the sweep-leg retrace. */
+  fiboExt?: boolean;
   tFill?: number;
   /** Realised R: −1 stop, partial × R(TP1) after break-even, partial × R(TP1) + rest × R(TP2) at TP2; undefined while open. */
   r?: number;
@@ -142,21 +158,25 @@ function atrOf(b: readonly CrtBar[], n = 14): number[] {
   return out;
 }
 
-/** The CRT of mother `c1` and sweep candle `c2` on timeframe `tf`, or undefined. `atr` = ATR 14 of the TF at c1. */
-export function crtOf(c1: CrtBar, c2: CrtBar, tf: number, atr: number, p: CrtParams = CRT_DEFAULTS): CrtSetup | undefined {
+/**
+ * The CRT of mother `c1` and sweep candle `c2` on timeframe `tf`, or undefined. `atr` = ATR 14 of the TF at c1.
+ * `live` = c2 is still forming: a one-sided sweep is enough (the spec: "before C2 closes, the setup is unconfirmed";
+ * reference frame 06 shows the entry zone while price is still below CRL); the close rules wait for the close.
+ */
+export function crtOf(c1: CrtBar, c2: CrtBar, tf: number, atr: number, p: CrtParams = CRT_DEFAULTS, live = false): CrtSetup | undefined {
   const range = c1.h - c1.l;
   if (!(range > 0)) return undefined;
-  const bull = c2.l < c1.l && c2.c > c1.l && c2.c < c1.h;
-  const bear = c2.h > c1.h && c2.c < c1.h && c2.c > c1.l;
+  const bull = c2.l < c1.l && (live || (c2.c > c1.l && c2.c < c1.h));
+  const bear = c2.h > c1.h && (live || (c2.c < c1.h && c2.c > c1.l));
   if (bull === bear) return undefined; // neither, or swept both sides
   const dir: 1 | -1 = bull ? 1 : -1;
   const sweep = bull ? c2.l : c2.h;
   if (p.quality) {
     if (Number.isFinite(atr) && range < p.qMinRangeAtr * atr) return undefined;
     if ((bull ? c1.l - c2.l : c2.h - c1.h) > p.qMaxSweep * range) return undefined;
-    if ((bull ? c2.c - c1.l : c1.h - c2.c) < p.qMinCloseBack * range) return undefined;
+    if (!live && (bull ? c2.c - c1.l : c1.h - c2.c) < p.qMinCloseBack * range) return undefined;
     const mid = (c2.h + c2.l) / 2;
-    if (p.qCloseHalf && (bull ? c2.c < mid : c2.c > mid)) return undefined;
+    if (!live && p.qCloseHalf && (bull ? c2.c < mid : c2.c > mid)) return undefined;
   }
   const from = bull ? c1.l : c1.h;
   const buf = p.slBufAtr * nz(atr, range * 0.1);
@@ -246,13 +266,20 @@ function entriesFor(s: CrtSetup, bars: readonly CrtBar[], chartAtr: number[], un
     }
   };
 
-  // CRT Fibo zone: the fibA–fibB retrace of the sweep leg (sweep extreme → C2 close).
+  // CRT Fibo zone: 'ext' = fibExtA–fibExtB × range beyond the swept end (below CRL for a bull CRT); 'retrace' = the
+  // fibA–fibB retrace of the sweep leg (sweep extreme → C2 close).
+  // 'both' = the two zones, each its own entry (the retrace first).
   if (p.models.fibo) {
+    const range = s.crh - s.crl, from = d === 1 ? s.crl : s.crh;
     const leg = s.c2c - s.sweep;
-    const a = s.c2c - p.fibA * leg, b = s.c2c - p.fibB * leg;
-    const e: CrtEntry = { model: 'fibo', dir: d, top: Math.max(a, b), bot: Math.min(a, b), limit: d === 1 ? Math.max(a, b) : Math.min(a, b), tShown: s.t2 };
-    out.push(e);
-    if (s.confirmed) fill(e, kConf);
+    const zones: Array<[number, number, boolean]> = [];
+    if (p.fibMode !== 'ext') zones.push([s.c2c - p.fibA * leg, s.c2c - p.fibB * leg, false]);
+    if (p.fibMode !== 'retrace') zones.push([from - d * p.fibExtA * range, from - d * p.fibExtB * range, true]);
+    for (const [a, b, ext] of zones) {
+      const e: CrtEntry = { model: 'fibo', dir: d, top: Math.max(a, b), bot: Math.min(a, b), limit: d === 1 ? Math.max(a, b) : Math.min(a, b), tShown: s.t2, ...(ext ? { fiboExt: true } : {}) };
+      out.push(e);
+      if (s.confirmed) fill(e, kConf);
+    }
   }
 
   // iFVG: an opposite FVG formed after C2 opened, closed through (inverted); entry at its edge after price moved away.
@@ -381,7 +408,7 @@ export function runCrtTf(tf: number, tfBars: readonly CrtBar[], bars: readonly C
   let unconfirmed: CrtSetup | undefined;
   const c1 = tfBars[tfBars.length - 1];
   if (forming && c1 && forming.t === c1.t + tf) {
-    const u = crtOf(c1, forming, tf, atr[atr.length - 1], p);
+    const u = crtOf(c1, forming, tf, atr[atr.length - 1], p, true);
     if (u) {
       u.confirmed = false;
       u.entries = entriesFor(u, bars, chartAtr, Infinity, { ...p, models: { fibo: p.models.fibo, ifvg: false, demand: false, golden: false } });
@@ -424,11 +451,11 @@ export function crtOrders(results: readonly CrtTfResult[], models?: Partial<Reco
   };
 }
 
-/** Resample chart bars into `tf` candles (start aligned to tf). */
+/** Resample chart bars into `tf` candles (start aligned to tf; 1W = Monday, 1M = the 1st, UTC). */
 export function resampleCrt(bars: readonly CrtBar[], tf: number): CrtBar[] {
   const out: CrtBar[] = [];
   for (const b of bars) {
-    const t = Math.floor(b.t / tf) * tf;
+    const t = tfBucketStart(b.t, tf);
     const last = out[out.length - 1];
     if (last && last.t === t) {
       last.h = Math.max(last.h, b.h);

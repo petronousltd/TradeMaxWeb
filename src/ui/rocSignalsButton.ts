@@ -16,18 +16,11 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { RocScanStatus, rocScanStatus, rocSignals } from '../indicators/library';
 import type { IndicatorManager } from '../indicators/manager';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const ID = 'rocSignals';
 const KEY = 'trademax.rocScan.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 interface ScanSettings {
   tf: number;
   length: number;

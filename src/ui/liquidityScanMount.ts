@@ -18,17 +18,10 @@ import { analyzeMarket, MarketAnalysis, planTestedNote, rate } from '../indicato
 import type { DrawModel } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.liqscan.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 const MODELS = (study as unknown as { classes: Record<string, { model: DrawModel }> }).classes;
 const RANK = { plan: 0, watch: 1, wait: 2 } as const;
 

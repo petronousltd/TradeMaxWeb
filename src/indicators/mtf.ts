@@ -11,6 +11,7 @@
  * scripts/mtfStudy.ts measures whether full alignment actually predicted direction on the study markets.
  */
 import type { ExpBar } from './expansion';
+import { tfBucketStart } from '../core/timeframes';
 
 export type Trend = 'up' | 'down' | 'range';
 
@@ -161,10 +162,10 @@ export function resampleBars(bars: readonly ExpBar[], tfMs: number): ExpBar[] {
   let cur: ExpBar | undefined;
   let key = NaN;
   for (const b of bars) {
-    const k = Math.floor(b.t / tfMs);
+    const k = tfBucketStart(b.t, tfMs);
     if (k !== key) {
       if (cur) out.push(cur);
-      cur = { t: k * tfMs, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v };
+      cur = { t: k, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v };
       key = k;
     } else if (cur) {
       cur.h = Math.max(cur.h, b.h);

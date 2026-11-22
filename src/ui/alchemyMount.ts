@@ -13,6 +13,9 @@ import { MSNR_COLORS, MSNR_NAMES, MsnrType } from '../indicators/msnr';
 import { AlFamily, AlParams, AlResult, AL_BOOK_DEFAULTS, AL_DEFAULTS, AL_FAMILIES, runAlchemy } from '../indicators/tradingAlchemy';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.alchemy.v1';
 
@@ -233,13 +236,12 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
       }
     }
     const f = AL_FAMILIES.find((x) => x.id === S.fam)!;
-    const st = r.stats;
     const pend = r.pending.filter((o) => o.type !== 'exit').map((o) => `${o.dir === 1 ? 'buy' : 'sell'} ${o.type}${o.price !== undefined ? ` ${fx(o.price, 5)}` : ''}`);
     return card(
       g,
       10,
       cardY,
-      [`Alchemy · ${f.name}${f.grade === 'B' ? ' (approx.)' : ''}`, `${st.trades} trades · win ${fx(st.winRate, 0)} % · avg ${fR(st.avgR)} · total ${fR(st.totalR)}`, `PF ${fx(st.pf, 2)} · max DD ${fx(st.maxDDR, 1)}R · gross, next-bar fills`, pend.length ? `Working: ${pend.slice(0, 2).join(' · ')}` : 'No working order'],
+      [`Alchemy · ${f.name}${f.grade === 'B' ? ' (approx.)' : ''}`, pend.length ? `Working: ${pend.slice(0, 2).join(' · ')}` : 'No working order'],
       'rgba(242,169,59,.5)',
     );
   };
@@ -303,7 +305,6 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
       g.fillStyle = col;
       g.fillText(`${s.dir === 1 ? 'BUY' : 'SELL'} ${MSNR_NAMES[s.poi.type]} · 1:${fx(s.rr, 1)} ${s.targetKind}${res}`, xs + 3, s.dir === 1 ? Math.max(ye, ys) + 12 : Math.min(ye, ys) - 4);
     }
-    const st = r.stats;
     const last = r.setups[r.setups.length - 1];
     const bias = r.bias[li];
     const mid = (r.drHi[li] + r.drLo[li]) / 2;
@@ -314,7 +315,6 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
       cardY,
       [
         `Alchemist SMC · HTF ${Math.round(S.q.htfMs / 3_600_000)}h bias ${bias > 0 ? 'bullish' : bias < 0 ? 'bearish' : 'flat'} · price in ${zone}`,
-        `${st.setups} setups · ${st.filled} filled · win ${fx(st.winRate, 0)} % · avg ${fR(st.avgR)} · total ${fR(st.totalR)}`,
         last && (last.outcome === 'pending' || last.outcome === 'open')
           ? `Now: ${last.dir === 1 ? 'BUY' : 'SELL'} ${last.outcome === 'pending' ? 'limit' : 'open'} ${fx(last.entry, 5)} · SL ${fx(last.stop, 5)} · TP ${fx(last.target, 5)}`
           : 'Now: waiting for POI → sweep → shift',
@@ -341,6 +341,7 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
     const html = `<div class="alx-win">
 <label class="alx-row"><span><input type="checkbox" data-al="__on" ${S.al ? 'checked' : ''}> Show on the chart</span><span><input type="checkbox" data-al="__alerts" ${S.alerts ? 'checked' : ''}> Alerts</span></label>
 <label class="alx-row"><span>Strategy</span><select data-al="__fam">${AL_FAMILIES.map((x) => `<option value="${x.id}" ${x.id === S.fam ? 'selected' : ''}>${esc(x.name)}${x.grade === 'B' ? ' (approx.)' : ''}</option>`).join('')}</select></label>
+${perfPanelSettingsHtml('alchemyStrategies')}
 <div class="alx-note">${esc(f.note)}${f.grade === 'B' ? ' <b>Approximation:</b> the manual names this Trading Alchemy indicator but gives no formula.' : ''}</div>
 ${FAM_FIELDS[S.fam].map(([k, l, kind]) => fieldHtml(k, l, kind, S.p[k], AL_BOOK_DEFAULTS[k])).join('')}
 <details><summary class="alx-h">Exit layer (Alchemy exits)</summary>${EXIT_FIELDS.map(([k, l, kind]) => fieldHtml(k, l, kind, S.p[k], AL_BOOK_DEFAULTS[k])).join('')}
@@ -368,8 +369,9 @@ ${
     const chk = (k: keyof AlcParams, label: string) => `<label class="alx-row"><span>${esc(label)}</span><input type="checkbox" data-ac="${k}" ${q[k] ? 'checked' : ''}></label>`;
     const html = `<div class="alx-win">
 <label class="alx-row"><span><input type="checkbox" data-ac="__on" ${S.alc ? 'checked' : ''}> Show on the chart</span><span><input type="checkbox" data-ac="__alerts" ${S.alerts ? 'checked' : ''}> Alerts</span></label>
+${perfPanelSettingsHtml('alchemistSmc')}
 <div class="alx-note">MSNR → SMC → LIT → ICT (p1, p50–51): HTF bias + premium / discount → HTF MSNR POI → LTF liquidity sweep → shift → entry with confirmation → SL in swept → target the opposite liquidity.</div>
-<label class="alx-row"><span>HTF</span><select data-ac="htfMs">${([[3_600_000, '1h'], [14_400_000, '4h'], [86_400_000, '1D']] as Array<[number, string]>).map(([v, l]) => `<option value="${v}" ${v === q.htfMs ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+<label class="alx-row"><span>HTF</span><select data-ac="htfMs">${TIMEFRAMES.map(([v, l]) => `<option value="${v}" ${v === q.htfMs ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
 ${chk('bias', 'HTF candle bias')}
 ${chk('premiumDiscount', 'Premium / discount (buys in discount only)')}
 ${num('drLen', 'Dealing range (HTF bars)')}
@@ -514,6 +516,30 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     btnAl?.classList.toggle('alx-on', S.al);
     btnAc?.classList.toggle('alx-on', S.alc);
   }
+  // Performance panels (shared; × hides one, its title folds it).
+  registerPerfPanel('alchemyStrategies', { label: 'Alchemy strategies', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  registerPerfPanel('alchemistSmc', { label: 'Alchemist SMC', defPos: 'Bottom Left', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    if (tr.priceBased) return;
+    const al = S.al ? alRes() : undefined;
+    if (al) {
+      const f = AL_FAMILIES.find((x) => x.id === S.fam)!;
+      drawPerfPanel(g, tr, 'alchemyStrategies', `ALCHEMY · ${f.name.toUpperCase()}`, perfStats(al.r.trades.filter((x) => !x.open).map((x) => ({ dir: x.dir, r: x.r }))), {
+        visible: () => S.al,
+        extra: [['FILLS', 'gross · next bar']],
+      });
+    }
+    const ac = S.alc ? acRes() : undefined;
+    if (ac) {
+      const closed = ac.r.setups.filter((x) => (x.outcome === 'win' || x.outcome === 'loss' || x.outcome === 'timeout') && x.r !== undefined);
+      drawPerfPanel(g, tr, 'alchemistSmc', 'ALCHEMIST SMC', perfStats(closed.map((x) => ({ dir: x.dir, r: x.r }))), {
+        visible: () => S.alc,
+        extra: [['SETUPS · FILLED', `${ac.r.stats.setups} · ${ac.r.stats.filled}`]],
+      });
+    }
+  };
   registerChartLayer('alchemyStrategies', {
     label: 'Alchemy strategies',
     isOn: () => S.al,

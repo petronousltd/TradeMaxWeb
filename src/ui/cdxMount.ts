@@ -22,6 +22,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, CdxResult, cdxStats, CdxStatus, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
 /** v2 = the CDX Channel rebuild: v1 settings carry over except the engine (its default changed to CDX Channel). */
 const KEY = 'trademax.cdx.v2';
@@ -290,16 +291,7 @@ const SIZES3 = ['Small', 'Normal', 'Large'];
 const POS = ['Top Left', 'Top Center', 'Top Right', 'Middle Left', 'Middle Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'];
 const LS = ['Solid', 'Dashed', 'Dotted'];
 const OFFS: Array<[number, string]> = Array.from({ length: 27 }, (_, k) => [k - 12, `UTC${k - 12 >= 0 ? '+' : ''}${k - 12}`]);
-const TF_OPTS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [180_000, '3m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TF_OPTS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 const FORM: Array<[string, Field[]]> = [
   ['Engine', [
     { k: 'sensitive', label: 'Moderate Sensitive Mode (ATR 10, else 14)', t: 'bool' },
@@ -422,7 +414,11 @@ const FORM: Array<[string, Field[]]> = [
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmtP = (v: number) => (!Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
-const rText = (r: number) => `${r >= 0 ? '+' : ''}${(Number.isFinite(r) ? r : 0).toFixed(2)}R`;
+/** The script's f_rText: str.tostring(r, "#.##") — up to 2 decimals, no trailing zeros (+1R, +0.5R, +1.25R). */
+const rText = (r: number) => {
+  const v = Number.isFinite(r) ? r : 0;
+  return `${v >= 0 ? '+' : ''}${Number(v.toFixed(2))}R`;
+};
 const fontPx = (s: string) => (s === 'Small' ? 10 : s === 'Normal' ? 11 : s === 'Large' ? 13 : s === 'Huge' ? 16 : 9);
 const dashOf = (s: LStyle): number[] => (s === 'Dashed' ? [6, 4] : s === 'Dotted' ? [2, 3] : []);
 const rgba = (hex: string, alpha: number) => {
@@ -483,7 +479,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const resample = (bars: readonly CdxBar[], tf: number): CdxBar[] => {
     const out: CdxBar[] = [];
     for (const b of bars) {
-      const t = Math.floor(b.t / tf) * tf;
+      const t = tfBucketStart(b.t, tf);
       const last = out[out.length - 1];
       if (last && last.t === t) {
         last.h = Math.max(last.h, b.h);
@@ -520,7 +516,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     // No venue candles for this timeframe: build it from the chart's bars when it is a multiple of them.
     const ct = app.cfg.timeframeMs;
     const all = toCdx((app.fp?.bars ?? []) as FootprintBar[]);
-    return tf >= ct && tf % ct === 0 && all.length ? resample(all, tf) : undefined;
+    return tf >= ct && tfDivides(ct, tf) && all.length ? resample(all, tf) : undefined;
   };
 
   // ── Engine run (closed bars only; recomputed when the bars or the settings change) ──
@@ -710,7 +706,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
         const col = ob.dir === 1 ? S.cObBull : S.cObBear;
         const dis = ob.state === 'dis';
         const x0 = xC(ob.i0), x1 = xC(ob.state === 'active' ? lastI : ob.endI);
-        hline(x0, x1, ob.level, dis ? rgba(C.muted, 0.6) : ob.hp ? col : rgba(col, 0.7), ob.hp && !dis ? 3 : 1, dis ? [2, 3] : []);
+        hline(x0, x1, ob.level, dis ? rgba(C.muted, 0.6) : ob.hp ? col : rgba(col, 0.7), ob.hp ? 3 : 1, dis ? [2, 3] : []); // a disrespected ★ keeps width 3 (the script only restyles / recolours it)
         g.font = '9px system-ui, sans-serif';
         g.fillStyle = dis ? C.muted : col;
         g.textAlign = 'left';
@@ -739,7 +735,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
         }
         if (S.rStyle !== 'Hidden') {
           const up = t.r >= 0;
-          const txt = rText(t.r);
+          const txt = t.res === 0 ? '-1.00R' : rText(t.r); // a void: the script's literal "-1.00R"
           const st = S.rStyle;
           const [bg, fg] =
             st === 'Solid Chip' || st === 'Solid Chip (no tail)' ? [up ? C.bull : C.bear, '#ffffff'] :
@@ -794,8 +790,9 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (S.mode === 'Signals + OTE' && res.ote && S.showLvls) {
       const o = res.ote;
       const xe = xL(lastI + 12);
-      hline(xC(lastI), xe, o.level, S.cOteE, S.lineW, dashOf(S.oteEStyle));
-      chip(xL(lastI + 13), yOf(o.level), S.lvlPrice ? `OTE ${S.oteLvl}   ${fmt(o.level)}` : `OTE ${S.oteLvl}`, undefined, C.text, fontPx(S.lvlLblSize));
+      // The script's OTE entry line starts at the signal bar and its label sits at bar + 20.
+      hline(xC(o.sigI), xe, o.level, S.cOteE, S.lineW, dashOf(S.oteEStyle));
+      chip(xC(lastI + 20), yOf(o.level), S.lvlPrice ? `OTE ${S.oteLvl}   ${fmt(o.level)}` : `OTE ${S.oteLvl}`, undefined, C.text, fontPx(S.lvlLblSize));
       if (S.anchors) {
         hline(xC(o.endI), xe, o.end, S.cOte0, S.lineW, dashOf(S.ote0Style));
         hline(xC(o.orgI), xe, o.org, S.cOteS, S.lineW, dashOf(S.oteSStyle));
@@ -1030,15 +1027,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
 
   // ── Scanner: CDX on every asset of the chart's market (the same settings as the chart) ──
   const SCAN_KEY = 'trademax.cdxScan.v1';
-  const SCAN_TFS: Array<[number, string]> = [
-    [60_000, '1m'],
-    [300_000, '5m'],
-    [900_000, '15m'],
-    [1_800_000, '30m'],
-    [3_600_000, '1h'],
-    [14_400_000, '4h'],
-    [86_400_000, '1D'],
-  ];
+  const SCAN_TFS = TIMEFRAMES; // every timeframe (core/timeframes)
   const SC: { tf: number; recent: number; max: number; showAll: boolean } = (() => {
     const d = { tf: 900_000, recent: 3, max: 80, showAll: false };
     try {

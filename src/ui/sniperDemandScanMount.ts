@@ -18,16 +18,12 @@ import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { priceDecimals, SNIPER_DEFAULTS, SniperParams } from '../indicators/sniperDemand';
 import { SniperScanHit, sniperScanBars, sniperStageAlerts, SNIPER_STAGE_RANK, SNIPER_STAGE_TEXT } from '../indicators/sniperDemandScan';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.sniperScan.v1';
 const M = 60_000;
 const H = 3_600_000;
-const TFS: Array<[number, string]> = [
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [H, '1H'],
-  [4 * H, '4H'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type Filter = 'live' | 'open' | 'all';
 const FILTERS: Array<[Filter, string]> = [
   ['live', 'Limits waiting + in trade'],
@@ -126,7 +122,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     const s = r.hit?.setup;
     if (!s || r.hit?.stage === 'done') return '<span class="sns-muted">—</span>';
     const d = priceDecimals(s.pip);
-    return `Entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)}<div>TP ${s.target.toFixed(d)} · RR ${s.rr.toFixed(2)}</div>`;
+    return `${s.entryType === 'market' ? '<span class="sns-ready">Market</span>' : 'Entry'} ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)}<div>TP ${s.target.toFixed(d)} · RR ${s.rr.toFixed(2)}</div>`;
   };
   const recordCell = (r: Row) => {
     const st = r.hit?.stats;

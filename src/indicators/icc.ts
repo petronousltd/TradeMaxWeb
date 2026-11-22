@@ -190,7 +190,9 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
     const s = iccSession(t);
     return s === 'london' ? P.london : s === 'newYork' ? P.newYork : P.asia;
   };
-  const blocked = (t: number) => !!P.blackouts?.some((w) => t >= w.from && t <= w.to);
+  // A break entry fills anywhere inside its bar: block the bar when its span [t, t + baseMs) overlaps a news window
+  // [from, to) — a 15m bar opening 15 min before the release would otherwise allow an entry 5 min before it.
+  const blocked = (t: number) => !!P.blackouts?.some((w) => t < w.to && t + baseMs > w.from);
   /** First base bar after struct bar k closed. */
   const firstBaseOf = (k: number) => {
     for (let i = 0; i < n; i++) if (S.of[i] > k) return i;
@@ -249,6 +251,13 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
           su.iCorr = i;
           su.corrExtreme = d === 1 ? x.l : x.h;
           su.phase = 'correction';
+          // The correction must hold the higher low (lower high) — the correction candle itself included.
+          if (d === 1 ? x.c < su.guard : x.c > su.guard) {
+            su.phase = 'invalidated';
+            su.note = d === 1 ? 'closed below the higher low' : 'closed above the lower high';
+            su.iExit = i;
+            return i;
+          }
         }
         continue;
       }

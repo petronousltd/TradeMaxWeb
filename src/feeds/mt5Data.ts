@@ -1,5 +1,6 @@
 import type { Trade } from '../core/types';
 import type { Candle } from './history';
+import { isCalendarTf, TF_WEEK } from '../core/timeframes';
 
 /**
  * MetaTrader 5 data API (bridge v3). TradeMax asks the TradeMaxBridge EA for real MT5 data over the same local link
@@ -49,7 +50,10 @@ export const MT5_INTERVALS_MS = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60, 120, 
  * charts) and enough candles for about `bars` chart bars (500 … 20,000).
  */
 export function mt5HistoryPlan(chartTfMs: number, bars = 1500): { tfMs: number; count: number } {
-  const native = [...MT5_INTERVALS_MS].reverse().find((iv) => iv <= chartTfMs && chartTfMs % iv === 0) ?? 60_000;
+  // 1W: MT5's own W1 (re-bucketed to Monday UTC by its midpoint); 1M: D1 candles merged into calendar months.
+  const native = isCalendarTf(chartTfMs)
+    ? chartTfMs === TF_WEEK ? TF_WEEK : 1440 * 60_000
+    : [...MT5_INTERVALS_MS].reverse().find((iv) => iv <= chartTfMs && chartTfMs % iv === 0) ?? 60_000;
   const count = Math.max(500, Math.min(20_000, Math.ceil((bars * Math.max(chartTfMs, 60_000)) / native)));
   return { tfMs: native, count };
 }

@@ -306,7 +306,7 @@ export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
         const y = pr.pToY(price);
         const edge = f === 0 || f === 1;
         const quarter = f === 0.25 || f === 0.5 || f === 0.75;
-        const col = edge ? C : f === 0.5 ? '#ff4d4d' : quarter ? '#ff9f43' : '#8a7a68';
+        const col = edge ? C : f === 0.5 ? '#f23645' : quarter ? '#ff9800' : '#8a7a68';
         const name = f === 1 ? 'DRH' : f === 0 ? 'DRL' : `${+(f * 100).toFixed(1)}DRT`;
         out.push({ k: 'seg', x0, y0: y, x1, y1: y, c: col, ...(edge ? { w: 1.5 } : quarter ? { dash: 'dash' as const } : { dash: 'dot' as const, alpha: 0.7 }) });
         out.push(lbl(xL + 2, y - 2, `${name}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}`, col, { base: 'bottom' }));
@@ -316,12 +316,12 @@ export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       if (cn) {
         const cx0 = pr.tsToX(cn.t0), cx1 = pr.tsToX(cn.t1);
         const cy0 = pr.pToY(cn.hi), cy1 = pr.pToY(cn.lo);
-        out.push({ k: 'poly', pts: [cx0, cy0, cx1, cy0, cx1, cy1, cx0, cy1], closed: true, fill: '#f2b705', fillAlpha: 0.12, c: '#f2b705', dash: 'dash', hit: false });
-        out.push(lbl(cx0 + 2, cy0 - 3, 'Consolidation', '#f2b705', { base: 'bottom' }));
+        out.push({ k: 'poly', pts: [cx0, cy0, cx1, cy0, cx1, cy1, cx0, cy1], closed: true, fill: '#2962ff', fillAlpha: 0.4, c: '#2962ff', dash: 'dash', hit: false });
+        out.push(lbl(cx0 + 2, cy0 - 3, 'Consolidation', '#2962ff', { base: 'bottom' }));
         for (const dv of cn.devs) {
           const y = pr.pToY(dv.p);
-          out.push({ k: 'seg', x0: cx1, y0: y, x1: Math.max(W, cx1 + 60), y1: y, c: '#f2b705', dash: 'dot', alpha: dv.conf ? 1 : 0.6, hit: false });
-          out.push(lbl(cx1 + 3, y - 2, `${plan.dir === -1 ? '−' : '+'}${dv.n} dev (${fmtP(dv.p)})${dv.conf ? ` ★ ${dv.conf}` : ''}`, '#f2b705', { base: 'bottom' }));
+          out.push({ k: 'seg', x0: cx1, y0: y, x1: Math.max(W, cx1 + 60), y1: y, c: '#2962ff', w: dv.conf ? 2 : 1, hit: false });
+          out.push(lbl(cx1 + 3, y - 2, `${plan.dir === -1 ? '−' : '+'}${dv.n} dev (${fmtP(dv.p)})${dv.conf ? ` ★ ${dv.conf}` : ''}`, '#2962ff', { base: 'bottom' }));
         }
       }
       // The program.

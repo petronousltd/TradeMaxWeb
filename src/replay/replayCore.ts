@@ -156,6 +156,44 @@ export function revealedBars<T extends FootprintBar>(all: readonly T[], index: n
   return out;
 }
 
+// ─────────────────────────────── Replay view of the bar store ───────────────────────────────
+
+const RAW = Symbol.for('trademax.replay.raw');
+type WithRaw = Record<symbol, unknown>;
+
+/** The real bar store behind a replay view (the object itself when it is not a view). */
+export function rawFp<T>(fp: T): T {
+  return ((fp as unknown as WithRaw | undefined)?.[RAW] as T | undefined) ?? fp;
+}
+
+export function isReplayView(fp: unknown): boolean {
+  return !!fp && (fp as WithRaw)[RAW] !== undefined;
+}
+
+/**
+ * A replay view of a bar store, put in place of `app.fp` while bar replay runs: everything that READS `.bars` /
+ * `.last` — the chart, every indicator, overlays, scanners of the chart symbol, derived VWAP / CVD / profiles —
+ * sees only the replayed bars (the forming one as far as it has formed). Everything else goes to the real store:
+ * methods run on it (live trades keep building bars underneath), properties are read from and written to it.
+ */
+export function replayView<T extends { bars: FootprintBar[] }>(fp: T, view: (real: FootprintBar[]) => FootprintBar[]): T {
+  return new Proxy(fp, {
+    get(t, p) {
+      if (p === RAW) return t;
+      if (p === 'bars') return view(t.bars);
+      if (p === 'last') {
+        const v = view(t.bars);
+        return v[v.length - 1];
+      }
+      const v = Reflect.get(t, p, t) as unknown;
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    },
+    set(t, p, v) {
+      return Reflect.set(t, p, v, t);
+    },
+  });
+}
+
 // ─────────────────────────────── Replay paper account ───────────────────────────────
 
 export interface ReplayFill {

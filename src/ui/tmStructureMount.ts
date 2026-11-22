@@ -12,6 +12,8 @@ import { DEFAULT_SP, runStructurePro, SpBar, SpParams, SpResult, SpSlMode, SpTpM
 import study from '../indicators/tmStructureStudy.json';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.tmStructure.v1';
 const BULL = '#2f7cf6';
@@ -357,6 +359,7 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
       <div class="tsp-sec">Show</div>
       ${chk('showMa', 'TM Trend MA')}${chk('showRibbon', 'Trend ribbon')}${chk('showBands', 'Reversal bands')}${chk('showDiamonds', 'Reversal diamonds ◆')}${chk('showStructure', 'BOS / CHoCH')}${chk('showSwings', 'Swing labels (HH / HL / LH / LL)')}${chk('showSignals', 'BUY / SELL with SL and TP1–TP3')}${chk('alerts', 'Alert on a new signal')}
       <div class="tsp-sec">Tested out of sample</div>
+      ${perfPanelSettingsHtml('tm-structure')}
       <div class="tsp-note">${esc(testedText())}</div>
       <div class="tsp-note">Grades: <b>A+</b> positive after costs, t ≥ 2, ≥ 30 unseen trades, both halves positive · <b>A</b> positive, t ≥ 1 · <b>B</b> positive but weak · <b>UNPROVEN</b> not positive after costs. Your own settings are always unproven. A high win rate alone is not an edge. Paper trade first; not financial advice.</div>`;
   };
@@ -427,6 +430,15 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
   }
   btn.classList.toggle('active', S.enabled);
   renderLegend();
+  // Performance panel over every closed signal on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('tm-structure', { label: 'TM Structure Pro', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    if (!S.enabled || tr.priceBased || !res) return;
+    const closed = res.signals.flatMap((q) => (q.result && !q.result.open ? [{ dir: q.dir, r: q.result.r }] : []));
+    drawPerfPanel(g, tr, 'tm-structure', 'TM STRUCTURE PRO', perfStats(closed), { visible: () => S.enabled });
+  };
   registerChartLayer('tm-structure', { label: 'TM Structure Pro', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };
 }

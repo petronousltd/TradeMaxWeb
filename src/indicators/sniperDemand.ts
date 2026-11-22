@@ -22,6 +22,17 @@ import { splitSymbol } from '../exec/tradeCalc';
 export type SniperRounding = 'creator' | 'plain' | 'offset';
 export type SniperSlMode = 'keyLow' | 'candle' | 'swing';
 export type SniperTpMode = 'waveHigh' | 'fixedR';
+/**
+ * How to get in:
+ *  - limit: the video — a limit at the sniper entry, wait for the pullback;
+ *  - limitOrMarket: the limit, but when price already traded through it before the high was confirmed ("missed"), buy
+ *    at market on the confirmation bar's close instead;
+ *  - market: no pullback — buy at market on the close of the bar the higher high is confirmed;
+ *  - breakout: earliest — buy at market on the close of the break-of-structure candle (the previous high broken by
+ *    close), before any higher high exists, so the target is the fixed R multiple.
+ * Stop at the key low in every mode.
+ */
+export type SniperEntryMode = 'limit' | 'limitOrMarket' | 'market' | 'breakout';
 
 export interface SniperParams {
   /** Swing pivot strength (bars each side). */
@@ -50,6 +61,7 @@ export interface SniperParams {
   /** Bars a filled trade may stay open. */
   maxHold: number;
   dir: 'both' | 'long' | 'short';
+  entryMode: SniperEntryMode;
 }
 
 export const SNIPER_DEFAULTS: SniperParams = {
@@ -69,6 +81,7 @@ export const SNIPER_DEFAULTS: SniperParams = {
   expiry: 50,
   maxHold: 500,
   dir: 'both',
+  entryMode: 'limit',
 };
 
 export type SniperStatus = 'pending' | 'open' | 'win' | 'loss' | 'timeout' | 'expired' | 'cancelled' | 'missed';
@@ -83,6 +96,10 @@ export interface SniperSetup {
   /** First candle of the impulse (the green candle that started the move). */
   iImpulse: number;
   p50: number;
+  /** The sniper limit price (50 % rounded); equals `entry` for limit fills. */
+  sniper: number;
+  /** Limit at the sniper price, or a market entry without the pullback. */
+  entryType: 'limit' | 'market';
   entry: number;
   stop: number;
   target: number;
@@ -157,7 +174,8 @@ export function sniperPipFor(symbol: string, price: number): number {
 export function sniperEntry(p50: number, pip: number, dir: 1 | -1, rounding: SniperRounding = 'creator', offsetPips = 1): number {
   if (rounding === 'plain') return roundStep(p50, pip);
   if (rounding === 'offset') return roundStep(p50 + dir * offsetPips * pip, pip);
-  const n = p50 / pip;
+  // The rule is applied to the 50 % number as the chart shows it (price precision), like the creator reads it off the Fib.
+  const n = roundStep(p50, pip) / pip;
   const e = dir === 1 ? (Math.floor(n + 1e-7) + 1.5) * pip : (Math.ceil(n - 1e-7) - 1.5) * pip;
   return roundStep(e, pip);
 }
@@ -239,6 +257,19 @@ export function runSniper(bars: readonly AlcBar[], params: Partial<SniperParams>
   let skippedRR = 0;
   const used = new Set<string>();
 
+  /** Stop at the key low (high), the candle wick or the swing, minus the buffer. */
+  const stopOf = (z: { hi: number; lo: number }, start: Pivot, dir: 1 | -1) => {
+    const key = P.slMode === 'candle' ? (dir === 1 ? z.lo : z.hi) : P.slMode === 'swing' ? start.p : dir === 1 ? Math.min(start.p, z.lo) : Math.max(start.p, z.hi);
+    return roundStep(key - dir * P.slBufPips * pip, pip);
+  };
+  /** Target and RR for an entry (`waveEnd` undefined = fixed R); undefined when the risk or the RR is not acceptable. */
+  const planOf = (entry: number, stop: number, dir: 1 | -1, waveEnd: number | undefined) => {
+    const risk = dir * (entry - stop);
+    if (!(risk > 0)) return undefined;
+    const target = roundStep(waveEnd === undefined ? entry + dir * P.rMult * risk : waveEnd, pip);
+    const rr = (dir * (target - entry)) / risk;
+    return rr > 0 && rr >= P.minRR ? { target, rr } : undefined;
+  };
   const close = (st: SniperSetup, i: number, px: number, risk: number, worst: number, status: SniperStatus) => {
     st.status = status;
     st.iExit = i;
@@ -321,33 +352,98 @@ export function runSniper(bars: readonly AlcBar[], params: Partial<SniperParams>
       if (used.has(id)) continue;
       used.add(id);
       const mid = (z.hi + z.lo) / 2;
-      const entry = sniperEntry(mid, pip, dir, P.rounding, P.offsetPips);
-      const key = P.slMode === 'candle' ? (dir === 1 ? z.lo : z.hi) : P.slMode === 'swing' ? start.p : dir === 1 ? Math.min(start.p, z.lo) : Math.max(start.p, z.hi);
-      const stop = roundStep(key - dir * P.slBufPips * pip, pip);
-      const risk = dir * (entry - stop);
-      if (!(risk > 0)) continue;
-      const target = roundStep(P.tpMode === 'fixedR' ? entry + dir * P.rMult * risk : end.p, pip);
-      const rr = (dir * (target - entry)) / risk;
-      if (!(rr > 0) || rr < P.minRR) {
+      const sniper = sniperEntry(mid, pip, dir, P.rounding, P.offsetPips);
+      const stop = stopOf(z, start, dir);
+      const iPub = end.i + P.pivot;
+      if (iPub >= n) continue;
+      const plan = (entry: number) => planOf(entry, stop, dir, P.tpMode === 'fixedR' ? undefined : end.p);
+      const base = { dir, waveStart: { ...start }, waveEnd: { ...end }, zone: { i0: z.i0, i1: z.i1, hi: z.hi, lo: z.lo }, iImpulse: z.iImpulse, p50: roundStep(mid, pip), sniper, stop, pip, iPub };
+      // A market entry only while price is still on the target side of the sniper price: past it the pullback already
+      // happened (the limit would have been the trade) and the stop would sit a pip away (absurd R).
+      const mktOk = (px: number) => dir * (px - sniper) >= 0;
+      // No pullback: buy at market on the close of the bar the higher high is confirmed.
+      if (P.entryMode === 'market' && mktOk(bars[iPub].c)) {
+        const entry = bars[iPub].c;
+        const pl = plan(entry);
+        if (!pl) {
+          skippedRR++;
+          continue;
+        }
+        const st: SniperSetup = { ...base, entryType: 'market', entry, ...pl, iFill: iPub, status: 'open' };
+        track(st, dir);
+        setups.push(st);
+        continue;
+      }
+      const pl = plan(sniper);
+      if (!pl) {
         skippedRR++;
         continue;
       }
-      const iPub = end.i + P.pivot;
-      if (iPub >= n) continue;
-      const st: SniperSetup = { dir, waveStart: { ...start }, waveEnd: { ...end }, zone: { i0: z.i0, i1: z.i1, hi: z.hi, lo: z.lo }, iImpulse: z.iImpulse, p50: roundStep(mid, pip), entry, stop, target, rr, pip, iPub, status: 'pending' };
-      // Already traded through the entry before the setup could be known → missed (no look-ahead).
+      const st: SniperSetup = { ...base, entryType: 'limit', entry: sniper, ...pl, status: 'pending' };
+      // Already traded through the entry before the setup could be known → missed (no look-ahead), or market instead.
       let touched = false;
-      for (let i = end.i + 1; i <= iPub && !touched; i++) touched = dir === 1 ? bars[i].l <= entry : bars[i].h >= entry;
+      for (let i = end.i + 1; i <= iPub && !touched; i++) touched = dir === 1 ? bars[i].l <= sniper : bars[i].h >= sniper;
       if (touched) {
-        st.status = 'missed';
-        st.iExit = iPub;
+        const mk = (P.entryMode === 'limitOrMarket' || P.entryMode === 'market') && mktOk(bars[iPub].c) ? plan(bars[iPub].c) : undefined;
+        if (mk) {
+          Object.assign(st, { entryType: 'market', entry: bars[iPub].c, ...mk, iFill: iPub, status: 'open' });
+          track(st, dir);
+        } else {
+          st.status = 'missed';
+          st.iExit = iPub;
+        }
       } else track(st, dir);
       setups.push(st);
     }
   };
 
-  if (P.dir !== 'short') build(1);
-  if (P.dir !== 'long') build(-1);
+  /** Earliest entry: market on the close that breaks the previous high (low) once the key low (high) is confirmed. */
+  const buildBreakout = (dir: 1 | -1) => {
+    const starts = dir === 1 ? lows : highs;
+    const levels = dir === 1 ? highs : lows;
+    for (const start of starts) {
+      const conf = start.i + P.pivot;
+      if (conf >= n) continue;
+      let prev: Pivot | undefined;
+      for (let j = levels.length - 1; j >= 0; j--)
+        if (levels[j].i < start.i) {
+          prev = levels[j];
+          break;
+        }
+      if (!prev || (dir === 1 ? prev.p <= start.p : prev.p >= start.p)) continue;
+      let iB = -1;
+      for (let i = start.i + 1; i < n && i <= conf + P.expiry; i++) {
+        if (dir === 1 ? bars[i].l < start.p : bars[i].h > start.p) break; // the key low broke first
+        if (i >= conf && (dir === 1 ? bars[i].c > prev.p : bars[i].c < prev.p)) {
+          iB = i;
+          break;
+        }
+      }
+      if (iB < 0) continue;
+      const a = atr[iB];
+      if (!(a > 0) || Math.abs(bars[iB].c - start.p) < P.minWaveAtr * a) continue;
+      const z = demandCandle(bars, start.i, iB, dir, P.maxBack, P.merge);
+      if (!z) continue;
+      const id = `${dir}|${z.i1}`;
+      if (used.has(id)) continue;
+      used.add(id);
+      const mid = (z.hi + z.lo) / 2;
+      const stop = stopOf(z, start, dir);
+      const entry = bars[iB].c;
+      const pl = planOf(entry, stop, dir, undefined); // no higher high yet → fixed R
+      if (!pl) {
+        skippedRR++;
+        continue;
+      }
+      const st: SniperSetup = { dir, waveStart: { ...start }, waveEnd: { ...prev }, zone: { i0: z.i0, i1: z.i1, hi: z.hi, lo: z.lo }, iImpulse: z.iImpulse, p50: roundStep(mid, pip), sniper: sniperEntry(mid, pip, dir, P.rounding, P.offsetPips), entryType: 'market', entry, stop, ...pl, pip, iPub: iB, iFill: iB, status: 'open' };
+      track(st, dir);
+      setups.push(st);
+    }
+  };
+
+  const run = P.entryMode === 'breakout' ? buildBreakout : build;
+  if (P.dir !== 'short') run(1);
+  if (P.dir !== 'long') run(-1);
   setups.sort((a, b) => a.iPub - b.iPub || a.zone.i1 - b.zone.i1);
 
   const filled = setups.filter((s) => s.iFill !== undefined);

@@ -8,6 +8,7 @@ import { normalizeSymbol } from '../feeds/registry';
 import { loadHistory } from './backtest';
 import { browserKV, KV, SetupEngine } from './engine';
 import { SBar } from './types';
+import { barAfter, TIMEFRAMES, tfNextStart } from '../core/timeframes';
 
 export interface WatchRow {
   id: string;
@@ -32,16 +33,8 @@ export interface RowStatus {
 export const REACHABLE_VENUES = ['hyperliquid', 'energy', 'okx', 'deribit', 'bitstamp', 'deriv'];
 export const OTHER_VENUES = ['binance', 'bybit', 'bitget', 'kraken', 'coinbase'];
 
-export const TF_CHOICES: Array<[string, number]> = [
-  ['1m', 60_000],
-  ['3m', 180_000],
-  ['5m', 300_000],
-  ['15m', 900_000],
-  ['30m', 1_800_000],
-  ['1h', 3_600_000],
-  ['4h', 14_400_000],
-  ['1d', 86_400_000],
-];
+/** Every timeframe (core/timeframes), as [label, ms]. */
+export const TF_CHOICES: Array<[string, number]> = TIMEFRAMES.map(([ms, l]) => [l, ms]);
 
 /** A correlated pair for SMT-style divergence: each side's detectors get the other side's bars as ctx.peer. */
 export interface PeerPair {
@@ -163,10 +156,10 @@ export class Watchlist {
       this.fetcher(peer.venue, peer.symbol, tfMs, this.opts.bars ?? 400, ac.signal)
         .then((r) => {
           const t = this.now();
-          entry.bars = r.bars.filter((b) => b.t + tfMs <= t);
+          entry.bars = r.bars.filter((b) => barAfter(b.t, tfMs) <= t);
           entry.symbol = r.symbol || peer.symbol;
           entry.error = undefined;
-          entry.until = (Math.floor(t / tfMs) + 1) * tfMs + 3000;
+          entry.until = tfNextStart(t, tfMs) + 3000;
         })
         .catch((e: unknown) => {
           entry.error = e instanceof Error ? e.message : String(e);

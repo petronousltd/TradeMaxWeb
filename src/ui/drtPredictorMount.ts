@@ -20,18 +20,13 @@ import type { DrtBar } from '../indicators/drt';
 import { DEFAULT_PRED, PredParams, PredResult, PredStatus, predictorStatus, runDrtPredictor } from '../indicators/drtPredictor';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn, mountDrtAnchorButton } from './drtAnchor';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.drtPredictor.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-  [86_400_000, '1D'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type Layer = 'zones' | 'devs' | 'obs' | 'fvg' | 'liq' | 'nine' | 'programs' | 'eighths';
 const LAYERS: Array<[Layer, string]> = [
   ['zones', 'Zones'],
@@ -138,10 +133,12 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
         g.fillStyle = `rgba(${rgb},${live ? on : off})`;
         g.fillRect(x0, yOf(b), xR - x0, yOf(a) - yOf(b));
       };
-      band(lv.l75, lv.hi, '242,54,69', 0.22, 0.08, z === 'extreme premium');
-      band(lv.l50, lv.l75, '242,54,69', 0.07, 0.03, z === 'premium');
-      band(lv.l25, lv.l50, '76,255,76', 0.06, 0.025, z === 'discount');
-      band(lv.lo, lv.l25, '76,255,76', 0.18, 0.07, z === 'extreme discount');
+      // Pack 9 §2.3: extreme premium #f23645 at 55 % transparency, premium / discount at 88 %, extreme discount
+      // #4cff4c at 45 %; zones price has left fade to 85 % transparency.
+      band(lv.l75, lv.hi, '242,54,69', 0.45, 0.15, z === 'extreme premium');
+      band(lv.l50, lv.l75, '242,54,69', 0.12, 0.03, z === 'premium');
+      band(lv.l25, lv.l50, '76,255,76', 0.12, 0.025, z === 'discount');
+      band(lv.lo, lv.l25, '76,255,76', 0.55, 0.15, z === 'extreme discount');
     }
     // DRT lines.
     const hline = (p: number, color: string, text: string, w = 1, dash: number[] = [], xs = x0) => {
@@ -178,7 +175,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
       const c = res.cons;
       const cx0 = xAt(c.i0);
       const cx1 = tr.tsToX(bars[c.i1].t + tf);
-      g.fillStyle = 'rgba(41,98,255,0.35)';
+      g.fillStyle = 'rgba(41,98,255,0.4)'; // #2962ff at 60 % transparency (Pack 9 §2.1)
       g.fillRect(cx0, yOf(c.hi), cx1 - cx0, yOf(c.lo) - yOf(c.hi));
       g.strokeStyle = '#2962ff';
       g.lineWidth = 1;
@@ -188,7 +185,8 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
       g.fillText(`consolidation ${fmtP(c.hi)} / ${fmtP(c.lo)}`, cx0 + 2, yOf(c.hi) - 8);
       for (const d of c.devs) {
         const star = !!d.conf;
-        hline(d.p, star ? '#5b8cff' : 'rgba(91,140,255,0.7)', `${c.dir === -1 ? '−' : '+'}${d.n} SD ${fmtP(d.p)}${star ? ` ★ ${d.conf}` : ''}`, star ? 2 : 1, star ? [] : [4, 4], cx1);
+        // Thin blue line extended right; a confluence (★) is drawn thicker (Pack 9 §2.1).
+        hline(d.p, '#2962ff', `${c.dir === -1 ? '−' : '+'}${d.n} SD ${fmtP(d.p)}${star ? ` ★ ${d.conf}` : ''}`, star ? 2 : 1, [], cx1);
       }
     }
     // FVGs + consequent encroachment (open ones to the right, balanced ones faded and short).
@@ -199,7 +197,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
       for (const f of res.fvgs.filter((x) => !x.balanced).slice(-8).concat(res.fvgs.filter((x) => x.balanced).slice(-4))) {
         const fx0 = xAt(f.i);
         const fx1 = f.balanced ? Math.min(xR, xAt(f.i + 6)) : xR;
-        g.fillStyle = f.balanced ? 'rgba(41,98,255,0.07)' : 'rgba(41,98,255,0.22)';
+        g.fillStyle = f.balanced ? 'rgba(41,98,255,0.07)' : 'rgba(41,98,255,0.5)'; // #2962ff at 50 % (Pack 9 §2.6)
         g.fillRect(fx0, yOf(f.top), fx1 - fx0, yOf(f.bot) - yOf(f.top));
         g.strokeStyle = f.balanced ? 'rgba(41,98,255,0.3)' : '#2962ff';
         g.setLineDash([3, 3]);
@@ -388,6 +386,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
         </div>
         <div class="dp-bar dp-layers">Chart: ${LAYERS.map(([k, l]) => `<label class="dp-chk"><input type="checkbox" data-dp="layer" data-layer="${k}"${S.layers[k] ? ' checked' : ''}> ${l}</label>`).join('')}</div>
         <div class="dp-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.signal} recent programs · ${counts.watch} at an OB in an extreme zone` : ''}</div>
+        ${perfPanelSettingsHtml('drt-predictor')}
         <div class="dp-note">Dealing range from the last major swings (stop runs anchored to equal lows / highs), 25 / 50 / 75 DRT, consolidation deviations with ★ confluence, OB mean threshold, FVG CE, 9:00 a.m. New York. Programs: extreme zone → OB → MT touched with no body close through it → confirmation close. Drawn as taught. Programs backtested (84 markets, newest 30 % unseen, after costs): 4h default −0.02R per trade (best version, TP at the range extreme, +0.06R, not significant), 1h −0.15R, 15m −0.41R, 5m −0.67R; forex (the lesson's market) loses on every timeframe and the 9 AM filter does not help. Unproven — use the levels for reading price, paper trade the programs.</div>
         <table class="dp-table"><thead><tr><th>Asset</th><th>Price</th><th>DRT Predictor ${esc(tfLabel(S.tf))}</th><th></th></tr></thead><tbody>
         ${
@@ -592,6 +591,16 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
     host.querySelector('#drtPredScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-pred-scan' } })));
   }
   setEnabled(S.enabled);
+  // Performance panel over every program signal on this chart (shared; × hides it, the title folds it).
+  registerPerfPanel('drt-predictor', { label: 'DRT Predictor', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    const c = S.enabled && !tr.priceBased ? state() : undefined;
+    if (!c) return;
+    const closed = c.res.signals.filter((s) => s.how !== 'open' && s.r !== undefined);
+    drawPerfPanel(g, tr, 'drt-predictor', 'DRT PREDICTOR', perfStats(closed.map((s) => ({ dir: s.dir, r: s.r }))), { visible: () => S.enabled });
+  };
   registerChartLayer('drt-predictor', { label: 'DRT Predictor', isOn: () => S.enabled, off: () => setEnabled(false) });
   // The 📍 On chart H / L toggle (DRT on chart, HH/LL and Predictor plot on the chart's H / L labels).
   mountDrtAnchorButton(app);

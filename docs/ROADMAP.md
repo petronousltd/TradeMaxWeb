@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.64 — Engulfing Bar Play, Sweeps + IFVG, weekly / monthly timeframes, performance panels, indicator audit, full bar replay
+
+- Engulfing Bar Play (Pack 15; src/indicators/engulfingBar*.ts, src/ui/engulfingBar*.ts): the slides' rules (takes out
+  the prior high, closes below the prior open, strict engulf and bottom-quarter close on by default; each is a
+  setting), 4 quadrants, limit in 0.25–0.5 for the next candle, target the EB low; drawn like the slides; scanner.
+- Liquidity Sweeps + Inverse FVGs (Pack 16; src/indicators/sweepsIfvg*.ts, src/ui/sweepsIfvg*.ts): swings, wick-only
+  sweeps, FVGs with a volatility filter, inversion after a sweep, trades with SL / TP; optional MSNR filters (off).
+- Timeframes: 1W (Monday 00:00 UTC) and 1M (calendar months) with real calendar bucketing; one shared list for every
+  timeframe field (src/core/timeframes.ts).
+- Performance panels (src/indicators/perfStats.ts, src/ui/perfPanel.ts) on Sniper 50% and every signal indicator,
+  each with a hide / show toggle remembered per indicator.
+- Indicator audit against the uploaded packs (docs/indicator-audit.md): fixes to Stops Tracker, DRT Predictor, CRT,
+  MSNR, Double RSI, Sniper 50%, CDX and ICC, with tests. CRT keeps its original Fibo zone by default; the zone below
+  the swept low is also available ("Also the Fibo zone below the swept low", both traded separately).
+- Sniper 50%: "Get in" modes (limit, limit-or-market, market on the confirmed high, market on the break of
+  structure); the overlay sits on its candles.
+- Bar replay replays every indicator, not just the candles: while replay runs `app.fp` is a read-only view of the
+  bar store (src/replay/replayCore.ts `replayView`); the app's history loading always uses the real store.
+
 ## v1.42.63 — Fix: journal trade form unreadable in the pop-out window
 
 - The trade drawer, dialogs, menus and toasts are attached outside the journal's `.jd` root, so in the detached

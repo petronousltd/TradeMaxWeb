@@ -1,4 +1,5 @@
 import { FootprintBar, LevelVolume, PriceGrid, Trade } from './types';
+import { barAfter, barBefore, isCalendarTf, tfBucketStart } from './timeframes';
 
 export interface FootprintUpdate {
   bar: FootprintBar;
@@ -86,10 +87,10 @@ export class FootprintAggregator {
   private padTo(start: number): void {
     const tf = this.timeframeMs;
     const last = this.last;
-    if (this.spec || !(this.fillGapMs > 0) || !last || start - last.start - tf > this.fillGapMs) return;
+    if (this.spec || !(this.fillGapMs > 0) || !last || start - barAfter(last.start, tf) > this.fillGapMs) return;
     // Seconds bars: never more placeholders than the bars kept (a quiet hour at 1s = 3600 slots).
-    const from = Math.max(last.start + tf, start - this.maxBars * tf);
-    for (let s = from; s < start; s += tf) this.push(emptyBar(s, last.close));
+    const from = Math.max(barAfter(last.start, tf), isCalendarTf(tf) ? tfBucketStart(start - this.maxBars * tf, tf) : start - this.maxBars * tf);
+    for (let s = from; s < start; s = barAfter(s, tf)) this.push(emptyBar(s, last.close));
   }
 
   /**
@@ -101,8 +102,8 @@ export class FootprintAggregator {
     const tf = this.timeframeMs;
     const last = this.last;
     if (this.spec || !(this.fillGapMs > 0) || !last) return { rolled: false };
-    const start = Math.floor(now / tf) * tf;
-    if (start <= last.start || start - last.start - tf > this.fillGapMs) return { rolled: false };
+    const start = tfBucketStart(now, tf);
+    if (start <= last.start || start - barAfter(last.start, tf) > this.fillGapMs) return { rolled: false };
     this.padTo(start);
     this.push(emptyBar(start, this.last!.close));
     return { rolled: true, closed: isEmptyBar(last) ? undefined : last };
@@ -124,7 +125,7 @@ export class FootprintAggregator {
 
   add(t: Trade): FootprintUpdate {
     if (this.spec) return this.addNonTime(t, this.spec);
-    const start = Math.floor(t.ts / this.timeframeMs) * this.timeframeMs;
+    const start = tfBucketStart(t.ts, this.timeframeMs);
     let bar = this.last;
     let isNewBar = false;
     let closed: FootprintBar | undefined;
@@ -217,7 +218,8 @@ export function fillBarGaps(bars: readonly FootprintBar[], tfMs: number, maxGapM
   for (let i = bars.length - 2; i >= 0 && rev.length < maxOut; i--) {
     const b = bars[i];
     const next = rev[rev.length - 1];
-    if (next.start - b.start - tfMs <= maxGapMs) for (let s = next.start - tfMs; s > b.start && rev.length < maxOut; s -= tfMs) rev.push(emptyBar(s, b.close));
+    if (next.start - barAfter(b.start, tfMs) <= maxGapMs)
+      for (let s = barBefore(next.start, tfMs); s > b.start && rev.length < maxOut; s = barBefore(s, tfMs)) rev.push(emptyBar(s, b.close));
     if (rev.length < maxOut) rev.push(b);
   }
   return rev.reverse();

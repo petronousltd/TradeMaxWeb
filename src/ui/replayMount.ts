@@ -1,7 +1,8 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import type { ChartView } from './chart';
-import { barIndexAtTs, IntrabarPlan, partialBar, planIntrabar, ReplayAccount, REPLAY_SPEEDS, REPLAY_UPDATES, stepCount } from '../replay/replayCore';
+import { barIndexAtTs, IntrabarPlan, isReplayView, partialBar, planIntrabar, rawFp, ReplayAccount, REPLAY_SPEEDS, REPLAY_UPDATES, replayView, revealedBars, stepCount } from '../replay/replayCore';
+import { barAfter } from '../core/timeframes';
 
 /**
  * Bar replay, TradingView style:
@@ -89,7 +90,34 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
   const dirty = () => {
     app.dirty = true;
   };
-  const bars = (): FootprintBar[] => app.fp?.bars ?? [];
+  /** The real bars (replay navigates them; what the app shows is the replay view below). */
+  const bars = (): FootprintBar[] => rawFp(app.fp)?.bars ?? [];
+
+  // ── Replay view: every indicator replays, not just the candles ──
+  // While replay runs, app.fp is a view of the real bar store that shows only the replayed bars (the forming bar as
+  // far as it has formed). Everything that reads app.fp.bars — chart, indicators, overlays, derived VWAP / CVD /
+  // profiles, strategy panels — therefore sees the replay; live trades keep building the real store underneath.
+  let viewCache: { src: FootprintBar[]; len: number; first?: FootprintBar; idx?: number; partial?: FootprintBar; out: FootprintBar[] } | undefined;
+  const viewOf = (real: FootprintBar[]): FootprintBar[] => {
+    const idx = chart.replayIndex;
+    const partial = chart.replayPartial;
+    const c = viewCache;
+    if (c && c.src === real && c.len === real.length && c.first === real[0] && c.idx === idx && c.partial === partial) return c.out;
+    const out = revealedBars(real, idx, partial);
+    viewCache = { src: real, len: real.length, first: real[0], idx, partial, out };
+    return out;
+  };
+  /** Puts the view in place (again after a reconnect / history load replaced the store). */
+  const installView = () => {
+    if (app.fp && !isReplayView(app.fp)) {
+      app.fp = replayView(app.fp, viewOf);
+      app.dirty = true;
+    }
+  };
+  const removeView = () => {
+    if (app.fp && isReplayView(app.fp)) app.fp = rawFp(app.fp);
+    viewCache = undefined;
+  };
   const rowSize = () => app.grid?.rowSize ?? 0;
 
   // ── Control bar ──
@@ -242,6 +270,7 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
     sub = Math.max(1, Math.min(sub, total));
     chart.replayIndex = i;
     chart.replayPartial = total > 1 && sub < total ? partialBar(planFor(b), sub, total) : undefined;
+    installView();
     if (follow) chart.offset = 0;
     renderUi();
     dirty();
@@ -337,6 +366,7 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
     chart.replayIndex = undefined;
     chart.replayPartial = undefined;
     chart.replayLines = [];
+    removeView();
     bar.hidden = true;
     closeMenu();
     if (was) chart.offset = 0;
@@ -349,6 +379,7 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
     // While choosing, show the whole history so any bar can be picked.
     chart.replayIndex = undefined;
     chart.replayPartial = undefined;
+    removeView();
     chart.pickHandler = (t) => begin(t);
     dirty();
   };
@@ -466,7 +497,7 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
   });
   const replayTime = () => {
     const b = bars()[index()];
-    return !b ? Date.now() : chart.replayPartial ? b.start : b.start + app.cfg.timeframeMs - 1;
+    return !b ? Date.now() : chart.replayPartial ? b.start : barAfter(b.start, app.cfg.timeframeMs) - 1;
   };
   const trade = (side: 'buy' | 'sell') => {
     if (!active) return;
@@ -522,9 +553,11 @@ export function mountReplay(o: { app: OrderflowApp; chart: ChartView; startBtn: 
     if (!active || chart.pickHandler) return;
     if (feedId() !== feedKey) return exit(); // another symbol / feed: replay ends, like a fresh chart
     if (!bars().length) return;
+    // A reconnect / history load replaced the bar store: the indicators go back to the replay view at once.
+    installView();
     if (chart.replayIndex !== index()) apply(false);
     else renderUi();
-  }, 300);
+  }, 150);
 
   return {
     exit,

@@ -26,6 +26,7 @@ import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { tfLabel as coreTfLabel } from '../core/timeframes';
 
 const STORAGE_KEY = 'trademax.liquidityMap.v1';
 
@@ -437,10 +438,7 @@ export function mountLiquidityMap(ctx: { app: OrderflowApp; chart: ChartView }):
     void loadBehaviour();
     const act = nextAction();
     const B = beh?.key === behKey() ? beh : undefined;
-    const tfLabel = (() => {
-      const m = app.cfg.timeframeMs / 60_000;
-      return m >= 1440 ? `${m / 1440}D` : m >= 60 ? `${m / 60}h` : `${m}m`;
-    })();
+    const tfLabel = coreTfLabel(app.cfg.timeframeMs);
     const actColor = act?.kind === 'plan' ? '#26a69a' : act?.kind === 'watch' ? '#ffb74d' : '#90a4ae';
     return `<div class="llw">
 ${

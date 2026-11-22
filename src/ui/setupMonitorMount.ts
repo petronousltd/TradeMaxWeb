@@ -12,6 +12,8 @@ import './setupMonitor.css';
 import { FootprintBar, Trade } from '../core/types';
 import type { ChartTransform } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { perfStats } from '../indicators/perfStats';
+import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { LP } from './labelBoard';
 import { openSideTab } from './ribbon';
 import { DETECTORS } from '../setups/registry';
@@ -404,6 +406,14 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     drawLines(g, tr);
     // The absorption rings follow "On chart" too, so Clear chart / a fresh install leave nothing drawn.
     if (autoChart) drawAbsorptionRings(g, tr);
+    // Performance panel: the resolved setups of the enabled strategies on this chart (shared; × hides it, the title folds it).
+    if (autoChart && !tr.priceBased) {
+      const done = [...engine.tracked.values()].filter((t) => t.key === liveKey && engine.enabled.has(t.detector) && (t.state === 'won' || t.state === 'lost' || t.state === 'closed') && t.resultR !== undefined);
+      drawPerfPanel(g, tr, 'setupLines', 'SETUP MONITOR', perfStats(done.map((t) => ({ dir: t.signal.dir === 'long' ? 1 : -1, r: t.resultR, win: t.state === 'won' ? true : t.state === 'lost' ? false : undefined }))), {
+        visible: () => autoChart,
+        empty: 'No resolved setups on this chart yet',
+      });
+    }
   };
   /** Gold ring around each absorption print of the absorption detectors' live setups (forming / triggered / in trade). */
   const ringIds = new Set<string>(ABSORPTION_HVN_IDS);
@@ -723,6 +733,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     const lastPx = app.lastTrade?.price;
     const cards = active.map((t) => card(t, t.key === liveKey ? lastPx : watchlist.status.get(watchlist.rows.find((r) => watchlist.keyOf(r) === t.key)?.id ?? '')?.lastClose)).join('');
     el.innerHTML = `
+      ${perfPanelSettingsHtml('setupLines')}
       ${engine.equityPaused() ? '<div class="smKillerNote">Equity curve is below its moving average: new setups are tracked as shadow trades and alerts are paused (Money &amp; risk → Equity-curve trading).</div>' : ''}
       ${active.length ? `<div class="smCards">${cards}</div>` : `<div class="smNote">No forming or triggered setups right now. ${engine.enabled.size ? `Watching ${engine.enabled.size} strategies on the live chart${watchlist.rows.length ? ' and the watchlist' : ''}.` : 'Enable strategies in the Strategies section.'} Setups appear here the moment they start forming (≤ 1 s) and when they trigger on a bar close.</div>`}
       ${recent.length ? `<div class="smBox"><b>Recently resolved</b>${recent.map((t) => `<div class="smText">${stateBadge(t)} ${esc(t.symbol)} ${tfLabel(t.tfMs)} ${esc(t.name)} ${t.signal.dir.toUpperCase()} ${t.resultR !== undefined ? `<b class="${t.resultR >= 0 ? 'smPos' : 'smNeg'}">${rStr(t.resultR)}</b>` : ''} <i class="smNote">${esc(t.note ?? '')}</i></div>`).join('')}</div>` : ''}
@@ -1979,6 +1990,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     app.dirty = true;
   };
   // Setup lines: "On chart" (auto) plus the setups pinned with "chart". The absorption rings follow the enabled strategies.
+  registerPerfPanel('setupLines', { label: 'Setup Monitor', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('setupLines', {
     label: 'Setup entry / stop / target lines',
     isOn: () => autoChart || shown.size > 0,

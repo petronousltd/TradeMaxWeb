@@ -19,6 +19,7 @@ import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
+import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.msnr.v1';
 
@@ -209,7 +210,7 @@ const FORM: Array<[string, Field[]]> = [
     { k: 'qmlMssClose', label: 'QML: require the MSS by a close', t: 'bool' },
     { k: 'oclMode', label: 'OCL filter', t: 'sel', opts: [['both', 'Colour change AND impulse (guide default)'], ['either', 'Either colour change or impulse'], ['impulse', 'Impulse only'], ['turn', 'Direction change only'], ['none', 'None (every junction)']] },
     { k: 'oclImpulse', label: 'OCL impulse body (× ATR)', t: 'num', min: 0.5, step: 0.1 },
-    { k: 'ceTf', label: 'CE W 50% timeframe', t: 'sel', opts: [[0, 'Chart timeframe'], [3_600_000, '1H (projected)'], [14_400_000, '4H (projected)']] },
+    { k: 'ceTf', label: 'CE W 50% timeframe', t: 'sel', opts: [[0, 'Chart timeframe'], ...TIMEFRAMES.map(([v, l]): [number, string] => [v, `${l} (projected)`])] },
     { k: 'ceMinWick', label: 'CE minimum wick (× body)', t: 'num', min: 0.5, step: 0.1 },
   ]],
   ['Signals per type', MSNR_TYPES.map((t): Field => ({ k: `signals.${t}`, label: `${MSNR_NAMES[t]} signals (▲ / ▼)`, t: 'bool' }))],
@@ -222,7 +223,7 @@ const FORM: Array<[string, Field[]]> = [
     ...MSNR_TYPES.map((t): Field => ({ k: `boxTypes.${t}`, label: `Box for ${MSNR_NAMES[t]} setups`, t: 'bool' })),
   ]],
   ['A+ checklist', [
-    { k: 'dirTf', label: 'Direction from (structure: newest QML / RBS / SBR)', t: 'sel', opts: [[0, 'Chart timeframe'], [3_600_000, '1H'], [14_400_000, '4H']] },
+    { k: 'dirTf', label: 'Direction from (structure: newest QML / RBS / SBR)', t: 'sel', opts: [[0, 'Chart timeframe'], ...TIMEFRAMES] },
     { k: 'minScore', label: 'Show signals scoring at least', t: 'sel', opts: [[0, 'All'], [4, '4 / 6 (tradeable)'], [5, '5 / 6 (A+)'], [6, '6 / 6']] },
   ]],
   ['Signals & display', [
@@ -307,10 +308,10 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (got?.length) return got;
     const ct = app.cfg.timeframeMs;
     const all = toBars((app.fp?.bars ?? []).slice(0, -1) as FootprintBar[]);
-    if (!(tf > ct && tf % ct === 0) || !all.length) return undefined;
+    if (!(tf > ct && tfDivides(ct, tf)) || !all.length) return undefined;
     const out: MsnrBar[] = [];
     for (const b of all) {
-      const t = Math.floor(b.t / tf) * tf;
+      const t = tfBucketStart(b.t, tf);
       const last = out[out.length - 1];
       if (last && last.t === t) {
         last.h = Math.max(last.h, b.h);
@@ -853,7 +854,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const near = msnrNearest(active.map((d) => d.L), lastI, lastClose);
       const fresh = MSNR_TYPES.filter((t) => S.show[t]).map((t) => `${t} ${active.filter((d) => d.L.type === t && d.L.state === 'fresh').length}`);
       const row = (lab: string, n?: { L: MsnrLevel; p: number }) =>
-        n ? `${lab} ${MSNR_NAMES[n.L.type]} ${fmt(n.p)} · ${atr > 0 ? (Math.abs(n.p - lastClose) / atr).toFixed(1) : '—'} ATR${n.L.state === 'fresh' ? ' · fresh' : ''}` : `${lab} —`;
+        n ? `${lab} ${MSNR_NAMES[n.L.type]} ${fmt(n.p)} · ${fmt(Math.abs(n.p - lastClose))} pts · ${atr > 0 ? (Math.abs(n.p - lastClose) / atr).toFixed(1) : '—'} ATR${n.L.state === 'fresh' ? ' · fresh' : ''}` : `${lab} —`;
       const dNow = msnrDirectionAt(cs.dir.res, cs.dir.bars, cs.dir.tf, lastT + tf);
       const dirRow = `A+ direction ${tfName(cs.dir.tf)}: ${dNow === 1 ? 'up (buys)' : dNow === -1 ? 'down (sells)' : '—'}${S.minScore ? ` · score ≥ ${S.minScore}` : ''}`;
       const lines = ['MSNR', row('▲ above', near.above), row('▼ below', near.below), `fresh: ${fresh.join(' · ')}`, dirRow, ...(planRow ? [planRow] : [])];

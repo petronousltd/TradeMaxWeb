@@ -20,15 +20,12 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AlcBar } from '../indicators/alchemist';
 import { ICC_DEFAULTS, IccParams } from '../indicators/icc';
 import { IccAlertLevel, iccAlertText, IccScanHit, iccScanBars, iccStageAlerts, ICC_STAGE_RANK, ICC_STAGE_TEXT, parseWatchlist } from '../indicators/iccScan';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.iccScan.v1';
 const M = 60_000;
 const H = 3_600_000;
-const TFS: Array<[number, string]> = [
-  [5 * M, '5m'],
-  [15 * M, '15m'],
-  [H, '1H'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 type Filter = 'live' | 'actionable' | 'open' | 'all';
 const FILTERS: Array<[Filter, string]> = [
   ['live', 'All live setups'],

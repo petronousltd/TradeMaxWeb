@@ -25,16 +25,10 @@ import study from '../indicators/tmConfluenceStudy.json';
 import { categoryOf } from '../setups/quantStudy';
 import { structureScan, structureTestedNote } from './tmStructureScan';
 import { vpScanAsset, vpScannerAvailable, vpTestedNote } from './tmVpScan';
+import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.tmscan.v1';
-const TFS: Array<[number, string]> = [
-  [60_000, '1m'],
-  [300_000, '5m'],
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1h'],
-  [14_400_000, '4h'],
-];
+const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 
 type Stat = { n: number; win: number | null; avgR: number | null; t: number | null };
 type ClassEntry = { version: string; params: ConfluenceParams; test: Stat; grade: string };

@@ -985,6 +985,12 @@ lazyMounts.push(import('./ui/iccScanMount').then((m) => m.mountIccScan({ app }))
 import { mountSniperDemand } from './ui/sniperDemandMount';
 mountSniperDemand({ app, chart });
 lazyMounts.push(import('./ui/sniperDemandScanMount').then((m) => m.mountSniperDemandScan({ app })));
+import { mountEngulfingBar } from './ui/engulfingBarMount';
+mountEngulfingBar({ app, chart });
+lazyMounts.push(import('./ui/engulfingBarScanMount').then((m) => m.mountEngulfingBarScan({ app })));
+import { mountSweepsIfvg } from './ui/sweepsIfvgMount';
+mountSweepsIfvg({ app, chart });
+lazyMounts.push(import('./ui/sweepsIfvgScanMount').then((m) => m.mountSweepsIfvgScan({ app })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

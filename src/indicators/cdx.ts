@@ -161,6 +161,8 @@ export interface CdxOte {
   orgI: number;
   end: number;
   endI: number;
+  /** The signal bar (where the script's OTE entry line starts). */
+  sigI: number;
   /** The limit price: end − oteLvl × (end − org). */
   level: number;
 }
@@ -514,7 +516,7 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
   const liqH: number[] = [], liqL: number[] = [];
   const phLiq = pivots(h_, p.liqLen, true), plLiq = pivots(l_, p.liqLen, false);
   let cfDir = 0, cfDone = true, cfLo = NaN, cfHi = NaN;
-  let otDir: 1 | -1 = 1, otPend = false, otOrg = NaN, otEnd = NaN, otOrgBar = 0, otEndBar = 0;
+  let otDir: 1 | -1 = 1, otPend = false, otOrg = NaN, otEnd = NaN, otOrgBar = 0, otEndBar = 0, otSigBar = 0;
   // Late-fill ("ghost") setup: the previous pending OTE stays fillable for `grace` bars after a flip.
   let gDir = 0, gOrg = NaN, gEnd = NaN, gUntil = -1;
   const markers: CdxMarker[] = [];
@@ -602,7 +604,8 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
       bullFvgBot = NaN;
       lastIfvgBear = i;
     }
-    const legLo = lowest(l_, i, p.legLen), legHi = highest(h_, i, p.legLen);
+    // ta.lowest / ta.highest are na until `legLen` bars exist (Pine warm-up).
+    const legLo = i >= p.legLen - 1 ? lowest(l_, i, p.legLen) : NaN, legHi = i >= p.legLen - 1 ? highest(h_, i, p.legLen) : NaN;
 
     // Liquidity pools: swept levels leave, then the newly confirmed pivot joins.
     for (let k = liqH.length - 1; k >= 0; k--) if (h_[i] > liqH[k]) liqH.splice(k, 1);
@@ -697,10 +700,12 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
           ext = buySig ? l_[j] : h_[j];
           extBar = j;
         }
-      otOrg = ext;
+      // ta.lowest / ta.highest(…, orgLen) are na before `orgLen` bars: the setup then never fills (Pine).
+      otOrg = i >= p.orgLen - 1 ? ext : NaN;
       otOrgBar = extBar;
       otEnd = buySig ? h_[i] : l_[i];
       otEndBar = i;
+      otSigBar = i;
     }
 
     // Selected mode.
@@ -838,7 +843,7 @@ export function runCdx(b: readonly CdxBar[], p: CdxParams = CDX_DEFAULTS, opts: 
       }
     }
 
-  const ote: CdxOte | undefined = otPend && p.mode === 'Signals + OTE' ? { dir: otDir, org: otOrg, orgI: otOrgBar, end: otEnd, endI: otEndBar, level: otEnd - p.oteLvl * (otEnd - otOrg) } : undefined;
+  const ote: CdxOte | undefined = otPend && p.mode === 'Signals + OTE' && Number.isFinite(otOrg) ? { dir: otDir, org: otOrg, orgI: otOrgBar, end: otEnd, endI: otEndBar, sigI: otSigBar, level: otEnd - p.oteLvl * (otEnd - otOrg) } : undefined;
   const atrMean = sma(atrR, 100);
   const volR = n ? atrR[n - 1] / atrMean[n - 1] : NaN;
   return {

@@ -12,6 +12,7 @@ import { BitfinexFeed, BitmexFeed, parseBitfinexTrade, parseBitmexTrade, parsePh
 import { publicFetch } from './publicRest';
 import { wsRequest } from './history';
 import { fetchVestTrades, VestFeed } from './vest';
+import { tfCeilStart } from '../core/timeframes';
 
 /**
  * Trade-level history backfill. Candle backfill (history.ts) gives approximate footprints only; this
@@ -299,7 +300,7 @@ export interface ReplayPlan {
 export function planReplay(candles: readonly FootprintBar[], trades: readonly Trade[], tfMs: number): ReplayPlan {
   if (!trades.length) return { approx: [...candles], trades: [] };
   const first = trades[0].ts;
-  const exactFrom = Math.ceil(first / tfMs) * tfMs;
+  const exactFrom = tfCeilStart(first, tfMs);
   let i = 0;
   while (i < trades.length && trades[i].ts < exactFrom) i++;
   if (i >= trades.length) return { approx: [...candles], trades: [] };

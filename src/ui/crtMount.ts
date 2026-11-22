@@ -19,6 +19,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import { CRT_DEFAULTS, CrtBar, CrtEntry, CrtModel, CrtParams, CrtSetup, crtOrders, crtState, CrtTfResult, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { barAfter, tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.crt.v1';
 
@@ -44,6 +45,9 @@ export interface CrtSettings {
   ifvg: boolean;
   demand: boolean;
   golden: boolean;
+  fibExt: boolean;
+  fibExtA: number;
+  fibExtB: number;
   fibA: number;
   fibB: number;
   ifvgMinAtr: number;
@@ -81,6 +85,10 @@ export const CRT_UI_DEFAULTS: CrtSettings = {
   ifvg: true,
   demand: true,
   golden: true,
+  // Off = the original retrace zone only (default); on = also the zone below the swept low (both zones traded).
+  fibExt: CRT_DEFAULTS.fibMode !== 'retrace',
+  fibExtA: CRT_DEFAULTS.fibExtA,
+  fibExtB: CRT_DEFAULTS.fibExtB,
   fibA: CRT_DEFAULTS.fibA,
   fibB: CRT_DEFAULTS.fibB,
   ifvgMinAtr: CRT_DEFAULTS.ifvgMinAtr,
@@ -107,6 +115,9 @@ export function crtParamsOf(s: CrtSettings): CrtParams {
     qMaxSweep: s.qMaxSweep,
     qMinCloseBack: s.qMinCloseBack,
     qCloseHalf: s.qCloseHalf,
+    fibMode: s.fibExt ? 'both' : 'retrace',
+    fibExtA: s.fibExtA,
+    fibExtB: s.fibExtB,
     fibA: s.fibA,
     fibB: s.fibB,
     ifvgMinAtr: s.ifvgMinAtr,
@@ -121,15 +132,7 @@ type Field =
   | { k: keyof CrtSettings; label: string; t: 'bool' }
   | { k: keyof CrtSettings; label: string; t: 'num'; min?: number; max?: number; step?: number }
   | { k: keyof CrtSettings; label: string; t: 'sel'; opts: Array<[number, string]> };
-const TF_OPTS: Array<[number, string]> = [
-  [900_000, '15m'],
-  [1_800_000, '30m'],
-  [3_600_000, '1H'],
-  [7_200_000, '2H'],
-  [14_400_000, '4H'],
-  [86_400_000, '1D'],
-  [604_800_000, '1W'],
-];
+const TF_OPTS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 const FORM: Array<[string, Field[]]> = [
   ['Timeframes', [
     { k: 'tf1', label: 'TF 1', t: 'sel', opts: TF_OPTS },
@@ -157,8 +160,11 @@ const FORM: Array<[string, Field[]]> = [
   ]],
   ['Entry models', [
     { k: 'fibo', label: 'Entry 1: CRT Fibo zone', t: 'bool' },
-    { k: 'fibA', label: 'Fibo zone from', t: 'num', min: 0, max: 1, step: 0.005 },
-    { k: 'fibB', label: 'Fibo zone to', t: 'num', min: 0, max: 1, step: 0.005 },
+    { k: 'fibExt', label: 'Also the Fibo zone below the swept low / above the swept high (new zone; the retrace zone stays)', t: 'bool' },
+    { k: 'fibExtA', label: 'Fibo zone beyond CRL / CRH from (× range)', t: 'num', min: 0, max: 2, step: 0.01 },
+    { k: 'fibExtB', label: 'Fibo zone beyond CRL / CRH to (× range)', t: 'num', min: 0, max: 2, step: 0.01 },
+    { k: 'fibA', label: 'Fibo retrace zone from', t: 'num', min: 0, max: 1, step: 0.005 },
+    { k: 'fibB', label: 'Fibo retrace zone to', t: 'num', min: 0, max: 1, step: 0.005 },
     { k: 'ifvg', label: 'Entry 2: iFVG', t: 'bool' },
     { k: 'ifvgMinAtr', label: 'iFVG min size (× ATR)', t: 'num', min: 0, step: 0.05 },
     { k: 'demand', label: 'Entry 3: Demand / Supply zone', t: 'bool' },
@@ -238,7 +244,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const got = htf.get(tf)?.bars;
     if (got?.length) return got;
     const ct = app.cfg.timeframeMs;
-    return ct > 0 && tf % ct === 0 ? resampleCrt(chartBars, tf) : [];
+    return ct > 0 && tfDivides(ct, tf) ? resampleCrt(chartBars, tf) : [];
   };
 
   // ── Engine run per enabled timeframe (closed chart bars; recomputed when bars or settings change) ──
@@ -268,8 +274,8 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const runs: Run[] = [];
     for (const tf of tfs) {
       const src = tfBars(tf, allBars);
-      const start = Math.floor(live.start / tf) * tf; // the forming TF candle
-      const closedTf = src.filter((b) => b.t + tf <= start);
+      const start = tfBucketStart(live.start, tf); // the forming TF candle
+      const closedTf = src.filter((b) => barAfter(b.t, tf) <= start);
       const formingSrc = allBars.filter((b) => b.t >= start);
       const forming = formingSrc.length ? resampleCrt(formingSrc, tf)[0] : undefined;
       const res = runCrtTf(tf, closedTf, closed, p, S.showUnconf ? forming : undefined);
@@ -375,7 +381,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const col = MODEL_COL[e.model];
       const t1 = e.tEnd !== undefined ? e.tEnd + ct : end;
       const active = e.tFill !== undefined;
-      if (e.model === 'fibo') zone(e.tShown, t1, e.top, e.bot, col, `${tn} Entry ${fmtP(e.bot)} – ${fmtP(e.top)}`, active ? C.gd : undefined);
+      if (e.model === 'fibo') zone(e.tShown, t1, e.top, e.bot, col, `${tn} Entry${e.fiboExt ? ' (ext)' : ''} ${fmtP(e.bot)} – ${fmtP(e.top)}`, active ? C.gd : undefined);
       else if (e.model === 'ifvg') {
         hline(e.tShown, t1, e.limit, col, [], 1.5);
         text(X(e.tShown) + 3, Y(e.limit) + (s.dir === 1 ? -7 : 7), `iFVG ${s.dir === 1 ? '▲' : '▼'}`, col);
@@ -457,9 +463,11 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       for (const run of [...runs].reverse()) {
         const st = crtState(run.res, nowT);
         const col = st.state === 'SL' ? C.bear : st.state === 'Waiting' ? '#8a8f9c' : st.state === 'Unconfirmed' ? '#ffb74d' : C.bull;
-        const side = st.dir === 1 ? ' BULL' : st.dir === -1 ? ' BEAR' : '';
+        const side = st.dir === 1 ? 'BULL' : st.dir === -1 ? 'BEAR' : '';
         const tick = st.state.startsWith('TP') ? ' ✔' : st.state === 'SL' ? ' ✖' : '';
-        const label = `${tfName(run.tf)}${side} ${st.state}${tick} ${st.state === 'Waiting' ? '○' : '●'}`;
+        // Reference rows: `30m Waiting ○`, `1H BULL ●` (confirmed), `1H TP1 ✔ ●`; the unconfirmed row keeps its side.
+        const word = st.state === 'Confirmed' ? side : st.state === 'Unconfirmed' ? `${side} Unconfirmed` : st.state;
+        const label = `${tfName(run.tf)} ${word}${tick} ${st.state === 'Waiting' ? '○' : '●'}`;
         g.font = '600 10px system-ui, sans-serif';
         const w = g.measureText(label).width + 16;
         g.fillStyle = 'rgba(19,23,34,0.92)';
@@ -482,7 +490,8 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const o = crtOrders(runs.map((r) => r.res));
       const title = '% of past CRT setups where price reached each TP';
       const foot = `Order results on this chart (${tfName(ct)}): ${o.orders} orders · ${fmtR(o.totalR)} RR · Win ${Math.round(o.win)}% · Avg ${o.avgWinR.toFixed(1)} RR`;
-      const cap = `${app.feed?.symbol ?? ''} · ${tfName(ct)} chart · confirmed CRTs only, last ${S.lookback}`;
+      const day = new Date(lastT).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+      const cap = `${app.feed?.symbol ?? ''} · ${tfName(ct)} chart · ${day} · confirmed CRTs only, last ${S.lookback}`;
       g.save();
       g.textBaseline = 'middle';
       g.font = '10px system-ui, sans-serif';

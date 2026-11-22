@@ -12,6 +12,7 @@
 import type { OrderflowApp } from '../app';
 import { zoned } from '../indicators/tradeSaber';
 import { ChartColorKey, ChartTransform, ChartView, DEFAULT_CHART_COLORS, setChartColors } from './chart';
+import { barAfter, tfLabel as coreTfLabel } from '../core/timeframes';
 
 const KEY = 'trademax.chartDisplay.v1';
 const TZS = ['America/New_York', 'America/Chicago', 'Europe/London', 'Europe/Berlin', 'Asia/Tokyo', 'Australia/Sydney', 'UTC'];
@@ -36,10 +37,12 @@ function load(): DisplaySettings {
   }
 }
 
-/** mm:ss (or h:mm:ss) until the bar that started at `start` closes. */
+/** mm:ss (h:mm:ss; "6d 23:59" past a day) until the bar that started at `start` closes (1W / 1M: calendar end). */
 export function countdownText(start: number, tfMs: number, now: number): string {
-  const left = Math.max(0, start + tfMs - now);
+  const left = Math.max(0, barAfter(start, tfMs) - now);
   const s = Math.floor(left / 1000);
+  const dd = Math.floor(s / 86_400);
+  if (dd) return `${dd}d ${String(Math.floor((s % 86_400) / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
   const hh = Math.floor(s / 3600);
   const mm = Math.floor((s % 3600) / 60);
   const ss = s % 60;
@@ -144,7 +147,7 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
         const blob = new Blob([barsToCsv(bars)], { type: 'text/csv' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = `${(app.feed?.symbol ?? 'chart').replace(/[^\w.-]+/g, '_')}_${Math.round(app.cfg.timeframeMs / 60_000)}m.csv`;
+        a.download = `${(app.feed?.symbol ?? 'chart').replace(/[^\w.-]+/g, '_')}_${coreTfLabel(app.cfg.timeframeMs)}.csv`;
         document.body.append(a);
         a.click();
         a.remove();
