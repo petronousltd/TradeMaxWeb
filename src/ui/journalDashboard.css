@@ -1,17 +1,23 @@
 /* Trading Journal dashboard (src/ui/journalDashboard.ts). Prefix: jd- */
-.jd {
+/* The drawer, dialogs, menus and toasts are attached to <body> outside .jd: they get the same colours, font and
+   form styles (in the detached journal window there is no app stylesheet to fall back on). */
+.jd, .jd-drawer, .jd-modal, .jd-scrim, .jd-menu, .jd-toast, .jd-img-full {
   --jd-bg: #0b0e15; --jd-panel: rgba(20, 25, 36, .92); --jd-card: rgba(255, 255, 255, .035); --jd-line: rgba(255, 255, 255, .08);
   --jd-ink: #e8ecf4; --jd-mute: #8b93a7; --jd-up: #22c55e; --jd-dn: #ef4444; --jd-gold: #f2b63b; --jd-accent: #60a5fa;
-  position: fixed; inset: 0; z-index: 2500; display: flex; flex-direction: column; background: var(--jd-bg);
-  color: var(--jd-ink); font: 13px/1.4 Inter, 'Segoe UI', system-ui, sans-serif; animation: jd-in .16s ease-out;
+  color: var(--jd-ink); font: 13px/1.4 Inter, 'Segoe UI', system-ui, sans-serif;
+}
+.jd {
+  position: fixed; inset: 0; z-index: 2500; display: flex; flex-direction: column; background: var(--jd-bg); animation: jd-in .16s ease-out;
 }
 .jd[hidden] { display: none; }
 @keyframes jd-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.jd * { box-sizing: border-box; }
-.jd button { font: inherit; color: inherit; cursor: pointer; }
-.jd input, .jd select, .jd textarea { font: inherit; color: var(--jd-ink); background: rgba(255, 255, 255, .05); border: 1px solid var(--jd-line); border-radius: 7px; padding: 6px 8px; outline: none; }
-.jd input:focus, .jd select:focus, .jd textarea:focus { border-color: var(--jd-accent); box-shadow: 0 0 0 2px rgba(96, 165, 250, .18); }
-.jd select option { background: #fff; color: #0b0d12; }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu, .jd-toast) * { box-sizing: border-box; }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) button { font: inherit; color: inherit; cursor: pointer; }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) :is(input, select, textarea) { font: inherit; color: var(--jd-ink); background: rgba(255, 255, 255, .05); border: 1px solid var(--jd-line); border-radius: 7px; padding: 6px 8px; outline: none; }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) :is(input, select, textarea):focus { border-color: var(--jd-accent); box-shadow: 0 0 0 2px rgba(96, 165, 250, .18); }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) :is(input[type=checkbox], input[type=radio]) { width: auto; accent-color: var(--jd-accent); }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) input:disabled { color: var(--jd-mute); background: rgba(255, 255, 255, .02); }
+:is(.jd, .jd-drawer, .jd-modal, .jd-menu) select option { background: #fff; color: #0b0d12; }
 .jd-top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--jd-line); background: var(--jd-panel); backdrop-filter: blur(14px); flex-wrap: wrap; }
 .jd-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: .2px; margin-right: 6px; }
 .jd-brand b { color: var(--jd-gold); }

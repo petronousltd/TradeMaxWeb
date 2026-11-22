@@ -645,6 +645,12 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.63 — Fix: journal trade form unreadable in the pop-out window
+
+- The trade drawer, dialogs, menus and toasts are attached outside the journal's `.jd` root, so in the detached
+  journal window (no app stylesheet) their labels were dark-on-dark, the font serif and the inputs plain white.
+  The journal's colours, font and form styles now cover them too (src/ui/journalDashboard.css).
+
 ## v1.42.62 — Live Studio, webcam for streaming, TradingView-style bar replay, ICC scanner, workspace fix
 
 - Live Studio (Home / Tools → Studio; src/studio/*, src/ui/studioMount.ts): scenes built from layers — camera (circle,
