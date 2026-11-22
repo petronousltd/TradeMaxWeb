@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.65 — Key Levels in the Market
+
+- Key Levels (src/indicators/keyLevels.ts, src/ui/keyLevelsMount.ts; Indicators & Strategies → 🧱 Key Levels):
+  price-action support / resistance zones from repeated swing highs / lows (plus higher-timeframe swings, × 4 by
+  default), merged within ½ × zone width (0.5 × ATR). Rejects (wick in, close back out), breaks (close through; the
+  zone flips role) and retests, each followed to held / failed / faded. Score: swings, held rejects (failed ones
+  cost), flips, HTF swings, volume and confluence with PDH/PDL, PWH/PWL, PMH/PML, PDC and the opens (the Marketplace
+  Suite's key-level maths); stars capped by the share of the strongest live zone. The strongest 4 above / 4 below
+  price are drawn with labels; results table with held rate; KL_REJECT / KL_BREAK / KL_RETEST alerts. Non-repainting
+  markers (tested by truncation on a random walk).
+
 ## v1.42.64 — Engulfing Bar Play, Sweeps + IFVG, weekly / monthly timeframes, performance panels, indicator audit, full bar replay
 
 - Engulfing Bar Play (Pack 15; src/indicators/engulfingBar*.ts, src/ui/engulfingBar*.ts): the slides' rules (takes out
