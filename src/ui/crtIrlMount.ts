@@ -390,6 +390,7 @@ export function mountCrtIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
     const html = `<div class="ci-win">
 <div class="ci-row"><label><input type="checkbox" data-ci="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-ci="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('crt-irl')}
+<div class="ci-row"><button type="button" data-open-scan="crt-irl-scan">🔎 Open the CRT·IRL scanner (many assets)</button></div>
 <div class="ci-note">A CRT alone is not a reason to trade. Model 1: price retraces into an unmitigated fair value gap (internal range liquidity) in the direction of structure and the CRT forms there → TP1 the CRT high, TP2 the next swing high (external range liquidity). Model 2: the CRT's sweep also takes a swing high / low (ERL) → expect a move back to the opposite IRL; if that gap sits inside the CRT, only the conservative target. Entry on this chart's candles: a structure shift and the fair value gap it leaves, with a minimum reward : risk.</div>
 <label class="ci-row"><span>Higher timeframe (CRT, IRL, ERL)</span><select data-ci="htf">${CI_HTFS.map(([v, l]) => `<option value="${v}" ${S.htf === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
 <div class="ci-h">CONTEXT</div>
@@ -485,7 +486,7 @@ ${
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="crtIrlBtn" title="CRT + internal / external range liquidity: higher-timeframe CRTs taken only at an unmitigated fair value gap (IRL) with structure, or right after a sweep of a swing high / low (ERL) toward the opposite IRL; entry on a lower-timeframe structure shift and fair value gap. Click again to remove; right-click for settings."><span>🎯</span>CRT·IRL</button></div>' +
-      '<div class="rcap">CRT + IRL/ERL</div>';
+      '<div class="rcap">CRT·IRL</div>';
     pane.append(group);
     btn = group.querySelector('#crtIrlBtn');
     btn?.addEventListener('click', () => {

@@ -522,6 +522,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
     const html = `<div class="af-win">
 <div class="af-row"><label><input type="checkbox" data-af="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-af="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('amd-fractal')}
+<div class="af-row"><button type="button" data-open-scan="amd-fractal-scan">🔎 Open the AMD Fractal scanner (many assets)</button></div>
 <div class="af-note">Fractal: every higher-timeframe candle is built from lower-timeframe candles (4 × 15m = 1H). They accumulate near the open, manipulate against the true direction (the sweep that makes the candle's low / high), then distribute the other way. Entry: the first close back through the open after the manipulation; stop beyond the manipulation extreme; target an extension of the sweep or the previous candle's high / low; exit by the candle close.</div>
 <label class="af-row"><span>Pairing (segments → candle)</span>${sel('pair', String(S.pair), [...AF_PAIRS.map(([, , l], i): [string, string] => [String(i), l]), [String(AF_PAIRS.length), 'Custom…']])}</label>
 ${
@@ -642,7 +643,7 @@ ${
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="amdFractalBtn" title="AMD Fractal (Power of 3): each higher-timeframe candle split into its lower-timeframe candles (4 × 15m = 1H) — accumulation at the open, the manipulation sweep, the distribution — with the forming candle projected beside price and Power-of-3 entries as entry / exit boxes. Click again to remove; right-click for settings."><span>🕯️</span>AMD Fractal</button></div>' +
-      '<div class="rcap">4 × 15m = 1H</div>';
+      '<div class="rcap">AMD Fractal</div>';
     pane.append(group);
     btn = group.querySelector('#amdFractalBtn');
     btn?.addEventListener('click', () => {

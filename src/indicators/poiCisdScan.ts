@@ -27,6 +27,29 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
   const T = L.trade;
   if (T && T.status !== 'skipped') lines.push(`Entry ${f(T.entry)} · SL ${f(T.sl)} · TP ${f(T.tp)} · ${T.rr.toFixed(1)}R`);
   else if (L.mh) lines.push(`Mitigation ${L.dir === -1 ? 'high' : 'low'} ${f(L.mh.price)}${L.sweep ? ' · swept' : ''}`);
+  // Point of total liquidity: the extreme since the sweep of the mitigation high / low (the stop goes beyond it).
+  const potlLive = !!L.potl && (L.state === 'wait-cisd' || T?.status === 'pending' || T?.status === 'open');
+  if (L.potl) lines.push(`Point of total liquidity ${f(L.potl.price)}${L.state === 'wait-cisd' ? ' · waiting for the CISD' : ''}`);
+  const live = T?.status === 'open' || T?.status === 'pending';
+  // DOL taken: after the POI mitigation, price reached the draw on liquidity (the leg is complete) — as the chart says.
+  let dolT: number | undefined;
+  if (L.mit && !live)
+    for (const b of bars)
+      if (b.t >= L.mit.t && (L.dir === -1 ? b.l <= L.dol : b.h >= L.dol)) {
+        dolT = b.t;
+        break;
+      }
+  if (dolT !== undefined) lines.push(`DOL ${f(L.dol)} taken · leg complete`);
+  // Extreme OB on the structure timeframe, still valid (never closed through) while the leg is still running.
+  const ext = L.pois.find((z) => z.kind === 'extreme');
+  const legRunning = !['invalid', 'expired', 'replaced'].includes(L.state) && dolT === undefined && T?.status !== 'closed';
+  const extLive = !!ext && ext.failT === undefined && legRunning;
+  const extDist = ext && Number.isFinite(price) ? (Math.max(0, ext.bot - price, price - ext.top) / price) * 100 : undefined;
+  if (extLive && extDist !== undefined) {
+    const tfn = htf >= 86_400_000 ? `${Math.round(htf / 86_400_000)}D` : `${Math.round(htf / 3_600_000)}H`;
+    lines.push(`Extreme OB ${tfn} ${f(ext!.bot)}–${f(ext!.top)} valid · ${extDist === 0 ? 'price inside it' : `${extDist.toFixed(2)} % away`}`);
+  }
+  const tags = [...(potlLive ? ['potl'] : []), ...(extLive ? ['extreme'] : []), ...(dolT !== undefined ? ['dol'] : [])];
   const at =
     T?.status === 'open' ? t(T.iFill) : T ? t(T.iExit ?? T.iArm) : L.sweep ? L.sweep.t : L.mh ? L.mh.t : L.mit ? L.mit.t : L.tBos;
   return {
@@ -37,8 +60,30 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
     at,
     lines,
     key: `${L.tBos}|${L.state}|${T?.status ?? ''}`,
-    ...(T?.status === 'pending' && Number.isFinite(price) ? { distPct: (Math.abs(price - T.entry) / price) * 100 } : {}),
+    ...(tags.length ? { tags } : {}),
+    ...(potlLive ? { potl: L.potl!.price } : {}),
+    ...(extLive ? { extreme: { bot: ext!.bot, top: ext!.top, distPct: extDist } } : {}),
+    ...(dolT !== undefined ? { dolTakenT: dolT } : {}),
+    ...(T?.status === 'pending' && Number.isFinite(price)
+      ? { distPct: (Math.abs(price - T.entry) / price) * 100 }
+      : L.state === 'wait-cisd' && L.potl && Number.isFinite(price)
+        ? { distPct: (Math.abs(price - L.potl.price) / price) * 100 }
+        : {}),
   };
+}
+
+/** POI·CISD scan "Show" filters. */
+export type PcScanShow = 'any' | 'potl' | 'extreme' | 'dol' | 'some';
+export const PC_SCAN_SHOW: Array<[PcScanShow, string]> = [
+  ['any', 'Every stage'],
+  ['potl', 'Point of total liquidity formed'],
+  ['extreme', 'Extreme OB (structure TF) still valid'],
+  ['dol', 'DOL taken (leg complete)'],
+  ['some', 'Any of these three'],
+];
+export function pcScanShows(h: ScanHit, show: PcScanShow): boolean {
+  const tg = h.tags ?? [];
+  return show === 'any' ? true : show === 'some' ? tg.some((x) => x === 'potl' || x === 'extreme' || x === 'dol') : tg.includes(show);
 }
 
 /** Stage changes since the previous scan (a symbol seen the first time is only recorded). `seen` is updated in place. */

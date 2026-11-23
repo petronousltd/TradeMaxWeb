@@ -399,6 +399,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
     const html = `<div class="pc-win">
 <div class="pc-row"><label><input type="checkbox" data-pc="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-pc="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('poi-cisd')}
+<div class="pc-row"><button type="button" data-open-scan="poi-cisd-scan">🔎 Open the POI·CISD scanner (many assets)</button></div>
 <div class="pc-note">Top-down: the structure timeframe's last break of structure sets the direction and the draw on liquidity (DOL); its Extreme OB and Reclaim block are the POIs. On the mitigation timeframe price must trade into a POI without closing through it, then on this chart sweep the high (low) that mitigation made and give a change in state of delivery (a close through the open of the up-close run that made the high). Sell from the CISD's fair value gap, stop above the high, target the DOL.</div>
 <div class="pc-row"><span>Structure → mitigation</span><span>${sel('htf', PC_HTFS)} → ${sel('mtf', PC_MTFS)} → this chart</span></div>
 <div class="pc-h">STRUCTURE &amp; MITIGATION</div>
@@ -484,7 +485,7 @@ ${
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="poiCisdBtn" title="Top-down POI → CISD: 4H / daily structure and draw on liquidity, Extreme OB and Reclaim block POIs, 1H mitigation, a sweep of the mitigation high / low and a change in state of delivery on this chart; sell / buy from the CISD fair value gap, target the draw on liquidity. Click again to remove; right-click for settings."><span>🧭</span>POI·CISD</button></div>' +
-      '<div class="rcap">Top-down</div>';
+      '<div class="rcap">POI·CISD</div>';
     pane.append(group);
     btn = group.querySelector('#poiCisdBtn');
     btn?.addEventListener('click', () => {

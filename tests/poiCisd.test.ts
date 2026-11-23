@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CrtBar } from '../src/indicators/crt';
 import { aggregate, htfLegs, POI_CISD_DEFAULTS, poiCisdAlertJson, poiCisdChecklist, poiCisdStage, runPoiCisd } from '../src/indicators/poiCisd';
-import { poiCisdScanBars, scanStageAlerts } from '../src/indicators/poiCisdScan';
+import { pcScanShows, poiCisdScanBars, scanStageAlerts } from '../src/indicators/poiCisdScan';
 import { crtIrlScanBars } from '../src/indicators/crtIrlScan';
 import { poiCisdPerfTrades } from '../src/ui/poiCisdMount';
 
@@ -153,6 +153,42 @@ describe('POI → CISD: stages, checklist and the scanner rows', () => {
     expect(at(92)).toMatchObject({ rank: 7, stage: 'Bearish leg · In trade' });
     expect(at(93)).toMatchObject({ rank: 1, stage: 'Bearish leg · TP hit' });
     expect(poiCisdStage(undefined)).toEqual({ stage: 'No structure break', rank: 0 });
+  });
+
+  it('the scan row carries the point of total liquidity while it is live (swept → CISD → limit → trade)', () => {
+    const at = (k: number) => poiCisdScanBars(BARS.slice(0, k), HTF, MTF, P);
+    expect(at(87).tags).not.toContain('potl'); // not swept yet
+    const sw = at(88);
+    expect(sw.tags).toContain('potl');
+    expect(sw.potl).toBe(108.6);
+    expect(sw.lines).toContain('Point of total liquidity 108.6 · waiting for the CISD');
+    expect(sw.distPct).toBeGreaterThan(0);
+    expect(at(90).tags).toContain('potl'); // limit waiting
+    expect(at(90).potl).toBe(108.6);
+    expect(at(92).tags).toContain('potl'); // in trade
+    const done = at(93); // TP hit: no longer live
+    expect(done.tags).not.toContain('potl');
+    expect(done.lines).toContain('Point of total liquidity 108.6');
+  });
+
+  it('scan filters: Extreme OB still valid while the leg runs, DOL taken once price reaches it after the mitigation', () => {
+    const at = (k: number) => poiCisdScanBars(BARS.slice(0, k), HTF, MTF, P);
+    const wait = at(76); // waiting for the POI
+    expect(wait.tags).toEqual(['extreme']);
+    expect(wait.extreme?.distPct).toBeGreaterThan(0);
+    expect(wait.lines.some((l) => /^Extreme OB \dH .* valid · [\d.]+ % away$/.test(l))).toBe(true);
+    expect(wait.dolTakenT).toBeUndefined();
+    expect(pcScanShows(wait, 'extreme')).toBe(true);
+    expect(pcScanShows(wait, 'potl')).toBe(false);
+    expect(pcScanShows(wait, 'dol')).toBe(false);
+    expect(pcScanShows(wait, 'some')).toBe(true);
+    expect(pcScanShows(wait, 'any')).toBe(true);
+    const done = at(93); // TP hit at the draw on liquidity
+    expect(done.tags).toEqual(['dol']);
+    expect(done.dolTakenT).toBeDefined();
+    expect(done.lines).toContain('DOL 101.0 taken · leg complete');
+    expect(pcScanShows(done, 'extreme')).toBe(false);
+    expect(pcScanShows(done, 'dol')).toBe(true);
   });
 
   it('stage-change alerts: first sighting only recorded; live stages alert; early stages do not', () => {

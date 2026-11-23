@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.70 — POI·CISD scan filters (point of total liquidity, Extreme OB, DOL taken); scanners easier to find
+
+- POI·CISD scan "Show" filter (display only, no rescan): point of total liquidity formed (the mitigation high / low swept
+  and the extreme since then live — waiting for the CISD, limit waiting or in trade; sorted by distance to it), Extreme
+  OB on the structure timeframe still valid (never closed through, leg running; nearest first), DOL taken (after the
+  POI mitigation price reached the draw on liquidity — same rule as the chart panel), or any of the three. Rows list
+  the PoTL, the Extreme OB with "price inside it / x % away" and "DOL … taken".
+- Shared scanner: optional display filter (rowFilter) and sort distance (sortDist) per indicator.
+- Ribbon dropdowns now carry the indicator names (POI·CISD, CRT·IRL, AMD Fractal, AMD Cycle instead of Top-down,
+  CRT + IRL/ERL, 4 × 15m = 1H, Price cycle); the POI·CISD, CRT·IRL and AMD Fractal settings windows have a
+  "🔎 Open the … scanner" button.
+
 ## v1.42.69 — AMD Fractal: custom pairing, scanner pairing, longs / shorts / reverse, PO3 display filters
 
 - Custom pairing: any segment and candle timeframe from the candle pickers (e.g. 30m → 2H, 1H → 1D); the window

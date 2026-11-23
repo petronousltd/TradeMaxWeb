@@ -15,7 +15,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { CrtBar } from '../indicators/crt';
 import { crtIrlScanBars, ScanHit } from '../indicators/crtIrlScan';
 import { parseWatchlist } from '../indicators/iccScan';
-import { poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
+import { PC_SCAN_SHOW, PcScanShow, pcScanShows, poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
 import { AF_PAIRS } from '../indicators/amdFractal';
 import { amdFractalScanBars } from '../indicators/amdFractalScan';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from './amdFractalMount';
@@ -69,7 +69,24 @@ export interface IndicatorScanCfg {
     get: () => string;
     set: (v: string) => void;
     onChange?: () => number | undefined;
+    /** Only changes which rows are shown (no rescan needed). */
+    display?: boolean;
   };
+  /** Rows shown (with `option` as a display filter). */
+  rowFilter?: (hit: ScanHit) => boolean;
+  /** Distance used to order rows of the same rank (default hit.distPct). */
+  sortDist?: (hit: ScanHit) => number | undefined;
+}
+
+/** Buttons with data-open-scan="<scanner key>" (in the indicators' settings windows) open that scanner. */
+let openScanHooked = false;
+function hookOpenScanButtons(): void {
+  if (openScanHooked) return;
+  openScanHooked = true;
+  document.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-open-scan]');
+    if (b?.dataset.openScan) document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: b.dataset.openScan } }));
+  });
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -82,6 +99,7 @@ const fmtTime = (t: number | undefined) => {
 
 export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   const { app } = cfg;
+  hookOpenScanButtons();
   const DEFAULTS: ScanSettings = { tf: cfg.defaultTf, source: 'market', list: '', max: 80, filter: 'all', auto: 0, alerts: true };
   const S: ScanSettings = (() => {
     try {
@@ -117,7 +135,13 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   const render = () => {
     if (!bodies.size) return;
     const rank = (r: Row) => (r.hit ? r.hit.rank : r.err ? -2 : -1);
-    const shown = [...rows].sort((a, b) => rank(b) - rank(a) || (a.hit?.distPct ?? 1e9) - (b.hit?.distPct ?? 1e9)).filter((r) => S.filter === 'all' || (r.hit?.rank ?? 0) >= 4);
+    const shown = [...rows]
+      .sort((a, b) => {
+        const d = (r: Row) => (r.hit ? (cfg.sortDist ? cfg.sortDist(r.hit) : r.hit.distPct) : undefined) ?? 1e9;
+        return rank(b) - rank(a) || d(a) - d(b);
+      })
+      .filter((r) => S.filter === 'all' || (r.hit?.rank ?? 0) >= 4)
+      .filter((r) => !cfg.rowFilter || !r.hit || cfg.rowFilter(r.hit));
     const done = rows.filter((r) => r.hit);
     const liveN = done.filter((r) => r.hit!.rank >= 4).length;
     const stageCell = (r: Row) => {
@@ -295,9 +319,11 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
         reset('Timeframe changed — press Scan.');
       } else if (act === 'opt' && cfg.option) {
         cfg.option.set(val);
-        const tf = cfg.option.onChange?.();
-        if (tf !== undefined && cfg.tfOk(tf)) S.tf = tf;
-        reset(`${cfg.option.label} changed — press Scan.`);
+        if (!cfg.option.display) {
+          const tf = cfg.option.onChange?.();
+          if (tf !== undefined && cfg.tfOk(tf)) S.tf = tf;
+          reset(`${cfg.option.label} changed — press Scan.`);
+        }
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
@@ -464,6 +490,17 @@ const afScanPairLabel = (): string => {
   return v === 'ind' ? afPairLabel(loadAmdFractalUi()) : AF_PAIRS[Number(v)][2];
 };
 
+/** POI·CISD scan display filter (PC_SCAN_SHOW). */
+const PC_SCAN_SHOW_KEY = 'trademax.poiCisdScan.show';
+const pcScanShow = (): PcScanShow => {
+  try {
+    const v = localStorage.getItem(PC_SCAN_SHOW_KEY);
+    return PC_SCAN_SHOW.some(([k]) => k === v) ? (v as PcScanShow) : 'any';
+  } catch {
+    return 'any';
+  }
+};
+
 export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({
     app: ctx.app,
@@ -479,9 +516,25 @@ export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
     bars: 2500,
     alertName: 'POI·CISD scan',
     tfOk: (tf) => tf < loadPoiCisdUi().mtf && tf <= HOUR,
+    option: {
+      label: 'Show',
+      display: true,
+      choices: () => PC_SCAN_SHOW.map(([v, l]): [string, string] => [v, v === 'extreme' ? `Extreme OB ${tfShort(loadPoiCisdUi().htf)} still valid` : l]),
+      get: () => pcScanShow(),
+      set: (v) => {
+        try {
+          localStorage.setItem(PC_SCAN_SHOW_KEY, v);
+        } catch {
+          /* storage unavailable */
+        }
+      },
+    },
+    rowFilter: (h) => pcScanShows(h, pcScanShow()),
+    sortDist: (h) => (pcScanShow() === 'extreme' ? h.extreme?.distPct : h.distPct),
     note: () => {
       const ui = loadPoiCisdUi();
-      return `Your POI·CISD settings apply (${tfShort(ui.htf)} structure → ${tfShort(ui.mtf)} mitigation; right-click the POI·CISD button). Sorted by how far the current leg has progressed. Closed bars only; nothing is traded.`;
+      const htf = tfShort(ui.htf);
+      return `Your POI·CISD settings apply (${htf} structure → ${tfShort(ui.mtf)} mitigation; right-click the POI·CISD button). Sorted by how far the current leg has progressed. Show: “Point of total liquidity formed” = the mitigation high / low was swept and the extreme since that sweep is set (waiting for the CISD, limit waiting or in trade; the stop sits beyond it). “Extreme OB ${htf} still valid” = the current leg's Extreme OB has never been closed through and the leg is still running (nearest first). “DOL taken” = after the POI mitigation price reached the draw on liquidity — the leg is complete, wait for the next ${htf} break of structure. Closed bars only; nothing is traded.`;
     },
     run: (bars) => {
       const ui = loadPoiCisdUi();

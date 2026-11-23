@@ -23,6 +23,14 @@ export interface ScanHit {
   price: number;
   /** Distance from the last close to the entry, in % of price (when a limit waits). */
   distPct?: number;
+  /** Indicator-specific markers the scanner can filter on (e.g. 'potl'). */
+  tags?: string[];
+  /** POI·CISD: the live point of total liquidity. */
+  potl?: number;
+  /** POI·CISD: the still-valid Extreme OB and how far price is from it (0 = inside). */
+  extreme?: { bot: number; top: number; distPct?: number };
+  /** POI·CISD: when the draw on liquidity was taken. */
+  dolTakenT?: number;
 }
 
 const dp = (x: number) => {

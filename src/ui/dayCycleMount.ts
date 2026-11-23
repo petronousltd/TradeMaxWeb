@@ -583,7 +583,7 @@ ${results}
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="dayCycleBtn" title="AMD Cycle (Power of 3): maps Accumulation → Manipulation → Distribution → Reversal for the day (Asia → London → NY) and for each 4H candle, up to the current candle: the range, the Judas sweep, the bias, the displacement and the targets. Click again to remove; right-click for settings."><span>🔄</span>AMD Cycle</button></div>' +
-      '<div class="rcap">Price cycle</div>';
+      '<div class="rcap">AMD Cycle</div>';
     pane.append(group);
     btn = group.querySelector('#dayCycleBtn');
     btn?.addEventListener('click', () => {
