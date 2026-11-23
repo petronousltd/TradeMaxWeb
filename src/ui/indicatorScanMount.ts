@@ -1,0 +1,402 @@
+/**
+ * Generic multi-asset scanner window for an indicator with a pure "scan row" function (src/indicators/*Scan.ts):
+ * the asset list (market top or my watchlist), the chart timeframe to scan, per asset the most actionable stage,
+ * its levels and the asset's own record; live setups first; auto refresh; alerts on stage changes; 📈 opens the asset
+ * on the chart with the indicator on. Used for CRT·IRL and POI·CISD (mountCrtIrlScan / mountPoiCisdScan below).
+ * Closed bars only; signals only.
+ */
+import type { OrderflowApp } from '../app';
+import type { FootprintBar } from '../core/types';
+import { PriceGrid } from '../core/types';
+import { HOUR, TIMEFRAMES } from '../core/timeframes';
+import { fetchHistoryBars } from '../feeds/history';
+import { createFeed } from '../feeds/registry';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { CrtBar } from '../indicators/crt';
+import { crtIrlScanBars, ScanHit } from '../indicators/crtIrlScan';
+import { parseWatchlist } from '../indicators/iccScan';
+import { poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
+import { loadCrtIrlUi } from './crtIrlMount';
+import { loadPoiCisdUi, tfShort } from './poiCisdMount';
+
+const M = 60_000;
+type Filter = 'live' | 'all';
+interface ScanSettings {
+  tf: number;
+  source: 'market' | 'list';
+  list: string;
+  max: number;
+  filter: Filter;
+  auto: number;
+  alerts: boolean;
+}
+interface Row {
+  info: SymbolInfo;
+  hit?: ScanHit;
+  err?: string;
+}
+
+export interface IndicatorScanCfg {
+  app: OrderflowApp;
+  /** Mini-window key and localStorage key. */
+  key: string;
+  storeKey: string;
+  title: string;
+  /** Ribbon: the indicator's button (the scan button goes next to it), the scan button id / label / tooltip. */
+  anchorBtnId: string;
+  btnId: string;
+  btnLabel: string;
+  btnTitle: string;
+  /** CSS class the indicator button has while on (📈 clicks it when missing). */
+  onClass: string;
+  defaultTf: number;
+  /** Bars fetched per asset. */
+  bars: number;
+  /** One-line note under the toolbar. */
+  note: () => string;
+  /** Alert prefix, e.g. "CRT·IRL scan". */
+  alertName: string;
+  /** Chart timeframes that make sense (smaller than the indicator's own timeframes). */
+  tfOk: (tf: number) => boolean;
+  run: (bars: CrtBar[], symbol: string, tf: number) => ScanHit;
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmtTime = (t: number | undefined) => {
+  if (t === undefined) return '';
+  const d = new Date(t);
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}`;
+};
+
+export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
+  const { app } = cfg;
+  const DEFAULTS: ScanSettings = { tf: cfg.defaultTf, source: 'market', list: '', max: 80, filter: 'all', auto: 0, alerts: true };
+  const S: ScanSettings = (() => {
+    try {
+      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(cfg.storeKey) ?? '{}') as Partial<ScanSettings>) };
+    } catch {
+      return { ...DEFAULTS };
+    }
+  })();
+  const save = () => {
+    try {
+      localStorage.setItem(cfg.storeKey, JSON.stringify(S));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  let rows: Row[] = [];
+  let scanKind = '';
+  let running: AbortController | undefined;
+  let progress = '';
+  let lastScan = 0;
+  let seen = new Map<string, string>();
+  const bodies = new Set<HTMLElement>();
+  const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
+  const reset = (why: string) => {
+    rows = [];
+    seen = new Map();
+    progress = why;
+  };
+  const tfs = TIMEFRAMES.filter(([v]) => v >= M && cfg.tfOk(v));
+
+  const render = () => {
+    if (!bodies.size) return;
+    const rank = (r: Row) => (r.hit ? r.hit.rank : r.err ? -2 : -1);
+    const shown = [...rows].sort((a, b) => rank(b) - rank(a) || (a.hit?.distPct ?? 1e9) - (b.hit?.distPct ?? 1e9)).filter((r) => S.filter === 'all' || (r.hit?.rank ?? 0) >= 4);
+    const done = rows.filter((r) => r.hit);
+    const liveN = done.filter((r) => r.hit!.rank >= 4).length;
+    const stageCell = (r: Row) => {
+      if (r.err) return `<span class="xs-muted">${esc(r.err)}</span>`;
+      const h = r.hit;
+      if (!h) return '<span class="xs-muted">…</span>';
+      const side = h.dir === 1 ? '<b class="xs-buy">LONG</b> ' : h.dir === -1 ? '<b class="xs-sell">SHORT</b> ' : '';
+      const cls = h.rank >= 6 ? 'xs-open' : h.rank >= 4 ? 'xs-ready' : h.rank >= 2 ? 'xs-armed' : 'xs-muted';
+      return `${side}<span class="${cls}">${esc(h.stage)}</span>${h.at ? `<div class="xs-muted">${esc(fmtTime(h.at))}</div>` : ''}`;
+    };
+    const tfOpts = tfs.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('');
+    const html = `<div class="xs-win">
+      <div class="xs-bar"><b>${esc(scanKind || kindNow())}</b>
+        <label>TF <select data-xs="tf">${tfOpts}</select></label>
+        <label>Assets <select data-xs="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
+        ${S.source === 'market' ? `<select data-xs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        <label>Show <select data-xs="filter"><option value="all"${S.filter === 'all' ? ' selected' : ''}>Every asset</option><option value="live"${S.filter === 'live' ? ' selected' : ''}>Live setups only</option></select></label>
+        ${running ? '<button data-xs="stop">■ Stop</button>' : '<button data-xs="scan" class="xs-go">Scan</button>'}
+      </div>
+      ${S.source === 'list' ? `<textarea data-xs="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. XAUUSD, NQ, EURUSD">${esc(S.list)}</textarea>` : ''}
+      <div class="xs-bar">
+        <label>Auto refresh <select data-xs="auto">${[0, 5, 15, 60].map((v) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${v ? `${v} min` : 'Off'}</option>`).join('')}</select></label>
+        <label><input type="checkbox" data-xs="alerts"${S.alerts ? ' checked' : ''}> Alerts on live stage changes</label>
+        ${lastScan ? `<span class="xs-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
+      </div>
+      <div class="xs-muted">${esc(progress)}${done.length && !running ? ` · ${liveN} live · ${shown.length} shown` : ''}</div>
+      <div class="xs-note">${esc(cfg.note())}</div>
+      <table class="xs-table"><thead><tr><th>Asset</th><th>Price</th><th>Stage (${esc(tfShort(S.tf))})</th><th>Levels</th><th>Record</th><th></th></tr></thead><tbody>
+      ${
+        shown.length
+          ? shown
+              .map((r) => {
+                const h = r.hit;
+                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="xs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${h && Number.isFinite(h.price) ? esc(String(+h.price.toFixed(5))) : '—'}${h?.distPct !== undefined ? `<div class="xs-muted">${h.distPct.toFixed(2)} % from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${h?.lines.length ? h.lines.map((l, k) => (k ? `<div class="xs-muted">${esc(l)}</div>` : esc(l))).join('') : '<span class="xs-muted">—</span>'}</td><td>${h ? `${esc(h.record)}<div class="xs-muted">${esc(h.recordSub)}</div>` : ''}</td><td><button data-xs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with the indicator on">📈</button></td></tr>`;
+              })
+              .join('')
+          : `<tr><td colspan="6" class="xs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
+      }
+      </tbody></table></div>`;
+    for (const b of bodies) b.innerHTML = html;
+  };
+
+  const scan = async (auto = false) => {
+    running?.abort();
+    const ac = new AbortController();
+    running = ac;
+    const kind = kindNow();
+    if (kind !== scanKind) seen = new Map();
+    scanKind = kind;
+    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    progress = auto ? 'Refreshing…' : 'Loading…';
+    render();
+    try {
+      let infos: SymbolInfo[];
+      if (S.source === 'list') {
+        const syms = parseWatchlist(S.list);
+        if (!syms.length) throw new Error('the watchlist is empty');
+        let known: SymbolInfo[] = [];
+        try {
+          known = (await fetchSymbols(scanKind)).symbols;
+        } catch {
+          known = [];
+        }
+        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
+      } else {
+        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
+        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
+      }
+      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      const tf = S.tf;
+      const grid = new PriceGrid(1);
+      let done = 0;
+      let next = 0;
+      const found: Array<{ symbol: string; hit: ScanHit }> = [];
+      const worker = async () => {
+        while (!ac.signal.aborted && next < rows.length) {
+          const idx = next++;
+          const info = rows[idx].info;
+          const r: Row = { info };
+          try {
+            const feed = createFeed(scanKind, info.symbol);
+            if (!feed) throw new Error('not available');
+            const fp = await fetchHistoryBars(feed, tf, grid, cfg.bars, ac.signal);
+            const bars = toBars(fp.slice(0, -1));
+            if (bars.length < 30) throw new Error('not enough history');
+            r.hit = cfg.run(bars, info.symbol, tf);
+            const live = fp[fp.length - 1]?.close;
+            if (live !== undefined && Number.isFinite(live)) r.hit.price = live;
+            found.push({ symbol: info.symbol, hit: r.hit });
+          } catch (e) {
+            if (ac.signal.aborted) return;
+            r.err = String((e as Error)?.message ?? e).slice(0, 60);
+          }
+          rows[idx] = r;
+          done++;
+          progress = `${done}/${rows.length}`;
+          render();
+          await new Promise((res) => setTimeout(res, 120));
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        const changes = scanStageAlerts(seen, found);
+        if (S.alerts && !app.replaying)
+          for (const c of changes)
+            app.pushEvent({
+              ts: Date.now(),
+              level: 'signal',
+              text: `${cfg.alertName} · ${c.symbol} ${tfShort(tf)} · ${c.hit.dir === 1 ? 'LONG ' : c.hit.dir === -1 ? 'SHORT ' : ''}${c.hit.stage}${c.hit.lines.length ? ` · ${c.hit.lines.join(' · ')}` : ''}`,
+            });
+        lastScan = Date.now();
+      }
+      const failed = rows.filter((r) => r.err).length;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfShort(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+    } catch (e) {
+      progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
+    }
+    if (running === ac) running = undefined;
+    render();
+  };
+
+  setInterval(() => {
+    if (!S.auto || running || !lastScan) return;
+    if (Date.now() - lastScan >= S.auto * M) void scan(true);
+  }, 15_000);
+
+  const view = (symbol: string) => {
+    const fs = document.getElementById('feed') as HTMLSelectElement | null;
+    if (fs && scanKind && fs.value !== scanKind) {
+      fs.value = scanKind;
+      fs.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
+    if (tfSel) {
+      if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
+        const o = document.createElement('option');
+        o.value = String(S.tf);
+        o.textContent = tfShort(S.tf);
+        tfSel.appendChild(o);
+      }
+      tfSel.value = String(S.tf);
+    }
+    const b = document.getElementById(cfg.anchorBtnId);
+    if (b && !b.classList.contains(cfg.onClass)) b.click();
+    const s = document.getElementById('symbol') as HTMLInputElement | null;
+    if (!s) return;
+    s.value = symbol;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    if (app.feed) document.getElementById('stop')?.click();
+    document.getElementById('start')?.click();
+  };
+
+  const onWin = (e: Event) => {
+    const t = e.target as HTMLElement;
+    const act = t.closest<HTMLElement>('[data-xs]')?.dataset.xs;
+    if (act === 'list') {
+      if (e.type === 'input' || e.type === 'change') {
+        S.list = (t as HTMLTextAreaElement).value;
+        save();
+      }
+      return;
+    }
+    if (e.type === 'input') return;
+    if (e.type === 'change') {
+      const val = (t as HTMLSelectElement).value;
+      if (act === 'tf') {
+        S.tf = Number(val);
+        reset('Timeframe changed — press Scan.');
+      } else if (act === 'source') {
+        S.source = val === 'list' ? 'list' : 'market';
+        reset('');
+      } else if (act === 'max') S.max = Number(val);
+      else if (act === 'filter') S.filter = val === 'live' ? 'live' : 'all';
+      else if (act === 'auto') S.auto = Number(val);
+      else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
+      else return;
+      save();
+      render();
+      return;
+    }
+    if (act === 'scan') void scan();
+    else if (act === 'stop') {
+      running?.abort();
+      running = undefined;
+      render();
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+  };
+
+  if (!document.getElementById('xs-style')) {
+    const st = document.createElement('style');
+    st.id = 'xs-style';
+    st.textContent = `.xs-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0}
+.xs-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.xs-bar label{display:flex;gap:4px;align-items:center}
+.xs-win textarea{width:100%;box-sizing:border-box;font:inherit;resize:vertical}
+.xs-go{background:#2962ff;color:#fff;border:0;border-radius:4px;padding:3px 10px;font-weight:600;cursor:pointer}
+.xs-note{color:var(--muted,#8a93a6);font-size:11px;line-height:1.35}
+.xs-table{width:100%;border-collapse:collapse}.xs-table th{text-align:left;color:var(--muted,#8a93a6);font-weight:500;border-bottom:1px solid rgba(255,255,255,.1);padding:3px 6px}
+.xs-table td{border-bottom:1px solid rgba(255,255,255,.06);padding:4px 6px;vertical-align:top}.xs-table td:last-child{width:1%}.xs-table button{cursor:pointer;padding:2px 6px}
+.xs-buy{color:#26a69a}.xs-sell{color:#ef5350}.xs-open{color:#26a69a;font-weight:600}.xs-ready{color:#f2b705;font-weight:600}.xs-armed{color:#ce93d8;font-weight:600}.xs-muted{color:var(--muted,#8a93a6);font-size:11px}`;
+    document.head.append(st);
+  }
+  document.dispatchEvent(
+    new CustomEvent('trademax:mini-register', {
+      detail: {
+        key: cfg.key,
+        title: cfg.title,
+        build: (body: HTMLElement) => {
+          bodies.add(body);
+          render();
+          body.addEventListener('click', onWin);
+          body.addEventListener('change', onWin);
+          body.addEventListener('input', onWin);
+          return () => {
+            bodies.delete(body);
+            body.removeEventListener('click', onWin);
+            body.removeEventListener('change', onWin);
+            body.removeEventListener('input', onWin);
+          };
+        },
+      },
+    }),
+  );
+  let shownKind = kindNow();
+  setInterval(() => {
+    const k = kindNow();
+    if (!running && k !== shownKind) {
+      shownKind = k;
+      if (k !== scanKind) {
+        scanKind = '';
+        reset('');
+        lastScan = 0;
+      }
+      render();
+    }
+  }, 1000);
+
+  const main = document.getElementById(cfg.anchorBtnId);
+  const btn = document.createElement('button');
+  btn.className = 'rbig';
+  btn.id = cfg.btnId;
+  btn.title = cfg.btnTitle;
+  btn.innerHTML = `<span>🔎</span>${esc(cfg.btnLabel)}`;
+  btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: cfg.key } })));
+  if (main) main.after(btn);
+}
+
+export function mountCrtIrlScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'crt-irl-scan',
+    storeKey: 'trademax.crtIrlScan.v1',
+    title: '🔎 CRT · IRL/ERL scan',
+    anchorBtnId: 'crtIrlBtn',
+    btnId: 'crtIrlScanBtn',
+    btnLabel: 'CRT·IRL scan',
+    btnTitle: 'CRT + IRL / ERL on many assets: CRTs with liquidity context waiting for the lower-timeframe shift, limits waiting, trades open, levels and each asset’s record; auto refresh and alerts',
+    onClass: 'ci-on',
+    defaultTf: 15 * M,
+    bars: 2000,
+    alertName: 'CRT·IRL scan',
+    tfOk: (tf) => tf < loadCrtIrlUi().htf,
+    note: () => `Your CRT·IRL settings apply (context timeframe ${tfShort(loadCrtIrlUi().htf)}; right-click the CRT·IRL button). Only CRTs with context (at IRL, or after an ERL sweep) are listed as setups. Closed bars only; nothing is traded.`,
+    run: (bars) => {
+      const ui = loadCrtIrlUi();
+      return crtIrlScanBars(bars, ui.htf, ui.p);
+    },
+  });
+}
+
+export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'poi-cisd-scan',
+    storeKey: 'trademax.poiCisdScan.v1',
+    title: '🔎 POI · CISD scan',
+    anchorBtnId: 'poiCisdBtn',
+    btnId: 'poiCisdScanBtn',
+    btnLabel: 'POI·CISD scan',
+    btnTitle: 'Top-down POI → CISD on many assets: where each asset’s current leg stands (waiting for the POI, mitigated, swept, CISD with the limit waiting, in trade), its draw on liquidity, POIs and record; auto refresh and alerts',
+    onClass: 'pc-on',
+    defaultTf: 15 * M,
+    bars: 2500,
+    alertName: 'POI·CISD scan',
+    tfOk: (tf) => tf < loadPoiCisdUi().mtf && tf <= HOUR,
+    note: () => {
+      const ui = loadPoiCisdUi();
+      return `Your POI·CISD settings apply (${tfShort(ui.htf)} structure → ${tfShort(ui.mtf)} mitigation; right-click the POI·CISD button). Sorted by how far the current leg has progressed. Closed bars only; nothing is traded.`;
+    },
+    run: (bars) => {
+      const ui = loadPoiCisdUi();
+      return poiCisdScanBars(bars, ui.htf, ui.mtf, ui.p);
+    },
+  });
+}

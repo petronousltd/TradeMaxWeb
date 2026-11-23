@@ -645,6 +645,27 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.67 — CRT + IRL/ERL, top-down POI → CISD, their scanners, ERL/IRL versions of 28 indicators
+
+- CRT·IRL (src/indicators/crtIrl.ts, src/ui/crtIrlMount.ts): higher-timeframe CRTs taken only with liquidity context —
+  Model 1 at an unmitigated IRL (FVG) with the structure bias (TP1 CRT end, TP2 next ERL); Model 2 after a sweep of
+  an ERL swing (target the opposite IRL; conservative single target when that IRL sits inside the CRT). LTF entry on a
+  structure shift + FVG, sweep or tight stop (auto: tight only when the sweep stop misses the min R:R), half at TP1 →
+  BE. CRTs without context are graded "—" and not traded.
+- POI·CISD (src/indicators/poiCisd.ts, src/ui/poiCisdMount.ts): top-down — 4H / 1D break of structure and draw on
+  liquidity, Extreme OB and Reclaim block POIs, 1H mitigation (a close through fails a POI), the mitigation high
+  confirmed and swept on the chart, change in state of delivery, limit at the CISD FVG, stop above the point of total
+  liquidity, target the DOL. Checklist panel; the current leg's levels stay until the DOL is taken.
+- Scanners for CRT·IRL and POI·CISD on one shared multi-asset window (src/ui/indicatorScanMount.ts): stage per asset,
+  levels, record, auto refresh, alerts on live stage changes, open on the chart.
+- ERL/IRL versions (src/indicators/erlIrl.ts, src/ui/erlIrlMount.ts, src/ui/erlIrl/): Indicators & Strategies →
+  ERL/IRL ▾. 28 indicators' engines run unchanged through adapters; each signal is graded A+ / A / — against HTF
+  liquidity as of its bar; the version takes A / A+ signals with the indicator's own target by default (filter only —
+  it beat re-targeting on the first comparison) or re-targets to the opposite liquidity. Both versions simulated with
+  the same rules; Compare all table, chart overlay, combined performance panel, alerts. Not covered: VP Scanner (needs
+  raw prints), the Setups library (latest-bar detectors, ~19 s replay). Every adapter is tested for valid signals and
+  no look-ahead (MSNR now runs over the whole loaded history for this).
+
 ## v1.42.66 — AMD Cycle (Power of 3) for the day and each 4H candle
 
 - AMD Cycle (src/indicators/dayCycle.ts, src/ui/dayCycleMount.ts; Indicators & Strategies → 🔄 AMD Cycle): maps

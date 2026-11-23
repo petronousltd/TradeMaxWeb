@@ -995,6 +995,18 @@ import { mountKeyLevels } from './ui/keyLevelsMount';
 mountKeyLevels({ app, chart });
 import { mountDayCycle } from './ui/dayCycleMount';
 mountDayCycle({ app, chart });
+import { mountCrtIrl } from './ui/crtIrlMount';
+mountCrtIrl({ app, chart });
+import { mountPoiCisd } from './ui/poiCisdMount';
+mountPoiCisd({ app, chart });
+lazyMounts.push(
+  import('./ui/indicatorScanMount').then((m) => {
+    m.mountCrtIrlScan({ app });
+    m.mountPoiCisdScan({ app });
+  }),
+);
+// ERL/IRL versions of the indicators (loads every engine through its adapter, so it is lazy).
+lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, chart })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';
