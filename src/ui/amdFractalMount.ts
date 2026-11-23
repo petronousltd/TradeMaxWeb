@@ -9,7 +9,7 @@
  * settings / results window, alerts (live only). Signals only.
  */
 import type { OrderflowApp } from '../app';
-import { tfBucketStart, tfDivides } from '../core/timeframes';
+import { CANDLE_TIMEFRAMES, TIMEFRAMES, tfBucketStart, tfDivides } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
 import { AF_CLASS_NAMES, AF_PAIRS, AF_PHASE_NAMES, AfBar, AfCandle, AfParams, AfResult, afLabel, AMD_FRACTAL_DEFAULTS, AmdFractalAlert, amdFractalAlertJson, runAmdFractal } from '../indicators/amdFractal';
 import { perfStats, PerfTrade } from '../indicators/perfStats';
@@ -21,14 +21,20 @@ const KEY = 'trademax.amdFractal.v1';
 export interface AmdFractalUi {
   on: boolean;
   alerts: boolean;
-  /** Index into AF_PAIRS. */
+  /** Index into AF_PAIRS; AF_PAIRS.length = the custom pairing below. */
   pair: number;
+  /** Custom pairing: segment (lower) and candle (higher) timeframe, ms. */
+  custom: { ltf: number; htf: number };
   showSegs: boolean;
   showPath: boolean;
   showLevels: boolean;
   showProjected: boolean;
   showTrades: boolean;
   showLabels: boolean;
+  /** Which finished candles are drawn, by class. */
+  showBull: boolean;
+  showBear: boolean;
+  showNone: boolean;
   /** Higher-timeframe candles drawn with their segments. */
   history: number;
   /** Projected candle offset, bars right of the last bar. */
@@ -39,12 +45,16 @@ const DEF: AmdFractalUi = {
   on: false,
   alerts: true,
   pair: 0,
+  custom: { ltf: 30 * 60_000, htf: 2 * 3_600_000 },
   showSegs: true,
   showPath: true,
   showLevels: true,
   showProjected: true,
   showTrades: true,
   showLabels: true,
+  showBull: true,
+  showBear: true,
+  showNone: true,
   history: 6,
   offset: 6,
   p: { ...AMD_FRACTAL_DEFAULTS },
@@ -61,21 +71,37 @@ const rgba = (hex: string, a: number) => {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 };
 const fR = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}R` : '–');
-const tfOf = (ms: number) => (ms >= 7 * 86_400_000 ? '1W' : ms >= 86_400_000 ? `${Math.round(ms / 86_400_000)}D` : ms >= 3_600_000 ? `${Math.round(ms / 3_600_000)}H` : `${Math.round(ms / 60_000)}m`);
+const tfOf = (ms: number) =>
+  TIMEFRAMES.find(([v]) => v === ms)?.[1].replace(/h$/, 'H') ??
+  (ms >= 7 * 86_400_000 ? '1W' : ms >= 86_400_000 ? `${Math.round(ms / 86_400_000)}D` : ms >= 3_600_000 ? `${Math.round(ms / 3_600_000)}H` : `${Math.round(ms / 60_000)}m`);
+/** Segment / candle timeframes offered for the custom pairing. */
+const CUSTOM_TFS = CANDLE_TIMEFRAMES;
 const HOW: Record<string, string> = { tp: 'TP', sl: 'SL', time: 'Close' };
 
 export function loadAmdFractalUi(): AmdFractalUi {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AmdFractalUi>;
-    const ui = { ...DEF, ...raw, p: { ...AMD_FRACTAL_DEFAULTS, ...(raw.p ?? {}) } };
-    if (!(ui.pair >= 0 && ui.pair < AF_PAIRS.length)) ui.pair = 0;
+    const ui = { ...DEF, ...raw, custom: { ...DEF.custom, ...(raw.custom ?? {}) }, p: { ...AMD_FRACTAL_DEFAULTS, ...(raw.p ?? {}) } };
+    if (!(ui.pair >= 0 && ui.pair <= AF_PAIRS.length)) ui.pair = 0;
     return ui;
   } catch {
-    return { ...DEF, p: { ...AMD_FRACTAL_DEFAULTS } };
+    return { ...DEF, custom: { ...DEF.custom }, p: { ...AMD_FRACTAL_DEFAULTS } };
   }
 }
-/** [ltf, htf] of the saved pairing. */
-export const afPairOf = (ui: AmdFractalUi): [number, number] => [AF_PAIRS[ui.pair][0], AF_PAIRS[ui.pair][1]];
+export const afIsCustom = (ui: AmdFractalUi): boolean => ui.pair === AF_PAIRS.length;
+/** [ltf, htf] of the saved pairing (preset or custom). */
+export const afPairOf = (ui: AmdFractalUi): [number, number] => (afIsCustom(ui) ? [ui.custom.ltf, ui.custom.htf] : [AF_PAIRS[ui.pair][0], AF_PAIRS[ui.pair][1]]);
+/** "15m → 1H"; custom pairings say so. */
+export const afPairLabel = (ui: AmdFractalUi): string => {
+  const [l, h] = afPairOf(ui);
+  return afIsCustom(ui) ? `${tfOf(l)} → ${tfOf(h)} (custom)` : AF_PAIRS[ui.pair][2];
+};
+/** Why a pairing cannot run, or '' when it can: the candle must be a whole number of segments (at least 2). */
+export function afPairProblem(ltf: number, htf: number): string {
+  if (!(htf > ltf)) return 'the candle timeframe must be larger than the segment timeframe';
+  if (!tfDivides(ltf, htf)) return `${tfOf(htf)} is not a whole number of ${tfOf(ltf)} segments`;
+  return '';
+}
 
 export function amdFractalPerfTrades(candles: readonly AfCandle[]): PerfTrade[] {
   return candles.filter((c) => c.trade?.status === 'closed' && c.trade.r !== undefined).map((c) => ({ dir: c.trade!.dir, r: c.trade!.r, t: c.t }));
@@ -109,10 +135,15 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
       return undefined;
     }
     const [ltf, htf] = afPairOf(S);
+    const bad = afPairProblem(ltf, htf);
+    if (bad) {
+      why = `Custom pairing: ${bad} — pick other timeframes.`;
+      return undefined;
+    }
     const last = fp[fp.length - 1];
     const barMs = fp[fp.length - 1].start - fp[fp.length - 2].start;
     if (!(barMs > 0 && barMs <= ltf && tfDivides(barMs, ltf))) {
-      why = `Needs a chart timeframe of ${tfOf(ltf)} or lower that divides ${tfOf(ltf)} (the ${AF_PAIRS[S.pair][2]} pairing) — change the chart timeframe or the pairing.`;
+      why = `Needs a chart timeframe of ${tfOf(ltf)} or lower that divides ${tfOf(ltf)} (the ${afPairLabel(S)} pairing) — change the chart timeframe or the pairing.`;
       return undefined;
     }
     why = '';
@@ -225,6 +256,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
     g.font = '10px Inter, system-ui, sans-serif';
 
     for (const k of r.candles.slice(-Math.max(1, S.history))) {
+      if (k.complete && k.cls && !(k.cls === 'bull' ? S.showBull : k.cls === 'bear' ? S.showBear : S.showNone)) continue;
       const x0 = xI(k.i0) - half;
       const x1 = k.complete ? xI(k.i1) + half : Math.max(xI(k.i1) + half, Math.min(right, tr.tsToX(k.tEnd) - half));
       if (x1 < 0 || x0 > right) continue;
@@ -293,7 +325,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
       }
       if (S.showLabels && warm) {
         const txt = k.complete ? afLabel(k) : `${AF_PHASE_NAMES[k.phase]} · ${ltfName} #${k.segs.length}`;
-        const col = k.complete ? (k.cls === 'bull' ? MINT_B : k.cls === 'bear' ? PEACH_B : 'rgba(110,118,134,.9)') : 'rgba(40,46,60,.92)';
+        const col = k.complete ? (k.cls === 'bull' ? '#1b7a5a' : k.cls === 'bear' ? '#b23c3a' : 'rgba(110,118,134,.9)') : 'rgba(40,46,60,.92)';
         tag(g, txt, x0, tr.pToY(k.l) + 26, col);
       }
     }
@@ -362,7 +394,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
     if (S.showProjected) drawProjected(g, tr, c, half, step);
 
     const st = r.stats;
-    drawPerfPanel(g, tr, 'amd-fractal', `AMD Fractal ${AF_PAIRS[S.pair][2]}`, perfStats(amdFractalPerfTrades(r.candles)), {
+    drawPerfPanel(g, tr, 'amd-fractal', `AMD Fractal ${afPairLabel(S)}`, perfStats(amdFractalPerfTrades(r.candles)), {
       visible: () => S.on,
       empty: 'No closed PO3 trades yet',
       extra: [
@@ -491,11 +523,25 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
 <div class="af-row"><label><input type="checkbox" data-af="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-af="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('amd-fractal')}
 <div class="af-note">Fractal: every higher-timeframe candle is built from lower-timeframe candles (4 × 15m = 1H). They accumulate near the open, manipulate against the true direction (the sweep that makes the candle's low / high), then distribute the other way. Entry: the first close back through the open after the manipulation; stop beyond the manipulation extreme; target an extension of the sweep or the previous candle's high / low; exit by the candle close.</div>
-<label class="af-row"><span>Pairing (segments → candle)</span>${sel('pair', String(S.pair), AF_PAIRS.map(([, , l], i) => [String(i), l]))}</label>
+<label class="af-row"><span>Pairing (segments → candle)</span>${sel('pair', String(S.pair), [...AF_PAIRS.map(([, , l], i): [string, string] => [String(i), l]), [String(AF_PAIRS.length), 'Custom…']])}</label>
+${
+  afIsCustom(S)
+    ? `<label class="af-row"><span>Segment timeframe (the small candles)</span>${sel('cltf', String(S.custom.ltf), CUSTOM_TFS.map(([v, l]): [string, string] => [String(v), l]))}</label>
+<label class="af-row"><span>Candle timeframe (the big candle)</span>${sel('chtf', String(S.custom.htf), CUSTOM_TFS.map(([v, l]): [string, string] => [String(v), l]))}</label>
+<div class="af-note">${(() => {
+        const bad = afPairProblem(S.custom.ltf, S.custom.htf);
+        return bad
+          ? `⚠ ${esc(bad)}.`
+          : `${esc(afPairLabel(S))}: each ${esc(tfOf(S.custom.htf))} candle holds ${S.custom.htf === 7 * 86_400_000 || S.custom.htf === 2_629_746_000 ? 'its' : Math.round(S.custom.htf / S.custom.ltf)} ${esc(tfOf(S.custom.ltf))} segments. Put the chart on ${esc(tfOf(S.custom.ltf))} or lower.`;
+      })()}</div>`
+    : ''
+}
 <div class="af-h">PHASES (× ATR of the higher-timeframe candles)</div>
 ${num('accTol', 'Accumulation band ±')}${num('manTol', 'Manipulation beyond the open')}${num('disTol', 'Distribution beyond the open')}${num('atrLen', 'ATR length (candles)')}
 <div class="af-h">ENTRIES</div>
-<div class="af-row af-chips">${chk('p.entries', 'Power-of-3 entries', p.entries)}${chk('p.needSegSweep', 'Sweep must take the previous segment', p.needSegSweep)}${chk('p.bias', 'Only with the HTF bias (close vs EMA)', p.bias)}</div>
+<div class="af-row af-chips">${chk('p.entries', 'Power-of-3 entries', p.entries)}${chk('p.longs', 'Longs (bullish PO3)', p.longs)}${chk('p.shorts', 'Shorts (bearish PO3)', p.shorts)}${chk('p.reverse', 'Reverse (trade the opposite side)', p.reverse)}</div>
+${p.reverse ? '<div class="af-note">Reverse: each signal is traded the other way at the same entry — stop at the PO3 target, target at the PO3 stop. Longs / Shorts, the minimum R:R and the bias filter apply to the side actually traded (lower the minimum R:R: a reversed 2R setup is 0.5R).</div>' : ''}
+<div class="af-row af-chips">${chk('p.needSegSweep', 'Sweep must take the previous segment', p.needSegSweep)}${chk('p.bias', 'Only with the HTF bias (close vs EMA)', p.bias)}</div>
 <label class="af-row"><span>Entry</span>${sel('p.entryMode', p.entryMode, [
       ['close', 'At the close back through the open'],
       ['retest', 'Limit at the open after that close'],
@@ -508,11 +554,12 @@ ${num('accTol', 'Accumulation band ±')}${num('manTol', 'Manipulation beyond the
 ${num('k', 'k (target = open + k × sweep)')}${num('maxSeg', 'Entry no later than segment #')}${num('minSweep', 'Minimum sweep (× ATR)')}${num('slBufAtr', 'Stop buffer (× ATR)')}${num('minRR', 'Minimum reward : risk')}${num('hold', 'Hold for (candles; 1 = exit at its close)')}${num('biasLen', 'Bias EMA length')}${num('costBps', 'Costs per round trip (bps)')}
 <div class="af-h">DISPLAY</div>
 <div class="af-row af-chips">${chk('showSegs', 'Segments', S.showSegs)}${chk('showPath', 'Price path', S.showPath)}${chk('showLevels', 'High / Open / Low', S.showLevels)}${chk('showProjected', 'Projected candle', S.showProjected)}${chk('showTrades', 'Entry / exit boxes', S.showTrades)}${chk('showLabels', 'Labels', S.showLabels)}</div>
+<div class="af-row af-chips"><span>Candles drawn:</span>${chk('showBull', 'Bullish PO3', S.showBull)}${chk('showBear', 'Bearish PO3', S.showBear)}${chk('showNone', 'No AMD', S.showNone)}</div>
 <label class="af-row"><span>Candles drawn</span><input type="number" step="1" data-af="history" value="${S.history}"></label>
 <label class="af-row"><span>Projected candle offset (bars)</span><input type="number" step="1" data-af="offset" value="${S.offset}"></label>
 ${
   c && st
-    ? `<div class="af-h">RESULTS · ${c.b.length} bars · ${esc(tfOf(c.barMs))} chart · ${esc(AF_PAIRS[S.pair][2])}</div>
+    ? `<div class="af-h">RESULTS · ${c.b.length} bars · ${esc(tfOf(c.barMs))} chart · ${esc(afPairLabel(S))}</div>
 <div class="af-grid"><span>Candles</span><b>${st.candles}</b><span>Bull PO3</span><b>${st.bullPct.toFixed(0)}%</b><span>Bear PO3</span><b>${st.bearPct.toFixed(0)}%</b><span>Manip. in seg.</span><b>${st.avgManSeg ? `#${st.avgManSeg.toFixed(1)}` : '–'}</b><span>Extreme held</span><b>${st.heldPct.toFixed(0)}%</b><span>Seg #1 accum.</span><b>${st.acc1Pct.toFixed(0)}%</b></div>
 <div class="af-grid"><span>Trades</span><b>${st.trades}</b><span>Win</span><b>${st.trades ? `${st.winRate.toFixed(0)}%` : '–'}</b><span>Total</span><b>${st.trades ? fR(st.totalR) : '–'}</b><span>Per trade</span><b>${st.trades ? fR(st.avgR) : '–'}</b></div>
 <table class="af-t"><tr><th>Candle</th><th>O / H / L / C</th><th>AMD</th><th>Manip.</th><th>Trade</th><th>Result</th></tr>${rows}</table>`
@@ -537,6 +584,8 @@ ${
         P[pk] = v;
       } else P[pk] = el.value;
     } else if (k === 'pair') S.pair = Number(el.value);
+    else if (k === 'cltf') S.custom.ltf = Number(el.value);
+    else if (k === 'chtf') S.custom.htf = Number(el.value);
     else if (k === 'history' || k === 'offset') {
       const v = Math.floor(Number(el.value));
       if (!(v >= (k === 'history' ? 1 : 0))) return;

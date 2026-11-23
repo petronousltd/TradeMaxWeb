@@ -8,7 +8,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { HOUR, TIMEFRAMES } from '../core/timeframes';
+import { HOUR, TIMEFRAMES, tfDivides } from '../core/timeframes';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
@@ -18,7 +18,7 @@ import { parseWatchlist } from '../indicators/iccScan';
 import { poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
 import { AF_PAIRS } from '../indicators/amdFractal';
 import { amdFractalScanBars } from '../indicators/amdFractalScan';
-import { afPairOf, loadAmdFractalUi } from './amdFractalMount';
+import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from './amdFractalMount';
 import { loadCrtIrlUi } from './crtIrlMount';
 import { loadPoiCisdUi, tfShort } from './poiCisdMount';
 
@@ -62,6 +62,14 @@ export interface IndicatorScanCfg {
   /** Chart timeframes that make sense (smaller than the indicator's own timeframes). */
   tfOk: (tf: number) => boolean;
   run: (bars: CrtBar[], symbol: string, tf: number) => ScanHit;
+  /** Optional extra dropdown in the toolbar (e.g. the AMD Fractal pairing); onChange may return the timeframe to scan. */
+  option?: {
+    label: string;
+    choices: () => Array<[string, string]>;
+    get: () => string;
+    set: (v: string) => void;
+    onChange?: () => number | undefined;
+  };
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -103,7 +111,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
     seen = new Map();
     progress = why;
   };
-  const tfs = TIMEFRAMES.filter(([v]) => v >= M && cfg.tfOk(v));
+  /** Scan timeframes that suit the indicator now (its settings can change while the window is open). */
+  const tfs = () => TIMEFRAMES.filter(([v]) => v >= M && cfg.tfOk(v));
 
   const render = () => {
     if (!bodies.size) return;
@@ -119,9 +128,16 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       const cls = h.rank >= 6 ? 'xs-open' : h.rank >= 4 ? 'xs-ready' : h.rank >= 2 ? 'xs-armed' : 'xs-muted';
       return `${side}<span class="${cls}">${esc(h.stage)}</span>${h.at ? `<div class="xs-muted">${esc(fmtTime(h.at))}</div>` : ''}`;
     };
-    const tfOpts = tfs.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('');
+    const okTfs = tfs();
+    if (okTfs.length && !okTfs.some(([v]) => v === S.tf)) S.tf = okTfs[okTfs.length - 1][0];
+    const tfOpts = okTfs.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('');
+    const opt = cfg.option;
     const html = `<div class="xs-win">
       <div class="xs-bar"><b>${esc(scanKind || kindNow())}</b>
+        ${opt ? `<label>${esc(opt.label)} <select data-xs="opt">${opt
+          .choices()
+          .map(([v, l]) => `<option value="${esc(v)}"${v === opt.get() ? ' selected' : ''}>${esc(l)}</option>`)
+          .join('')}</select></label>` : ''}
         <label>TF <select data-xs="tf">${tfOpts}</select></label>
         <label>Assets <select data-xs="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
         ${S.source === 'market' ? `<select data-xs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
@@ -277,6 +293,11 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       if (act === 'tf') {
         S.tf = Number(val);
         reset('Timeframe changed — press Scan.');
+      } else if (act === 'opt' && cfg.option) {
+        cfg.option.set(val);
+        const tf = cfg.option.onChange?.();
+        if (tf !== undefined && cfg.tfOk(tf)) S.tf = tf;
+        reset(`${cfg.option.label} changed — press Scan.`);
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
@@ -393,20 +414,55 @@ export function mountAmdFractalScan(ctx: { app: OrderflowApp }): void {
     bars: 2000,
     alertName: 'AMD Fractal scan',
     tfOk: (tf) => {
-      const [ltf] = afPairOf(loadAmdFractalUi());
-      return tf <= ltf && ltf % tf === 0;
+      const [ltf] = afScanPair();
+      return tf <= ltf && tfDivides(tf, ltf);
+    },
+    option: {
+      label: 'Pairing',
+      choices: () => [['ind', `Same as the indicator (${afPairLabel(loadAmdFractalUi())})`], ...AF_PAIRS.map(([, , l], i): [string, string] => [String(i), l])],
+      get: afScanPairKey,
+      set: (v) => {
+        try {
+          localStorage.setItem(AF_SCAN_PAIR_KEY, v);
+        } catch {
+          /* storage unavailable */
+        }
+      },
+      onChange: () => afScanPair()[0],
     },
     note: () => {
-      const ui = loadAmdFractalUi();
-      return `Your AMD Fractal settings apply (${AF_PAIRS[ui.pair][2]} pairing; right-click the AMD Fractal button). Live = a manipulation waiting for the close back through the open, a limit waiting, or a trade open. Closed bars only; nothing is traded.`;
+      const [ltf, htf] = afScanPair();
+      const bad = afPairProblem(ltf, htf);
+      if (bad) return `⚠ The indicator's custom pairing cannot run: ${bad}. Pick a pairing above, or right-click the AMD Fractal button to change it.`;
+      return `Scanning ${afScanPairLabel()} with your other AMD Fractal settings (right-click the AMD Fractal button). Live = a manipulation waiting for the close back through the open, a limit waiting, or a trade open. 📈 opens the chart with the indicator's own pairing. Closed bars only; nothing is traded.`;
     },
     run: (bars) => {
-      const ui = loadAmdFractalUi();
-      const [ltf, htf] = afPairOf(ui);
-      return amdFractalScanBars(bars, ltf, htf, ui.p);
+      const [ltf, htf] = afScanPair();
+      const bad = afPairProblem(ltf, htf);
+      if (bad) throw new Error(`pairing: ${bad}`);
+      return amdFractalScanBars(bars, ltf, htf, loadAmdFractalUi().p);
     },
   });
 }
+
+/** The AMD Fractal scan's own pairing choice: 'ind' (follow the indicator, incl. custom) or a preset index. */
+const AF_SCAN_PAIR_KEY = 'trademax.amdFractalScan.pair';
+const afScanPairKey = (): string => {
+  try {
+    const v = localStorage.getItem(AF_SCAN_PAIR_KEY) ?? 'ind';
+    return v === 'ind' || AF_PAIRS[Number(v)] ? v : 'ind';
+  } catch {
+    return 'ind';
+  }
+};
+const afScanPair = (): [number, number] => {
+  const v = afScanPairKey();
+  return v === 'ind' ? afPairOf(loadAmdFractalUi()) : [AF_PAIRS[Number(v)][0], AF_PAIRS[Number(v)][1]];
+};
+const afScanPairLabel = (): string => {
+  const v = afScanPairKey();
+  return v === 'ind' ? afPairLabel(loadAmdFractalUi()) : AF_PAIRS[Number(v)][2];
+};
 
 export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { AfBar, afCandles, amdFractalAlertJson, runAmdFractal } from '../src/indicators/amdFractal';
 import { amdFractalScanBars } from '../src/indicators/amdFractalScan';
+import { AF_PAIRS } from '../src/indicators/amdFractal';
+import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from '../src/ui/amdFractalMount';
 
 const M15 = 15 * 60_000;
 const H = 3_600_000;
@@ -149,6 +151,51 @@ describe('AMD Fractal (4 × 15m = 1H)', () => {
     expect(c.segs).toHaveLength(4);
     expect([c.o, c.h, c.l, c.c]).toEqual([100, 103.5, 98, 102.6]);
     expect(c.cls).toBe('bull');
+  });
+
+  it('custom pairing: 30m segments of a 2H candle, and its checks', () => {
+    const M30 = 30 * 60_000;
+    const bars = mk([...WARM, ...ACC], T0, M30);
+    const r = runAmdFractal(bars, M30, 2 * H);
+    const c = r.candles.at(-1)!;
+    expect(c.segs).toHaveLength(4);
+    expect([c.o, c.h, c.l, c.c]).toEqual([100, 103.5, 98, 102.6]);
+    expect(c.cls).toBe('bull');
+    const ui = { ...loadAmdFractalUi(), pair: AF_PAIRS.length, custom: { ltf: M30, htf: 2 * H } };
+    expect(afPairOf(ui)).toEqual([M30, 2 * H]);
+    expect(afPairLabel(ui)).toBe('30m → 2H (custom)');
+    expect(afPairProblem(M30, 2 * H)).toBe('');
+    expect(afPairProblem(45 * 60_000, 2 * H)).toMatch(/not a whole number/);
+    expect(afPairProblem(2 * H, H)).toMatch(/larger/);
+    expect(afPairOf({ ...ui, pair: 2 })).toEqual([H, 4 * H]);
+  });
+
+  it('longs / shorts off and reverse (opposite side, stop and target swapped)', () => {
+    const hour: Q[] = [
+      [100, 100.5, 99.6, 99.9],
+      [99.9, 100.4, 98, 100.3], // long signal 100.3 · SL 97.65 · TP 104
+      [100.3, 100.6, 97.5, 97.8], // falls through 97.65
+      [97.8, 98, 97.2, 97.5],
+    ];
+    const bars = mk([...WARM, ...hour]);
+    const off = runAmdFractal(bars, M15, H, { longs: false }).candles.at(-1)!;
+    expect(off.trade).toBeUndefined();
+    expect(off.skip).toBe('longs are off');
+    const rev = runAmdFractal(bars, M15, H, { reverse: true, minRR: 0 }).candles.at(-1)!.trade!;
+    expect(rev.dir).toBe(-1);
+    expect(rev.entry).toBe(100.3);
+    expect(rev.sl).toBeCloseTo(104, 9);
+    expect(rev.tp).toBeCloseTo(97.65, 9);
+    expect(rev.rr).toBeCloseTo(2.65 / 3.7, 9);
+    expect(rev.how).toBe('tp');
+    expect(rev.r).toBeCloseTo(2.65 / 3.7, 9);
+    // Reversed, with the default 1R minimum: 0.72R is skipped; shorts off skips it too.
+    expect(runAmdFractal(bars, M15, H, { reverse: true }).candles.at(-1)!.skip).toMatch(/below 1R/);
+    expect(runAmdFractal(bars, M15, H, { reverse: true, minRR: 0, shorts: false }).candles.at(-1)!.skip).toBe('shorts are off');
+    // Reverse with no target: stop = the PO3 stop distance mirrored, target = the PO3 stop.
+    const rc = runAmdFractal(bars, M15, H, { reverse: true, tpMode: 'close' }).candles.at(-1)!.trade!;
+    expect(rc.sl).toBeCloseTo(100.3 + 2.65, 9);
+    expect(rc.tp).toBeCloseTo(97.65, 9);
   });
 
   it('scanner row and alert JSON', () => {

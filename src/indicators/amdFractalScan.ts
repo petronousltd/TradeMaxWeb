@@ -4,7 +4,7 @@
  * waiting → manipulation waiting for the close back through the open → distribution / accumulation → the last
  * finished trade. Used by src/ui/indicatorScanMount.ts.
  */
-import { AF_PHASE_NAMES, AfCandle, AfParams, runAmdFractal } from './amdFractal';
+import { AF_PHASE_NAMES, AfCandle, AfParams, AMD_FRACTAL_DEFAULTS, runAmdFractal } from './amdFractal';
 import type { AfBar } from './amdFractal';
 import { fmtFor, ScanHit } from './crtIrlScan';
 
@@ -44,12 +44,15 @@ export function amdFractalScanBars(bars: readonly AfBar[], ltf: number, htf: num
   if (curOpen && Number.isFinite(curOpen.atr)) {
     const seg = curOpen.segs.length;
     const head = `open ${f(curOpen.o)} · H ${f(curOpen.h)} · L ${f(curOpen.l)}`;
-    if ((curOpen.phase === 'MD' || curOpen.phase === 'MU') && !curOpen.skip && !curOpen.trade)
+    const p = { ...AMD_FRACTAL_DEFAULTS, ...params };
+    const side: 1 | -1 = (curOpen.phase === 'MD' ? 1 : -1) * (p.reverse ? -1 : 1) as 1 | -1;
+    const sideOn = p.entries && (side === 1 ? p.longs : p.shorts);
+    if ((curOpen.phase === 'MD' || curOpen.phase === 'MU') && !curOpen.skip && !curOpen.trade && sideOn)
       return {
         ...base,
-        stage: `${AF_PHASE_NAMES[curOpen.phase]} · segment #${seg} · waiting for a close back ${curOpen.phase === 'MD' ? 'above' : 'below'} the open`,
+        stage: `${AF_PHASE_NAMES[curOpen.phase]} · segment #${seg} · waiting for a close back ${curOpen.phase === 'MD' ? 'above' : 'below'} the open${p.reverse ? ' (reversed)' : ''}`,
         rank: 5,
-        dir: curOpen.phase === 'MD' ? 1 : -1,
+        dir: side,
         at: t(curOpen.iMan),
         lines: [head, `sweep ${f(curOpen.phase === 'MD' ? curOpen.l : curOpen.h)}`],
         key: `man|${curOpen.t}|${curOpen.phase}`,

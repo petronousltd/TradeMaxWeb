@@ -22,6 +22,9 @@
  *   Target: 'ext' O + k × (O − low); 'prev' the previous HTF candle's high (ext when that is not above the entry);
  *   'close' none, exit at the HTF close. A trade below minRR is skipped. Unless stopped / targeted first, the trade
  *   exits at the close of the HTF candle (hold = 1) or hold − 1 candles later. Short = the mirror.
+ * Longs / shorts switch each side off (the side actually traded). Reverse trades the opposite side of each signal at
+ * the same entry: stop at the PO3 target (no target: the PO3 stop distance mirrored), target at the PO3 stop; the
+ * minimum R:R and the bias filter apply to the trade taken.
  * Simulation: targets and stops count from the bar after the fill (a limit's fill bar can still stop it); a bar
  * touching both counts the stop; costBps (round trip, % × 100 of the entry) comes off each result in R.
  */
@@ -62,6 +65,11 @@ export interface AfParams {
   /** HTF candles a trade may live: 1 = exit at this candle's close. */
   hold: number;
   costBps: number;
+  /** Take long / short trades (the side actually traded, after reverse). */
+  longs: boolean;
+  shorts: boolean;
+  /** Trade the opposite side of each PO3 signal: same entry, stop at the PO3 target, target at the PO3 stop. */
+  reverse: boolean;
 }
 
 export const AMD_FRACTAL_DEFAULTS: AfParams = {
@@ -82,6 +90,9 @@ export const AMD_FRACTAL_DEFAULTS: AfParams = {
   biasLen: 20,
   hold: 1,
   costBps: 0,
+  longs: true,
+  shorts: true,
+  reverse: false,
 };
 
 export const AF_PHASE_NAMES: Record<AfPhase, string> = {
@@ -321,31 +332,44 @@ export function runAmdFractal(bars: readonly AfBar[], ltf: number, htf: number, 
           continue;
         }
       }
-      if (biasDir !== undefined && biasDir !== dir) {
+      const entry = p.entryMode === 'retest' ? O : b.c;
+      const sl0 = sweep - dir * p.slBufAtr * A;
+      if (!((entry - sl0) * dir > 0)) {
+        c.skip = 'no room for a stop';
+        continue;
+      }
+      let tp0: number | undefined;
+      if (p.tpMode === 'ext' || p.tpMode === 'prev') {
+        tp0 = O + dir * p.k * Math.abs(O - sweep);
+        if (p.tpMode === 'prev' && prev) {
+          const pv = dir === 1 ? prev.h : prev.l;
+          if ((pv - entry) * dir > 0) tp0 = pv;
+        }
+      }
+      // Reverse: the opposite side at the same entry; the PO3 target becomes the stop (with no target: the stop distance
+      // mirrored) and the PO3 stop becomes the target.
+      const side: 1 | -1 = p.reverse ? (dir === 1 ? -1 : 1) : dir;
+      const sl = p.reverse ? (tp0 ?? entry + (entry - sl0)) : sl0;
+      const tp = p.reverse ? sl0 : tp0;
+      if (side === 1 ? !p.longs : !p.shorts) {
+        c.skip = `${side === 1 ? 'longs' : 'shorts'} are off`;
+        continue;
+      }
+      if (biasDir !== undefined && biasDir !== side) {
         c.skip = 'against the HTF bias';
         continue;
       }
-      const entry = p.entryMode === 'retest' ? O : b.c;
-      const sl = sweep - dir * p.slBufAtr * A;
-      const risk = (entry - sl) * dir;
+      const risk = (entry - sl) * side;
       if (!(risk > 0)) {
         c.skip = 'no room for a stop';
         continue;
       }
-      let tp: number | undefined;
-      if (p.tpMode === 'ext' || p.tpMode === 'prev') {
-        tp = O + dir * p.k * Math.abs(O - sweep);
-        if (p.tpMode === 'prev' && prev) {
-          const pv = dir === 1 ? prev.h : prev.l;
-          if ((pv - entry) * dir > 0) tp = pv;
-        }
-      }
-      const rr = tp !== undefined ? ((tp - entry) * dir) / risk : undefined;
+      const rr = tp !== undefined ? ((tp - entry) * side) / risk : undefined;
       if (rr !== undefined && rr < p.minRR) {
         c.skip = `${rr.toFixed(2)}R below ${p.minRR}R`;
         continue;
       }
-      c.trade = { dir, iSig: i, entry, sl, tp, rr, sweep, status: p.entryMode === 'retest' ? 'pending' : 'open', iFill: p.entryMode === 'retest' ? undefined : i };
+      c.trade = { dir: side, iSig: i, entry, sl, tp, rr, sweep, status: p.entryMode === 'retest' ? 'pending' : 'open', iFill: p.entryMode === 'retest' ? undefined : i };
     }
     c.phase = c.phases[c.phases.length - 1];
     c.acc1 = c.segs[0] ? c.segs[0].h <= O + p.accTol * A && c.segs[0].l >= O - p.accTol * A : undefined;
@@ -389,7 +413,8 @@ export function runAmdFractal(bars: readonly AfBar[], ltf: number, htf: number, 
           T.status = 'expired';
           break;
         }
-        if (!(dir === 1 ? b.l <= T.entry : b.h >= T.entry)) continue;
+        // The order rests at the open: filled when a bar trades through it (either side, so reversed orders work too).
+        if (!(b.l <= T.entry && b.h >= T.entry)) continue;
         T.status = 'open';
         T.iFill = i;
         if (dir === 1 ? b.l <= T.sl : b.h >= T.sl) close(i, T.sl, 'sl');

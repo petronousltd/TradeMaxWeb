@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.69 — AMD Fractal: custom pairing, scanner pairing, longs / shorts / reverse, PO3 display filters
+
+- Custom pairing: any segment and candle timeframe from the candle pickers (e.g. 30m → 2H, 1H → 1D); the window
+  checks the candle is a whole number of segments and says which chart timeframe to use.
+- AMD Fractal scan: its own Pairing dropdown (same as the indicator, incl. custom, or any preset); the scan timeframe
+  follows the pairing's segment size. The shared scanner gained an optional toolbar dropdown for this.
+- Entries: Longs (bullish PO3) / Shorts (bearish PO3) switches and Reverse — the opposite side at the same entry, stop
+  at the PO3 target (no target: the PO3 stop distance mirrored), target at the PO3 stop; min R:R and bias apply to
+  the side traded. A limit at the open now fills on any bar trading through it (works for reversed orders).
+- Display: Bullish PO3 / Bearish PO3 / No AMD filters for the candles drawn; Bearish PO3 label in red.
+
 ## v1.42.68 — AMD Fractal (4 × 15m = 1H) with entry / exit boxes and a scanner; time-scale stretching
 
 - AMD Fractal (src/indicators/amdFractal.ts, src/ui/amdFractalMount.ts; Indicators & Strategies → 🕯️ AMD Fractal):
