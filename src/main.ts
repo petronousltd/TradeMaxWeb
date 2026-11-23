@@ -993,6 +993,8 @@ mountSweepsIfvg({ app, chart });
 lazyMounts.push(import('./ui/sweepsIfvgScanMount').then((m) => m.mountSweepsIfvgScan({ app })));
 import { mountKeyLevels } from './ui/keyLevelsMount';
 mountKeyLevels({ app, chart });
+import { mountDayCycle } from './ui/dayCycleMount';
+mountDayCycle({ app, chart });
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

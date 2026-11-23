@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.66 — AMD Cycle (Power of 3) for the day and each 4H candle
+
+- AMD Cycle (src/indicators/dayCycle.ts, src/ui/dayCycleMount.ts; Indicators & Strategies → 🔄 AMD Cycle): maps
+  Accumulation → Manipulation → Distribution → Reversal up to the current candle for the day (A Asia from 18:00 NY,
+  M London from the midnight open, D NY AM 07:00–11:00, R NY PM; clock and windows are settings) and for each
+  UTC-aligned 4H candle (A = the prior 4H range, M = first hour, D = until minute 180, R = last hour).
+- A wick beyond the range that closes back inside sets the bias (low swept → bullish); the first big-bodied candle
+  through the midnight / 4H open in the bias direction is the displacement (never also counted as a sweep); then the
+  leg and its retrace. Textbook = one reclaimed sweep + displacement; finished cycles scored hit / miss vs their open.
+- Chart: phase bands, Asia range, midnight open, 4H opens / separators / prior 4H range, J▲▼ sweeps, D↑↓
+  displacements, per-4H tags with ✓ / ✗ against the day bias, expansion targets, a "now" panel and a pill on the live
+  candle. Results: bias hit rates (day, 4H, 4H with / against the day bias), recent days and 4H cycles. Alerts:
+  DC_PHASE, DC_SWEEP, DC_BIAS, DC_DISPLACEMENT. Non-repainting markers.
+
 ## v1.42.65 — Key Levels in the Market
 
 - Key Levels (src/indicators/keyLevels.ts, src/ui/keyLevelsMount.ts; Indicators & Strategies → 🧱 Key Levels):
