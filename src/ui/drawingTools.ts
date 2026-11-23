@@ -665,7 +665,8 @@ export class DrawingTools {
   private hover(x: number, y: number): void {
     const t = this.t!;
     if (!this.inPlot(x, y) || this.hideAll) {
-      if (this.canvas.style.cursor) this.canvas.style.cursor = '';
+      // Keep the scales' own resize cursors (time scale ↔, pane dividers ↕); clear only ours.
+      if (this.canvas.style.cursor && !this.canvas.style.cursor.endsWith('resize')) this.canvas.style.cursor = '';
       return;
     }
     const sel = this.selected;

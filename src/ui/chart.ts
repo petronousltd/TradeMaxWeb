@@ -270,6 +270,8 @@ export class ChartView {
   private dragY?: number;
   /** The drag started on the price scale (stretch / squeeze instead of pan). */
   private dragAxis = false;
+  /** The drag started on the time scale (stretch / squeeze the bars horizontally, like TradingView). */
+  private dragTime = false;
   /** Vertical pan in scale units (0 = auto-centred). */
   vShift = 0;
   /** Feed + symbol last drawn (a change resets the view). */
@@ -368,15 +370,35 @@ export class ChartView {
       this.dragX = e.clientX;
       this.dragY = e.clientY;
       this.dragAxis = e.offsetX > canvas.clientWidth - AXIS_W;
-      canvas.style.cursor = this.dragAxis ? 'ns-resize' : 'grabbing';
+      this.dragTime = !this.dragAxis && this.overTimeAxis(e.offsetX, e.offsetY);
+      canvas.style.cursor = this.dragAxis ? 'ns-resize' : this.dragTime ? 'ew-resize' : 'grabbing';
     });
     window.addEventListener('mouseup', () => {
       if (this.dragX === undefined) return;
       this.dragX = this.dragY = undefined;
+      this.dragTime = false;
       canvas.style.cursor = '';
     });
     window.addEventListener('mousemove', (e) => {
-      if (this.dragX === undefined || this.dragY === undefined) return;
+      if (this.dragX === undefined || this.dragY === undefined) {
+        // ↔ cursor over the time scale (window listener: runs after the canvas' own hover handlers).
+        const over = e.target === canvas && !this.toolActive && this.overTimeAxis(e.offsetX, e.offsetY);
+        if (over) canvas.style.cursor = 'ew-resize';
+        else if (canvas.style.cursor === 'ew-resize') canvas.style.cursor = '';
+        return;
+      }
+      if (this.dragTime) {
+        // Time scale: drag right stretches the bars (zoom in), left squeezes them; the right edge stays put.
+        const dx = e.clientX - this.dragX;
+        if (dx !== 0) {
+          const w0 = this.barW;
+          this.barW = clamp(this.barW * Math.exp(dx / 120), 3, 240);
+          this.panPx = Math.min(this.barW * 0.999, (this.panPx * this.barW) / w0);
+          this.dragX = e.clientX;
+          this.invalidate();
+        }
+        return;
+      }
       const dy = e.clientY - this.dragY;
       if (this.dragAxis) {
         if (dy !== 0) {
@@ -408,7 +430,14 @@ export class ChartView {
       }
       this.invalidate();
     });
-    canvas.addEventListener('dblclick', () => {
+    canvas.addEventListener('dblclick', (e) => {
+      if (this.overTimeAxis(e.offsetX, e.offsetY)) {
+        // Double-click the time scale: back to the default bar spacing only.
+        this.barW = this.zoomKey === 'footprint' ? 110 : 9;
+        this.panPx = 0;
+        this.invalidate();
+        return;
+      }
       this.offset = 0;
       this.panPx = 0;
       this.vZoom = 1;
@@ -416,6 +445,14 @@ export class ChartView {
       this.autoFit = false;
       this.invalidate();
     });
+  }
+
+  /** True over the time scale strip at the bottom (left of the price scale, outside the time-zone label). */
+  private overTimeAxis(x: number, y: number): boolean {
+    const c = this.canvas;
+    if (!(y >= c.clientHeight - TIME_H && y <= c.clientHeight && x >= 0 && x < c.clientWidth - AXIS_W)) return false;
+    const z = this.tzBox;
+    return !(z && x >= z.x0 && x <= z.x1 && y >= z.y0 && y <= z.y1);
   }
 
   /** Registers a predicate that, while true, makes the chart's own drawing of `concept` yield. */

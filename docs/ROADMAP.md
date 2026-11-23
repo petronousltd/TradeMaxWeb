@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.68 — AMD Fractal (4 × 15m = 1H) with entry / exit boxes and a scanner; time-scale stretching
+
+- AMD Fractal (src/indicators/amdFractal.ts, src/ui/amdFractalMount.ts; Indicators & Strategies → 🕯️ AMD Fractal):
+  each higher-timeframe candle rebuilt from the chart's closed bars and split into its lower-timeframe segments
+  (pairings 15m→1H, 5m→15m, 1H→4H, 4H→1D, 1D→1W). Phase after every bar from ATR tolerances around the HTF open:
+  Accumulation → Manipulation ↓/↑ (the sweep of the open) → Distribution ↑/↓; final class Bullish / Bearish PO3 or
+  No AMD on the HTF close; stats (PO3 share, segment of the manipulation, extreme held, segment #1 accumulation).
+- Chart like the Pack 17 explainer: dashed High / Open / Low, segment boxes #1–#4 (peach / mint), the red price path,
+  the manipulation extreme, the class label, and the forming candle projected right of price with its live phase.
+- Power-of-3 entries [inferred, all settings]: the first close back through the open after the manipulation (or a
+  limit at the open), stop beyond the sweep, target open + k × sweep or the previous candle's high / low, exit at the
+  candle close; drawn as entry / exit boxes (signal ▲▼, risk and reward boxes, exit ● with R). Tested to exact prices
+  incl. the pack's acceptance hour (O 100 H 103.5 L 98 C 102.6 → A, M↓, D↑, Bullish PO3) and no look-ahead.
+  First live sample (SPX-USD-PERP 15m, defaults): 21 trades, 29 % win, −8.6 R — not an edge as configured.
+- AMD Fractal scan (shared scanner window): in trade → limit waiting → manipulation waiting for the close back through
+  the open → current phase → last trade, with levels and record per asset.
+- Chart: drag the time scale to stretch (right) or squeeze (left) the bars, anchored at the right edge, ↔ cursor;
+  double-click the time scale resets the bar spacing only.
+
 ## v1.42.67 — CRT + IRL/ERL, top-down POI → CISD, their scanners, ERL/IRL versions of 28 indicators
 
 - CRT·IRL (src/indicators/crtIrl.ts, src/ui/crtIrlMount.ts): higher-timeframe CRTs taken only with liquidity context —

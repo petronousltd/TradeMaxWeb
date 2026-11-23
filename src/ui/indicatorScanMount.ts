@@ -16,6 +16,9 @@ import type { CrtBar } from '../indicators/crt';
 import { crtIrlScanBars, ScanHit } from '../indicators/crtIrlScan';
 import { parseWatchlist } from '../indicators/iccScan';
 import { poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
+import { AF_PAIRS } from '../indicators/amdFractal';
+import { amdFractalScanBars } from '../indicators/amdFractalScan';
+import { afPairOf, loadAmdFractalUi } from './amdFractalMount';
 import { loadCrtIrlUi } from './crtIrlMount';
 import { loadPoiCisdUi, tfShort } from './poiCisdMount';
 
@@ -371,6 +374,36 @@ export function mountCrtIrlScan(ctx: { app: OrderflowApp }): void {
     run: (bars) => {
       const ui = loadCrtIrlUi();
       return crtIrlScanBars(bars, ui.htf, ui.p);
+    },
+  });
+}
+
+export function mountAmdFractalScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'amd-fractal-scan',
+    storeKey: 'trademax.amdFractalScan.v1',
+    title: '🔎 AMD Fractal scan',
+    anchorBtnId: 'amdFractalBtn',
+    btnId: 'amdFractalScanBtn',
+    btnLabel: 'AMD Fractal scan',
+    btnTitle: 'AMD Fractal (Power of 3) on many assets: where each asset’s current higher-timeframe candle is in its accumulation → manipulation → distribution, manipulations waiting for the close back through the open, PO3 trades with entry / stop / target, and each asset’s record; auto refresh and alerts',
+    onClass: 'af-on',
+    defaultTf: 15 * M,
+    bars: 2000,
+    alertName: 'AMD Fractal scan',
+    tfOk: (tf) => {
+      const [ltf] = afPairOf(loadAmdFractalUi());
+      return tf <= ltf && ltf % tf === 0;
+    },
+    note: () => {
+      const ui = loadAmdFractalUi();
+      return `Your AMD Fractal settings apply (${AF_PAIRS[ui.pair][2]} pairing; right-click the AMD Fractal button). Live = a manipulation waiting for the close back through the open, a limit waiting, or a trade open. Closed bars only; nothing is traded.`;
+    },
+    run: (bars) => {
+      const ui = loadAmdFractalUi();
+      const [ltf, htf] = afPairOf(ui);
+      return amdFractalScanBars(bars, ltf, htf, ui.p);
     },
   });
 }

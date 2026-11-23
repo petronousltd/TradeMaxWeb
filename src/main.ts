@@ -999,10 +999,13 @@ import { mountCrtIrl } from './ui/crtIrlMount';
 mountCrtIrl({ app, chart });
 import { mountPoiCisd } from './ui/poiCisdMount';
 mountPoiCisd({ app, chart });
+import { mountAmdFractal } from './ui/amdFractalMount';
+mountAmdFractal({ app, chart });
 lazyMounts.push(
   import('./ui/indicatorScanMount').then((m) => {
     m.mountCrtIrlScan({ app });
     m.mountPoiCisdScan({ app });
+    m.mountAmdFractalScan({ app });
   }),
 );
 // ERL/IRL versions of the indicators (loads every engine through its adapter, so it is lazy).
