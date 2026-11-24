@@ -22,6 +22,7 @@ import {
 } from '../indicators/keyLevels';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.keyLevels.v1';
 export interface KeyLevelsUi {
@@ -387,5 +388,14 @@ ${
       app.dirty = true;
       render();
     },
+  });
+  // The Report's ⚙ Inputs rewrote the saved settings: reload them (in place) and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadKeyLevelsUi());
+    cache = undefined;
+    alerted = new Set();
+    btn?.classList.toggle('kl-on', S.on);
+    app.dirty = true;
+    render();
   });
 }

@@ -1,0 +1,151 @@
+import type { StoreGroup, StrategyInputs } from './strategyInputs';
+import { DEFAULT_PF } from '../indicators/pressureFlip';
+import { DEFAULT_SP } from '../indicators/tmStructurePro';
+import { DRT_UI_DEFAULTS } from '../ui/drtMount';
+import { DRT_HHLL_DEFAULTS } from '../ui/drtHhLlMount';
+import { DRT_PRED_DEFAULTS } from '../ui/drtPredictorMount';
+
+/**
+ * ⚙ Inputs for these Report strategies (see strategyInputs.ts): bs-trading, pristine, double-rsi, drt / drt-cont,
+ * drt-hhll, drt-predictor, ny-orb, tm-structure, pressure-flip. Each store group is the same localStorage key, path and
+ * defaults merge that the strategy's run() in strategiesMore.ts reads; only inputs run() reads are listed.
+ */
+const obj = (x: object) => ({ ...x }) as Record<string, unknown>;
+const HTF_DRT: Array<[number, string]> = [[0, 'No HTF bias'], [4, 'HTF bias ×4'], [6, 'HTF bias ×6']];
+
+const drtGroup = (profile: 'reversal' | 'continuation'): StoreGroup => ({
+  title: profile === 'reversal' ? 'DRT reversal' : 'DRT continuation',
+  key: 'trademax.drt.v1',
+  path: '',
+  defaults: () => obj(DRT_UI_DEFAULTS),
+  fields: [
+    profile === 'reversal'
+      ? { k: 'model', label: 'Entry', type: 'select', opts: [['25', 'Entry 1 · 25DRT'], ['50', 'Entry 2 · 50DRT'], ['cid', 'CID close']] }
+      : { k: 'contLevel', label: 'Entry', type: 'select', opts: [['75', '75DRT entry'], ['50', '50DRT entry'], ['25', '25DRT entry']] },
+    { k: 'htf', label: 'HTF bias', type: 'select', opts: HTF_DRT },
+  ],
+});
+
+export const MORE_INPUTS_B: StrategyInputs[] = [
+  {
+    id: 'bs-trading',
+    groups: [{ section: 'bs' }],
+  },
+  {
+    id: 'pristine',
+    groups: [
+      {
+        title: 'Pristine (Option tactics)',
+        key: 'trademax.optionTactics.v1',
+        path: '',
+        defaults: () => ({ htfMult: 5 }),
+        fields: [{ k: 'htfMult', label: 'Grade A: chart bars per higher-timeframe bar for the 20 / 40 SMA trend (0 = off)', type: 'num', min: 0, max: 50, step: 1 }],
+      },
+      { section: 'pristine' },
+    ],
+  },
+  {
+    id: 'double-rsi',
+    groups: [{ section: 'drsi' }],
+    note: 'The RSI lengths, bias, pullback, trigger, stop and target are the Double RSI pane inputs (chart → indicator settings); they are not editable here.',
+  },
+  {
+    id: 'drt',
+    groups: [drtGroup('reversal'), { section: 'drt' }],
+  },
+  {
+    id: 'drt-cont',
+    groups: [drtGroup('continuation'), { section: 'drtCont' }],
+  },
+  {
+    id: 'drt-hhll',
+    groups: [
+      {
+        title: 'DRT HH / LL',
+        key: 'trademax.drtHhLl.v1',
+        path: '',
+        defaults: () => obj(DRT_HHLL_DEFAULTS),
+        fields: [
+          { k: 'level', label: 'Entry depth', type: 'select', opts: [['50', 'Entry at the 50DRT (equilibrium)'], ['25', 'Shallow entry: 75DRT for buys · 25DRT for sells'], ['75', 'Deep entry: 25DRT for buys · 75DRT for sells']] },
+          { k: 'exitOnFlip', label: 'Exit on opposite LL / HH', type: 'bool' },
+          { k: 'target', label: 'Target', type: 'select', opts: [['end', 'TP at the HH / LL'], ['ext', 'TP ½ range beyond']] },
+          { k: 'htf', label: 'HTF filter', type: 'select', opts: [['off', 'No HTF filter'], ['4h', 'HTF 4h agrees'], ['1d', 'HTF 1D agrees'], ['both', 'HTF 4h + 1D agree']] },
+        ],
+      },
+      { section: 'hhll' },
+    ],
+  },
+  {
+    id: 'drt-predictor',
+    groups: [
+      {
+        title: 'DRT Predictor',
+        key: 'trademax.drtPredictor.v1',
+        path: '',
+        defaults: () => obj(DRT_PRED_DEFAULTS),
+        fields: [
+          { k: 'pivot', label: 'Swing', type: 'select', opts: [[5, 'Swing 5'], [10, 'Swing 10'], [20, 'Swing 20']] },
+          { k: 'target', label: 'Target', type: 'select', opts: [['50', 'TP 50 DRT'], ['25', 'TP 25 / 75 DRT'], ['range', 'TP range extreme']] },
+          { k: 'require9am', label: '9 AM only', type: 'bool' },
+        ],
+      },
+      { section: 'pred' },
+    ],
+  },
+  {
+    id: 'ny-orb',
+    groups: [
+      {
+        title: 'NY 9:00 FVG scalp',
+        key: 'trademax.nyOrb.v1',
+        path: '',
+        defaults: () => ({ bounce: true }),
+        fields: [{ k: 'bounce', label: 'Bounce rule (tap + engulfing); off = Basic (FVG close)', type: 'bool' }],
+      },
+      { section: 'orb' },
+    ],
+  },
+  {
+    id: 'tm-structure',
+    groups: [
+      {
+        title: 'TM Structure Pro',
+        key: 'trademax.tmStructure.v1',
+        path: '',
+        defaults: () => ({ tested: true, trigger: DEFAULT_SP.trigger, pivot: DEFAULT_SP.pivot, tpMode: DEFAULT_SP.tpMode, slMode: DEFAULT_SP.slMode }),
+        fields: [
+          { k: 'tested', label: 'Use the tested version for the timeframe (5m / 15m / 1h / 4h)', type: 'bool' },
+          { k: 'trigger', label: 'Trigger', type: 'select', opts: [['bos', 'BOS with the trend'], ['choch', 'CHoCH (reversal)'], ['any', 'Any break with the trend']] },
+          { k: 'pivot', label: 'Swing strength', type: 'select', opts: [[3, '3 candles'], [5, '5 candles']] },
+          { k: 'tpMode', label: 'Take-profit mode', type: 'select', opts: [['traditional', 'Traditional 1R / 2R / 3R'], ['minimal', 'Minimal 0.75R / 1.25R / 2R'], ['hybrid', 'Hybrid 1R / 2R / trail']] },
+          { k: 'slMode', label: 'Stop loss', type: 'select', opts: [['swing', 'Beyond the last swing'], ['atr', '1.5 × ATR']] },
+        ],
+      },
+      { section: 'tms' },
+    ],
+    note: 'With "Use the tested version" on and a tested timeframe, the tested parameters replace trigger / swing / TP / stop.',
+  },
+  {
+    id: 'pressure-flip',
+    groups: [
+      {
+        title: 'Pressure flip (CPFE)',
+        key: 'trademax.pressureFlip.v1',
+        path: '',
+        defaults: () => ({ mode: 'balanced', slMode: 'atr', rr: DEFAULT_PF.rr, atrMult: DEFAULT_PF.atrMult, autoBest: true, useVolume: true, useRsi: true, oneTrade: true, cooldown: DEFAULT_PF.cooldown }),
+        fields: [
+          { k: 'mode', label: 'Signal mode', type: 'select', opts: [['aggressive', 'aggressive'], ['balanced', 'balanced'], ['conservative', 'conservative']] },
+          { k: 'slMode', label: 'Stop', type: 'select', opts: [['atr', 'atr'], ['wick', 'wick'], ['hybrid', 'hybrid']] },
+          { k: 'atrMult', label: 'ATR stop multiple', type: 'num', min: 0, step: 0.1 },
+          { k: 'rr', label: 'Target (R)', type: 'num', min: 0, step: 0.1 },
+          { k: 'autoBest', label: 'Auto best (81-grid, past results only)', type: 'bool' },
+          { k: 'useVolume', label: 'Require volume burst', type: 'bool' },
+          { k: 'useRsi', label: 'Require RSI momentum flip', type: 'bool' },
+          { k: 'oneTrade', label: 'Only one active trade', type: 'bool' },
+          { k: 'cooldown', label: 'Cooldown (bars)', type: 'num', min: 0, step: 1 },
+        ],
+      },
+      { section: 'pf' },
+    ],
+  },
+];

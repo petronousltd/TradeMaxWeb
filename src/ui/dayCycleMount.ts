@@ -30,6 +30,7 @@ import {
 } from '../indicators/dayCycle';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.dayCycle.v1';
 export type DcMode = 'both' | 'day' | '4h';
@@ -616,5 +617,15 @@ ${results}
       app.dirty = true;
       render();
     },
+  });
+  // The Report's ⚙ Inputs rewrote the saved settings: reload them (in place) and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadDayCycleUi());
+    cache = undefined;
+    alerted = new Set();
+    lastPhase = '';
+    btn?.classList.toggle('dc-on', S.on);
+    app.dirty = true;
+    render();
   });
 }

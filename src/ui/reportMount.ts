@@ -12,6 +12,8 @@
  *  - Account, cost and period changes inside the downloaded range recompute at once; feed / market / strategy /
  *    timeframe changes need Run (cached data makes a re-run quick). Maths: src/report/metrics.ts. Signals only.
  */
+import { addStopAlts, applyStop, ruleOfKey, StopRule, STOP_GRID, stopKey, stopLabel } from '../report/stopMgmt';
+import { inputChanged, inputsOf, inputValue, isSection, resetInputGroup, resetSettingsSection, setInputValue, setSettingsValue, settingsSection, type InputField, type StoreGroup } from '../report/strategyInputs';
 import type { OrderflowApp } from '../app';
 import { TIMEFRAMES } from '../core/timeframes';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
@@ -27,7 +29,7 @@ import { analystPrompt, KUMO_TAG_NAMES, KumoTag, kumoTag, mdLite, reportInsights
 import { advise } from '../report/advice';
 import { docx, DocTable, pptx, ReportDoc, reportHtml, Sheet, xlsx } from '../report/export';
 import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
-import { BtTrade, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
+import { BtTrade, DrawTone, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
 import { apMethodLab, ApLab, AP_METHODS, AP_RULES, ApPool, apPoolSteps, ApRank, ApRuleCompare, apSimulate, AutoPilot, candidateTrades, compareApRules, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
 
@@ -66,6 +68,19 @@ export interface ReportSettings {
   agree: AgreeRule;
   /** Confirmation window, hours either side of the entry. */
   comboH: number;
+  /** Stop management: the strategy's own stop, breakeven, trailing, or both (replayed on the candles). */
+  stopMode: 'own' | 'be' | 'trail' | 'both';
+  /** Breakeven: once +beAt R, stop to entry + beLock R. Trailing: from +trAt R, trDist R behind the best price. */
+  beAt: number;
+  beLock: number;
+  trAt: number;
+  trDist: number;
+}
+/** The Report's stop rule. */
+export function stopRuleOf(s: Pick<ReportSettings, 'stopMode' | 'beAt' | 'beLock' | 'trAt' | 'trDist'>): StopRule {
+  const be = s.stopMode === 'be' || s.stopMode === 'both';
+  const tr = s.stopMode === 'trail' || s.stopMode === 'both';
+  return { beAt: be ? s.beAt : 0, beLock: be ? s.beLock : 0, trAt: tr ? s.trAt : 0, trDist: tr ? s.trDist : 0 };
 }
 const DEF: ReportSettings = {
   feeds: ['deriv'],
@@ -90,6 +105,11 @@ const DEF: ReportSettings = {
   mmPct: 0.5,
   pointValue: 1,
   commission: 0,
+  stopMode: 'own',
+  beAt: 1,
+  beLock: 0,
+  trAt: 1,
+  trDist: 1,
 };
 /** Feeds without a market list or long public history (replays, synthetic, spreads, bridges). */
 const NOT_FEEDS = new Set(['synthetic', 'csv', 'venue-file', 'multi', 'multi-open', 'spread', 'mt5', 'atas', 'ib', 'rithmic', 'ninjatrader', 'tradingview']);
@@ -125,6 +145,8 @@ interface Run {
   open: BtTrade[];
   /** Secondary-only signals (Key Levels, AMD Cycle): confirmations / exits, never in the statistics. */
   signals: BtTrade[];
+  /** Stop-management rules replayed on this run's candles (stopMgmt keys); another rule needs a new Run. */
+  stopKeys?: string[];
 }
 type Filter = Partial<Record<'venue' | 'strategy' | 'symbol' | 'month' | 'dir' | 'wd' | 'hour' | 'kumo', string>>;
 type Tab = 'overview' | 'chart' | 'opt' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
@@ -292,6 +314,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   let optBusy = '';
   let optBy: RankBy = 'score';
   let optMin = 8;
+  /** The optimizer also tries breakeven / trailing stops on its best candidates. */
+  let optStops = true;
   let optShown: OptRow[] = [];
   let optW: RankWeights = { ...DEFAULT_WEIGHTS };
   let optFolds = 5;
@@ -319,6 +343,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 .rp-pick{min-width:120px;max-width:200px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
 .rp-pop{position:fixed;z-index:10050;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:60vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:240px;max-width:380px}
 .rp-pop label{display:flex;gap:6px;align-items:flex-start;cursor:pointer}.rp-pop small{color:var(--muted);display:block}
+.rp-inpop{min-width:340px;max-width:440px;max-height:72vh}.rp-inhead small{margin-top:2px}.rp-instrat{border-top:1px solid var(--border);padding-top:6px}.rp-instrat summary{cursor:pointer;margin-bottom:4px}.rp-instrat summary small{display:inline}
+.rp-ingrp{margin:4px 0 8px}.rp-ingt{display:flex;justify-content:space-between;align-items:center;font-weight:600;color:var(--muted);margin-bottom:3px}.rp-inrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:2px 0}.rp-inrow span{flex:1}
 .rp-runbtn.rp-busy span{animation:rpSpin 1s linear infinite;display:inline-block}
 @keyframes rpSpin{to{transform:rotate(360deg)}}
 #rpView{position:fixed;left:0;right:0;bottom:0;z-index:9000;background:var(--bg);color:var(--text);display:flex;flex-direction:column;border-top:1px solid var(--border)}
@@ -420,8 +446,16 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   }
   const stratOf = (id: string): Pick<ReportStrategy, 'name'> | undefined => (id === COMBO_ID ? { name: `Combined: ${comboName()}` } : REPORT_STRATEGIES.find((s) => s.id === id));
   /** Trades the report shows: the combination's when combining, else every strategy's. */
-  const comboTrades = (R: Run) => (S.combine === 'portfolio' ? [] : combineTrades([...R.trades, ...R.signals], { primary: R.strategies[0], secondaries: R.strategies.slice(1), mode: S.combine, agree: S.agree, windowMs: S.comboH * H, states: R.states }));
-  const viewTrades = (R: Run) => (S.combine === 'portfolio' || R.strategies.length < 2 ? R.trades : comboTrades(R));
+  /** The run's trades under the Report's stop rule (cached per run and rule). */
+  let stopView: { R: Run; key: string; n: number; out: BtTrade[] } | undefined;
+  const runTrades = (R: Run): BtTrade[] => {
+    const key = stopKey(stopRuleOf(S));
+    if (!key || !(R.stopKeys ?? []).includes(key)) return R.trades;
+    if (stopView?.R !== R || stopView.key !== key || stopView.n !== R.trades.length) stopView = { R, key, n: R.trades.length, out: R.trades.map((t) => applyStop(t, key)) };
+    return stopView.out;
+  };
+  const comboTrades = (R: Run) => (S.combine === 'portfolio' ? [] : combineTrades([...runTrades(R), ...R.signals], { primary: R.strategies[0], secondaries: R.strategies.slice(1), mode: S.combine, agree: S.agree, windowMs: S.comboH * H, states: R.states }));
+  const viewTrades = (R: Run) => (S.combine === 'portfolio' || R.strategies.length < 2 ? runTrades(R) : comboTrades(R));
   const tfOpts = TIMEFRAMES.filter(([v]) => v >= M && v <= 4 * H);
   pane.innerHTML = `
 <div class="rgroup"><div class="rrow">
@@ -438,10 +472,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   <input id="rpList" placeholder="Symbols, comma separated" style="width:200px" hidden>
 </div><div class="rcap">Data</div></div>
 <div class="rgroup"><div class="rcol">
-  <div style="display:flex;gap:6px;align-items:center"><label class="rp-in" title="The strategy that makes the trades">Primary <select id="rpPrimary" style="max-width:170px">${groupedOptions()}</select></label><label class="rp-in" title="Secondary strategies (one, two or more): they confirm the primary's entries and / or exit its trades, or all trade together as a portfolio">Secondary <button type="button" class="rp-pick" id="rpStrats"></button></label></div>
+  <div style="display:flex;gap:6px;align-items:center"><label class="rp-in" title="The strategy that makes the trades">Primary <select id="rpPrimary" style="max-width:170px">${groupedOptions()}</select></label><label class="rp-in" title="Secondary strategies (one, two or more): they confirm the primary's entries and / or exit its trades, or all trade together as a portfolio">Secondary <button type="button" class="rp-pick" id="rpStrats"></button></label><button type="button" class="rp-pick" id="rpInputs" title="Adjust the inputs of the primary and secondary strategies — the same saved settings their chart windows use">⚙ Inputs</button></div>
   <div style="display:flex;gap:6px;align-items:center"><select id="rpCombine" title="How the secondaries act on the primary">${COMBINE_MODES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><select id="rpAgree" title="Entry confluence: how many secondaries must agree">${AGREE_RULES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><label class="rp-in" title="Confluence window: the secondaries' entries must be within this many hours of the primary's entry">± <input type="number" id="rpComboH" min="0" step="0.5" style="width:44px"> h</label></div>
   <label class="rp-in">Timeframe <select id="rpTf"><option value="0">Each strategy's own</option>${tfOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
 </div><div class="rcap">Strategy</div></div>
+<div class="rgroup"><div class="rcol">
+  <label class="rp-in" title="Manage each trade's stop after the entry, replayed candle by candle (no look-ahead: the stop moves only after a candle closes). The strategy's own target and exits stay.">Stop <select id="rpStopMode"><option value="own">Strategy's own</option><option value="be">Breakeven</option><option value="trail">Trailing</option><option value="both">Breakeven + trailing</option></select></label>
+  <div style="display:flex;gap:6px;align-items:center" id="rpBeRow"><label class="rp-in" title="Move the stop to the entry once the trade is this many R in profit">BE at + <input type="number" id="rpBeAt" min="0.1" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Where the breakeven stop goes: 0 = the entry; 0.1 = lock in +0.1R (covers costs)">lock <input type="number" id="rpBeLock" min="-0.9" max="5" step="0.05" style="width:48px">R</label></div>
+  <div style="display:flex;gap:6px;align-items:center" id="rpTrRow"><label class="rp-in" title="Start trailing once the trade is this many R in profit (0 = from the entry)">Trail from + <input type="number" id="rpTrAt" min="0" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Keep the stop this many R behind the best price since the entry">by <input type="number" id="rpTrDist" min="0.1" max="20" step="0.1" style="width:48px">R</label></div>
+</div><div class="rcap">Exits</div></div>
 <div class="rgroup"><div class="rcol">
   <div class="rp-seg" id="rpPeriod">${(['1M', '3M', '6M', '1Y'] as const).map((p) => `<button type="button" data-p="${p}" title="The last ${MONTHS[p] === 12 ? 'year' : `${MONTHS[p]} month${MONTHS[p] > 1 ? 's' : ''}`}">${p}</button>`).join('')}</div>
   <div style="display:flex;gap:4px;align-items:center"><input type="date" id="rpFrom" aria-label="From"><span class="rp-in">→</span><input type="date" id="rpTo" aria-label="To"></div>
@@ -474,6 +513,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     $<HTMLInputElement>('rpFrom').value = dayStr(a);
     $<HTMLInputElement>('rpTo').value = dayStr(b - 1);
     $<HTMLInputElement>('rpFrom').max = $<HTMLInputElement>('rpTo').max = dayStr(Date.now());
+    $<HTMLSelectElement>('rpStopMode').value = S.stopMode;
+    $<HTMLInputElement>('rpBeAt').value = String(S.beAt);
+    $<HTMLInputElement>('rpBeLock').value = String(S.beLock);
+    $<HTMLInputElement>('rpTrAt').value = String(S.trAt);
+    $<HTMLInputElement>('rpTrDist').value = String(S.trDist);
+    $('rpBeRow').hidden = S.stopMode !== 'be' && S.stopMode !== 'both';
+    $('rpTrRow').hidden = S.stopMode !== 'trail' && S.stopMode !== 'both';
     $<HTMLInputElement>('rpBal').value = String(S.balance);
     $<HTMLInputElement>('rpRisk').value = String(S.risk);
     $<HTMLSelectElement>('rpSizing').value = S.sizing;
@@ -537,6 +583,112 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
           },
         ),
   );
+  // ⚙ Inputs: every chosen strategy's inputs, in the same saved settings as its chart window (one source of truth).
+  const fieldHtml = (gi: string, f: InputField, v: unknown, changedF: boolean): string => {
+    const tag = `data-inp="${gi}" data-k="${esc(f.k)}"`;
+    const ctl =
+      f.type === 'bool'
+        ? `<input type="checkbox" ${tag} ${v ? 'checked' : ''}>`
+        : f.type === 'select'
+          ? `<select ${tag}>${f.opts.map(([ov, ol]) => `<option value="${esc(String(ov))}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select>`
+          : `<input type="number" ${tag} value="${esc(String(v ?? ''))}" ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} step="${f.step ?? 'any'}" style="width:78px">`;
+    return `<div class="rp-inrow"${f.hint ? ` title="${esc(f.hint)}"` : ''}><span>${esc(f.label)}${changedF ? ' <b class="rp-warn" title="Changed from the default">•</b>' : ''}</span>${ctl}</div>`;
+  };
+  /** Groups shown in the popup by 'strategyIndex.groupIndex': a window store, or an Indicator-settings section id. */
+  let inpGroups = new Map<string, StoreGroup | string>();
+  const inputsHtml = (): string => {
+    inpGroups = new Map();
+    return (
+      `<div class="rp-inhead"><b>Strategy inputs</b><small>Saved in each strategy's own settings: the chart, scanners, alerts and the Report all use the same values. A change marks the report out of date — press ▶ Run.</small></div>` +
+      S.strategies
+        .map((id, si) => {
+          const st = REPORT_STRATEGIES.find((x) => x.id === id);
+          const spec = inputsOf(id);
+          const body = !spec?.groups.length
+            ? '<small>No adjustable inputs for this strategy.</small>'
+            : spec.groups
+                .map((g, gi) => {
+                  const key = `${si}.${gi}`;
+                  if (isSection(g)) {
+                    const sec = settingsSection(g.section);
+                    if (!sec) return '';
+                    inpGroups.set(key, g.section);
+                    const rows = sec.fields
+                      .map(([k, label, min, max, step]) => {
+                        const fv = sec.factory(k);
+                        if (typeof fv !== 'number' && typeof fv !== 'boolean') return '';
+                        const f: InputField = typeof fv === 'boolean' ? { k, label, type: 'bool' } : { k, label, type: 'num', min, max, step };
+                        return fieldHtml(key, f, sec.value(k), sec.value(k) !== fv);
+                      })
+                      .join('');
+                    return `<div class="rp-ingrp"><div class="rp-ingt">${esc(sec.tool)} · advanced<button type="button" class="rp-x" data-inreset="${key}">Reset</button></div>${rows}</div>`;
+                  }
+                  inpGroups.set(key, g);
+                  return `<div class="rp-ingrp"><div class="rp-ingt">${esc(g.title)}<button type="button" class="rp-x" data-inreset="${key}">Reset</button></div>${g.fields.map((f) => fieldHtml(key, f, inputValue(g, f.k), inputChanged(g, f.k))).join('')}</div>`;
+                })
+                .join('');
+          return `<details class="rp-instrat" ${si === 0 ? 'open' : ''}><summary><b>${esc(st?.name ?? id)}</b> <small>${si === 0 ? 'primary' : 'secondary'}</small></summary>${spec?.note ? `<small>${esc(spec.note)}</small>` : ''}${body}</details>`;
+        })
+        .join('')
+    );
+  };
+  const openInputs = (anchor: HTMLElement) => {
+    closePop();
+    const p = document.createElement('div');
+    p.className = 'rp-pop rp-inpop';
+    const paint = () => {
+      const was = Array.from(p.querySelectorAll<HTMLDetailsElement>('details')).map((d) => d.open);
+      const top = p.scrollTop;
+      p.innerHTML = inputsHtml();
+      if (was.length) Array.from(p.querySelectorAll<HTMLDetailsElement>('details')).forEach((d, i) => (d.open = was[i] ?? d.open));
+      p.scrollTop = top;
+    };
+    paint();
+    document.body.append(p);
+    const r = anchor.getBoundingClientRect();
+    p.style.left = `${Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8))}px`;
+    p.style.top = `${r.bottom + 4}px`;
+    p.addEventListener('change', (e) => {
+      const el = e.target as HTMLInputElement;
+      const g = inpGroups.get(el.dataset.inp ?? '');
+      const k = el.dataset.k;
+      if (!g || !k) return;
+      const isBool = el.type === 'checkbox';
+      if (typeof g === 'string') {
+        const n = Number(el.value);
+        if (!isBool && (el.value === '' || !Number.isFinite(n))) return;
+        setSettingsValue(g, k, isBool ? el.checked : n);
+      } else {
+        const f = g.fields.find((x) => x.k === k);
+        if (!f) return;
+        let v: unknown = el.checked;
+        if (f.type === 'num') {
+          const n = Number(el.value);
+          if (el.value === '' || !Number.isFinite(n)) return;
+          v = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n));
+        } else if (f.type === 'select') {
+          const o = f.opts.find(([ov]) => String(ov) === el.value);
+          if (!o) return;
+          v = o[0];
+        }
+        setInputValue(g, k, v);
+      }
+      changed(true);
+      paint();
+    });
+    p.addEventListener('click', (e) => {
+      const key = (e.target as HTMLElement).closest<HTMLElement>('[data-inreset]')?.dataset.inreset;
+      if (!key) return;
+      e.preventDefault();
+      const g = inpGroups.get(key);
+      if (typeof g === 'string') resetSettingsSection(g);
+      else if (g) resetInputGroup(g);
+      changed(true);
+      paint();
+    });
+    pop = p;
+  };
+  $('rpInputs').addEventListener('click', (e) => (pop?.classList.contains('rp-inpop') ? closePop() : openInputs(e.currentTarget as HTMLElement)));
   $('rpPeriod').addEventListener('click', (e) => {
     const p = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-p]')?.dataset.p as Period | undefined;
     if (!p) return;
@@ -572,8 +724,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     else if (id === 'rpComm' && n >= 0) S.commission = n;
     else if (id === 'rpCost' && n >= 0) S.cost = n;
     else if (id === 'rpMax' && n >= 0) S.maxOpen = Math.floor(n);
+    else if (id === 'rpStopMode') S.stopMode = (['own', 'be', 'trail', 'both'] as const).find((m) => m === v) ?? 'own';
+    else if (id === 'rpBeAt' && n > 0) S.beAt = n;
+    else if (id === 'rpBeLock' && n > -1 && n < S.beAt) S.beLock = n;
+    else if (id === 'rpTrAt' && n >= 0) S.trAt = n;
+    else if (id === 'rpTrDist' && n > 0) S.trDist = n;
     else return;
-    changed(['rpMarkets', 'rpList', 'rpGroup', 'rpTf', 'rpPrimary'].includes(id));
+    // A stop rule this run did not replay needs a new Run (the grid and the run's own rule are ready at once).
+    const stopNew = id.startsWith('rpStop') || id.startsWith('rpBe') || id.startsWith('rpTr') ? !!run && !(run.stopKeys ?? []).concat('').includes(stopKey(stopRuleOf(S))) : false;
+    changed(stopNew || ['rpMarkets', 'rpList', 'rpGroup', 'rpTf', 'rpPrimary'].includes(id));
   });
   /** Data / strategy changes mark the report stale (Run); account and period changes inside the data redraw now. */
   const changed = (needsRun: boolean) => {
@@ -675,6 +834,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     render(false);
     let next = 0;
     let lastDraw = 0;
+    // Breakeven / trailing rules replayed on every market's candles: the Optimizer's grid + the Report's own rule.
+    const stopRules = [...STOP_GRID, stopRuleOf(S)];
+    R.stopKeys = [...new Set(stopRules.map(stopKey).filter(Boolean))];
     const worker = async () => {
       while (!signal.aborted && next < tasks.length) {
         const k = tasks[next++];
@@ -689,6 +851,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
           cov.last = rb.last;
           if (rb.bars.length >= 60)
             for (const st of k.strats) {
+              // Strategies limited to some markets (Spike Sniper: synthetics only) skip the others.
+              if (st.tfProblem(k.tf, k.info.symbol)) continue;
               if (st.state) {
                 (R.states[st.id] ??= {})[`${venue}|${k.info.symbol}`] = st.state(rb.bars, k.tf);
                 continue;
@@ -703,6 +867,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
                 continue;
               }
               for (const t of all) t.strategy = st.id;
+              if (!st.secondaryOnly) addStopAlts(all, rb.bars, stopRules);
               if (st.secondaryOnly) {
                 R.signals.push(...all);
                 continue;
@@ -751,6 +916,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
         to: R.to,
         windowMs: S.comboH * H,
         minTrades: optMin,
+        stops: optStops ? R.stopKeys : [],
       };
       optCache.clear();
       optFocus = '';
@@ -929,7 +1095,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
                 : tab === 'advice'
             ? suggestions(k, sim.taken)
             : tab === 'compare'
-            ? compare(R, inPeriod(R.trades.concat(comboTrades(R))), a, b)
+            ? compare(R, inPeriod(runTrades(R).concat(comboTrades(R))), a, b)
             : tab === 'breakdown'
               ? breakdown(k)
               : tab === 'risk'
@@ -1361,7 +1527,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const st = kumoStats(recs.filter((r) => r.at >= a - 30 * DAY));
     const mine = [...reportRecs].reverse().slice(0, 40);
     const stratView = (venueSym: string) => {
-      const ts = R.trades.filter((t) => `${t.venue}|${t.symbol}` === venueSym);
+      const ts = runTrades(R).filter((t) => `${t.venue}|${t.symbol}` === venueSym);
       const lastT = ts[ts.length - 1];
       return { n: ts.length, r: ts.reduce((s2, t) => s2 + t.r, 0), side: lastT ? (lastT.dir === 1 ? 'up' : 'down') : undefined };
     };
@@ -1402,6 +1568,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   let chartSpan = 300;
   /** A trade picked from the Trades tab (📈): the chart centres on its entry and outlines it; 0 = latest bars. */
   let chartFocus = 0;
+  /** Show each setup's own drawing (zones, levels, pattern points — what the strategy draws on the chart). */
+  let chartDraw = true;
   let chartBars: { key: string; bars: Array<{ t: number; o: number; h: number; l: number; c: number }> } | undefined;
   const chartView = (R: Run, taken: SimTrade[]): string => {
     const markets = [...new Map(R.cov.filter((c) => c.bars > 0).map((c) => [`${c.venue}|${c.symbol}`, c])).values()];
@@ -1425,9 +1593,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const list = [...live, ...mine.slice(-12).reverse()]
       .map((t) => `<tr><td>${t.open ? (t.pending ? '<b class="rp-warn">waiting</b>' : '<b class="rp-warn">open now</b>') : when(t.tFill)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${fmt(t.entry, 5)}</td><td>${fmt(t.sl, 5)}</td><td>${t.tp !== undefined ? fmt(t.tp, 5) : '–'}</td><td class="${tone(t.r)}">${fR('rNet' in t ? (t as SimTrade).rNet : t.r)}${t.open && !t.pending ? ' (unrealised)' : ''}</td></tr>`)
       .join('');
-    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span>${chartFocus ? `<button type="button" class="rp-x" data-act="chart-latest" title="Stop centring on the picked trade">Trade of ${esc(when(chartFocus))} · ✕ back to latest</button>` : ''}<span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
+    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span><button type="button" class="rp-x${chartDraw ? ' rp-on' : ''}" data-act="chart-draw" title="Show or hide each setup's own drawing (what the strategy draws on the live chart)">✏ Setup drawings ${chartDraw ? 'on' : 'off'}</button>${chartFocus ? `<button type="button" class="rp-x" data-act="chart-latest" title="Stop centring on the picked trade">Trade of ${esc(when(chartFocus))} · ✕ back to latest</button>` : ''}<span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
       <canvas id="rpChart" style="width:100%;height:440px;display:block;border-radius:8px;background:rgba(0,0,0,.25)"></canvas>
-      <div class="rp-legend"><span><i style="background:#3fcf97"></i>target zone</span><span><i style="background:#f07a72"></i>stop zone</span><span>▲▼ entry · ● exit</span><span><i style="background:#f2b705"></i>open trade / waiting setup now (dashed)</span></div>
+      <div class="rp-legend"><span><i style="background:#3fcf97"></i>target zone</span><span><i style="background:#f07a72"></i>stop zone</span><span>▲▼ entry · ● exit</span><span><i style="background:#7aa7ff"></i>setup drawing (the strategy's own)</span><span><i style="background:#f2b705"></i>open trade / waiting setup now (dashed)</span></div>
       <div class="rp-tw" style="margin-top:8px"><table class="rp-t"><tr><th>Entry (UTC)</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>R</th></tr>${list || '<tr><td colspan="7">No trades on this market</td></tr>'}</table></div></div>`;
   };
   const drawChart = () => {
@@ -1466,6 +1634,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     for (const t of [...sim, ...live]) if (t.tExit >= t0) for (const p of [t.entry, t.sl, t.tp ?? t.entry]) {
       lo = Math.min(lo, p);
       hi = Math.max(hi, p);
+    }
+    if (chartDraw && chartFocus) {
+      const f = sim.find((t) => t.tFill === chartFocus);
+      for (const d of f?.draw ?? []) for (const p of d.k === 'mark' ? [d.p] : d.k === 'zone' ? [d.p0, d.p1] : [d.p0, d.p1 ?? d.p0]) if (Number.isFinite(p)) {
+        lo = Math.min(lo, p);
+        hi = Math.max(hi, p);
+      }
     }
     const pad = (hi - lo) * 0.05 || 1;
     lo -= pad;
@@ -1523,6 +1698,62 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       g.fillText(`${dashed ? (t.pending ? 'WAIT ' : 'OPEN ') : ''}${fR(rNow)}`, Math.min(x1 + 3, W - RR - 50), ye - 4);
     };
     const tEnd = bars[bars.length - 1].t + tf;
+    // The setups' own drawings, under the trade boxes. With a picked trade, the others fade.
+    if (chartDraw) {
+      const TONE: Record<DrawTone, string> = { bull: '63,207,151', bear: '240,122,114', key: '122,167,255', info: '168,149,125' };
+      const xr = (t: number) => Math.max(L, Math.min(W - RR, x(t)));
+      g.save();
+      g.beginPath();
+      g.rect(L, 0, W - L - RR, Hh);
+      g.clip();
+      for (const t of [...sim, ...live]) {
+        if (!t.draw?.length || t.tExit < t0 || t.tFill > tEnd + tf) continue;
+        const a = chartFocus && t.tFill !== chartFocus ? 0.3 : 1;
+        for (const d of t.draw) {
+          const c = TONE[d.tone ?? 'key'];
+          if (d.k === 'zone') {
+            const x0 = xr(d.t0);
+            const x1 = Math.max(x0 + 2, xr(d.t1 + tf));
+            const ya = y(d.p0);
+            const yb = y(d.p1);
+            g.fillStyle = `rgba(${c},${0.13 * a})`;
+            g.fillRect(x0, Math.min(ya, yb), x1 - x0, Math.max(1, Math.abs(yb - ya)));
+            g.strokeStyle = `rgba(${c},${0.7 * a})`;
+            g.strokeRect(x0, Math.min(ya, yb), x1 - x0, Math.max(1, Math.abs(yb - ya)));
+            if (d.label) {
+              g.fillStyle = `rgba(${c},${a})`;
+              g.fillText(d.label, x0 + 2, Math.min(ya, yb) + 10);
+            }
+          } else if (d.k === 'line') {
+            const x0 = xr(d.t0);
+            const x1 = xr(d.t1 + (d.p1 === undefined || d.p1 === d.p0 ? tf : 0));
+            g.strokeStyle = `rgba(${c},${0.85 * a})`;
+            g.lineWidth = 1.3;
+            g.setLineDash(d.dash ? [5, 4] : []);
+            g.beginPath();
+            g.moveTo(x0, y(d.p0));
+            g.lineTo(x1, y(d.p1 ?? d.p0));
+            g.stroke();
+            g.setLineDash([]);
+            g.lineWidth = 1;
+            if (d.label) {
+              g.fillStyle = `rgba(${c},${a})`;
+              g.fillText(d.label, x0 + 2, y(d.p0) - 3);
+            }
+          } else {
+            const xm = x(d.t + tf / 2);
+            const ym = y(d.p);
+            g.fillStyle = `rgba(${c},${a})`;
+            g.beginPath();
+            g.arc(xm, ym, 2.5, 0, Math.PI * 2);
+            g.fill();
+            const w = g.measureText(d.label).width;
+            g.fillText(d.label, xm - w / 2, d.below ? ym + 12 : ym - 5);
+          }
+        }
+      }
+      g.restore();
+    }
     for (const t of sim) {
       if (t.tExit < t0 || t.tFill > tEnd) continue;
       const x0 = x(t.tFill);
@@ -1624,11 +1855,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   const sName = (id: string) => REPORT_STRATEGIES.find((s) => s.id === id)?.name ?? id;
   const howOf = (c: OptCandidate) => (c.mode === 'portfolio' ? 'alone' : c.mode === 'filter' ? 'confirmed by' : c.mode === 'exit' ? 'exits on' : 'confirmed by + exits on');
-  const candText = (c: OptCandidate) => (c.mode === 'portfolio' ? sName(c.primary) : `${sName(c.primary)} ${howOf(c)} ${c.secondaries.map(sName).join(c.agree === 'any' ? ' or ' : ' + ')}`);
+  const stopTxt = (c: OptCandidate) => (c.stop ? ` · ${stopLabel(c.stop)}` : '');
+  const candText = (c: OptCandidate) => (c.mode === 'portfolio' ? sName(c.primary) : `${sName(c.primary)} ${howOf(c)} ${c.secondaries.map(sName).join(c.agree === 'any' ? ' or ' : ' + ')}`) + stopTxt(c);
   const candName = (c: OptCandidate) => {
-    if (c.mode === 'portfolio') return `<b>${esc(sName(c.primary))}</b>`;
+    const st = c.stop ? ` <small class="rp-ax" title="Stop management">· ${esc(stopLabel(c.stop))}</small>` : '';
+    if (c.mode === 'portfolio') return `<b>${esc(sName(c.primary))}</b>${st}`;
     const secs = c.secondaries.map((s) => esc(sName(s))).join(c.agree === 'any' ? ' or ' : ' + ');
-    return `<b>${esc(sName(c.primary))}</b> <small class="rp-ax">${howOf(c)}</small> ${secs}`;
+    return `<b>${esc(sName(c.primary))}</b> <small class="rp-ax">${howOf(c)}</small> ${secs}${st}`;
   };
   const scopeName = (s: string) => (s === '*' ? 'All markets' : s.includes('|') ? `${s.split('|')[1]} · ${s.split('|')[0]}` : s);
   const ranked = (kind: OptRow['kind'], perScope = Infinity) => (opt ? rankRows(opt.rows, optBy, kind, optMin, perScope, optW) : []);
@@ -1925,6 +2158,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
       ${busy ? '<button type="button" class="rp-btn" data-act="opt-stop">■ Stop</button>' : `<button type="button" class="rp-btn" data-act="opt-run">🏆 ${opt ? 'Run the optimizer again' : 'Run the optimizer'}</button>`}
       <label class="rp-ax" style="font-size:12px">Rank by <select data-act="opt-by">${RANK_BY.map(([v, l]) => `<option value="${v}" ${optBy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px" title="Also try breakeven and trailing stops (${STOP_GRID.length} rules + the Report tab's own) on the best candidates; each rule competes as its own candidate and is counted in the overfitting checks"><input type="checkbox" data-act="opt-stops" ${optStops ? 'checked' : ''}> test breakeven / trailing</label>
       <label class="rp-ax" style="font-size:12px">Min trades <input type="number" data-act="opt-min" min="3" max="200" step="1" value="${optMin}" style="width:56px"></label>
       <label class="rp-ax" style="font-size:12px" title="Walk-forward: the period is cut into folds + 1 parts; each fold picks the best on its in-sample part and trades it on the next">Walk-forward <select data-act="opt-folds">${[3, 4, 5, 6, 8].map((f) => `<option value="${f}" ${optFolds === f ? 'selected' : ''}>${f} folds</option>`).join('')}</select></label>
       <label class="rp-ax" style="font-size:12px" title="Anchored: every in-sample window starts at the beginning of the period; rolling: only the part before"><input type="checkbox" data-act="opt-anch" ${optAnchored ? 'checked' : ''}> anchored</label>
@@ -2202,6 +2436,18 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   const applyOpt = (r: OptRow) => {
     const c = r.cand;
     S.strategies = [c.primary, ...c.secondaries];
+    {
+      const sr = ruleOfKey(c.stop ?? '');
+      S.stopMode = sr.beAt > 0 && sr.trDist > 0 ? 'both' : sr.beAt > 0 ? 'be' : sr.trDist > 0 ? 'trail' : 'own';
+      if (sr.beAt > 0) {
+        S.beAt = sr.beAt;
+        S.beLock = sr.beLock;
+      }
+      if (sr.trDist > 0) {
+        S.trAt = sr.trAt;
+        S.trDist = sr.trDist;
+      }
+    }
     if (c.mode === 'portfolio') S.combine = 'portfolio';
     else {
       S.combine = c.mode;
@@ -2544,6 +2790,11 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       view.hidden = true;
       return;
     }
+    if (el.closest('[data-act="chart-draw"]')) {
+      chartDraw = !chartDraw;
+      render(false);
+      return;
+    }
     if (el.closest('[data-act="chart-latest"]')) {
       chartFocus = 0;
       render(false);
@@ -2790,6 +3041,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     }
     if (t.dataset.act === 'kumoN') kumoN = Number(t.value) || 10;
     if (t.dataset.act === 'opt-by') optBy = t.value as RankBy;
+    if (t.dataset.act === 'opt-stops') optStops = (t as unknown as HTMLInputElement).checked;
     if (t.dataset.act === 'opt-min') optMin = Math.max(3, Math.min(200, Math.round(Number(t.value)) || 8));
     if (t.dataset.act === 'opt-w') {
       const k = t.dataset.w as keyof RankWeights;

@@ -17,6 +17,7 @@ import { DEFAULT_PF, PfBar, PfParams, PfResult, runPressureFlip } from '../indic
 import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.pressureFlip.v1';
 const NAME = 'Pressure flip';
@@ -412,10 +413,23 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
     pop = el;
   });
 
+  // The Report tab's ⚙ Inputs rewrote the settings: reload them (no save back), recompute and redraw.
+  const unsub = onSettingsChanged(KEY, () => {
+    try {
+      settings = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>) };
+    } catch {
+      /* keep the current settings */
+    }
+    closePop();
+    paint();
+    compute(true);
+    app.dirty = true;
+  });
   const timer = setInterval(() => compute(), 500);
   return {
     destroy() {
       clearInterval(timer);
+      unsub();
       document.removeEventListener('mousedown', onDown);
       closePop();
       group.remove();

@@ -14,6 +14,7 @@ import { CiSetup, CRT_IRL_DEFAULTS, CrtIrlAlert, crtIrlAlertJson, CrtIrlParams, 
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.crtIrl.v1';
 export interface CrtIrlUi {
@@ -69,6 +70,9 @@ export function loadCrtIrlUi(): CrtIrlUi {
   }
 }
 
+/** The window's defaults (what loadCrtIrlUi merges the saved settings over). */
+export const crtIrlUiDefaults = (): CrtIrlUi => ({ ...DEF, p: { ...CRT_IRL_DEFAULTS } });
+
 /** Closed CRT·IRL trades for the performance panel. */
 export function crtIrlPerfTrades(setups: readonly CiSetup[]): PerfTrade[] {
   return setups.filter((s) => s.trade?.status === 'closed' && s.trade.r !== undefined).map((s) => ({ dir: s.dir, r: s.trade!.r }));
@@ -108,6 +112,15 @@ export function mountCrtIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
   }
   let cache: Run | undefined;
   let alerted = new Map<string, string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadCrtIrlUi());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('ci-on', S.on);
+    app.dirty = true;
+    render();
+  });
 
   const result = (): Run | undefined => {
     const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-4000);

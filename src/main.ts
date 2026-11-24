@@ -1001,6 +1001,9 @@ lazyMounts.push(import('./ui/iccScanMount').then((m) => m.mountIccScan({ app }))
 import { mountSniperDemand } from './ui/sniperDemandMount';
 mountSniperDemand({ app, chart });
 lazyMounts.push(import('./ui/sniperDemandScanMount').then((m) => m.mountSniperDemandScan({ app })));
+import { mountSpikeSniper } from './ui/spikeSniperMount';
+mountSpikeSniper({ app, chart });
+lazyMounts.push(import('./ui/spikeSniperScanMount').then((m) => m.mountSpikeSniperScan({ app })));
 import { mountEngulfingBar } from './ui/engulfingBarMount';
 mountEngulfingBar({ app, chart });
 lazyMounts.push(import('./ui/engulfingBarScanMount').then((m) => m.mountEngulfingBarScan({ app })));

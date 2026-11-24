@@ -5,26 +5,26 @@
  * GUNNER24 (only the latest move), CDX (records the best excursion, not the realised R), 151 Strategies (no stop → no
  * R), TM Confluence / order-flow tools (need footprint data), Liquidity Map plan (verdicts use the whole history).
  */
-import { ALC_DEFAULTS, AlcParams, runAlchemist } from '../indicators/alchemist';
+import { ALC_DEFAULTS, AlcParams, AlcResult, AlcSetup, runAlchemist } from '../indicators/alchemist';
 import { runBsTrading } from '../indicators/bsTrading';
 import { DRSI_DEFAULTS, drsiParamsFromInputs, DrsiParams, runDoubleRsi } from '../indicators/doubleRsi';
 import type { DrtBar, DrtTrade } from '../indicators/drt';
 import { DEFAULT_PRED, PredParams, runDrtPredictor } from '../indicators/drtPredictor';
-import { runHarmonics } from '../indicators/harmonicBook';
+import { HbSignal, runHarmonics } from '../indicators/harmonicBook';
 import { INDICATOR_MAP } from '../indicators/library';
 import { DEFAULT_ORB, runOrb } from '../indicators/nyOrbFvg';
 import { DEFAULT_PF, PfParams, runPressureFlip } from '../indicators/pressureFlip';
 import { runPristine } from '../indicators/pristineOptions';
-import { runSevenPatterns, SpPattern } from '../indicators/sevenPatterns';
+import { runSevenPatterns, SP_SHORT, SpPattern, SpSignal } from '../indicators/sevenPatterns';
 import { DEFAULT_SP, runStructurePro, SpParams } from '../indicators/tmStructurePro';
 import tmStudy from '../indicators/tmStructureStudy.json';
-import { AL_DEFAULTS, AlFamily, AlParams, runAlchemy } from '../indicators/tradingAlchemy';
+import { AL_DEFAULTS, AlFamily, AlParams, AlResult, AlTrade, runAlchemy } from '../indicators/tradingAlchemy';
 import { DRT_UI_DEFAULTS, drtRun, DrtSettings } from '../ui/drtMount';
 import { DRT_HHLL_DEFAULTS, drtHhLlRun, DrtHhLlSettings } from '../ui/drtHhLlMount';
 import { DRT_PRED_DEFAULTS, DrtPredSettings } from '../ui/drtPredictorMount';
 import { savedInstanceInputs } from '../ui/erlIrl/adapters/eiShared';
 import type { CrtBar } from '../indicators/crt';
-import type { BtTrade } from './metrics';
+import type { BtTrade, SetupDraw } from './metrics';
 import type { BiasState, ReportStrategy } from './strategies';
 import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { runKeyLevels } from '../indicators/keyLevels';
@@ -32,6 +32,9 @@ import { loadKeyLevelsUi } from '../ui/keyLevelsMount';
 import { eiAtr } from '../ui/erlIrl/types';
 import { amdCycleAdapter } from '../ui/erlIrl/adapters/amdCycle';
 import type { EiAdapter } from '../ui/erlIrl/types';
+import { DcBar, DcUnit, runDayCycle } from '../indicators/dayCycle';
+import { loadDayCycleUi } from '../ui/dayCycleMount';
+import { runSpikeSniper, spikeGroup, spikeParamsFor } from '../indicators/spikeSniper';
 
 /**
  * Key Levels reject / retest events in one engine pass (the chart adapter re-runs it per event bar for exact stops: too
@@ -41,12 +44,27 @@ function keyLevelSignals(bars: readonly CrtBar[], symbol: string, venue: string,
   try {
     const kb = bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: (b as CrtBar & { v?: number }).v ?? 0 }));
     const atr = eiAtr(kb);
-    return runKeyLevels(kb, loadKeyLevelsUi().p)
-      .events.filter((e) => (e.kind === 'reject' || e.kind === 'retest') && bars[e.i])
+    const res = runKeyLevels(kb, loadKeyLevelsUi().p);
+    const zoneOf = new Map(res.zones.map((z) => [z.id, z]));
+    const breaksOf = new Map<number, typeof res.events>();
+    for (const x of res.events) if (x.kind === 'break') breaksOf.set(x.zone, [...(breaksOf.get(x.zone) ?? []), x]);
+    return res.events
+      .filter((e) => (e.kind === 'reject' || e.kind === 'retest') && bars[e.i])
       .map((e) => {
         const b = bars[e.i];
         const a = atr[e.i] > 0 ? atr[e.i] : Math.max(b.h - b.l, Math.abs(b.c) * 1e-4);
-        return { symbol, venue, dir: e.dir, entry: b.c, sl: b.c - e.dir * a, r: 0, how: `signal · ${e.kind}`, tFill: b.t + tf, tExit: b.t + tf };
+        // Drawing (as the Key Levels overlay): the zone from its first swing to the event bar, the reaction marker and,
+        // for a retest, the break it retests. The zone's edges are its final ones (the chart draws the same); its role is
+        // the one at the event (a bullish reaction = support then).
+        const z = zoneOf.get(e.zone);
+        const draw: SetupDraw[] = [];
+        if (z && bars[z.i0] && z.top >= z.bottom) draw.push({ k: 'zone', t0: bars[z.i0].t, t1: b.t, p0: z.bottom, p1: z.top, tone: e.dir === 1 ? 'bull' : 'bear', label: e.dir === 1 ? 'Support' : 'Resistance' });
+        if (e.kind === 'retest') {
+          const br = (breaksOf.get(e.zone) ?? []).filter((x) => x.i < e.i).pop();
+          if (br && bars[br.i]) draw.push({ k: 'mark', t: bars[br.i].t, p: br.price, label: 'Break', tone: 'key', below: br.dir === -1 });
+        }
+        draw.push({ k: 'mark', t: b.t, p: e.price, label: e.kind === 'retest' ? 'Retest' : 'Reject', tone: e.dir === 1 ? 'bull' : 'bear', below: e.dir === 1 });
+        return { symbol, venue, dir: e.dir, entry: b.c, sl: b.c - e.dir * a, r: 0, how: `signal · ${e.kind}`, tFill: b.t + tf, tExit: b.t + tf, draw };
       })
       .sort((x, y) => x.tFill - y.tFill);
   } catch {
@@ -68,6 +86,108 @@ function signalsOf(ad: EiAdapter, bars: readonly CrtBar[], symbol: string, venue
   }
 }
 
+/**
+ * AMD Cycle signals (the ERL/IRL adapter, unchanged) with each one's cycle drawn as the AMD Cycle overlay shows it: the
+ * range swept (Asia range / prior 4H candle), the midnight / 4H open, the Judas sweeps and the displacement. The
+ * cycles are run once more here (same settings, units and clock as the adapter) only for the drawing.
+ */
+function amdSignals(bars: readonly CrtBar[], symbol: string, venue: string, tf: number): BtTrade[] {
+  const out = signalsOf(amdCycleAdapter, bars, symbol, venue, tf);
+  if (!out.length) return out;
+  try {
+    const S = loadDayCycleUi();
+    const db: DcBar[] = bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c }));
+    const nowTs = bars[bars.length - 1].t + tf;
+    const units: DcUnit[] = [];
+    if (S.mode !== '4h' && tf <= 3_600_000) units.push('day');
+    if (S.mode !== 'day' && tf < 4 * 3_600_000) units.push('4h');
+    const drawOf = new Map<string, SetupDraw[]>();
+    for (const unit of units)
+      for (const c of runDayCycle(db, S.p, nowTs, unit).cycles) {
+        const dp = c.disp;
+        const rg = c.range;
+        if (!dp || !rg || !bars[dp.i]) continue;
+        const k = `${bars[dp.i].t + tf}|${dp.dir}`;
+        if (drawOf.has(k)) continue;
+        const day = unit === 'day';
+        const d: SetupDraw[] = [];
+        if (bars[rg.i0] && bars[rg.i1]) d.push({ k: 'zone', t0: bars[rg.i0].t, t1: bars[rg.i1].t, p0: rg.lo, p1: rg.hi, tone: 'key', label: day ? 'Asia' : 'Prior 4H' });
+        if (c.refOpen !== undefined && c.iRef !== undefined && bars[c.iRef]) d.push({ k: 'line', t0: bars[c.iRef].t, t1: bars[dp.i].t, p0: c.refOpen, tone: 'info', dash: true, label: day ? 'Midnight open' : '4H open' });
+        for (const w of c.sweeps.slice(0, 2)) if (bars[w.i]) d.push({ k: 'mark', t: bars[w.i].t, p: w.extreme, label: w.side === 'high' ? 'Judas▼' : 'Judas▲', tone: w.side === 'high' ? 'bear' : 'bull', below: w.side === 'low' });
+        d.push({ k: 'mark', t: bars[dp.i].t, p: dp.close, label: dp.dir === 1 ? 'D↑' : 'D↓', tone: dp.dir === 1 ? 'bull' : 'bear', below: dp.dir === -1 });
+        drawOf.set(k, d);
+      }
+    return out.map((t) => {
+      const d = drawOf.get(`${t.tFill}|${t.dir}`);
+      return d ? { ...t, draw: d } : t;
+    });
+  } catch {
+    return out;
+  }
+}
+
+/** Bar open time of index i (clamped), for setup drawings. */
+const tAt = (bars: readonly CrtBar[], i: number): number => bars[Math.max(0, Math.min(i, bars.length - 1))].t;
+const toneOf = (dir: number): 'bull' | 'bear' => (dir === 1 ? 'bull' : 'bear');
+
+/** Alchemist SMC setup as its overlay draws it: POI, sweep, shift line, the shift-leg FVG, the dealing-range 0.5. */
+function alchemistDraw(bars: readonly CrtBar[], r: AlcResult, s: AlcSetup): SetupDraw[] {
+  const d: SetupDraw[] = [];
+  const tS = tAt(bars, s.iShift);
+  d.push({ k: 'line', t0: tAt(bars, s.iTouch), t1: tS, p0: s.poi.price, tone: 'key', label: `POI ${s.poi.type}` });
+  d.push({ k: 'mark', t: tAt(bars, s.iSweep), p: s.sweepPrice, label: 'Swept', tone: 'key', below: s.dir === 1 });
+  d.push({ k: 'line', t0: tAt(bars, s.iSweep), t1: tS, p0: s.shiftLevel, tone: 'info', dash: true, label: 'Shift' });
+  if (s.fvg && s.fvg.hi > s.fvg.lo) d.push({ k: 'zone', t0: tAt(bars, s.fvg.i), t1: tAt(bars, s.iFill ?? s.fvg.i), p0: s.fvg.lo, p1: s.fvg.hi, tone: toneOf(s.dir), label: 'FVG' });
+  const eq = (r.drHi[s.iShift] + r.drLo[s.iShift]) / 2;
+  if (Number.isFinite(eq)) d.push({ k: 'line', t0: tAt(bars, s.iTouch), t1: tS, p0: eq, tone: 'info', dash: true, label: 'EQ' });
+  return d;
+}
+
+/** Alchemy trade as its overlay draws it: the family's lines into the entry, entry -> exit, and each scale-out. */
+function alchemyDraw(bars: readonly CrtBar[], r: AlResult, t: AlTrade): SetupDraw[] {
+  const d: SetupDraw[] = [];
+  for (const ln of r.lines.slice(0, 3)) {
+    if (!Number.isFinite(ln.values[t.i])) continue;
+    let j = Math.max(0, t.i - 10);
+    while (j < t.i && !Number.isFinite(ln.values[j])) j++;
+    if (j === t.i) continue;
+    d.push({ k: 'line', t0: tAt(bars, j), t1: tAt(bars, t.i), p0: ln.values[j], p1: ln.values[t.i], tone: 'info', dash: !!ln.dash, label: ln.title });
+  }
+  if (Number.isFinite(t.exitPx)) d.push({ k: 'line', t0: tAt(bars, t.i), t1: tAt(bars, t.exitI), p0: t.entry, p1: t.exitPx, tone: t.r >= 0 ? 'bull' : 'bear', dash: true });
+  for (const x of t.exits.slice(0, 3)) if (Number.isFinite(x.price)) d.push({ k: 'mark', t: tAt(bars, x.i), p: x.price, label: x.reason.length <= 10 ? x.reason : x.reason.split(' ')[0], tone: 'key', below: t.dir === -1 });
+  return d;
+}
+
+/** 7 Patterns setup as its overlay draws it: the pattern bars, its anchors (nose, mother, 1 / 2...), the naked trendline, 1R. */
+function sevenDraw(bars: readonly CrtBar[], s: SpSignal): SetupDraw[] {
+  const d: SetupDraw[] = [];
+  const i0 = Math.max(0, Math.min(s.i, ...s.marks.map((m) => m.i)));
+  let hi = -Infinity;
+  let lo = Infinity;
+  for (let j = i0; j <= s.i && j < bars.length; j++) {
+    hi = Math.max(hi, bars[j].h);
+    lo = Math.min(lo, bars[j].l);
+  }
+  if (hi >= lo) d.push({ k: 'zone', t0: tAt(bars, i0), t1: tAt(bars, s.i), p0: lo, p1: hi, tone: toneOf(s.dir), label: SP_SHORT[s.pat] });
+  for (const m of s.marks.slice(0, 4)) if (m.label) d.push({ k: 'mark', t: tAt(bars, m.i), p: m.p, label: m.label, tone: toneOf(s.dir), below: m.p <= (bars[m.i]?.l ?? m.p) });
+  if (s.line) d.push({ k: 'line', t0: tAt(bars, s.line.i0), t1: tAt(bars, s.line.i1), p0: s.line.p0, p1: s.line.p1, tone: toneOf(s.dir), dash: true });
+  if (s.fillI !== undefined && s.outcome && Number.isFinite(s.t1)) d.push({ k: 'line', t0: tAt(bars, s.fillI), t1: tAt(bars, s.outcome.exitI), p0: s.t1, tone: 'info', dash: true, label: '1R' });
+  return d;
+}
+
+/** Harmonic pattern as its overlay draws it: the legs X-A-B-C-D (each labelled at its start), D, and the PRZ. */
+function harmonicDraw(bars: readonly CrtBar[], h: HbSignal): SetupDraw[] {
+  const d: SetupDraw[] = [];
+  const pts = h.points.slice(-6);
+  if (!pts.length) return d;
+  for (let k = 0; k + 1 < pts.length; k++) d.push({ k: 'line', t0: tAt(bars, pts[k].i), t1: tAt(bars, pts[k + 1].i), p0: pts[k].p, p1: pts[k + 1].p, tone: 'key', label: pts[k].label });
+  const last = pts[pts.length - 1];
+  d.push({ k: 'mark', t: tAt(bars, last.i), p: last.p, label: last.label, tone: toneOf(h.dir), below: h.dir === 1 });
+  const cI = [...pts].reverse().find((p) => p.label === 'C' || p.label === 'B')?.i ?? last.i;
+  if (h.prz[1] >= h.prz[0]) d.push({ k: 'zone', t0: tAt(bars, cI), t1: tAt(bars, h.entryI ?? last.i), p0: h.prz[0], p1: h.prz[1], tone: toneOf(h.dir), label: 'PRZ' });
+  return d;
+}
+
 const M = 60_000;
 const H = 60 * M;
 const tfName = (ms: number) => (ms >= H ? `${ms / H}h` : `${ms / M}m`);
@@ -80,13 +200,13 @@ const store = <T>(key: string): Partial<T> => {
 };
 
 /** One closed trade (bar indices) → BtTrade; undefined when it is not usable. */
-function trade(bars: readonly CrtBar[], symbol: string, venue: string, x: { dir: 1 | -1; entry?: number; stop?: number; target?: number; iFill?: number; iExit?: number; r?: number; how?: string }): BtTrade | undefined {
+function trade(bars: readonly CrtBar[], symbol: string, venue: string, x: { dir: 1 | -1; entry?: number; stop?: number; target?: number; iFill?: number; iExit?: number; r?: number; how?: string; draw?: SetupDraw[] }): BtTrade | undefined {
   if (x.iFill === undefined || x.iExit === undefined || !Number.isFinite(x.r) || x.entry === undefined || x.stop === undefined) return undefined;
   if (!((x.entry - x.stop) * x.dir > 0)) return undefined;
   const f = bars[x.iFill];
   const e = bars[Math.min(x.iExit, bars.length - 1)];
   if (!f || !e || e.t < f.t) return undefined;
-  return { symbol, venue, dir: x.dir, entry: x.entry, sl: x.stop, tp: x.target !== undefined && Number.isFinite(x.target) ? x.target : undefined, r: x.r!, how: x.how ?? '', tFill: f.t, tExit: e.t };
+  return { symbol, venue, dir: x.dir, entry: x.entry, sl: x.stop, tp: x.target !== undefined && Number.isFinite(x.target) ? x.target : undefined, r: x.r!, how: x.how ?? '', tFill: f.t, tExit: e.t, ...(x.draw?.length ? { draw: x.draw } : {}) };
 }
 const collect = (out: Array<BtTrade | undefined>) => out.filter((t): t is BtTrade => !!t).sort((a, b) => a.tFill - b.tFill);
 const ohlc = (bars: readonly CrtBar[]) => bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c }));
@@ -148,7 +268,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     defaultTf: 15 * M,
     secondaryOnly: true,
     tfProblem: any,
-    run: (bars, symbol, venue, tf) => signalsOf(amdCycleAdapter, bars, symbol, venue, tf),
+    run: amdSignals,
   },
   {
     id: 'mtf-topdown',
@@ -173,10 +293,11 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     },
     run: (bars, symbol, venue) => {
       const q: AlcParams = { ...ALC_DEFAULTS, ...(store<{ q: AlcParams }>('trademax.alchemy.v1').q ?? {}) };
+      const res = runAlchemist(ohlc(bars), q);
       return collect(
-        runAlchemist(ohlc(bars), q)
-          .setups.filter((s) => s.outcome === 'win' || s.outcome === 'loss' || s.outcome === 'timeout')
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.iFill, iExit: s.iExit, r: s.r, how: s.outcome })),
+        res.setups
+          .filter((s) => s.outcome === 'win' || s.outcome === 'loss' || s.outcome === 'timeout')
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.iFill, iExit: s.iExit, r: s.r, how: s.outcome, draw: alchemistDraw(bars, res, s) })),
       );
     },
   },
@@ -191,10 +312,11 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       const st = store<{ fam: AlFamily; p: AlParams }>('trademax.alchemy.v1');
       const fam = (st.fam ?? 'trendCatcher') as AlFamily;
       const cols = { time: bars.map((b) => b.t), open: bars.map((b) => b.o), high: bars.map((b) => b.h), low: bars.map((b) => b.l), close: bars.map((b) => b.c) };
+      const res = runAlchemy(fam, cols, { ...AL_DEFAULTS, ...(st.p ?? {}) });
       return collect(
-        runAlchemy(fam, cols, { ...AL_DEFAULTS, ...(st.p ?? {}) })
-          .trades.filter((t) => !t.open)
-          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop0, iFill: t.i, iExit: t.exitI, r: t.r, how: t.tag })),
+        res.trades
+          .filter((t) => !t.open)
+          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop0, iFill: t.i, iExit: t.exitI, r: t.r, how: t.tag, draw: alchemyDraw(bars, res, t) })),
       );
     },
   },
@@ -211,7 +333,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       return collect(
         runSevenPatterns(ohlc(bars), { enabled: { ...SP_ON, ...(S.sp ?? {}) }, trendFilter: S.spTrend ?? false })
           .signals.filter((s) => !s.cancelled && s.outcome && s.confluence >= minConf)
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.fillI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how })),
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.fillI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how, draw: sevenDraw(bars, s) })),
       );
     },
   },
@@ -227,7 +349,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       return collect(
         runHarmonics(ohlc(bars), { swingK })
           .signals.filter((s) => s.state === 'done' && !s.invalidated && s.outcome)
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.entryI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how })),
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.entryI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how, draw: harmonicDraw(bars, s) })),
       );
     },
   },
@@ -238,12 +360,15 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     about: () => 'Supply / demand zone entries (limit or confirmation) with scale-out targets. Your BS Trading settings.',
     defaultTf: 15 * M,
     tfProblem: any,
-    run: (bars, symbol, venue) =>
-      collect(
-        runBsTrading(ohlc(bars))
-          .trades.filter((t) => t.outcome)
-          .map((t) => trade(bars, symbol, venue, { dir: t.side, entry: t.entry, stop: t.stop, target: t.t2, iFill: t.i, iExit: t.outcome!.exitI, r: t.outcome!.r, how: t.outcome!.how })),
-      ),
+    run: (bars, symbol, venue) => {
+      const res = runBsTrading(ohlc(bars));
+      const zones = new Map(res.zones.map((z) => [z.id, z]));
+      return collect(
+        res.trades
+          .filter((t) => t.outcome)
+          .map((t) => trade(bars, symbol, venue, { dir: t.side, entry: t.entry, stop: t.stop, target: t.t2, iFill: t.i, iExit: t.outcome!.exitI, r: t.outcome!.r, how: t.outcome!.how, draw: bsDraw(bars, t, zones.get(t.zone)) })),
+      );
+    },
   },
   {
     id: 'pristine',
@@ -257,7 +382,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       return collect(
         runPristine(ohlc(bars), { htfMult })
           .signals.filter((s) => !s.cancelled && s.outcome)
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.fillI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how })),
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2, iFill: s.fillI, iExit: s.outcome!.exitI, r: s.outcome!.r, how: s.outcome!.how, draw: pristineDraw(bars, s) })),
       );
     },
   },
@@ -275,7 +400,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       return collect(
         runDoubleRsi(ohlc(bars), p)
           .trades.filter((t) => t.outcome)
-          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp, iFill: t.i, iExit: t.outcome!.exitI, r: t.outcome!.r, how: t.outcome!.how })),
+          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp, iFill: t.i, iExit: t.outcome!.exitI, r: t.outcome!.r, how: t.outcome!.how, draw: drsiDraw(bars, t) })),
       );
     },
   },
@@ -290,7 +415,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       run: (bars, symbol, venue) => {
         const S: DrtSettings = { ...DRT_UI_DEFAULTS, ...store<DrtSettings>('trademax.drt.v1'), profile };
         const res = drtRun(ohlc(bars) as DrtBar[], S);
-        return collect(res.trades.filter((t: DrtTrade) => t.how !== 'open').map((t: DrtTrade) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how })));
+        return collect(res.trades.filter((t: DrtTrade) => t.how !== 'open').map((t: DrtTrade) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how, draw: drtDraw(bars, t) })));
       },
     }),
   ),
@@ -303,7 +428,9 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     tfProblem: any,
     run: (bars, symbol, venue, tf) => {
       const S: DrtHhLlSettings = { ...DRT_HHLL_DEFAULTS, ...store<DrtHhLlSettings>('trademax.drtHhLl.v1') };
-      return collect(drtHhLlRun(ohlc(bars) as DrtBar[], S, tf).trades.filter((t) => t.how !== 'open').map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how })));
+      const res = drtHhLlRun(ohlc(bars) as DrtBar[], S, tf);
+      const lab = new Map(res.swings.map((w) => [`${w.kind}${w.i}`, w.label]));
+      return collect(res.trades.filter((t) => t.how !== 'open').map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how, draw: hhllDraw(bars, t, lab) })));
     },
   },
   {
@@ -319,7 +446,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       return collect(
         runDrtPredictor(ohlc(bars) as DrtBar[], p)
           .signals.filter((s) => s.how !== 'open')
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.i, iExit: s.exitI, r: s.r, how: s.how })),
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.i, iExit: s.exitI, r: s.r, how: s.how, draw: predDraw(bars, s) })),
       );
     },
   },
@@ -334,9 +461,11 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       const bounce = store<{ bounce: boolean }>('trademax.nyOrb.v1').bounce ?? true;
       return collect(
         runOrb(ohlc(bars), { ...DEFAULT_ORB, bounce })
-          .map((d) => d.trade)
-          .filter((t): t is NonNullable<typeof t> => !!t && t.r !== undefined)
-          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how })),
+          .filter((d) => !!d.trade && d.trade.r !== undefined)
+          .map((d) => {
+            const t = d.trade!;
+            return trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how, draw: orbDraw(bars, d) });
+          }),
       );
     },
   },
@@ -353,10 +482,12 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       const p: SpParams = tested
         ? { ...DEFAULT_SP, ...tested.params }
         : { ...DEFAULT_SP, ...(S.trigger ? { trigger: S.trigger } : {}), ...(S.pivot ? { pivot: S.pivot } : {}), ...(S.tpMode ? { tpMode: S.tpMode } : {}), ...(S.slMode ? { slMode: S.slMode } : {}) };
+      const res = runStructurePro(ohlc(bars), p);
+      const brk = new Map(res.breaks.map((b) => [b.i, b]));
       return collect(
-        runStructurePro(ohlc(bars), p)
-          .signals.filter((s) => s.result && !s.result.open)
-          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.sl, target: s.tp[2], iFill: s.i, iExit: s.result!.exitI, r: s.result!.r, how: s.result!.stopped ? 'sl' : `tp${s.result!.hits}` })),
+        res.signals
+          .filter((s) => s.result && !s.result.open)
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.sl, target: s.tp[2], iFill: s.i, iExit: s.result!.exitI, r: s.result!.r, how: s.result!.stopped ? 'sl' : `tp${s.result!.hits}`, draw: tmsDraw(bars, s, brk.get(s.i), res.swings, p.pivot) })),
       );
     },
   },
@@ -387,7 +518,241 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
         },
       );
       // No R field: a win pays its planned R:R, a loss −1R.
-      return collect(r.trades.filter((t) => t.result !== 'open').map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.sl, target: t.tp, iFill: t.i, iExit: t.exitI, r: t.result === 'win' ? t.rr : -1, how: t.result })));
+      return collect(r.trades.filter((t) => t.result !== 'open').map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.sl, target: t.tp, iFill: t.i, iExit: t.exitI, r: t.result === 'win' ? t.rr : -1, how: t.result, draw: pfDraw(bars, t, r.spine) })));
+    },
+  },
+  {
+    id: 'spike-sniper',
+    name: 'Spike Sniper (synthetics)',
+    group: 'Liquidity & SMC',
+    about: () =>
+      'Synthetic markets only (Deriv Boom / Crash / Jump / Step / Volatility, Weltrade SyntX): a return to a level where spikes started or ended repeatedly → trade the next spike, entry at the next open, stop beyond the level. Your Spike Sniper settings, or the walk-forward tuned ones per family (tuned on older history: a backtest over that history is partly in-sample).',
+    defaultTf: M,
+    tfProblem: (tf, symbol) => (symbol !== undefined && !spikeGroup(symbol) ? 'synthetic markets only (Deriv synthetics, Weltrade SyntX)' : tf > 15 * M ? 'built for 1m–15m charts' : ''),
+    run: (bars, symbol, venue) => {
+      const g = spikeGroup(symbol);
+      if (!g) return [];
+      const p = spikeParamsFor(g.key, store('trademax.spikeSniper.v1'));
+      const r = runSpikeSniper(ohlc(bars), p, g.family);
+      return collect(
+        r.trades
+          .filter((t) => t.status === 'win' || t.status === 'loss' || t.status === 'timeout')
+          .map((t) => {
+            const t0 = tAt(bars, t.born);
+            const tx = tAt(bars, t.iExit!);
+            const draw: SetupDraw[] = [
+              { k: 'line', t0, t1: tx, p0: t.level, tone: 'key', label: `Spike level ×${t.touches}` },
+              { k: 'zone', t0: tAt(bars, t.i), t1: tx, p0: t.level + p.tolK * t.scale, p1: t.level - p.tolK * t.scale, tone: toneOf(t.dir), label: t.dir === 1 ? 'Next spike ↑' : 'Next spike ↓' },
+              { k: 'mark', t: tAt(bars, t.i), p: t.dir === 1 ? bars[t.i].l : bars[t.i].h, label: 'Return', tone: toneOf(t.dir), below: t.dir === 1 },
+              { k: 'line', t0: tAt(bars, t.iFill), t1: tx, p0: t.target, tone: 'bull', dash: true, label: 'TP' },
+              { k: 'line', t0: tAt(bars, t.iFill), t1: tx, p0: t.stop, tone: 'bear', dash: true, label: 'SL' },
+            ];
+            if (t.spikeHit !== undefined) draw.push({ k: 'mark', t: tx, p: t.dir === 1 ? bars[t.iExit!].h : bars[t.iExit!].l, label: t.spikeHit ? 'Spike came' : 'No spike', tone: 'info', below: t.dir !== 1 });
+            return trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.iFill, iExit: t.iExit, r: t.r, how: t.status, draw });
+          }),
+      );
     },
   },
 ];
+
+// ── Setup drawings for bs-trading … pressure-flip: what each tool's chart overlay draws for that setup, from the
+// engine's own result objects. Display only: never changes a trade's values or which trades are produced. ──
+type BsTradeB = import('../indicators/bsTrading').BsTrade;
+type BsZoneB = import('../indicators/bsTrading').BsZone;
+type PvSignalB = import('../indicators/pristineOptions').PvSignal;
+type DrsiTradeB = import('../indicators/doubleRsi').DrsiTrade;
+type PredSignalB = import('../indicators/drtPredictor').PredSignal;
+type OrbDayB = import('../indicators/nyOrbFvg').OrbDay;
+type SpSignalB = import('../indicators/tmStructurePro').SpSignal;
+type SpBreakB = import('../indicators/tmStructurePro').SpBreak;
+type SpSwingB = import('../indicators/tmStructurePro').SpResult['swings'][number];
+type PfTradeB = import('../indicators/pressureFlip').PfTrade;
+
+/** Bar open time at index i (clamped). */
+function tAtB(bars: readonly CrtBar[], i: number): number {
+  return bars[Math.max(0, Math.min(bars.length - 1, i))].t;
+}
+/** Only pieces with finite times / prices; undefined when nothing is left. */
+function okB(d: SetupDraw[]): SetupDraw[] | undefined {
+  const fin = (x: number | undefined) => x === undefined || Number.isFinite(x);
+  const out = d.filter((x) => (x.k === 'mark' ? Number.isFinite(x.t) && Number.isFinite(x.p) : Number.isFinite(x.t0) && Number.isFinite(x.t1) && Number.isFinite(x.p0) && fin(x.p1)));
+  return out.length ? out : undefined;
+}
+function sideB(dir: number): 'bull' | 'bear' {
+  return dir === 1 ? 'bull' : 'bear';
+}
+
+/** BS Trading: the supply / demand zone (base → exit, proximal–distal), its type at the leg-out, T1 / T2 zone targets. */
+function bsDraw(bars: readonly CrtBar[], t: BsTradeB, z: BsZoneB | undefined): SetupDraw[] | undefined {
+  if (!z || !t.outcome) return undefined;
+  const t0 = tAtB(bars, z.baseStart);
+  const t1 = tAtB(bars, t.outcome.exitI);
+  const tf = tAtB(bars, t.i);
+  const leg = bars[Math.min(bars.length - 1, z.legEnd)];
+  const d: SetupDraw[] = [
+    { k: 'zone', t0, t1, p0: z.proximal, p1: z.distal, tone: sideB(z.side), label: z.side === 1 ? 'Demand' : 'Supply' },
+    { k: 'mark', t: leg.t, p: z.side === 1 ? leg.h : leg.l, label: z.type, tone: 'info', below: z.side !== 1 },
+    { k: 'line', t0: tf, t1, p0: t.t1, tone: 'key', dash: true, label: 'T1 zone' },
+  ];
+  if (t.withTrend) d.push({ k: 'line', t0: tf, t1, p0: t.t2, tone: 'key', dash: true, label: 'T2 zone' });
+  return okB(d);
+}
+
+/** Pristine: the run of same-colour bars, the reversal bar (COG / tail), T1 at the 20 SMA. */
+function pristineDraw(bars: readonly CrtBar[], s: PvSignalB): SetupDraw[] | undefined {
+  if (!s.outcome || s.fillI === undefined) return undefined;
+  const rb = bars[s.i];
+  const i0 = Math.max(0, s.i - s.run);
+  let hi = -Infinity;
+  let lo = Infinity;
+  for (let x = i0; x < s.i; x++) {
+    hi = Math.max(hi, bars[x].h);
+    lo = Math.min(lo, bars[x].l);
+  }
+  const t1 = tAtB(bars, s.outcome.exitI);
+  const d: SetupDraw[] = [{ k: 'mark', t: rb.t, p: s.dir === 1 ? rb.l : rb.h, label: s.trigger, tone: sideB(s.dir), below: s.dir === 1 }];
+  if (s.run > 0 && hi > lo) d.push({ k: 'zone', t0: bars[i0].t, t1: rb.t, p0: hi, p1: lo, tone: sideB(-s.dir), label: `${s.run} bars` });
+  d.push({ k: 'line', t0: tAtB(bars, s.fillI), t1, p0: s.t1, tone: 'key', dash: true, label: 'T1 SMA' });
+  return okB(d);
+}
+
+/** Double RSI: the pullback's extreme (the stop's reference) and the RSI trigger candle. */
+function drsiDraw(bars: readonly CrtBar[], t: DrsiTradeB): SetupDraw[] | undefined {
+  const pb = bars[t.pbI];
+  const sb = bars[t.i];
+  if (!pb || !sb) return undefined;
+  return okB([
+    { k: 'mark', t: pb.t, p: t.dir === 1 ? pb.l : pb.h, label: 'PB', tone: 'key', below: t.dir === 1 },
+    { k: 'line', t0: pb.t, t1: sb.t, p0: t.dir === 1 ? pb.l : pb.h, p1: sb.c, tone: 'info', dash: true },
+    { k: 'mark', t: sb.t, p: t.dir === 1 ? sb.l : sb.h, label: 'RSI', tone: sideB(t.dir), below: t.dir === 1 },
+  ]);
+}
+
+/** DRH / 75 / 50 / 25DRT / DRL of a dealing range from t0 to t1. */
+function drtLinesB(lo: number, hi: number, t0: number, t1: number): SetupDraw[] {
+  const at = (f: number) => lo + f * (hi - lo);
+  return [
+    { k: 'line', t0, t1, p0: hi, tone: 'key', label: 'DRH' },
+    { k: 'line', t0, t1, p0: at(0.75), tone: 'info', dash: true, label: '75DRT' },
+    { k: 'line', t0, t1, p0: at(0.5), tone: 'key', dash: true, label: '50DRT' },
+    { k: 'line', t0, t1, p0: at(0.25), tone: 'info', dash: true, label: '25DRT' },
+    { k: 'line', t0, t1, p0: lo, tone: 'key', label: 'DRL' },
+  ];
+}
+
+/** DRT: the dealing range (premium / discount halves) with its DRT lines and the raid / sweep. */
+function drtDraw(bars: readonly CrtBar[], t: DrtTrade): SetupDraw[] | undefined {
+  const r = t.range;
+  if (!r || !Number.isFinite(r.lo) || !Number.isFinite(r.hi)) return undefined;
+  const t0 = tAtB(bars, r.originI ?? r.sweepI);
+  const t1 = tAtB(bars, t.exitI);
+  const mid = (r.hi + r.lo) / 2;
+  const d: SetupDraw[] = [
+    { k: 'zone', t0, t1, p0: r.hi, p1: mid, tone: 'bear', label: 'Premium' },
+    { k: 'zone', t0, t1, p0: mid, p1: r.lo, tone: 'bull', label: 'Discount' },
+    ...drtLinesB(r.lo, r.hi, t0, t1),
+  ];
+  if (Number.isFinite(r.raided) && bars[r.sweepI]) d.push({ k: 'mark', t: bars[r.sweepI].t, p: r.raided, label: r.profile === 'continuation' ? 'Sweep' : r.trigger === 'rebalance' ? 'FVG' : 'Raid', tone: 'key', below: r.dir === 1 });
+  return okB(d);
+}
+
+/** DRT HH / LL: the range from the leg's origin swing to the new HH / LL, the DRT lines and both swings. */
+function hhllDraw(bars: readonly CrtBar[], t: DrtTrade, lab: Map<string, string | undefined>): SetupDraw[] | undefined {
+  const r = t.range;
+  if (!r || !Number.isFinite(r.lo) || !Number.isFinite(r.hi)) return undefined;
+  const oI = r.originI ?? r.sweepI;
+  const t0 = tAtB(bars, oI);
+  const t1 = tAtB(bars, t.exitI);
+  const up = r.dir === 1;
+  return okB([
+    { k: 'zone', t0, t1, p0: r.hi, p1: r.lo, tone: 'key', label: 'Range' },
+    ...drtLinesB(r.lo, r.hi, t0, t1),
+    { k: 'mark', t: t0, p: up ? r.lo : r.hi, label: lab.get(`${up ? 'low' : 'high'}${oI}`) || (up ? 'HL' : 'LH'), tone: sideB(r.dir), below: up },
+    { k: 'mark', t: tAtB(bars, r.sweepI), p: up ? r.hi : r.lo, label: up ? 'HH' : 'LL', tone: sideB(r.dir), below: !up },
+  ]);
+}
+
+/** DRT Predictor: the order block it fired from (with its mean threshold) and the range's DRT lines. */
+function predDraw(bars: readonly CrtBar[], s: PredSignalB): SetupDraw[] | undefined {
+  if (s.exitI === undefined || s.targets.length < 3 || !bars[s.obI] || !bars[s.i]) return undefined;
+  // The targets are [50, 25 / 75, range extreme] of the range at the signal: rebuild its levels.
+  const l50 = s.targets[0];
+  const ext = s.targets[2];
+  const lo = s.dir === -1 ? ext : 2 * l50 - ext;
+  const hi = s.dir === -1 ? 2 * l50 - ext : ext;
+  const l75 = lo + 0.75 * (hi - lo);
+  const l25 = lo + 0.25 * (hi - lo);
+  // The order block as the engine merges it (≤ 3 same-colour candles in the extreme zone).
+  const same = (x: number) => (s.dir === -1 ? bars[x].c > bars[x].o && bars[x].h >= l75 : bars[x].c < bars[x].o && bars[x].l <= l25);
+  let i1 = s.obI;
+  while (i1 - s.obI < 2 && i1 + 1 < s.i && same(i1 + 1)) i1++;
+  let top = -Infinity;
+  let bot = Infinity;
+  for (let x = s.obI; x <= i1; x++) {
+    top = Math.max(top, s.dir === -1 ? bars[x].h : bars[x].o);
+    bot = Math.min(bot, s.dir === -1 ? bars[x].o : bars[x].l);
+  }
+  const t0 = bars[s.obI].t;
+  const t1 = tAtB(bars, s.exitI);
+  const d: SetupDraw[] = [
+    { k: 'zone', t0, t1, p0: top, p1: bot, tone: sideB(s.dir), label: 'OB' },
+    { k: 'line', t0, t1, p0: (top + bot) / 2, tone: sideB(s.dir), dash: true, label: 'MT' },
+    ...drtLinesB(lo, hi, t0, t1),
+  ];
+  if (s.at9) d.push({ k: 'mark', t: bars[s.i].t, p: s.dir === -1 ? bars[s.i].h : bars[s.i].l, label: '9AM', tone: 'info', below: s.dir === 1 });
+  return okB(d);
+}
+
+/** NY 9:00 ORB: the opening-range candle box, its high / low carried to the exit, and the FVG outside it. */
+function orbDraw(bars: readonly CrtBar[], d: OrbDayB): SetupDraw[] | undefined {
+  const t = d.trade;
+  if (!t || t.exitI === undefined) return undefined;
+  const r0 = tAtB(bars, d.r0);
+  const tx = tAtB(bars, t.exitI);
+  const out: SetupDraw[] = [
+    { k: 'zone', t0: r0, t1: tAtB(bars, d.r1), p0: d.hi, p1: d.lo, tone: 'key', label: 'ORB' },
+    { k: 'line', t0: r0, t1: tx, p0: d.hi, tone: 'key', dash: true, label: 'ORB H' },
+    { k: 'line', t0: r0, t1: tx, p0: d.lo, tone: 'key', dash: true, label: 'ORB L' },
+  ];
+  if (d.fvg) out.push({ k: 'zone', t0: tAtB(bars, d.fvg.i - 1), t1: tAtB(bars, t.i), p0: d.fvg.top, p1: d.fvg.bot, tone: sideB(d.fvg.dir), label: 'FVG' });
+  return okB(out);
+}
+
+/** TM Structure Pro: the BOS / CHoCH that fired, the swing it broke, the stop's swing and TP1 / TP2. */
+function tmsDraw(bars: readonly CrtBar[], s: SpSignalB, b: SpBreakB | undefined, swings: readonly SpSwingB[], pivot: number): SetupDraw[] | undefined {
+  if (!s.result) return undefined;
+  const ts = tAtB(bars, s.i);
+  const tx = tAtB(bars, s.result.exitI);
+  const d: SetupDraw[] = [];
+  if (b) {
+    const from = tAtB(bars, b.from);
+    d.push({ k: 'line', t0: from, t1: ts, p0: b.level, tone: sideB(b.dir), dash: b.kind === 'CHoCH', label: b.kind });
+    const sw = swings.find((w) => w.i === b.from && w.kind === (b.dir === 1 ? 'high' : 'low'));
+    d.push({ k: 'mark', t: from, p: b.level, label: sw?.label || (b.dir === 1 ? 'High' : 'Low'), tone: 'info', below: b.dir !== 1 });
+  }
+  // The opposite swing known at the signal (the 'swing' stop's reference).
+  const k = Math.max(1, Math.round(pivot));
+  const want = s.dir === 1 ? 'low' : 'high';
+  for (let q = swings.length - 1; q >= 0; q--) {
+    const w = swings[q];
+    if (w.kind !== want || w.i + k > s.i) continue;
+    d.push({ k: 'mark', t: tAtB(bars, w.i), p: w.price, label: w.label || 'Swing', tone: 'info', below: s.dir === 1 });
+    break;
+  }
+  d.push({ k: 'line', t0: ts, t1: tx, p0: s.tp[0], tone: 'key', dash: true, label: 'TP1' });
+  d.push({ k: 'line', t0: ts, t1: tx, p0: s.tp[1], tone: 'key', dash: true, label: 'TP2' });
+  return okB(d);
+}
+
+/** Pressure flip: the exhaustion move into the flip, the spine, the rejection wick and the flip candle. */
+function pfDraw(bars: readonly CrtBar[], t: PfTradeB, spine: readonly number[]): SetupDraw[] | undefined {
+  const b = bars[t.i];
+  if (!b || t.exitI === undefined) return undefined;
+  const j = Math.max(0, t.i - DEFAULT_PF.lookback);
+  const tx = tAtB(bars, t.exitI);
+  const d: SetupDraw[] = [{ k: 'line', t0: bars[j].t, t1: b.t, p0: bars[j].c, p1: b.c, tone: sideB(-t.dir), label: 'Move' }];
+  if (Number.isFinite(spine[j]) && Number.isFinite(spine[t.i])) d.push({ k: 'line', t0: bars[j].t, t1: b.t, p0: spine[j], p1: spine[t.i], tone: 'info', label: 'Spine' });
+  d.push({ k: 'zone', t0: b.t, t1: tx, p0: t.dir === 1 ? b.l : b.h, p1: t.dir === 1 ? Math.min(b.o, b.c) : Math.max(b.o, b.c), tone: sideB(t.dir), label: 'Wick' });
+  d.push({ k: 'mark', t: b.t, p: t.dir === 1 ? b.l : b.h, label: 'Flip', tone: sideB(t.dir), below: t.dir === 1 });
+  return okB(d);
+}

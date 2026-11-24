@@ -5,18 +5,18 @@
  */
 import { tfDivides } from '../core/timeframes';
 import type { CrtBar } from '../indicators/crt';
-import { runAmdFractal } from '../indicators/amdFractal';
-import { runCrtIrl } from '../indicators/crtIrl';
-import { ENGULF_DEFAULTS, EngulfParams, runEngulf } from '../indicators/engulfingBar';
-import { ICC_DEFAULTS, IccParams, runIcc } from '../indicators/icc';
-import { runPoiCisd } from '../indicators/poiCisd';
-import { runSniper, SNIPER_DEFAULTS, SniperParams } from '../indicators/sniperDemand';
-import { runSweepsIfvg } from '../indicators/sweepsIfvg';
+import { type AfCandle, runAmdFractal } from '../indicators/amdFractal';
+import { type CiSetup, runCrtIrl } from '../indicators/crtIrl';
+import { ENGULF_DEFAULTS, EngulfParams, type EngulfSetup, runEngulf } from '../indicators/engulfingBar';
+import { ICC_DEFAULTS, IccParams, type IccResult, type IccSetup, runIcc } from '../indicators/icc';
+import { type PcLeg, runPoiCisd } from '../indicators/poiCisd';
+import { runSniper, SNIPER_DEFAULTS, SniperParams, type SniperSetup } from '../indicators/sniperDemand';
+import { type IfvgSignal, runSweepsIfvg } from '../indicators/sweepsIfvg';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from '../ui/amdFractalMount';
 import { loadCrtIrlUi } from '../ui/crtIrlMount';
 import { loadPoiCisdUi } from '../ui/poiCisdMount';
 import { loadSweepsIfvgUi, sweepsIfvgParamsFor } from '../ui/sweepsIfvgMount';
-import type { BtTrade } from './metrics';
+import type { BtTrade, DrawTone, SetupDraw } from './metrics';
 import { MORE_STRATEGIES } from './strategiesMore';
 
 const M = 60_000;
@@ -45,8 +45,11 @@ export interface ReportStrategy {
   /** One line on what is traded and which saved settings apply. */
   about: () => string;
   defaultTf: number;
-  /** Why this chart timeframe cannot run the strategy ('' = it can). */
-  tfProblem: (tf: number) => string;
+  /**
+   * Why this chart timeframe cannot run the strategy ('' = it can). With `symbol`: also why that market cannot (e.g.
+   * a synthetic-only strategy on forex); the Report skips the market for this strategy then.
+   */
+  tfProblem: (tf: number, symbol?: string) => string;
   /** Closed trades on these bars (oldest first). */
   run: (bars: CrtBar[], symbol: string, venue: string, tf: number) => BtTrade[];
 }
@@ -61,6 +64,8 @@ interface Raw {
   iExit?: number;
   how?: string;
   status?: string;
+  /** The setup's drawing (see SetupDraw). */
+  draw?: SetupDraw[];
 }
 const OPEN = new Set(['open', 'pending', 'indication', 'correction']);
 function toTrades(bars: readonly CrtBar[], symbol: string, venue: string, raws: Raw[]): BtTrade[] {
@@ -72,14 +77,14 @@ function toTrades(bars: readonly CrtBar[], symbol: string, venue: string, raws: 
       if (!last || x.entry === undefined || x.sl === undefined || !((x.entry - x.sl) * x.dir > 0)) continue;
       const f = x.iFill !== undefined ? bars[x.iFill] : undefined;
       const risk = Math.abs(x.entry - x.sl);
-      out.push({ symbol, venue, dir: x.dir, entry: x.entry, sl: x.sl, tp: x.tp, r: f ? ((last.c - x.entry) * x.dir) / risk : 0, how: f ? 'open' : 'waiting', tFill: f ? f.t : last.t, tExit: last.t, open: true, pending: !f });
+      out.push({ symbol, venue, dir: x.dir, entry: x.entry, sl: x.sl, tp: x.tp, r: f ? ((last.c - x.entry) * x.dir) / risk : 0, how: f ? 'open' : 'waiting', tFill: f ? f.t : last.t, tExit: last.t, open: true, pending: !f, ...(x.draw?.length ? { draw: x.draw } : {}) });
       continue;
     }
     if (!Number.isFinite(x.r) || x.iFill === undefined || x.iExit === undefined) continue;
     const f = bars[x.iFill];
     const e = bars[x.iExit];
     if (!f || !e || x.entry === undefined || x.sl === undefined) continue;
-    out.push({ symbol, venue, dir: x.dir, entry: x.entry, sl: x.sl, tp: x.tp, r: x.r!, how: x.how ?? x.status ?? '', tFill: f.t, tExit: e.t });
+    out.push({ symbol, venue, dir: x.dir, entry: x.entry, sl: x.sl, tp: x.tp, r: x.r!, how: x.how ?? x.status ?? '', tFill: f.t, tExit: e.t, ...(x.draw?.length ? { draw: x.draw } : {}) });
   }
   return out.sort((a, b) => a.tFill - b.tFill);
 }
@@ -91,6 +96,117 @@ const saved = <P>(key: string, def: P): P => {
     return { ...def };
   }
 };
+
+// ── Setup drawings (display only: what each strategy's chart overlay draws for that setup, from the same result) ──
+type Bars = readonly CrtBar[];
+/** Bar open time of index i (clamped; undefined = the last bar). */
+const tAt = (bars: Bars, i: number | undefined): number => bars[Math.max(0, Math.min(bars.length - 1, i ?? bars.length - 1))].t;
+const toneOf = (dir: number): DrawTone => (dir === 1 ? 'bull' : 'bear');
+
+/** POI·CISD (poiCisdMount): the POIs, BOS, DOL, mitigation high / low, sweep, CISD level and the CISD FVG. */
+function poiCisdDraw(bars: Bars, L: PcLeg): SetupDraw[] {
+  const T = L.trade!;
+  const tone = toneOf(L.dir);
+  const tEnd = tAt(bars, T.iExit);
+  const d: SetupDraw[] = [];
+  for (const z of L.pois.slice(0, 2)) d.push({ k: 'zone', t0: z.t, t1: z.failT ?? tEnd, p0: z.top, p1: z.bot, tone, label: z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim' });
+  d.push({ k: 'line', t0: L.origin.t, t1: L.tBosCandle, p0: L.bosLevel, tone, dash: true, label: 'BOS' });
+  d.push({ k: 'line', t0: L.dolT, t1: tEnd, p0: L.dol, tone: 'key', dash: true, label: 'DOL' });
+  if (L.mh) d.push({ k: 'line', t0: L.mh.t, t1: L.sweep ? tAt(bars, L.sweep.i) : L.mh.t, p0: L.mh.price, tone: 'info', dash: true, label: L.dir === -1 ? 'M high' : 'M low' });
+  if (L.sweep) d.push({ k: 'mark', t: tAt(bars, L.sweep.i), p: L.sweep.price, label: 'Sweep', tone: 'info', below: L.dir === 1 });
+  if (L.cisd) d.push({ k: 'line', t0: tAt(bars, L.cisd.iRun), t1: tAt(bars, L.cisd.i), p0: L.cisd.level, tone, label: 'CISD' });
+  if (T.fvg) d.push({ k: 'zone', t0: tAt(bars, L.cisd?.i ?? T.iArm), t1: T.iFill !== undefined ? tAt(bars, T.iFill) : tEnd, p0: T.fvg.top, p1: T.fvg.bot, tone, label: 'FVG' });
+  return d;
+}
+
+/** CRT·IRL (crtIrlMount): the CRT range, C2's sweep, TP1 / TP2, the IRL FVG or ERL swing, the LTF shift and FVG. */
+function crtIrlDraw(bars: Bars, s: CiSetup): SetupDraw[] {
+  const T = s.trade!;
+  const tone = toneOf(s.dir);
+  const tEnd = tAt(bars, T.iExit);
+  const d: SetupDraw[] = [{ k: 'zone', t0: s.t1, t1: tEnd, p0: s.crh, p1: s.crl, tone: 'key', label: 'CRT' }];
+  d.push({ k: 'mark', t: s.t2, p: s.sweep, label: 'Sweep', tone: 'info', below: s.dir === 1 });
+  d.push({ k: 'line', t0: s.tConf, t1: tEnd, p0: s.tp1, tone: 'key', dash: true, label: 'TP1' });
+  if (s.tp2 !== undefined) d.push({ k: 'line', t0: s.tConf, t1: tEnd, p0: s.tp2, tone: 'key', dash: true, label: 'TP2' });
+  const irl = s.atIrl ?? s.drawIrl;
+  if (irl) d.push({ k: 'zone', t0: irl.t, t1: s.tConf, p0: irl.top, p1: irl.bot, tone: toneOf(irl.dir), label: s.atIrl ? 'IRL' : 'IRL draw' });
+  if (s.tookErl) d.push({ k: 'line', t0: s.tookErl.t, t1: s.t2, p0: s.tookErl.price, tone: 'info', dash: true, label: 'ERL' });
+  if (T.iMss !== undefined && T.mssLevel !== undefined) d.push({ k: 'line', t0: s.tConf, t1: tAt(bars, T.iMss), p0: T.mssLevel, tone, label: 'MSS' });
+  if (T.fvgTop !== undefined && T.fvgBot !== undefined) d.push({ k: 'zone', t0: tAt(bars, T.iArm ?? T.iMss), t1: T.iFill !== undefined ? tAt(bars, T.iFill) : tEnd, p0: T.fvgTop, p1: T.fvgBot, tone, label: 'FVG' });
+  return d;
+}
+
+/** AMD Fractal (amdFractalMount): the higher-timeframe candle, its open, segment #1 (accumulation), the manipulation
+ *  extreme, the reclaim of the open and the distribution. */
+function amdDraw(bars: Bars, k: AfCandle): SetupDraw[] {
+  const T = k.trade!;
+  const d: SetupDraw[] = [{ k: 'zone', t0: k.t, t1: k.tEnd, p0: k.h, p1: k.l, tone: 'info', label: 'PO3' }];
+  d.push({ k: 'line', t0: k.t, t1: k.tEnd, p0: k.o, tone: 'key', dash: true, label: 'Open' });
+  const s1 = k.segs[0];
+  if (s1 && k.segs.length > 1) d.push({ k: 'zone', t0: s1.t, t1: k.segs[1].t, p0: s1.h, p1: s1.l, tone: 'key', label: 'Acc' });
+  let iSw = -1;
+  for (let i = k.i0; i <= T.iSig && iSw < 0; i++) if (bars[i].l === T.sweep || bars[i].h === T.sweep) iSw = i;
+  if (iSw >= 0) d.push({ k: 'mark', t: bars[iSw].t, p: T.sweep, label: 'Manip', tone: 'info', below: T.sweep < k.o });
+  d.push({ k: 'mark', t: bars[T.iSig].t, p: bars[T.iSig].c, label: 'Reclaim', tone: toneOf(T.dir), below: T.dir === 1 });
+  if (k.iDis !== undefined && k.iDis <= k.i1) d.push({ k: 'mark', t: bars[k.iDis].t, p: bars[k.iDis].c, label: 'Dist', tone: 'info', below: bars[k.iDis].c < k.o });
+  return d;
+}
+
+/** Sniper (sniperDemandMount): the wave, the demand / supply candle zone and its 50 % level. */
+function sniperDraw(bars: Bars, s: SniperSetup): SetupDraw[] {
+  const tone = toneOf(s.dir);
+  const tEnd = tAt(bars, s.iExit);
+  return [
+    { k: 'line', t0: tAt(bars, s.waveStart.i), t1: tAt(bars, s.waveEnd.i), p0: s.waveStart.p, p1: s.waveEnd.p, tone: 'info', label: 'Wave' },
+    { k: 'mark', t: tAt(bars, s.waveEnd.i), p: s.waveEnd.p, label: s.dir === 1 ? 'HH' : 'LL', tone: 'info', below: s.dir === -1 },
+    { k: 'zone', t0: tAt(bars, s.zone.i0), t1: tEnd, p0: s.zone.hi, p1: s.zone.lo, tone, label: s.dir === 1 ? 'Demand' : 'Supply' },
+    { k: 'line', t0: tAt(bars, s.zone.i0), t1: tEnd, p0: s.p50, tone: 'key', dash: true, label: '50%' },
+  ];
+}
+
+/** Sweeps → IFVG (sweepsIfvgMount): the swept swing level, the sweep box and the inverse FVG (original gap range). */
+function sweepsIfvgDraw(bars: Bars, s: IfvgSignal): SetupDraw[] {
+  const tone = toneOf(s.dir);
+  const tEnd = tAt(bars, s.iExit);
+  const w = s.sweep;
+  return [
+    { k: 'line', t0: tAt(bars, w.levelI), t1: tAt(bars, w.i), p0: w.level, tone: 'key', dash: true, label: 'Swing' },
+    { k: 'zone', t0: tAt(bars, w.i), t1: tAt(bars, w.iEnd), p0: w.level, p1: w.extreme, tone: 'info', label: 'Sweep' },
+    { k: 'zone', t0: tAt(bars, s.ifvg.iOrigin), t1: s.ifvg.iEnd !== undefined ? tAt(bars, s.ifvg.iEnd) : tEnd, p0: s.ifvg.top, p1: s.ifvg.bottom, tone, label: 'IFVG' },
+    { k: 'mark', t: tAt(bars, s.i), p: s.dir === 1 ? s.ifvg.top : s.ifvg.bottom, label: 'Inv', tone, below: s.dir === -1 },
+  ];
+}
+
+/** Engulfing bar (engulfingBarMount): the engulfing bar and its 0.25 / 0.5 / 0.75 quadrant levels. */
+function engulfDraw(bars: Bars, s: EngulfSetup): SetupDraw[] {
+  const tEnd = tAt(bars, s.iExit ?? s.i + 1);
+  const t0 = tAt(bars, s.i);
+  return [
+    { k: 'zone', t0, t1: tAt(bars, s.i + 1), p0: s.hi, p1: s.lo, tone: toneOf(s.dir), label: 'EB' },
+    { k: 'line', t0, t1: tEnd, p0: s.levels[1], tone: 'key', dash: true, label: '0.25' },
+    { k: 'line', t0, t1: tEnd, p0: s.levels[2], tone: 'key', dash: true, label: '0.5' },
+    { k: 'line', t0, t1: tEnd, p0: s.levels[3], tone: 'key', dash: true, label: '0.75' },
+  ];
+}
+
+/** ICC (iccMount): the swing points, the level of interest, the higher low / lower high that must hold, and the
+ *  indication / correction / shift markers. */
+function iccDraw(bars: Bars, r: IccResult, s: IccSetup): SetupDraw[] {
+  const tone = toneOf(s.dir);
+  const st = (i: number) => r.struct[i]?.t ?? bars[0].t;
+  const tEnd = tAt(bars, s.iExit);
+  const t2 = st(s.s2.i);
+  const d: SetupDraw[] = [
+    { k: 'mark', t: st(s.s1.i), p: s.s1.p, label: s.dir === 1 ? 'L' : 'H', tone: 'info', below: s.dir === 1 },
+    { k: 'mark', t: t2, p: s.s2.p, label: s.dir === 1 ? 'H' : 'L', tone: 'info', below: s.dir === -1 },
+    { k: 'line', t0: t2, t1: tEnd, p0: s.loi, tone: 'key', dash: true, label: 'LOI' },
+    { k: 'line', t0: t2, t1: tEnd, p0: s.guard, tone: 'info', dash: true, label: s.dir === 1 ? 'HL' : 'LH' },
+    { k: 'mark', t: tAt(bars, s.iInd), p: s.loi, label: 'I', tone, below: s.dir === -1 },
+  ];
+  if (s.iCorr !== undefined) d.push({ k: 'mark', t: tAt(bars, s.iCorr), p: s.corrExtreme ?? s.loi, label: 'C', tone, below: s.dir === 1 });
+  if (s.iShift !== undefined) d.push({ k: 'mark', t: tAt(bars, s.iShift), p: bars[s.iShift].c, label: 'Shift', tone: 'info', below: s.dir === 1 });
+  return d;
+}
 
 const BASE_STRATEGIES: ReportStrategy[] = [
   {
@@ -105,7 +221,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
     run: (bars, symbol, venue) => {
       const u = loadPoiCisdUi();
       const r = runPoiCisd(bars, u.htf, u.mtf, u.p);
-      return toTrades(bars, symbol, venue, r.legs.filter((L) => L.trade).map((L) => ({ dir: L.dir, ...L.trade! })));
+      return toTrades(bars, symbol, venue, r.legs.filter((L) => L.trade).map((L) => ({ dir: L.dir, ...L.trade!, draw: poiCisdDraw(bars, L) })));
     },
   },
   {
@@ -121,7 +237,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
         bars,
         symbol,
         venue,
-        r.setups.filter((s) => s.trade && s.grade !== '—').map((s) => ({ dir: s.dir, ...s.trade!, tp: s.tp2 ?? s.tp1 })),
+        r.setups.filter((s) => s.trade && s.grade !== '—').map((s) => ({ dir: s.dir, ...s.trade!, tp: s.tp2 ?? s.tp1, draw: crtIrlDraw(bars, s) })),
       );
     },
   },
@@ -140,7 +256,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
       const u = loadAmdFractalUi();
       const [ltf, htf] = afPairOf(u);
       const r = runAmdFractal(bars, ltf, htf, u.p, tf);
-      return toTrades(bars, symbol, venue, r.candles.filter((k) => k.trade).map((k) => ({ ...k.trade!, how: k.trade!.how })));
+      return toTrades(bars, symbol, venue, r.candles.filter((k) => k.trade).map((k) => ({ ...k.trade!, how: k.trade!.how, draw: amdDraw(bars, k) })));
     },
   },
   {
@@ -151,7 +267,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
     tfProblem: () => '',
     run: (bars, symbol, venue) => {
       const r = runSniper(bars, saved<SniperParams>('trademax.sniper.v1', SNIPER_DEFAULTS));
-      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status })));
+      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status, draw: sniperDraw(bars, s) })));
     },
   },
   {
@@ -162,7 +278,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
     tfProblem: () => '',
     run: (bars, symbol, venue, tf) => {
       const r = runSweepsIfvg(bars, sweepsIfvgParamsFor(loadSweepsIfvgUi(), symbol, tf));
-      return toTrades(bars, symbol, venue, r.signals.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status })));
+      return toTrades(bars, symbol, venue, r.signals.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status, draw: sweepsIfvgDraw(bars, s) })));
     },
   },
   {
@@ -173,7 +289,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
     tfProblem: () => '',
     run: (bars, symbol, venue) => {
       const r = runEngulf(bars, saved<EngulfParams>('trademax.engulf.v1', ENGULF_DEFAULTS));
-      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status })));
+      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status, draw: engulfDraw(bars, s) })));
     },
   },
   {
@@ -186,7 +302,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
       const { blackouts: _b, ...def } = ICC_DEFAULTS;
       const p: Partial<IccParams> = { ...saved('trademax.icc.v1', def), blackouts: [] };
       const r = runIcc(bars, p);
-      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iEntry, iExit: s.iExit, status: s.phase })));
+      return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iEntry, iExit: s.iExit, status: s.phase, draw: iccDraw(bars, r, s) })));
     },
   },
 ];

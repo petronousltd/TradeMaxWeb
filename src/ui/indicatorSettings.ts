@@ -25,6 +25,7 @@ import { DEFAULT_EST, DEFAULT_HUNT, DEFAULT_MBO } from '../indicators/stopsTrack
 import { DEFAULT_CALLOUTS } from '../indicators/vpCallouts';
 import { DEFAULT_LIQ_PARAMS } from '../indicators/liquidityMap';
 import { DEFAULT_PLAN_OPTS } from '../indicators/liquidityPlan';
+import { onSettingsChanged, settingsChanged } from './settingsBus';
 
 const KEY = 'trademax.indicatorSettings.v1';
 
@@ -105,12 +106,44 @@ function setParam(s: Section, k: string, v: unknown): boolean {
   for (const s of SECTIONS) for (const [k, v] of Object.entries(saved[s.id] ?? {})) setParam(s, k, v);
 }
 
+/** A tool section's fields, current values and factory values (for the Report tab's ⚙ Inputs). */
+export function settingsSection(id: string): { tool: string; fields: Field[]; value: (k: string) => unknown; factory: (k: string) => unknown } | undefined {
+  const s = SECTIONS.find((x) => x.id === id);
+  if (!s) return undefined;
+  return { tool: s.tool, fields: s.fields, value: (k) => s.obj[k], factory: (k) => FACTORY.get(s.id)?.[k] };
+}
+/** Change one value of a tool section and save it (the same store as the Indicator settings window). */
+export function setSettingsValue(id: string, k: string, v: number | boolean): boolean {
+  const s = SECTIONS.find((x) => x.id === id);
+  if (!s || !setParam(s, k, v)) return false;
+  const saved = load();
+  saved[s.id] = { ...(saved[s.id] ?? {}), [k]: v };
+  store(saved);
+  settingsChanged(KEY);
+  return true;
+}
+/** Back to the factory values for one tool section. */
+export function resetSettingsSection(id: string): void {
+  const s = SECTIONS.find((x) => x.id === id);
+  if (!s) return;
+  Object.assign(s.obj, FACTORY.get(s.id) ?? {});
+  const saved = load();
+  delete saved[s.id];
+  store(saved);
+  settingsChanged(KEY);
+}
+
 const esc = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export function mountIndicatorSettings(ctx: { app: { dirty: boolean } }): void {
   let saved = load();
   let filter = '';
   const bodies = new Set<HTMLElement>();
+  // The Report tab's ⚙ Inputs writes the same store: pick its changes up (and redraw if the window is open).
+  onSettingsChanged(KEY, () => {
+    saved = load();
+    if (bodies.size) render();
+  });
   const live = (s: Section) => s.fields.filter(([k]) => typeof FACTORY.get(s.id)?.[k] === 'number' || typeof FACTORY.get(s.id)?.[k] === 'boolean');
 
   const render = () => {

@@ -19,6 +19,7 @@ import { ewAnalyze, ewFmt, EwResult, ewTenorText } from '../indicators/elliottOp
 import { pvOptionPlan, PvResult, runPristine } from '../indicators/pristineOptions';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.optionTactics.v1';
 
@@ -388,6 +389,19 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     btnE?.classList.toggle('ot-on', S.elliott);
     render();
   };
+  // The Report tab's ⚙ Inputs rewrote the settings: reload them (no save back) and redraw.
+  onSettingsChanged(KEY, () => {
+    try {
+      Object.assign(S, UI_DEFAULTS, JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<OtUi>);
+    } catch {
+      /* keep the current settings */
+    }
+    cache = undefined;
+    app.dirty = true;
+    btnP?.classList.toggle('ot-on', S.pristine);
+    btnE?.classList.toggle('ot-on', S.elliott);
+    render();
+  });
   const onWin = (e: Event) => {
     const el = e.target as HTMLInputElement;
     const f = el.dataset.otF as keyof OtUi | undefined;

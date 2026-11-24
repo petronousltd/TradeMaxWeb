@@ -13,6 +13,7 @@ import { MSNR_COLORS, MSNR_NAMES, MsnrType } from '../indicators/msnr';
 import { AlFamily, AlParams, AlResult, AL_BOOK_DEFAULTS, AL_DEFAULTS, AL_FAMILIES, runAlchemy } from '../indicators/tradingAlchemy';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 import { perfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -32,7 +33,8 @@ const DEF: AxUi = { al: false, fam: 'trendCatcher', p: { ...AL_DEFAULTS }, alc: 
 type Field = [keyof AlParams, string, 'num' | 'bool' | { opts: string[] }];
 const MA_OPTS = { opts: ['sma', 'ema', 'wma', 'tri', 'midk', 'hull'] };
 const OSC_OPTS = { opts: ['slowD', 'slowK', 'fastK', 'fastD', 'rsi', 'cci'] };
-const FAM_FIELDS: Record<AlFamily, Field[]> = {
+/** The window's per-family fields (also the Report's ⚙ Inputs). */
+export const FAM_FIELDS: Record<AlFamily, Field[]> = {
   trendCatcher: [['tcFactor', 'Trend factor (× ATR)', 'num'], ['tcLen', 'Trend length', 'num'], ['tcEntry', 'Entry type (−2 close on flip, −1 stop, 0 limit at last stop, 1 pullback limit, 2 pullback market)', 'num'], ['tcMaxBars', 'Max bars since reversal', 'num'], ['tcEntryAddAtr', 'Entry add (× ATR)', 'num']],
   maCross: [['maType', 'MA type', MA_OPTS], ['maLen', 'Length', 'num'], ['confirmBars', 'Confirm bars', 'num']],
   maSingle: [['maType', 'MA type', MA_OPTS], ['maLen', 'Length', 'num'], ['minSlope', 'Minimum slope', 'num'], ['slopeChangeOnly', 'Trend-change signal only', 'bool']],
@@ -54,7 +56,7 @@ const FAM_FIELDS: Record<AlFamily, Field[]> = {
   tsi: [['tsiLong', 'Length', 'num'], ['tsiShort', 'Smoothing', 'num']],
   rci: [['rciLen', 'Length', 'num'], ['rciAvg', 'Average length', 'num']],
 };
-const EXIT_FIELDS: Field[] = [
+export const EXIT_FIELDS: Field[] = [
   ['reverse', 'Reverse on opposite entry', 'bool'],
   ['famStop', 'Use the strategy’s structural stop', 'bool'],
   ['stopAtr', 'Initial stop (× ATR, 0 off)', 'num'],
@@ -78,14 +80,15 @@ const fR = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? `
 
 export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: AxUi = (() => {
+  const load = (): AxUi => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AxUi>;
       return { ...DEF, ...raw, p: { ...AL_DEFAULTS, ...(raw.p ?? {}) }, q: { ...ALC_DEFAULTS, ...(raw.q ?? {}) } };
     } catch {
       return { ...DEF, p: { ...AL_DEFAULTS }, q: { ...ALC_DEFAULTS } };
     }
-  })();
+  };
+  const S: AxUi = load();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -561,5 +564,16 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
       app.dirty = true;
       renderAc();
     },
+  });
+  // The Report's ⚙ Inputs rewrote the saved settings (Alchemy strategies + Alchemist SMC): reload them and redraw both.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, load());
+    alC = undefined;
+    acC = undefined;
+    btnAl?.classList.toggle('alx-on', S.al);
+    btnAc?.classList.toggle('alx-on', S.alc);
+    app.dirty = true;
+    renderAl();
+    renderAc();
   });
 }

@@ -16,6 +16,7 @@ import { perfStats, PerfTrade } from '../indicators/perfStats';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.amdFractal.v1';
 export interface AmdFractalUi {
@@ -88,6 +89,8 @@ export function loadAmdFractalUi(): AmdFractalUi {
     return { ...DEF, custom: { ...DEF.custom }, p: { ...AMD_FRACTAL_DEFAULTS } };
   }
 }
+/** The window's defaults (what loadAmdFractalUi merges the saved settings over). */
+export const amdFractalUiDefaults = (): AmdFractalUi => ({ ...DEF, custom: { ...DEF.custom }, p: { ...AMD_FRACTAL_DEFAULTS } });
 export const afIsCustom = (ui: AmdFractalUi): boolean => ui.pair === AF_PAIRS.length;
 /** [ltf, htf] of the saved pairing (preset or custom). */
 export const afPairOf = (ui: AmdFractalUi): [number, number] => (afIsCustom(ui) ? [ui.custom.ltf, ui.custom.htf] : [AF_PAIRS[ui.pair][0], AF_PAIRS[ui.pair][1]]);
@@ -126,6 +129,15 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
   }
   let cache: Run | undefined;
   let alerted = new Map<number, Set<string>>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadAmdFractalUi());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('af-on', S.on);
+    app.dirty = true;
+    render();
+  });
   let why = '';
 
   const result = (): Run | undefined => {

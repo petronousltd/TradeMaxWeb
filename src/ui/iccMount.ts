@@ -13,6 +13,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.icc.v1';
@@ -45,14 +46,15 @@ const trendTxt = (t: number) => (t > 0 ? '▲ bull' : t < 0 ? '▼ bear' : '– 
 
 export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: IccUi = (() => {
+  const load = (): IccUi => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<IccUi>;
       return { ...DEF, ...raw, p: { ...BASE, ...(raw.p ?? {}) } };
     } catch {
       return { ...DEF, p: { ...BASE } };
     }
-  })();
+  };
+  const S: IccUi = load();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -64,6 +66,15 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
   // ── Engine run (cached per bars + settings) ──
   let cache: { key: string; t: number[]; r: IccResult } | undefined;
   let alerted = new Map<string, string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, load());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('icc-on', S.on);
+    app.dirty = true;
+    render();
+  });
 
   // ── News blackouts (high-impact USD, ±newsMin) from the economic calendar ──
   let blackouts: Array<{ from: number; to: number }> = [];

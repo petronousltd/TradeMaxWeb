@@ -24,6 +24,7 @@ import { normCdf, pValueT } from './metrics';
 import type { BtTrade } from './metrics';
 import type { BiasState } from './strategies';
 import { AgreeRule, CombineMode, combineTrades } from './combine';
+import { applyStop } from './stopMgmt';
 
 export interface OptCandidate {
   /** Stable key: primary|secondaries|mode|agree. */
@@ -33,6 +34,8 @@ export interface OptCandidate {
   /** 'portfolio' = the primary alone. */
   mode: CombineMode;
   agree: AgreeRule;
+  /** Stop management (stopMgmt key): '' / undefined = the strategy's own stop. */
+  stop?: string;
 }
 export interface OptStats {
   n: number;
@@ -81,6 +84,10 @@ export interface OptInput {
   topPrimaries?: number;
   /** Secondaries per primary paired up (default 4). */
   topPairs?: number;
+  /** Stop-management rules (stopMgmt keys) tried on the best candidates; the trades must carry `alt` for them. */
+  stops?: string[];
+  /** How many of the best candidates get the stop rules tried (default 10). */
+  stopTop?: number;
 }
 /** A candidate's trades in time order, compact: R, fill time, market index into OptResult.mkts. */
 export interface Series {
@@ -191,7 +198,7 @@ export function statsOf(rs: ReadonlyArray<{ r: number; t: number }>, splitAt: nu
 }
 
 export function candKey(c: Omit<OptCandidate, 'key'>): string {
-  return `${c.primary}|${c.secondaries.join('+')}|${c.mode}|${c.agree}`;
+  return `${c.primary}|${c.secondaries.join('+')}|${c.mode}|${c.agree}${c.stop ? `|s:${c.stop}` : ''}`;
 }
 
 /**
@@ -274,7 +281,8 @@ export function* optimizeSteps(inp: OptInput): Generator<{ done: number; total: 
   const rankable = (s: OptStats) => (s.n >= minTrades ? s.score : -1e9 + s.n);
   const top = [...singles].sort((a, b) => rankable(b.s) - rankable(a.s)).slice(0, inp.topPrimaries ?? 6);
 
-  const total = Math.max(1, top.length * (secsAll.length + 1));
+  const stops = (inp.stops ?? []).filter(Boolean);
+  const total = Math.max(1, top.length * (secsAll.length + 1) + (stops.length ? 1 : 0));
   let done = 0;
   yield { done, total };
   // 2) Top primaries × each secondary × mode; 3) pairs of the best secondaries.
@@ -298,6 +306,19 @@ export function* optimizeSteps(inp: OptInput): Generator<{ done: number; total: 
       for (let j = i + 1; j < pick.length; j++)
         for (const mode of MODES)
           for (const agree of ['all', 'any'] as AgreeRule[]) add({ primary: p, secondaries: [pick[i], pick[j]], mode, agree }, combo(p, [pick[i], pick[j]], mode, agree));
+    yield { done: ++done, total };
+  }
+  // 4) Stop management: each rule on the best candidates so far (by score, enough trades), as candidates of their own.
+  if (stops.length) {
+    const best = rows
+      .filter((r) => r.kind === 'all' && r.n >= minTrades)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, inp.stopTop ?? 10)
+      .map((r) => r.cand);
+    for (const c of best) {
+      const ts = c.mode === 'portfolio' || !c.secondaries.length ? (byStrat.get(c.primary) ?? []) : combo(c.primary, c.secondaries, c.mode, c.agree);
+      for (const k of stops) add({ primary: c.primary, secondaries: c.secondaries, mode: c.mode, agree: c.agree, stop: k }, ts.map((t) => applyStop(t, k)));
+    }
     yield { done: ++done, total };
   }
   return { rows, tested: cands.size, markets: mkts.length, feeds: feeds.size, splitAt, from: inp.from, to: inp.to, mkts, series, cands };
@@ -330,14 +351,16 @@ export async function optimizeAsync(inp: OptInput, o: { signal?: AbortSignal; on
 }
 
 /** A candidate's trades in the period (for $ simulation and the sensitivity check). */
-export function candidateTrades(inp: OptInput, c: Pick<OptCandidate, 'primary' | 'secondaries' | 'mode' | 'agree'>, windowMs = inp.windowMs): BtTrade[] {
+export function candidateTrades(inp: OptInput, c: Pick<OptCandidate, 'primary' | 'secondaries' | 'mode' | 'agree' | 'stop'>, windowMs = inp.windowMs): BtTrade[] {
   const all = [...inp.trades, ...(inp.signals ?? [])];
   const inPer = (t: BtTrade) => t.tFill >= inp.from && t.tFill < inp.to && !t.open;
-  if (c.mode === 'portfolio' || !c.secondaries.length) return all.filter((t) => t.strategy === c.primary && inPer(t));
+  const k = c.stop ?? '';
+  if (c.mode === 'portfolio' || !c.secondaries.length) return all.filter((t) => t.strategy === c.primary && inPer(t)).map((t) => applyStop(t, k));
   const pool = all.filter((t) => t.strategy === c.primary || c.secondaries.includes(t.strategy ?? ''));
   const st: Record<string, Record<string, BiasState>> = {};
   for (const s of c.secondaries) if (inp.states?.[s]) st[s] = inp.states[s];
   return combineTrades(pool, { primary: c.primary, secondaries: c.secondaries, mode: c.mode, agree: c.agree, windowMs, states: st })
+    .map((t) => applyStop(t, k))
     .filter(inPer)
     .sort((a, b) => a.tFill - b.tFill);
 }

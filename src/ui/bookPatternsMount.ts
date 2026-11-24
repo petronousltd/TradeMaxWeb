@@ -24,6 +24,7 @@ import { runSevenPatterns, SP_NAMES, SP_PATTERNS, SP_SHORT, SpPattern, SpResult 
 import { bsActiveZones, BsResult, runBsTrading, BS_TYPE_NAMES } from '../indicators/bsTrading';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.bookPatterns.v1';
 
@@ -77,14 +78,15 @@ type Bar = { t: number; o: number; h: number; l: number; c: number };
 
 export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: BpUi = (() => {
+  const load = (): BpUi => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<BpUi>;
       return { ...UI_DEFAULTS, ...raw, sp: { ...UI_DEFAULTS.sp, ...(raw.sp ?? {}) } };
     } catch {
       return { ...UI_DEFAULTS, sp: { ...UI_DEFAULTS.sp } };
     }
-  })();
+  };
+  const S: BpUi = load();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -643,5 +645,17 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       frozenK.clear();
       changed();
     },
+  });
+  // The Report's ⚙ Inputs rewrote the saved settings (7 Patterns, Harmonics…): reload them in place and redraw, without
+  // saving them back.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, load());
+    cache = undefined;
+    app.dirty = true;
+    bS?.classList.toggle('bp-on', S.seven);
+    bH?.classList.toggle('bp-on', S.harm);
+    bG?.classList.toggle('bp-on', S.g24);
+    bB?.classList.toggle('bp-on', S.bs);
+    render();
   });
 }

@@ -18,6 +18,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { DEFAULT_ORB, nyTime, OrbBar, OrbDay, runOrb } from '../indicators/nyOrbFvg';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
@@ -282,6 +283,18 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       render();
     } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
   };
+  // The Report tab's ⚙ Inputs rewrote the settings: reload them (no save back), drop stale results, redraw.
+  onSettingsChanged(KEY, () => {
+    try {
+      Object.assign(s, { enabled: false, bounce: true, max: 80, showAll: false }, JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<S>);
+    } catch {
+      /* keep the current settings */
+    }
+    cache = undefined;
+    rows = [];
+    app.dirty = true;
+    render();
+  });
   if (!document.getElementById('no-style')) {
     const st = document.createElement('style');
     st.id = 'no-style';

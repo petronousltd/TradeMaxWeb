@@ -14,6 +14,7 @@ import { PcLeg, POI_CISD_DEFAULTS, PoiCisdAlert, poiCisdAlertJson, poiCisdCheckl
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.poiCisd.v1';
 export interface PoiCisdUi {
@@ -77,6 +78,9 @@ export function loadPoiCisdUi(): PoiCisdUi {
   }
 }
 
+/** The window's defaults (what loadPoiCisdUi merges the saved settings over). */
+export const poiCisdUiDefaults = (): PoiCisdUi => ({ ...DEF, p: { ...POI_CISD_DEFAULTS } });
+
 /** Closed POI·CISD trades for the performance panel. */
 export function poiCisdPerfTrades(legs: readonly PcLeg[]): PerfTrade[] {
   return legs.filter((L) => L.trade?.status === 'closed' && L.trade.r !== undefined).map((L) => ({ dir: L.dir, r: L.trade!.r }));
@@ -104,6 +108,15 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
   }
   let cache: Run | undefined;
   let alerted = new Set<string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadPoiCisdUi());
+    cache = undefined;
+    alerted = new Set();
+    btn?.classList.toggle('pc-on', S.on);
+    app.dirty = true;
+    render();
+  });
 
   const result = (): Run | undefined => {
     const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-5000);

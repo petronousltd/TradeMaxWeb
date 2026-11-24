@@ -31,7 +31,25 @@ export interface BtTrade {
   open?: boolean;
   /** A setup waiting to fill (tFill = the last bar). */
   pending?: boolean;
+  /** The strategy's own drawing of this setup (what its chart overlay shows), for the Report chart. */
+  draw?: SetupDraw[];
+  /** Exit under each stop-management rule (key from stopMgmt.stopKey) where it differs from the strategy's own. */
+  alt?: Record<string, { r: number; tExit: number; how: string }>;
 }
+
+/** Drawing colours: bull / bear (direction), key (levels, ranges), info (context). */
+export type DrawTone = 'bull' | 'bear' | 'key' | 'info';
+/**
+ * One piece of a strategy's setup drawing, in time (ms, bar open) and price:
+ *  - zone: a box (POI, order block, FVG, supply / demand, range);
+ *  - line: a level or a segment (p1 ≠ p0 = sloped, e.g. a pattern leg); dashed for projected / invalidated;
+ *  - mark: a labelled point (sweep, CISD, BOS, pattern point X/A/B/C/D).
+ * Keep a setup to a handful of pieces (≤ 8): every trade in a long backtest carries its own.
+ */
+export type SetupDraw =
+  | { k: 'zone'; t0: number; t1: number; p0: number; p1: number; tone?: DrawTone; label?: string }
+  | { k: 'line'; t0: number; t1: number; p0: number; p1?: number; tone?: DrawTone; dash?: boolean; label?: string }
+  | { k: 'mark'; t: number; p: number; label: string; tone?: DrawTone; below?: boolean };
 
 /**
  * How each trade is sized:

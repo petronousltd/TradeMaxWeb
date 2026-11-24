@@ -17,6 +17,7 @@ import { perfStats, PerfTrade } from '../indicators/perfStats';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 /** Closed EB trades (TP, SL or timeout) for the performance panel. */
 export function engulfPerfTrades(setups: readonly EngulfSetup[]): PerfTrade[] {
@@ -62,7 +63,7 @@ const tfOf = (t: number[]) => {
 
 export function mountEngulfingBar(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: EngulfUi = (() => {
+  const load = (): EngulfUi => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<EngulfUi>;
       const s: EngulfUi = { ...DEF, ...raw, p: { ...ENGULF_DEFAULTS, ...(raw.p ?? {}) } };
@@ -83,7 +84,8 @@ export function mountEngulfingBar(ctx: { app: OrderflowApp; chart: ChartView }):
     } catch {
       return { ...DEF, p: { ...ENGULF_DEFAULTS } };
     }
-  })();
+  };
+  const S: EngulfUi = load();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -94,6 +96,15 @@ export function mountEngulfingBar(ctx: { app: OrderflowApp; chart: ChartView }):
 
   let cache: { key: string; t: number[]; r: EngulfResult; bars: AlcBar[] } | undefined;
   let alerted = new Map<string, string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, load());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('ebp-on', S.on);
+    app.dirty = true;
+    render();
+  });
   const idOf = (s: EngulfSetup, t: number[]) => `${s.dir}|${t[s.i]}`;
   const stateOf = (s: EngulfSetup) => `${s.status}|${s.deepest >= 0.25 ? 1 : 0}`;
 

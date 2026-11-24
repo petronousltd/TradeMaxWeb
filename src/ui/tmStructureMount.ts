@@ -12,6 +12,7 @@ import { DEFAULT_SP, runStructurePro, SpBar, SpParams, SpResult, SpSlMode, SpTpM
 import study from '../indicators/tmStructureStudy.json';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { onSettingsChanged } from './settingsBus';
 import { perfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
@@ -383,6 +384,18 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
     save();
     compute(true);
     renderPop();
+    app.dirty = true;
+  });
+  // The Report tab's ⚙ Inputs rewrote the settings: reload them (no save back), recompute and redraw.
+  onSettingsChanged(KEY, () => {
+    try {
+      S = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>) };
+    } catch {
+      /* keep the current settings */
+    }
+    compute(true);
+    if (!pop.hidden) renderPop();
+    renderLegend();
     app.dirty = true;
   });
   const place = () => {

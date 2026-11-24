@@ -30,6 +30,7 @@ import { runSweepsIfvgMsnr } from '../indicators/sweepsIfvgMsnr';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 /** Closed sweep → IFVG trades (TP, SL or timeout) for the performance panel. */
 export function sweepsIfvgPerfTrades(signals: readonly IfvgSignal[]): PerfTrade[] {
@@ -119,6 +120,8 @@ export function sweepsIfvgParamsFor(ui: Pick<SweepsIfvgUi, 'p' | 'session'>, sym
   const rth = ui.session === 'on' || (ui.session === 'auto' && isIndexFuture(symbol) && barMs > 0 && barMs < 3_600_000);
   return { ...SWEEPS_IFVG_DEFAULTS, ...ui.p, rth };
 }
+/** The window's defaults (what loadSweepsIfvgUi merges the saved settings over). */
+export const sweepsIfvgUiDefaults = (): SweepsIfvgUi => ({ ...DEF, p: { ...P_DEF } });
 export function loadSweepsIfvgUi(): SweepsIfvgUi {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<SweepsIfvgUi>;
@@ -141,6 +144,15 @@ export function mountSweepsIfvg(ctx: { app: OrderflowApp; chart: ChartView }): v
 
   let cache: { key: string; t: number[]; r: SweepsIfvgResult; rth: boolean } | undefined;
   let alerted = new Map<string, string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, loadSweepsIfvgUi());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('sif-on', S.on);
+    app.dirty = true;
+    render();
+  });
 
   const result = () => {
     const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-3000);

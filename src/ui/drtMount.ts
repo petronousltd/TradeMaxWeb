@@ -26,6 +26,7 @@ import { perfStats, PerfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
+import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.drt.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -372,6 +373,18 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       render();
     } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
   };
+  // The Report tab's ⚙ Inputs rewrote the settings: reload them (no save back), drop stale results, redraw.
+  onSettingsChanged(KEY, () => {
+    try {
+      Object.assign(S, DRT_UI_DEFAULTS, JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<DrtSettings>);
+    } catch {
+      /* keep the current settings */
+    }
+    cache = undefined;
+    rows = [];
+    app.dirty = true;
+    render();
+  });
 
   if (!document.getElementById('drt-style')) {
     const st = document.createElement('style');

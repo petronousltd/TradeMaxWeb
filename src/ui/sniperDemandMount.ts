@@ -13,6 +13,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats, PerfTrade } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 
 /** Closed Sniper trades (TP, SL or timeout) for the performance panel. */
 export function sniperPerfTrades(setups: readonly SniperSetup[]): PerfTrade[] {
@@ -49,14 +50,15 @@ const tfOf = (t: number[]) => {
 
 export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: SniperUi = (() => {
+  const load = (): SniperUi => {
     try {
       const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<SniperUi>;
       return { ...DEF, ...raw, p: { ...SNIPER_DEFAULTS, ...(raw.p ?? {}) } };
     } catch {
       return { ...DEF, p: { ...SNIPER_DEFAULTS } };
     }
-  })();
+  };
+  const S: SniperUi = load();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -67,6 +69,15 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
 
   let cache: { key: string; t: number[]; r: SniperResult } | undefined;
   let alerted = new Map<string, string>();
+  // The Report tab's ⚙ Inputs rewrote the saved settings: reload them and redraw.
+  onSettingsChanged(KEY, () => {
+    Object.assign(S, load());
+    cache = undefined;
+    alerted = new Map();
+    btn?.classList.toggle('snp-on', S.on);
+    app.dirty = true;
+    render();
+  });
   const idOf = (s: SniperSetup, t: number[]) => `${s.dir}|${t[s.zone.i1]}`;
 
   const result = () => {

@@ -645,6 +645,27 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.76 — Original setup drawings in the Report, ⚙ strategy inputs, breakeven / trailing stops, Spike Sniper
+
+- Report chart: every trade carries its strategy's own setup drawing — the same objects its chart overlay draws (POI
+  zones, BOS / DOL / CISD, CRT range and sweep, FVGs, order blocks, pattern points X-A-B-C-D, supply / demand zones,
+  DRT lines, ORB box …) — for all 21 strategies. "✏ Setup drawings" toggles them; a trade picked on Trades (📈) is
+  shown in full and the others fade. Display only: tests confirm the trades are unchanged.
+- ⚙ Inputs (Report → Strategy): the primary's and secondaries' inputs, edited in the SAME saved settings as each
+  strategy's window (and its Indicator-settings section), so the chart, scanners, alerts and the Report always use one
+  set of values; an open window reloads them at once (src/ui/settingsBus.ts). Reset per group; changed values marked.
+- Exits (Report ribbon): the strategy's own stop, breakeven (at +x R, optional lock), trailing (from +x R, y R behind
+  the best price) or both, replayed candle by candle (src/report/stopMgmt.ts): the stop moves only after a candle
+  closes, the fill candle counts from its close only, gaps exit at the open, and on the strategy's own exit candle the
+  worse of the two counts. Tested: no rule makes coin-flip trades profitable on a random walk.
+- Optimizer: "test breakeven / trailing" tries 7 stop rules + the Report's own on the 10 best candidates; each competes
+  as its own candidate (counted in the overfitting checks) and is applied with the candidate. Live auto-trading keeps
+  each strategy's own stop.
+- Spike Sniper (Deriv and Weltrade synthetics only): spike detection, key levels where spikes repeatedly started or
+  ended, next-spike setups at a return to a valid level; chart overlay, scanner, Report strategy and ⚙ inputs. Honest
+  walk-forward tuning (tune → validate → one unseen test): only Deriv Jump showed a weak edge (22 test trades, 50 % won,
+  +0.67R); Boom / Crash, Volatility, Step and the Weltrade families showed none.
+
 ## v1.42.75 — Bias audit fixes, Auto-pilot method lab, paper auto-trade engine, Weltrade chart-first backfill
 
 - Bias audit of every Report strategy, enforced by tests/reportBiasAudit.test.ts: no entry may change when the future
