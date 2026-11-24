@@ -645,6 +645,27 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.71 — Report tab (world-class backtest), Weltrade feed, futures / leverage sizing, Prop order ticket
+
+- New **Report** ribbon tab: pick feeds, markets (top 10, a group or your list), a primary strategy and timeframe,
+  period (1M / 3M / 6M / 1Y or calendar), balance and risk. Sizing by fixed $, % of balance, notional, margin with
+  leverage (fee, maintenance margin, liquidation) or futures contracts (point value, commission).
+- Views: Overview dashboard (animated, clickable cards / charts / tables), Chart (candles with each trade's entry,
+  stop, target and exit; open trades and waiting setups dashed), Suggestions (risk, balance, not blowing the account,
+  best session / time zone), AI insights (Kumo + analyst), Compare, Breakdown (feed / month / asset / strategy
+  drill-down), Risk & Monte Carlo, Robustness, Trades, Data coverage, Saved runs.
+- Advanced KPIs: expectancy, profit factor, SQN, Sharpe / Sortino / Calmar, drawdown, p-value and Wilson ranges,
+  heat, liquidations, per-venue / per-strategy stats.
+- Every Indicators-tab engine is a Report strategy. Primary + one or more secondaries: entry confluence (all / any /
+  at least 2 agree within a window), exits on an opposite secondary signal, or both. Top-down MTF (1D -> 5m), Key
+  Levels (reject / retest) and AMD Cycle are secondary-only signal sources (never counted as trades).
+- Export to PPTX, HTML, DOCX, PDF and Excel.
+- **Weltrade** feed: 160 symbols in the category tabs (Forex majors / minors, metals, commodities, crypto, SyntX,
+  indices, stocks), live ticks, 1-month+ backfills through a paced, 429-aware queue; wired to the watchlist, scanners,
+  data quality, health, network and the Report.
+- Prop long / short positions get the order-ticket logic: leverage, amount or % of balance, fee, liquidation price
+  and account health.
+
 ## v1.42.70 — POI·CISD scan filters (point of total liquidity, Extreme OB, DOL taken); scanners easier to find
 
 - POI·CISD scan "Show" filter (display only, no rescan): point of total liquidity formed (the mitigation high / low swept

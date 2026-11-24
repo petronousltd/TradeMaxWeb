@@ -663,9 +663,34 @@ app.whenReady().then(() => {
   // Finnhub / Alpaca API keys: encrypted with the OS keychain (they used to be plain text in localStorage).
   require('./secretVault.cjs').registerSecretVault({ ipcMain, safeStorage, userData: app.getPath('userData') });
   registerPublicRest(ipcMain);
+  // Weltrade live ticks (src/feeds/weltrade.ts): the socket server checks the Origin, so requests to that one host carry
+  // the chart site's Origin. Nothing else is touched.
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['wss://ws.weltradecharts.com/*'] }, (d, cb) => {
+    d.requestHeaders.Origin = 'https://weltradecharts.com';
+    cb({ requestHeaders: d.requestHeaders });
+  });
   registerUserStore(ipcMain, app.getPath('userData'));
   registerSso();
   ipcMain.handle('chart-window-open', (_e, q) => openChartWindow(q && typeof q === 'object' ? q : {}));
+  // Report tab → PDF: prints the report's self-contained HTML in a hidden window (no scripts) and returns the PDF.
+  ipcMain.handle('report-pdf', async (_e, html) => {
+    const s = String(html ?? '');
+    if (!s || s.length > 30_000_000) return { error: 'The report is empty or too large.' };
+    const fs = require('node:fs');
+    const file = path.join(app.getPath('temp'), `trademax-report-${process.pid}-${Date.now()}.html`);
+    const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, javascript: false } });
+    try {
+      fs.writeFileSync(file, s, 'utf8');
+      await w.loadFile(file);
+      const pdf = await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4', landscape: false, margins: { marginType: 'default' } });
+      return { data: pdf.toString('base64') };
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    } finally {
+      w.destroy();
+      fs.rm(file, { force: true }, () => {});
+    }
+  });
   // ── Built-in web browser (electron/browser.cjs) and the detached Trading Journal window ──
   const { createBrowserManager, registerBrowserIpc } = require('./browser.cjs');
   browserMgr = createBrowserManager({

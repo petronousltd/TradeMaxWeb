@@ -1,0 +1,1899 @@
+/**
+ * Report ribbon tab: backtests TradeMax strategies over many markets and dates and shows the result as a dashboard.
+ *  - Ribbon (Report tab): feeds (several at once), markets (all / top N / the chart's / my list), strategies (several at
+ *    once, each with its saved indicator settings), timeframe, period (1M / 3M / 6M / 1Y or calendar dates), account
+ *    (balance, $ or % risk, costs per trade, max trades open), Run / Stop / Report / CSV.
+ *  - Run: downloads each feed · market · timeframe once (cached, src/report/data.ts), runs each strategy's engine
+ *    (src/report/strategies.ts), and fills the dashboard while it goes.
+ *  - Dashboard (below the ribbon): Overview (KPI tiles, equity + drawdown, monthly returns, R distribution), Compare
+ *    (each strategy, feed and side as its own account), Breakdown (markets, months, sides, strategies, feeds, weekdays,
+ *    hours, weekday × hour), Risk (Monte Carlo, drawdown, streaks, significance, sizing), Trades, Data coverage.
+ *    Click any row, bar or cell to drill down: the whole report filters to it (chips at the top undo it).
+ *  - Account, cost and period changes inside the downloaded range recompute at once; feed / market / strategy /
+ *    timeframe changes need Run (cached data makes a re-run quick). Maths: src/report/metrics.ts. Signals only.
+ */
+import type { OrderflowApp } from '../app';
+import { TIMEFRAMES } from '../core/timeframes';
+import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import { loadRange } from '../report/data';
+import { KumoRecord, kumoStats, scoreKumo } from '../ai/kumo';
+import { buildKumoRelational, kumoRelationalForecast, parseKumoRelational } from '../ai/kumoRelational';
+import type { ExpBar } from '../indicators/expansion';
+import type { DrawModel } from '../indicators/liquidityMap';
+import drawStudy from '../indicators/liquidityDraw.json';
+import { categoryOf } from '../setups/quantStudy';
+import { analystPrompt, KUMO_TAG_NAMES, KumoTag, kumoTag, mdLite, reportInsights } from '../report/ai';
+import { advise } from '../report/advice';
+import { docx, DocTable, pptx, ReportDoc, reportHtml, xlsx } from '../report/export';
+import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
+import { BtTrade, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
+import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
+
+const KEY = 'trademax.report.v1';
+const M = 60_000;
+const H = 60 * M;
+const DAY = 24 * H;
+type Period = '1M' | '3M' | '6M' | '1Y' | 'custom';
+type Markets = 'all' | 'top10' | 'top25' | 'top50' | 'chart' | 'list' | 'group';
+export interface ReportSettings {
+  feeds: string[];
+  markets: Markets;
+  list: string;
+  /** Markets = 'group': the feed's category (Weltrade: Forex Majors, Metals, SyntX …; Deriv: forex, synthetic_index …). */
+  group: string;
+  strategies: string[];
+  /** 0 = each strategy's own timeframe. */
+  tf: number;
+  period: Period;
+  from: string;
+  to: string;
+  balance: number;
+  sizing: Sizing;
+  risk: number;
+  cost: number;
+  maxOpen: number;
+  /** Leveraged sizing: leverage, fee % per side, maintenance margin %. Futures: $ per point, commission per contract. */
+  lev: number;
+  feePct: number;
+  mmPct: number;
+  pointValue: number;
+  commission: number;
+  /** strategies[0] = the primary strategy, the rest = secondaries. How they combine (portfolio = all trades). */
+  combine: CombineMode;
+  /** Entry confluence: all / any / at least two secondaries must agree. */
+  agree: AgreeRule;
+  /** Confirmation window, hours either side of the entry. */
+  comboH: number;
+}
+const DEF: ReportSettings = {
+  feeds: ['deriv'],
+  markets: 'all',
+  list: '',
+  group: '',
+  strategies: ['poi-cisd'],
+  tf: 0,
+  period: '1M',
+  from: '',
+  to: '',
+  balance: 10_000,
+  sizing: 'fixed',
+  risk: 200,
+  cost: 0,
+  maxOpen: 0,
+  combine: 'portfolio',
+  agree: 'any',
+  comboH: 4,
+  lev: 10,
+  feePct: 0.035,
+  mmPct: 0.5,
+  pointValue: 1,
+  commission: 0,
+};
+/** Feeds without a market list or long public history (replays, synthetic, spreads, bridges). */
+const NOT_FEEDS = new Set(['synthetic', 'csv', 'venue-file', 'multi', 'multi-open', 'spread', 'mt5', 'atas', 'ib', 'rithmic', 'ninjatrader', 'tradingview']);
+const MONTHS = { '1M': 1, '3M': 3, '6M': 6, '1Y': 12 } as const;
+
+interface Cov {
+  venue: string;
+  kind: string;
+  symbol: string;
+  tf: number;
+  bars: number;
+  first?: number;
+  last?: number;
+  trades: number;
+  err?: string;
+  /** Start of the loaded window (the chart reuses the cached candles). */
+  loadFrom: number;
+}
+interface Run {
+  from: number;
+  to: number;
+  trades: BtTrade[];
+  cov: Cov[];
+  done: number;
+  total: number;
+  running: boolean;
+  label: string;
+  strategies: string[];
+  notes: string[];
+  /** Bias-only secondaries (Top-down MTF): strategy → venue|symbol → state. */
+  states: Record<string, Record<string, BiasState>>;
+  /** Open trades and waiting setups at the last bar (chart only). */
+  open: BtTrade[];
+  /** Secondary-only signals (Key Levels, AMD Cycle): confirmations / exits, never in the statistics. */
+  signals: BtTrade[];
+}
+type Filter = Partial<Record<'venue' | 'strategy' | 'symbol' | 'month' | 'dir' | 'wd' | 'hour' | 'kumo', string>>;
+type Tab = 'overview' | 'chart' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmt = (n: number, d = 2) => (Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : n > 0 ? '∞' : '–');
+const usd = (n: number, sign = false) => (Number.isFinite(n) ? `${sign && n > 0 ? '+' : n < 0 ? '−' : ''}$${fmt(Math.abs(n))}` : '–');
+const pct = (n: number, sign = false, d = 1) => (Number.isFinite(n) ? `${sign && n > 0 ? '+' : n < 0 ? '−' : ''}${fmt(Math.abs(n), d)} %` : '–');
+const fR = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmt(Math.abs(n))}R`;
+const tone = (n: number) => (n > 0 ? 'rp-pos' : n < 0 ? 'rp-neg' : '');
+const dayStr = (t: number) => new Date(t).toISOString().slice(0, 10);
+const when = (t: number) => new Date(t).toLocaleString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+const tfName = (ms: number) => TIMEFRAMES.find(([v]) => v === ms)?.[1] ?? (ms >= H ? `${ms / H}h` : `${ms / M}m`);
+const monthName = (k: string) => new Date(`${k}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+export function loadReportSettings(): ReportSettings {
+  try {
+    const s = { ...DEF, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ReportSettings>) };
+    if (!COMBINE_MODES.some(([m]) => m === s.combine)) s.combine = 'portfolio';
+    return s;
+  } catch {
+    return { ...DEF };
+  }
+}
+
+/** [from, to) of the chosen period; presets end now. */
+export function reportPeriod(s: Pick<ReportSettings, 'period' | 'from' | 'to'>, now = Date.now()): [number, number] {
+  if (s.period !== 'custom') {
+    const d = new Date(now);
+    d.setUTCMonth(d.getUTCMonth() - MONTHS[s.period]);
+    return [d.getTime(), now];
+  }
+  const a = Date.parse(`${s.from}T00:00:00Z`);
+  const b = Date.parse(`${s.to}T00:00:00Z`) + DAY;
+  return Number.isFinite(a) && Number.isFinite(b) && b > a ? [a, Math.min(b, now)] : reportPeriod({ ...s, period: '1M' }, now);
+}
+
+/** A strategy's timeframe: the chosen one, else its own default, else the first that works. */
+function tfFor(st: ReportStrategy, tf: number): { tf: number; why: string } {
+  if (tf) return { tf, why: st.tfProblem(tf) };
+  for (const c of [st.defaultTf, 15 * M, 5 * M, 30 * M, H, M]) if (!st.tfProblem(c)) return { tf: c, why: '' };
+  return { tf: st.defaultTf, why: st.tfProblem(st.defaultTf) };
+}
+
+// ── SVG charts ───────────────────────────────────────────────────────────────
+
+interface Series {
+  pts: Array<[number, number]>;
+  color: string;
+  width?: number;
+  step?: boolean;
+}
+function niceTicks(lo: number, hi: number, n = 5): number[] {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / n;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= raw) ?? raw;
+  const out: number[] = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toPrecision(12));
+  return out;
+}
+/** Charts the pointer can read: id → series, x range and value format (filled by lineChart, read by the hover code). */
+const CHARTS = new Map<string, { series: Series[]; x0: number; x1: number; yFmt: (v: number) => string; names?: string[] }>();
+let chartSeq = 0;
+function lineChart(series: Series[], x0: number, x1: number, o: { h?: number; yFmt?: (v: number) => string; base?: number; area?: boolean; bands?: Array<[number, number, number]>; bandX?: number[]; names?: string[] } = {}): string {
+  const W = 760;
+  const Hh = o.h ?? 240;
+  const L = 64;
+  const R = 12;
+  const T = 10;
+  const B = 24;
+  const all = series
+    .flatMap((s) => s.pts.map((p) => p[1]))
+    .concat(o.base !== undefined ? [o.base] : [])
+    .concat(o.bands ? o.bands.flat() : []);
+  if (!all.length) return '<div class="rp-empty">No data</div>';
+  let lo = Math.min(...all);
+  let hi = Math.max(...all);
+  if (hi === lo) {
+    hi += 1;
+    lo -= 1;
+  }
+  const pad = (hi - lo) * 0.06;
+  lo -= pad;
+  hi += pad;
+  const x = (t: number) => L + ((t - x0) / Math.max(1, x1 - x0)) * (W - L - R);
+  const y = (v: number) => T + ((hi - v) / (hi - lo)) * (Hh - T - B);
+  const yf = o.yFmt ?? ((v: number) => fmt(v, 0));
+  let g = '';
+  for (const v of niceTicks(lo, hi)) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="rp-grid"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" class="rp-ax">${esc(yf(v))}</text>`;
+  const nX = 6;
+  for (let k = 0; k <= nX; k++) {
+    const t = x0 + ((x1 - x0) * k) / nX;
+    g += `<text x="${x(t)}" y="${Hh - 6}" text-anchor="${k === 0 ? 'start' : k === nX ? 'end' : 'middle'}" class="rp-ax">${new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}</text>`;
+  }
+  if (o.base !== undefined) g += `<line x1="${L}" x2="${W - R}" y1="${y(o.base)}" y2="${y(o.base)}" class="rp-base"/>`;
+  if (o.bands && o.bandX) {
+    const up = o.bands.map((b, i) => `${x(o.bandX![i]).toFixed(1)},${y(b[2]).toFixed(1)}`);
+    const dn = o.bands.map((b, i) => `${x(o.bandX![i]).toFixed(1)},${y(b[0]).toFixed(1)}`).reverse();
+    g += `<polygon points="${[...up, ...dn].join(' ')}" class="rp-band rp-fade"/>`;
+    g += `<polyline points="${o.bands.map((b, i) => `${x(o.bandX![i]).toFixed(1)},${y(b[1]).toFixed(1)}`).join(' ')}" class="rp-bandmid" fill="none"/>`;
+  }
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    let d = `M${x(s.pts[0][0]).toFixed(1)},${y(s.pts[0][1]).toFixed(1)}`;
+    for (let i = 1; i < s.pts.length; i++) d += s.step ? ` H${x(s.pts[i][0]).toFixed(1)} V${y(s.pts[i][1]).toFixed(1)}` : ` L${x(s.pts[i][0]).toFixed(1)},${y(s.pts[i][1]).toFixed(1)}`;
+    if (o.area) g += `<path d="${d} V${y(o.base ?? 0).toFixed(1)} H${x(s.pts[0][0]).toFixed(1)} Z" fill="${s.color}" opacity=".16" class="rp-fade"/>`;
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.width ?? 2}" pathLength="1" class="rp-draw" stroke-linejoin="round"/>`;
+  }
+  const id = `c${++chartSeq}`;
+  if (series.length) CHARTS.set(id, { series, x0, x1, yFmt: yf, names: o.names });
+  g += `<line class="rp-cross" x1="0" x2="0" y1="${T}" y2="${Hh - B}" visibility="hidden"/>`;
+  return `<svg viewBox="0 0 ${W} ${Hh}" class="rp-svg${series.length ? ' rp-hov' : ''}" data-chart="${id}" data-l="${L}" data-r="${R}" data-w="${W}" role="img">${g}</svg>`;
+}
+
+interface BarRow {
+  label: string;
+  sub?: string;
+  v: number;
+  text: string;
+  extra?: string;
+  f: keyof Filter;
+  key: string;
+}
+/** Horizontal bar rows; each row drills down on click. */
+function barRows(rows: BarRow[], active?: string): string {
+  if (!rows.length) return '<div class="rp-empty">No trades</div>';
+  const max = Math.max(...rows.map((r) => Math.abs(r.v)), 1e-9);
+  return `<div class="rp-bars">${rows
+    .map(
+      (r, i) => `<button type="button" class="rp-barrow${active === r.key ? ' rp-on' : ''}" data-f="${r.f}" data-v="${esc(r.key)}" title="Show only ${esc(r.label)}">
+      <span class="rp-bl"><b>${esc(r.label)}</b>${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span>
+      <span class="rp-bt"><i class="rp-bar ${r.v >= 0 ? 'rp-barp' : 'rp-barn'}" style="width:${((Math.abs(r.v) / max) * 100).toFixed(1)}%;animation-delay:${Math.min(i, 20) * 25}ms"></i></span>
+      <span class="rp-bv ${tone(r.v)}">${r.text}${r.extra ? `<small>${r.extra}</small>` : ''}</span></button>`,
+    )
+    .join('')}</div>`;
+}
+const groupRows = (g: Group[], f: keyof Filter, label: (k: string) => string, sub?: (x: Group) => string): BarRow[] =>
+  g.map((x) => ({ label: label(x.key), sub: sub ? sub(x) : `${x.n} trades · ${fmt(x.winRate, 0)} % win`, v: x.pnl, text: usd(x.pnl, true), extra: fR(x.r), f, key: x.key }));
+
+export function mountReport(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  const pane = document.querySelector<HTMLElement>('[data-rpane="report"]');
+  if (!pane) return;
+  const S = loadReportSettings();
+  const save = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(S));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  let run: Run | undefined;
+  let ac: AbortController | undefined;
+  let filter: Filter = {};
+  let tab: Tab = 'overview';
+  let tradeQuery = '';
+  let stale = false;
+
+  if (!document.getElementById('rp-style')) {
+    const st = document.createElement('style');
+    st.id = 'rp-style';
+    st.textContent = `
+.rp-pane .rgroup{justify-content:center}
+.rp-pane .rcol{gap:4px}
+.rp-pane label.rp-in{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);white-space:nowrap}
+.rp-pane input[type=number]{width:72px}.rp-pane input[type=date]{width:122px}
+.rp-pane select,.rp-pane input{font-size:11px}
+.rp-seg{display:inline-flex;border:1px solid var(--border);border-radius:5px;overflow:hidden;align-self:flex-start}
+.rp-seg button{background:transparent;border:0;color:var(--text);font-size:11px;padding:3px 9px;cursor:pointer}
+.rp-seg button.rp-on{background:var(--accent);color:#1a1205;font-weight:700}
+.rp-pick{min-width:120px;max-width:200px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+.rp-pop{position:fixed;z-index:10050;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:60vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:240px;max-width:380px}
+.rp-pop label{display:flex;gap:6px;align-items:flex-start;cursor:pointer}.rp-pop small{color:var(--muted);display:block}
+.rp-runbtn.rp-busy span{animation:rpSpin 1s linear infinite;display:inline-block}
+@keyframes rpSpin{to{transform:rotate(360deg)}}
+#rpView{position:fixed;left:0;right:0;bottom:0;z-index:9000;background:var(--bg);color:var(--text);display:flex;flex-direction:column;border-top:1px solid var(--border)}
+#rpView[hidden]{display:none}
+.rp-head{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.rp-head h2{margin:0;font-size:16px}
+.rp-head .rp-sum{color:var(--muted);font-size:12px;flex:1;min-width:200px}
+.rp-x{background:transparent;border:1px solid var(--border);color:var(--text);border-radius:6px;padding:4px 10px;cursor:pointer}
+.rp-prog{height:3px;background:var(--border);position:relative;overflow:hidden}.rp-prog i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);transition:width .4s}
+.rp-tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--panel);overflow-x:auto}
+.rp-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;color:var(--muted);padding:8px 12px;cursor:pointer;font-size:12px;white-space:nowrap}
+.rp-tabs button.rp-on{color:var(--text);border-bottom-color:var(--accent)}
+.rp-chips{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 16px 0;font-size:12px;color:var(--muted)}
+.rp-chip{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--text);border:1px solid color-mix(in srgb,var(--accent) 50%,transparent);border-radius:999px;padding:2px 10px;cursor:pointer;font-size:12px}
+.rp-body{flex:1;overflow:auto;padding:12px 16px 32px}
+.rp-verdict{font-size:13px;line-height:1.55;margin:4px 0 12px;max-width:120ch}
+.rp-warn{color:#f0b35a}
+.rp-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:12px}
+.rp-card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0}
+.rp-card h3{margin:0 0 8px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.rp-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:12px}
+.rp-tile{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:9px 10px;display:flex;flex-direction:column;gap:2px}
+.rp-tile span{font-size:11px;color:var(--muted)}.rp-tile b{font:600 17px/1.15 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+.rp-tile small{font-size:10.5px;color:var(--muted)}
+.rp-svg{width:100%;height:auto;display:block}
+.rp-grid{stroke:var(--border);stroke-width:1}.rp-base{stroke:var(--muted);stroke-dasharray:4 4;opacity:.7}
+.rp-ax{fill:var(--muted);color:var(--muted);font:10px ui-monospace,Consolas,monospace}
+.rp-band{fill:var(--accent);opacity:.16}.rp-bandmid{stroke:var(--accent);stroke-width:1.6;stroke-dasharray:5 4}
+.rp-pos{color:#3fcf97}.rp-neg{color:#f07a72}
+.rp-bars{display:flex;flex-direction:column;gap:3px}
+.rp-barrow{all:unset;display:grid;grid-template-columns:minmax(110px,1.3fr) 2fr minmax(110px,auto);gap:10px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer;font-size:12px}
+.rp-barrow:hover,.rp-barrow:focus-visible{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.rp-barrow.rp-on{outline:1px solid var(--accent)}
+.rp-bl{display:flex;flex-direction:column;min-width:0}.rp-bl b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.rp-bl small{color:var(--muted);font-size:10.5px}
+.rp-bt{height:10px;background:color-mix(in srgb,var(--border) 60%,transparent);border-radius:5px;overflow:hidden}
+.rp-bar{display:block;height:100%;border-radius:5px;transform-origin:left}
+.rp-barp{background:#3fcf97}.rp-barn{background:#f07a72}
+.rp-bv{text-align:right;font:600 12px ui-monospace,Consolas,monospace;display:flex;flex-direction:column}.rp-bv small{color:var(--muted);font-weight:400}
+.rp-t{border-collapse:collapse;width:100%;font-size:12px}
+.rp-t th,.rp-t td{padding:5px 8px;text-align:right;white-space:nowrap;border-bottom:1px solid color-mix(in srgb,var(--border) 70%,transparent);font-variant-numeric:tabular-nums}
+.rp-t th{color:var(--muted);font-weight:600;font-size:11px;position:sticky;top:0;background:var(--panel)}
+.rp-t th:first-child,.rp-t td:first-child,.rp-t .l{text-align:left}
+.rp-t tr[data-f]{cursor:pointer}.rp-t tr[data-f]:hover td{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.rp-tw{overflow:auto;max-height:520px}
+.rp-heat{display:grid;gap:3px}
+.rp-cell{all:unset;border-radius:4px;padding:6px 4px;text-align:center;font:11px ui-monospace,Consolas,monospace;cursor:pointer}
+.rp-cell.rp-on{outline:2px solid var(--accent)}
+.rp-cell:focus-visible{outline:2px solid var(--accent)}
+.rp-empty{color:var(--muted);font-size:12px;padding:12px 0}
+.rp-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-top:6px}.rp-legend i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.rp-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:4px 18px;font-size:12px}
+.rp-kv div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--border);padding:3px 0}.rp-kv span{color:var(--muted)}.rp-kv b{font-family:ui-monospace,Consolas,monospace;font-weight:600;text-align:right}
+.rp-go{all:unset;box-sizing:border-box;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:9px 10px;display:flex;flex-direction:column;gap:2px;cursor:pointer;transition:border-color .15s,transform .15s}
+.rp-go:hover,.rp-go:focus-visible{border-color:var(--accent);transform:translateY(-1px)}
+.rp-hov{cursor:crosshair}.rp-cross{stroke:var(--muted);stroke-dasharray:3 3}
+#rpTip{position:fixed;z-index:10060;pointer-events:none;background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:11px ui-monospace,Consolas,monospace;box-shadow:0 6px 18px rgba(0,0,0,.4);white-space:nowrap}
+#rpTip[hidden]{display:none}
+.rp-t th{cursor:pointer;user-select:none}.rp-t th:hover{color:var(--text)}
+.rp-link{all:unset;color:var(--accent);cursor:pointer;text-transform:none;letter-spacing:0}
+.rp-ins{margin:0;padding-left:18px;display:grid;gap:5px;font-size:13px;line-height:1.45}
+.rp-ai{font-size:13px;line-height:1.55;max-width:110ch}.rp-ai h4{margin:12px 0 4px;font-size:13px;color:var(--accent)}.rp-ai ul,.rp-ai ol{margin:4px 0;padding-left:20px;display:grid;gap:3px}.rp-ai p{margin:4px 0}
+.rp-btn{background:var(--accent);color:#1a1205;border:0;border-radius:6px;padding:6px 12px;font-weight:700;cursor:pointer}.rp-btn[disabled]{opacity:.5;cursor:default}
+.rp-anim .rp-draw{stroke-dasharray:1;stroke-dashoffset:1;animation:rpDraw 1.1s cubic-bezier(.3,.7,.2,1) forwards}
+.rp-anim .rp-bar{animation:rpGrow .7s cubic-bezier(.3,.7,.2,1) both}
+.rp-anim .rp-fade,.rp-anim .rp-tile,.rp-anim .rp-cell{animation:rpFade .5s ease-out both}
+@keyframes rpDraw{to{stroke-dashoffset:0}}@keyframes rpGrow{from{transform:scaleX(0)}}@keyframes rpFade{from{opacity:0;transform:translateY(4px)}}
+@media (prefers-reduced-motion:reduce){.rp-anim .rp-draw,.rp-anim .rp-bar,.rp-anim .rp-fade,.rp-anim .rp-tile,.rp-anim .rp-cell{animation:none;stroke-dashoffset:0}}
+`;
+    document.head.append(st);
+  }
+
+  // ── Ribbon pane ──
+  pane.classList.add('rp-pane');
+  const feedOptions = (): Array<[string, string]> => {
+    const sel = document.getElementById('feed') as HTMLSelectElement | null;
+    const out: Array<[string, string]> = [];
+    for (const o of Array.from(sel?.options ?? [])) if (o.value && !NOT_FEEDS.has(o.value) && !o.value.startsWith('mt5')) out.push([o.value, o.text.replace(/\s+[—(].*$/, '').trim()]);
+    return out.length
+      ? out
+      : [
+          ['deriv', 'Deriv'],
+          ['vest', 'Vest Markets'],
+          ['hyperliquid', 'Hyperliquid'],
+        ];
+  };
+  const feedLabel = (k: string) => feedOptions().find(([v]) => v === k)?.[1] ?? k;
+  /** The combination's name, e.g. "POI · CISD ✚ CRT · IRL (confirmed ±4 h)". */
+  const comboName = () => {
+    const names = (run?.strategies ?? S.strategies).map((id) => REPORT_STRATEGIES.find((x) => x.id === id)?.name ?? id);
+    const [p, ...sec] = names;
+    const agree = AGREE_RULES.find(([a]) => a === S.agree)?.[1] ?? '';
+    const parts = [S.combine === 'filter' || S.combine === 'both' ? `entries when ${agree} (±${S.comboH} h)` : '', S.combine === 'exit' || S.combine === 'both' ? 'exit on an opposite secondary signal' : ''].filter(Boolean);
+    return `${p} · secondary ${sec.join(' + ')} · ${parts.join(' · ')}`;
+  };
+  /** Strategy <option>s grouped like the Indicators tab. */
+  function groupedOptions(): string {
+    const groups = [...new Set(REPORT_STRATEGIES.map((x) => x.group ?? 'Other'))];
+    return groups.filter((g) => REPORT_STRATEGIES.some((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state)).map((g) => `<optgroup label="${esc(g)}">${REPORT_STRATEGIES.filter((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</optgroup>`).join('');
+  }
+  const stratOf = (id: string): Pick<ReportStrategy, 'name'> | undefined => (id === COMBO_ID ? { name: `Combined: ${comboName()}` } : REPORT_STRATEGIES.find((s) => s.id === id));
+  /** Trades the report shows: the combination's when combining, else every strategy's. */
+  const comboTrades = (R: Run) => (S.combine === 'portfolio' ? [] : combineTrades([...R.trades, ...R.signals], { primary: R.strategies[0], secondaries: R.strategies.slice(1), mode: S.combine, agree: S.agree, windowMs: S.comboH * H, states: R.states }));
+  const viewTrades = (R: Run) => (S.combine === 'portfolio' || R.strategies.length < 2 ? R.trades : comboTrades(R));
+  const tfOpts = TIMEFRAMES.filter(([v]) => v >= M && v <= 4 * H);
+  pane.innerHTML = `
+<div class="rgroup"><div class="rrow">
+  <button class="rbig rp-runbtn" id="rpRun" title="Download the data (cached) and backtest every strategy on every market"><span>▶</span>Run</button>
+  <button class="rbig" id="rpStop" title="Stop the run (keeps what is done)"><span>■</span>Stop</button>
+  <button class="rbig" id="rpOpen" title="Show the report"><span>📊</span>Report</button>
+  <button class="rbig" id="rpCsv" title="Export the report as it is shown (with the current drill-down): Excel, Word, PowerPoint, HTML, PDF or CSV"><span>⬇</span>Export ▾</button>
+</div><div class="rcap">Backtest</div></div>
+<div class="rgroup"><div class="rcol">
+  <label class="rp-in">Feeds <button type="button" class="rp-pick" id="rpFeeds"></button></label>
+  <label class="rp-in">Markets <select id="rpMarkets"><option value="all">All markets</option><option value="top10">Top 10</option><option value="top25">Top 25</option><option value="top50">Top 50</option><option value="chart">The chart's market</option><option value="list">My list…</option><option value="group">By category…</option></select></label>
+  <select id="rpGroup" title="The feed's market category" hidden></select>
+  <input id="rpList" placeholder="Symbols, comma separated" style="width:200px" hidden>
+</div><div class="rcap">Data</div></div>
+<div class="rgroup"><div class="rcol">
+  <div style="display:flex;gap:6px;align-items:center"><label class="rp-in" title="The strategy that makes the trades">Primary <select id="rpPrimary" style="max-width:170px">${groupedOptions()}</select></label><label class="rp-in" title="Secondary strategies (one, two or more): they confirm the primary's entries and / or exit its trades, or all trade together as a portfolio">Secondary <button type="button" class="rp-pick" id="rpStrats"></button></label></div>
+  <div style="display:flex;gap:6px;align-items:center"><select id="rpCombine" title="How the secondaries act on the primary">${COMBINE_MODES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><select id="rpAgree" title="Entry confluence: how many secondaries must agree">${AGREE_RULES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><label class="rp-in" title="Confluence window: the secondaries' entries must be within this many hours of the primary's entry">± <input type="number" id="rpComboH" min="0" step="0.5" style="width:44px"> h</label></div>
+  <label class="rp-in">Timeframe <select id="rpTf"><option value="0">Each strategy's own</option>${tfOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+</div><div class="rcap">Strategy</div></div>
+<div class="rgroup"><div class="rcol">
+  <div class="rp-seg" id="rpPeriod">${(['1M', '3M', '6M', '1Y'] as const).map((p) => `<button type="button" data-p="${p}" title="The last ${MONTHS[p] === 12 ? 'year' : `${MONTHS[p]} month${MONTHS[p] > 1 ? 's' : ''}`}">${p}</button>`).join('')}</div>
+  <div style="display:flex;gap:4px;align-items:center"><input type="date" id="rpFrom" aria-label="From"><span class="rp-in">→</span><input type="date" id="rpTo" aria-label="To"></div>
+</div><div class="rcap">Period</div></div>
+<div class="rgroup"><div class="rcol">
+  <div style="display:flex;gap:8px;align-items:center"><label class="rp-in">Balance $<input type="number" id="rpBal" min="1" step="100"></label><label class="rp-in"><span id="rpRiskL">Risk</span> <input type="number" id="rpRisk" min="0" step="any" style="width:60px"></label><select id="rpSizing" title="How each trade is sized"><option value="fixed">Risk $ a trade</option><option value="percent">Risk % of balance</option><option value="notional">USD amount × leverage</option><option value="margin">% of balance × leverage</option><option value="contracts">Futures contracts</option></select></div>
+  <div style="display:flex;gap:8px;align-items:center"><label class="rp-in" title="Commission + spread per trade, in dollars">Costs $/trade <input type="number" id="rpCost" min="0" step="any" style="width:60px"></label><label class="rp-in" title="Most trades open at once (0 = no limit)">Max open <input type="number" id="rpMax" min="0" step="1" style="width:52px"></label></div>
+  <div style="display:flex;gap:8px;align-items:center" id="rpLevRow"><label class="rp-in" title="Leverage: order value = margin × leverage">Lev <input type="number" id="rpLev" min="1" step="1" style="width:48px">×</label><label class="rp-in" title="Exchange fee per side, % of the order value">Fee <input type="number" id="rpFee" min="0" step="0.005" style="width:56px">%</label><label class="rp-in" title="Maintenance margin, % of the order value: sets the liquidation price">MM <input type="number" id="rpMm" min="0" step="0.1" style="width:48px">%</label></div>
+  <div style="display:flex;gap:8px;align-items:center" id="rpFutRow"><label class="rp-in" title="Dollars per 1.0 price move per contract (ES 50, NQ 20, MES 5, CL 1000, GC 100)">$ / point <input type="number" id="rpPv" min="0" step="any" style="width:60px"></label><label class="rp-in" title="Commission per contract, round trip">Comm $ <input type="number" id="rpComm" min="0" step="any" style="width:52px"></label></div>
+</div><div class="rcap">Account</div></div>`;
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+  const syncPane = () => {
+    $('rpFeeds').textContent = S.feeds.map(feedLabel).join(', ') || 'Pick feeds';
+    $<HTMLSelectElement>('rpPrimary').value = S.strategies[0] ?? 'poi-cisd';
+    $('rpStrats').textContent = S.strategies.slice(1).map((id) => stratOf(id)?.name ?? id).join(', ') || 'None';
+    $<HTMLSelectElement>('rpAgree').value = S.agree;
+    $<HTMLSelectElement>('rpAgree').disabled = S.combine !== 'filter' && S.combine !== 'both';
+    $<HTMLSelectElement>('rpMarkets').value = S.markets;
+    $<HTMLInputElement>('rpList').hidden = S.markets !== 'list';
+    $<HTMLSelectElement>('rpGroup').hidden = S.markets !== 'group';
+    if (S.markets === 'group') void fillGroups();
+    $<HTMLInputElement>('rpList').value = S.list;
+    $<HTMLSelectElement>('rpTf').value = String(S.tf);
+    $<HTMLSelectElement>('rpCombine').value = S.combine;
+    $<HTMLInputElement>('rpComboH').value = String(S.comboH);
+    $<HTMLInputElement>('rpComboH').disabled = S.combine !== 'filter' && S.combine !== 'both';
+    for (const b of Array.from($('rpPeriod').querySelectorAll<HTMLButtonElement>('button'))) b.classList.toggle('rp-on', b.dataset.p === S.period);
+    const [a, b] = reportPeriod(S);
+    $<HTMLInputElement>('rpFrom').value = dayStr(a);
+    $<HTMLInputElement>('rpTo').value = dayStr(b - 1);
+    $<HTMLInputElement>('rpFrom').max = $<HTMLInputElement>('rpTo').max = dayStr(Date.now());
+    $<HTMLInputElement>('rpBal').value = String(S.balance);
+    $<HTMLInputElement>('rpRisk').value = String(S.risk);
+    $<HTMLSelectElement>('rpSizing').value = S.sizing;
+    $('rpRiskL').textContent = { fixed: 'Risk $', percent: 'Risk %', notional: 'Margin $', margin: 'Margin %', contracts: 'Contracts' }[S.sizing];
+    $('rpLevRow').hidden = S.sizing !== 'notional' && S.sizing !== 'margin';
+    $('rpFutRow').hidden = S.sizing !== 'contracts';
+    $<HTMLInputElement>('rpLev').value = String(S.lev);
+    $<HTMLInputElement>('rpFee').value = String(S.feePct);
+    $<HTMLInputElement>('rpMm').value = String(S.mmPct);
+    $<HTMLInputElement>('rpPv').value = String(S.pointValue);
+    $<HTMLInputElement>('rpComm').value = String(S.commission);
+    $<HTMLInputElement>('rpCost').value = String(S.cost);
+    $<HTMLInputElement>('rpMax').value = String(S.maxOpen);
+    const busy = !!run?.running;
+    $('rpRun').classList.toggle('rp-busy', busy);
+    $('rpRun').innerHTML = busy ? `<span>⟳</span>${run!.done}/${run!.total}` : '<span>▶</span>Run';
+  };
+
+  // Checklist popovers (feeds, strategies).
+  let pop: HTMLElement | undefined;
+  const closePop = () => {
+    pop?.remove();
+    pop = undefined;
+  };
+  const openPop = (anchor: HTMLElement, items: Array<[string, string, string?]>, chosen: string[], onPick: (v: string[]) => void) => {
+    closePop();
+    const p = document.createElement('div');
+    p.className = 'rp-pop';
+    p.innerHTML = items.map(([v, l, sub]) => `<label><input type="checkbox" value="${esc(v)}" ${chosen.includes(v) ? 'checked' : ''}><span>${esc(l)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`).join('');
+    document.body.append(p);
+    const r = anchor.getBoundingClientRect();
+    p.style.left = `${Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8))}px`;
+    p.style.top = `${r.bottom + 4}px`;
+    p.addEventListener('change', () => onPick(Array.from(p.querySelectorAll<HTMLInputElement>('input:checked')).map((i) => i.value)));
+    pop = p;
+  };
+  document.addEventListener('mousedown', (e) => {
+    if (pop && !pop.contains(e.target as Node) && !(e.target as HTMLElement).closest('.rp-pick, #rpCsv')) closePop();
+  });
+  $('rpFeeds').addEventListener('click', (e) =>
+    pop
+      ? closePop()
+      : openPop(e.currentTarget as HTMLElement, feedOptions(), S.feeds, (v) => {
+          S.feeds = v;
+          changed(true);
+        }),
+  );
+  $('rpStrats').addEventListener('click', (e) =>
+    pop
+      ? closePop()
+      : openPop(
+          e.currentTarget as HTMLElement,
+          REPORT_STRATEGIES.filter((s) => s.id !== S.strategies[0]).map((s): [string, string, string] => [s.id, s.name, `${s.group ?? ''} · ${s.about()}`]),
+          S.strategies.slice(1),
+          (v) => {
+            S.strategies = [S.strategies[0] ?? 'poi-cisd', ...v.filter((x) => x !== S.strategies[0])];
+            changed(true);
+          },
+        ),
+  );
+  $('rpPeriod').addEventListener('click', (e) => {
+    const p = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-p]')?.dataset.p as Period | undefined;
+    if (!p) return;
+    S.period = p;
+    changed(false);
+  });
+  // On the document: the ribbon can move these groups into its "More" menu, outside the pane.
+  document.addEventListener('change', (e) => {
+    const id = (e.target as HTMLElement).id;
+    if (!id.startsWith('rp')) return;
+    const v = (e.target as HTMLInputElement).value;
+    const n = Number(v);
+    if (id === 'rpMarkets') S.markets = v as Markets;
+    else if (id === 'rpList') S.list = v;
+    else if (id === 'rpGroup') S.group = v;
+    else if (id === 'rpTf') S.tf = n;
+    else if (id === 'rpCombine') S.combine = (COMBINE_MODES.find(([m]) => m === v)?.[0] ?? 'portfolio') as CombineMode;
+    else if (id === 'rpAgree') S.agree = (AGREE_RULES.find(([m]) => m === v)?.[0] ?? 'any') as AgreeRule;
+    else if (id === 'rpPrimary') S.strategies = [v, ...S.strategies.slice(1).filter((x) => x !== v)];
+    else if (id === 'rpComboH' && n >= 0) S.comboH = n;
+    else if (id === 'rpFrom' || id === 'rpTo') {
+      const [a, b] = reportPeriod(S);
+      S.from = id === 'rpFrom' ? v : dayStr(a);
+      S.to = id === 'rpTo' ? v : dayStr(b - 1);
+      S.period = 'custom';
+    } else if (id === 'rpBal' && n > 0) S.balance = n;
+    else if (id === 'rpRisk' && n > 0) S.risk = n;
+    else if (id === 'rpSizing') S.sizing = (['fixed', 'percent', 'notional', 'margin', 'contracts'] as Sizing[]).includes(v as Sizing) ? (v as Sizing) : 'fixed';
+    else if (id === 'rpLev' && n >= 1) S.lev = n;
+    else if (id === 'rpFee' && n >= 0) S.feePct = n;
+    else if (id === 'rpMm' && n >= 0) S.mmPct = n;
+    else if (id === 'rpPv' && n > 0) S.pointValue = n;
+    else if (id === 'rpComm' && n >= 0) S.commission = n;
+    else if (id === 'rpCost' && n >= 0) S.cost = n;
+    else if (id === 'rpMax' && n >= 0) S.maxOpen = Math.floor(n);
+    else return;
+    changed(['rpMarkets', 'rpList', 'rpGroup', 'rpTf', 'rpPrimary'].includes(id));
+  });
+  /** Data / strategy changes mark the report stale (Run); account and period changes inside the data redraw now. */
+  const changed = (needsRun: boolean) => {
+    save();
+    if (run) {
+      const [a, b] = reportPeriod(S);
+      if (needsRun || a < run.from - DAY || b > run.to + DAY) stale = true;
+    }
+    syncPane();
+    render(true);
+  };
+
+  /** The categories of the chosen feeds' markets (from their symbol lists). */
+  let groupsKey = '';
+  const fillGroups = async () => {
+    const key = S.feeds.join(',');
+    const sel = $<HTMLSelectElement>('rpGroup');
+    if (key !== groupsKey) {
+      groupsKey = key;
+      const counts = new Map<string, number>();
+      for (const kind of S.feeds) {
+        try {
+          for (const x of (await fetchSymbols(kind)).symbols) if (x.market) counts.set(x.market, (counts.get(x.market) ?? 0) + 1);
+        } catch {
+          /* list unavailable */
+        }
+      }
+      sel.innerHTML = counts.size ? [...counts].map(([g, n]) => `<option value="${esc(g)}">${esc(g)} (${n})</option>`).join('') : '<option value="">No categories for these feeds</option>';
+    }
+    if (!S.group || ![...sel.options].some((o) => o.value === S.group)) S.group = sel.options[0]?.value ?? '';
+    sel.value = S.group;
+  };
+
+  // ── Run ──
+  const marketsFor = async (kind: string): Promise<SymbolInfo[]> => {
+    if (S.markets === 'chart') {
+      const cur = app.feed?.feedKind ?? $<HTMLSelectElement>('feed')?.value;
+      return app.feed && cur === kind ? [{ symbol: app.feed.symbol, base: app.feed.symbol, quote: '' }] : [];
+    }
+    const all = (await fetchSymbols(kind)).symbols;
+    if (S.markets === 'list') {
+      const want = S.list
+        .split(/[\s,;]+/)
+        .filter(Boolean)
+        .map((x) => x.toLowerCase());
+      return all.filter((s) => want.includes(s.symbol.toLowerCase()) || want.includes(s.base.toLowerCase()));
+    }
+    if (S.markets === 'group') return all.filter((s) => (s.market ?? '') === S.group);
+    const n = S.markets === 'top10' ? 10 : S.markets === 'top25' ? 25 : S.markets === 'top50' ? 50 : Infinity;
+    return all.slice(0, n);
+  };
+  const start = async () => {
+    if (run?.running) return;
+    const strategies = S.strategies.map((id) => REPORT_STRATEGIES.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
+    const [from, to] = reportPeriod(S);
+    const R: Run = { from, to, trades: [], cov: [], done: 0, total: 0, running: true, label: '', strategies: strategies.map((s) => s.id), notes: [], states: {}, open: [], signals: [] };
+    run = R;
+    stale = false;
+    filter = {};
+    ac = new AbortController();
+    const signal = ac.signal;
+    R.label = `${strategies.map((s) => s.name).join(' + ') || 'No strategy'} · ${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${dayStr(from)} → ${dayStr(to - 1)}`;
+    if (!strategies.length || !S.feeds.length) R.notes.push('Pick at least one feed and one strategy on the Report tab.');
+    const byTf = new Map<number, ReportStrategy[]>();
+    for (const s of strategies) {
+      const { tf, why } = tfFor(s, S.tf);
+      if (why) {
+        R.notes.push(`${s.name} left out: ${why}.`);
+        continue;
+      }
+      byTf.set(tf, [...(byTf.get(tf) ?? []), s]);
+    }
+    open(true);
+    type Task = { kind: string; info: SymbolInfo; tf: number; strats: ReportStrategy[] };
+    const tasks: Task[] = [];
+    for (const kind of S.feeds) {
+      try {
+        const ms = await marketsFor(kind);
+        if (!ms.length) R.notes.push(`${feedLabel(kind)}: no markets match the Markets choice.`);
+        for (const info of ms) for (const [tf, strats] of byTf) tasks.push({ kind, info, tf, strats });
+      } catch (e) {
+        R.notes.push(`${feedLabel(kind)}: its market list did not load (${String((e as Error).message ?? e).slice(0, 80)}).`);
+      }
+    }
+    R.total = tasks.length;
+    syncPane();
+    render(false);
+    let next = 0;
+    let lastDraw = 0;
+    const worker = async () => {
+      while (!signal.aborted && next < tasks.length) {
+        const k = tasks[next++];
+        const venue = feedLabel(k.kind);
+        // Warm-up before the period: structure engines need history (10 days or 400 bars, whichever is longer).
+        const warm = Math.max(10 * DAY, 400 * k.tf, ...k.strats.map((s) => (s.warmDays ?? 0) * DAY));
+        const cov: Cov = { venue, kind: k.kind, symbol: k.info.symbol, tf: k.tf, bars: 0, trades: 0, loadFrom: from - warm };
+        try {
+          const rb = await loadRange(k.kind, k.info.symbol, k.tf, from - warm, to, signal);
+          cov.bars = rb.bars.length;
+          cov.first = rb.first;
+          cov.last = rb.last;
+          if (rb.bars.length >= 60)
+            for (const st of k.strats) {
+              if (st.state) {
+                (R.states[st.id] ??= {})[`${venue}|${k.info.symbol}`] = st.state(rb.bars, k.tf);
+                continue;
+              }
+              const all = st.run(rb.bars, k.info.symbol, venue, k.tf);
+              for (const t of all) t.strategy = st.id;
+              if (st.secondaryOnly) {
+                R.signals.push(...all);
+                continue;
+              }
+              R.open.push(...all.filter((t) => t.open));
+              const ts = all.filter((t) => !t.open && t.tFill >= from && t.tFill < to);
+              R.trades.push(...ts);
+              cov.trades += ts.length;
+            }
+          else cov.err = rb.bars.length ? 'too little history' : 'no candles';
+        } catch (e) {
+          if (signal.aborted) return;
+          cov.err = String((e as Error).message ?? e).slice(0, 90);
+        }
+        R.cov.push(cov);
+        R.done++;
+        await new Promise((r) => setTimeout(r, 0));
+        if (performance.now() - lastDraw > 1000) {
+          lastDraw = performance.now();
+          syncPane();
+          render(false);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    R.running = false;
+    if (signal.aborted) R.notes.push(`Stopped after ${R.done} of ${R.total} downloads; the report covers those.`);
+    syncPane();
+    render(true);
+  };
+  $('rpRun').addEventListener('click', () => void start());
+  $('rpStop').addEventListener('click', () => ac?.abort());
+  $('rpOpen').addEventListener('click', () => open(true));
+  $('rpCsv').addEventListener('click', (e) => {
+    if (pop) return closePop();
+    const anchor = e.currentTarget as HTMLElement;
+    closePop();
+    const p2 = document.createElement('div');
+    p2.className = 'rp-pop';
+    p2.innerHTML = (
+      [
+        ['xlsx', '📗 Excel (.xlsx)', 'Summary, trades, markets, months, strategies, feeds, sessions, risk ladder, balance'],
+        ['docx', '📘 Word (.docx)', 'The written report with its tables'],
+        ['pptx', '📙 PowerPoint (.pptx)', 'Slides with editable charts and tables'],
+        ['html', '🌐 HTML', 'One self-contained page to open in any browser'],
+        ['pdf', '📕 PDF', 'The HTML report printed to PDF'],
+        ['csv', '🧾 CSV', 'The trades only'],
+      ] as Array<[string, string, string]>
+    )
+      .map(([v, l, sub]) => `<button type="button" class="rp-x" data-exp="${v}" style="text-align:left"><b>${l}</b><small>${sub}</small></button>`)
+      .join('');
+    document.body.append(p2);
+    const r = anchor.getBoundingClientRect();
+    p2.style.left = `${Math.max(8, Math.min(r.left, innerWidth - p2.offsetWidth - 8))}px`;
+    p2.style.top = `${r.bottom + 4}px`;
+    p2.addEventListener('click', (ev) => {
+      const kind = (ev.target as HTMLElement).closest<HTMLElement>('[data-exp]')?.dataset.exp;
+      if (!kind) return;
+      closePop();
+      void exportAs(kind);
+    });
+    pop = p2;
+  });
+
+  // ── Dashboard ──
+  const view = document.createElement('div');
+  view.id = 'rpView';
+  view.hidden = true;
+  document.body.append(view);
+  const place = () => {
+    const rb = document.getElementById('ribbon')?.getBoundingClientRect();
+    view.style.top = `${Math.max(0, rb ? rb.bottom : 0)}px`;
+  };
+  addEventListener('resize', () => !view.hidden && place());
+  const open = (anim: boolean) => {
+    place();
+    view.hidden = false;
+    render(anim);
+  };
+
+  const opts = (): SimOpts => ({ balance: S.balance, sizing: S.sizing, risk: S.risk, costPerTrade: S.cost, maxOpen: S.maxOpen, leverage: S.lev, feePct: S.feePct, mmPct: S.mmPct, pointValue: S.pointValue, commission: S.commission });
+  /** How the sizing reads in text. */
+  const sizingText = () =>
+    S.sizing === 'fixed'
+      ? `${usd(S.risk)} risk a trade`
+      : S.sizing === 'percent'
+        ? `${pct(S.risk)} risk a trade`
+        : S.sizing === 'notional'
+          ? `${usd(S.risk)} margin × ${S.lev} = ${usd(S.risk * S.lev)} a trade, fee ${fmt(S.feePct, 3)} %`
+          : S.sizing === 'margin'
+            ? `${pct(S.risk)} of balance × ${S.lev} a trade, fee ${fmt(S.feePct, 3)} %`
+            : `${fmt(S.risk, 0)} contracts × ${usd(S.pointValue)} a point, ${usd(S.commission)} commission`;
+  const monthOf = (t: number) => new Date(t).toISOString().slice(0, 7);
+  const match = (t: BtTrade, f: Filter) =>
+    (!f.venue || t.venue === f.venue) &&
+    (!f.strategy || t.strategy === f.strategy) &&
+    (!f.symbol || `${t.venue}|${t.symbol}` === f.symbol) &&
+    (!f.month || monthOf(t.tFill) === f.month) &&
+    (!f.dir || (t.dir === 1 ? 'Long' : 'Short') === f.dir) &&
+    (!f.wd || WD[(new Date(t.tFill).getUTCDay() + 6) % 7] === f.wd) &&
+    (!f.hour || String(new Date(t.tFill).getUTCHours()).padStart(2, '0') === f.hour) &&
+    (!f.kumo || kumoTag(t, kumoRecs()) === f.kumo);
+  const period = (): [number, number] => {
+    const [a, b] = reportPeriod(S);
+    return run ? [Math.max(a, run.from), Math.min(b, run.to)] : [a, b];
+  };
+  const inPeriod = (ts: BtTrade[]) => {
+    const [a, b] = period();
+    return ts.filter((t) => t.tFill >= a && t.tFill < b);
+  };
+  const filterLabel = (k: keyof Filter, v: string) => (k === 'kumo' ? KUMO_TAG_NAMES[v as KumoTag] : k === 'strategy' ? (stratOf(v)?.name ?? v) : k === 'symbol' ? v.split('|')[1] : k === 'month' ? monthName(v) : k === 'hour' ? `${v}:00 UTC` : v);
+
+  const render = (anim: boolean) => {
+    if (view.hidden) return;
+    CHARTS.clear();
+    const R = run;
+    const tabs: Array<[Tab, string]> = [
+      ['overview', 'Overview'],
+      ['chart', '📈 Chart'],
+      ['advice', 'Suggestions'],
+      ['ai', '✨ AI insights'],
+      ['compare', 'Compare'],
+      ['breakdown', 'Breakdown'],
+      ['risk', 'Risk & Monte Carlo'],
+      ['robust', 'Robustness'],
+      ['trades', 'Trades'],
+      ['data', 'Data coverage'],
+      ['saved', `Saved runs${savedRuns().length ? ` (${savedRuns().length})` : ''}`],
+    ];
+    const head = `<div class="rp-head"><h2>Backtest report</h2><div class="rp-sum">${R ? esc(R.label) : 'Pick feeds, strategies, a period and the account on the Report tab, then press ▶ Run.'}${R?.running ? ` · loading ${R.done} of ${R.total}…` : ''}${stale ? ' · <span class="rp-warn">Settings changed: press ▶ Run to update</span>' : ''}</div>
+      ${R && !R.running && R.trades.length ? '<button type="button" class="rp-x" data-act="snap" title="Save this report (with the current drill-down) to compare later">💾 Save</button>' : ''}<button type="button" class="rp-x" data-act="close" title="Close the report (Esc)">✕ Close</button></div>
+      <div class="rp-prog"><i style="width:${R && R.total ? (R.done / R.total) * 100 : 0}%"></i></div>
+      <div class="rp-tabs">${tabs.map(([k, l]) => `<button type="button" data-tab="${k}" class="${tab === k ? 'rp-on' : ''}">${l}</button>`).join('')}</div>`;
+    const chips = (Object.entries(filter) as Array<[keyof Filter, string | undefined]>).filter((x): x is [keyof Filter, string] => !!x[1]);
+    const chipRow = chips.length
+      ? `<div class="rp-chips">Showing only: ${chips.map(([k, v]) => `<button type="button" class="rp-chip" data-unf="${k}" title="Remove this filter">${esc(filterLabel(k, v))} ✕</button>`).join('')}<button type="button" class="rp-chip" data-unf="*">Clear all</button></div>`
+      : '';
+    let body: string;
+    if (!R) body = tab === 'saved' ? savedView(undefined) : '<div class="rp-empty">No run yet.</div>';
+    else {
+      const base = inPeriod(viewTrades(R));
+      const ts = base.filter((t) => match(t, filter));
+      const [a, b] = period();
+      const sim = simulate(ts, opts(), a);
+      const k = kpis(sim, a, b);
+      body =
+        tab === 'overview'
+          ? overview(k, sim.curve, a, b, sim.taken)
+          : tab === 'chart'
+            ? chartView(R, sim.taken)
+          : tab === 'ai'
+            ? aiView(R, k, sim.taken, base, a, b)
+            : tab === 'robust'
+              ? robustView(ts, a, b)
+              : tab === 'saved'
+                ? savedView(k)
+                : tab === 'advice'
+            ? suggestions(k, sim.taken)
+            : tab === 'compare'
+            ? compare(R, inPeriod(R.trades.concat(comboTrades(R))), a, b)
+            : tab === 'breakdown'
+              ? breakdown(k)
+              : tab === 'risk'
+                ? risk(k, sim.taken.map((t) => t.rNet), a, b, mcOpts(sim))
+                : tab === 'trades'
+                  ? trades(sim.taken)
+                  : coverage(R);
+      const combo = S.combine !== 'portfolio' ? (R.strategies.length < 2 ? '<div class="rp-verdict rp-warn">Pick at least one secondary strategy on the Report tab and press Run.</div>' : `<div class="rp-verdict">Showing the combination <b>${esc(comboName())}</b>: ${base.length} trades from ${R.trades.length} strategy trades. Compare shows it next to each strategy alone.</div>`) : '';
+      body = combo + body;
+      if (R.notes.length) body = `<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>')}</div>${body}`;
+    }
+    const scroll = view.querySelector('.rp-body')?.scrollTop ?? 0;
+    const animate = anim && !reduced();
+    view.innerHTML = `${head}${chipRow}<div class="rp-body${animate ? ' rp-anim' : ''}">${body}</div>`;
+    const bd = view.querySelector('.rp-body');
+    if (bd && !anim) bd.scrollTop = scroll;
+    if (animate) countUp();
+    if (tab === 'chart') drawChart();
+  };
+
+  /** Tile numbers count up to their value. */
+  const countUp = () => {
+    const els = Array.from(view.querySelectorAll<HTMLElement>('[data-to]'));
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / 700);
+      const e = 1 - (1 - p) ** 3;
+      for (const el of els) {
+        const v = Number(el.dataset.to) * e;
+        const s = el.dataset.s === '1';
+        const kind = el.dataset.k;
+        el.textContent = kind === 'usd' ? usd(v, s) : kind === 'pct' ? pct(v, s) : kind === 'r' ? fR(v) : fmt(v, Number(el.dataset.d ?? 2));
+      }
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  const num = (v: number, k: 'usd' | 'pct' | 'r' | 'n', sign = false, d = 2) => {
+    const txt = k === 'usd' ? usd(v, sign) : k === 'pct' ? pct(v, sign) : k === 'r' ? fR(v) : fmt(v, d);
+    return Number.isFinite(v) ? `<b class="${sign ? tone(v) : ''}" data-to="${v}" data-k="${k}" data-s="${sign ? 1 : 0}" data-d="${d}">${txt}</b>` : `<b>${txt}</b>`;
+  };
+  const tile = (label: string, value: string, sub = '', hint = '', go?: Tab) =>
+    go
+      ? `<button type="button" class="rp-tile rp-go" data-tab="${go}" title="${esc(hint)} · click for details"><span>${label}</span>${value}${sub ? `<small>${sub}</small>` : ''}</button>`
+      : `<div class="rp-tile" title="${esc(hint)}"><span>${label}</span>${value}${sub ? `<small>${sub}</small>` : ''}</div>`;
+
+  const verdict = (k: Kpis): string => {
+    if (!k.trades) return 'No closed trades in this selection.';
+    const sig = k.pValue < 0.05 ? `statistically significant (p = ${fmt(k.pValue, 3)})` : `not statistically different from zero yet (p = ${fmt(k.pValue, 2)})`;
+    const ruin = k.ruinAt ? ` <span class="rp-warn">The account ran out of money on ${when(k.ruinAt)} UTC and could not take later trades.</span>` : '';
+    return `<b>${k.trades} trades, ${fmt(k.winRate, 1)} % won</b> (likely range ${fmt(k.winCi[0], 0)}–${fmt(k.winCi[1], 0)} %; break-even at this payoff needs ${fmt(k.breakEvenWin, 0)} %). Each trade made <b class="${tone(k.expectancyR)}">${fR(k.expectancyR)}</b> (${usd(k.expectancyUsd, true)}) after costs, ${sig}. The account went from ${usd(k.start)} to <b class="${tone(k.net)}">${usd(k.end)}</b> (${pct(k.returnPct, true)}), its deepest drop ${pct(-k.maxDdPct)} (${usd(-k.maxDdUsd)}).${ruin}`;
+  };
+
+  const overview = (k: Kpis, curve: Array<[number, number]>, a: number, b: number, taken: SimTrade[]): string => {
+    const ins = reportInsights(k, k.trades ? advise(taken, opts(), k) : undefined);
+    const eq: Array<[number, number]> = [...curve, [b, k.end]];
+    const tiles = [
+      tile('Net profit', num(k.net, 'usd', true), `end balance ${usd(k.end)}`, 'Ending balance minus the start, after costs', 'breakdown'),
+      tile('Return', num(k.returnPct, 'pct', true), k.days >= 90 ? `CAGR ${pct(k.cagrPct, true)}` : 'CAGR needs 3+ months', 'Total return; CAGR is the compounded yearly rate', 'breakdown'),
+      tile('Win rate', num(k.winRate, 'pct'), `95 % range ${fmt(k.winCi[0], 0)}–${fmt(k.winCi[1], 0)} %`, 'Wilson 95 % interval: where the true win rate likely lies for this many trades', 'trades'),
+      tile('Profit factor', num(k.profitFactor, 'n'), `${usd(k.grossProfit)} won · ${usd(k.grossLoss)} lost`, 'Gross profit ÷ gross loss; above 1 makes money', 'compare'),
+      tile('Expectancy', num(k.expectancyR, 'r'), `${usd(k.expectancyUsd, true)} a trade`, 'Average result per trade after costs', 'advice'),
+      tile('Payoff ratio', num(k.payoff, 'n'), `break-even win ${fmt(k.breakEvenWin, 0)} %`, 'Average win ÷ average loss (R)', 'risk'),
+      tile('Max drawdown', num(-k.maxDdPct, 'pct'), `${usd(-k.maxDdUsd)} · ${fmt(k.maxDdDays, 0)} days long`, 'Largest fall from a balance high; the longest time below a high', 'risk'),
+      tile('Sharpe', num(k.sharpe, 'n'), `Sortino ${fmt(k.sortino)}`, 'Annualised mean ÷ volatility of daily returns; Sortino counts only downside volatility', 'risk'),
+      tile('Calmar', num(k.calmar, 'n'), `recovery factor ${fmt(k.recoveryFactor)}`, 'CAGR (or the return, under 3 months) ÷ max drawdown %; recovery = net profit ÷ max drawdown $', 'risk'),
+      tile('SQN', num(k.sqn, 'n'), `t ${fmt(k.tStat)} · p ${fmt(k.pValue, 3)}`, "Van Tharp's system quality number; t-test of the mean R against zero", 'risk'),
+      tile('Trades', num(k.trades, 'n', false, 0), `${fmt(k.tradesPerDay, 1)} a day · ${k.skipped} not taken`, 'Closed trades the account took; not taken = no free money or over the open-trade cap', 'trades'),
+      tile('Exposure', num(k.exposurePct, 'pct'), `max ${k.maxOpen} open · holds ${fmt(k.avgHoldH, 1)} h`, 'Share of the period with at least one trade open', 'data'),
+    ].join('');
+    return `<div class="rp-verdict">${verdict(k)}</div>
+    <div class="rp-tiles">${tiles}</div>
+    ${ins.length ? `<div class="rp-card" style="margin-bottom:12px"><h3>Insights from the numbers · <button type="button" class="rp-link" data-tab="ai">ask the AI analyst for more ✨</button></h3><ul class="rp-ins">${ins.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    <div class="rp-grid2">
+      <div class="rp-card"><h3>Account balance and drawdown</h3>${lineChart([{ pts: eq, color: k.net >= 0 ? '#3fcf97' : '#f07a72', step: true }], a, b, { base: k.start, area: true, yFmt: (v) => `$${fmt(v, 0)}`, names: ['Balance'] })}
+      ${lineChart([{ pts: [...k.underwater, [b, k.underwater.at(-1)?.[1] ?? 0]], color: '#f07a72', step: true, width: 1.5 }], a, b, { h: 110, base: 0, area: true, yFmt: (v) => `${fmt(v, 1)}%`, names: ['Drawdown'] })}
+      <div class="rp-legend"><span><i style="background:#3fcf97"></i>balance after each exit</span><span><i style="background:#f07a72"></i>drop from the balance high</span></div></div>
+      <div class="rp-card"><h3>Monthly account return · click a month</h3>${monthHeat(k)}
+      <h3 style="margin-top:14px">Result of each trade (R after costs)</h3>${hist(k)}</div>
+    </div>
+    <div class="rp-grid2" style="margin-top:12px">
+      <div class="rp-card"><h3>Strategies · click to drill down</h3>${barRows(groupRows(k.byStrategy, 'strategy', (x) => stratOf(x)?.name ?? x), filter.strategy)}</div>
+      <div class="rp-card"><h3>Feeds · click to drill down</h3>${barRows(groupRows(k.byVenue, 'venue', (x) => x), filter.venue)}</div>
+      <div class="rp-card"><h3>Best and worst markets</h3>${barRows(groupRows([...k.bySymbol.slice(0, 5), ...k.bySymbol.slice(5).slice(-5)], 'symbol', (x) => x.split('|')[1], (x) => `${x.key.split('|')[0]} · ${x.n} trades · ${fmt(x.winRate, 0)} % win`), filter.symbol)}</div>
+      <div class="rp-card"><h3>Longs vs shorts</h3>${barRows(groupRows(k.byDir, 'dir', (x) => x), filter.dir)}</div>
+    </div>`;
+  };
+  const monthHeat = (k: Kpis): string => {
+    if (!k.monthly.length) return '<div class="rp-empty">No months</div>';
+    const max = Math.max(...k.monthly.map(([, v]) => Math.abs(v)), 1e-9);
+    const cell = ([m, v]: [string, number]) => {
+      const a = Math.min(1, Math.abs(v) / max);
+      const bg = v >= 0 ? `rgba(63,207,151,${(0.12 + a * 0.6).toFixed(2)})` : `rgba(240,122,114,${(0.12 + a * 0.6).toFixed(2)})`;
+      return `<button type="button" class="rp-cell${filter.month === m ? ' rp-on' : ''}" data-f="month" data-v="${m}" style="background:${bg}" title="${monthName(m)}: ${pct(v, true)} account return; click to see only trades entered this month">${monthName(m)}<br><b>${pct(v, true)}</b></button>`;
+    };
+    return `<div class="rp-heat" style="grid-template-columns:repeat(${Math.min(6, k.monthly.length)},1fr)">${k.monthly.map(cell).join('')}</div>`;
+  };
+  const hist = (k: Kpis): string => {
+    if (!k.rHist.length) return '<div class="rp-empty">No trades</div>';
+    const W = 760;
+    const Hh = 150;
+    const max = Math.max(...k.rHist.map(([, c]) => c));
+    const n = k.rHist.length;
+    const bw = (W - 40) / n;
+    let g = '';
+    k.rHist.forEach(([edge, c], i) => {
+      const h = (c / max) * (Hh - 36);
+      const x = 20 + i * bw;
+      g += `<rect x="${(x + 2).toFixed(1)}" y="${(Hh - 20 - h).toFixed(1)}" width="${Math.max(2, bw - 4).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${edge < 0 ? '#f07a72' : '#3fcf97'}" class="rp-fade" style="animation-delay:${i * 30}ms"><title>${fmt(edge, 1)}R to ${fmt(edge + 0.5, 1)}R: ${c} trades</title></rect>`;
+      if (n <= 26 || i % 2 === 0) g += `<text x="${(x + bw / 2).toFixed(1)}" y="${Hh - 6}" text-anchor="middle" class="rp-ax">${edge >= 10 ? '10+' : fmt(edge, 1)}</text>`;
+      g += `<text x="${(x + bw / 2).toFixed(1)}" y="${(Hh - 24 - h).toFixed(1)}" text-anchor="middle" class="rp-ax">${c}</text>`;
+    });
+    return `<svg viewBox="0 0 ${W} ${Hh}" class="rp-svg">${g}</svg>`;
+  };
+
+  /** Each strategy, feed and side as its own account with the same settings (the other drill-downs still apply). */
+  const compare = (R: Run, base: BtTrade[], a: number, b: number): string => {
+    const palette = ['#f2b705', '#4fc4ad', '#7aa7ff', '#f07a72', '#c792ea', '#9ccc65', '#ffab70', '#80deea'];
+    const block = (title: string, groups: Array<[string, string, BtTrade[]]>, f: keyof Filter) => {
+      const rows = groups
+        .map(([key, label, ts], i) => {
+          const s = simulate(
+            ts.filter((t) => match(t, { ...filter, [f]: undefined })),
+            opts(),
+            a,
+          );
+          return { key, label, k: kpis(s, a, b), curve: [...s.curve, [b, s.end] as [number, number]], color: palette[i % palette.length] };
+        })
+        .filter((r) => r.k.trades > 0);
+      if (!rows.length) return '';
+      const chart = lineChart(
+        rows.map((r) => ({ pts: r.curve, color: r.color, step: true })),
+        a,
+        b,
+        { base: S.balance, yFmt: (v) => `$${fmt(v, 0)}`, names: rows.map((r) => r.label) },
+      );
+      const cols: Array<[string, (k: Kpis) => number, (v: number) => string, boolean]> = [
+        ['Net', (k) => k.net, (v) => usd(v, true), true],
+        ['Return', (k) => k.returnPct, (v) => pct(v, true), true],
+        ['Trades', (k) => k.trades, (v) => fmt(v, 0), false],
+        ['Win %', (k) => k.winRate, (v) => fmt(v, 1), true],
+        ['PF', (k) => k.profitFactor, (v) => fmt(v), true],
+        ['Exp. R', (k) => k.expectancyR, (v) => fR(v), true],
+        ['Max DD', (k) => -k.maxDdPct, (v) => pct(v), true],
+        ['Sharpe', (k) => k.sharpe, (v) => fmt(v), true],
+        ['SQN', (k) => k.sqn, (v) => fmt(v), true],
+        ['p-value', (k) => -k.pValue, (v) => fmt(-v, 3), true],
+      ];
+      const best = cols.map(([, sel]) => Math.max(...rows.map((r) => sel(r.k))));
+      const table = `<div class="rp-tw"><table class="rp-t"><tr><th>${title}</th>${cols.map(([c]) => `<th>${c}</th>`).join('')}</tr>${rows
+        .map(
+          (r) =>
+            `<tr data-f="${f}" data-v="${esc(r.key)}" title="Show only ${esc(r.label)}"><td><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${r.color};margin-right:6px"></i>${esc(r.label)}${r.k.ruinAt ? ' <span class="rp-warn">· ran out</span>' : ''}</td>${cols
+              .map(([, sel, fm, hi], ci) => {
+                const v = sel(r.k);
+                return `<td class="${hi && rows.length > 1 && v === best[ci] ? 'rp-pos' : ''}">${fm(v)}</td>`;
+              })
+              .join('')}</tr>`,
+        )
+        .join('')}</table></div>`;
+      return `<div class="rp-card" style="margin-bottom:12px"><h3>${title} compared · each as its own account, same balance, risk and costs · best in green · click a row to drill down</h3>${chart}<div class="rp-legend">${rows.map((r) => `<span><i style="background:${r.color}"></i>${esc(r.label)}</span>`).join('')}</div>${table}</div>`;
+    };
+    // Feeds and sides compare what the report shows (the combination when combining).
+    const sideBase = inPeriod(viewTrades(R));
+    const venues = [...new Set(sideBase.map((t) => t.venue))];
+    const html =
+      block(
+        'Strategies',
+        [...R.strategies, ...(S.combine !== 'portfolio' && R.strategies.length > 1 ? [COMBO_ID] : [])].map((id): [string, string, BtTrade[]] => [id, stratOf(id)?.name ?? id, base.filter((t) => t.strategy === id)]),
+        'strategy',
+      ) +
+      block(
+        'Feeds',
+        venues.map((v): [string, string, BtTrade[]] => [v, v, sideBase.filter((t) => t.venue === v)]),
+        'venue',
+      ) +
+      block(
+        'Sides',
+        [
+          ['Long', 'Longs', sideBase.filter((t) => t.dir === 1)],
+          ['Short', 'Shorts', sideBase.filter((t) => t.dir === -1)],
+        ],
+        'dir',
+      );
+    return html || '<div class="rp-empty">No trades to compare. Pick two or more strategies or feeds on the Report tab and press Run.</div>';
+  };
+
+  const breakdown = (k: Kpis): string => {
+    const maxHeat = Math.max(...k.heat.map((c) => Math.abs(c.r)), 1e-9);
+    let heat = '<div class="rp-heat" style="grid-template-columns:40px repeat(24,minmax(22px,1fr))"><span></span>';
+    for (let h = 0; h < 24; h++) heat += `<span class="rp-ax" style="text-align:center;font-size:9px">${h}</span>`;
+    for (let wd = 0; wd < 7; wd++) {
+      heat += `<span class="rp-ax" style="align-self:center">${WD[wd]}</span>`;
+      for (let h = 0; h < 24; h++) {
+        const c = k.heat.find((x) => x.wd === wd && x.h === h);
+        const a = c ? Math.min(1, Math.abs(c.r) / maxHeat) : 0;
+        const bg = !c ? 'transparent' : c.r >= 0 ? `rgba(63,207,151,${(0.12 + a * 0.7).toFixed(2)})` : `rgba(240,122,114,${(0.12 + a * 0.7).toFixed(2)})`;
+        heat += c ? `<button type="button" class="rp-cell" style="background:${bg};padding:5px 0" data-f="hour" data-v="${String(h).padStart(2, '0')}" title="${WD[wd]} ${h}:00 UTC: ${c.n} trades, ${fR(c.r)}">${c.n}</button>` : '<span></span>';
+      }
+    }
+    heat += '</div>';
+    return `<div class="rp-grid2">
+      <div class="rp-card"><h3>Markets · top 40 by profit · click to drill down</h3>${barRows(
+        groupRows(k.bySymbol.slice(0, 40), 'symbol', (x) => x.split('|')[1], (x) => `${x.key.split('|')[0]} · ${x.n} trades · ${fmt(x.winRate, 0)} % win`),
+        filter.symbol,
+      )}
+      ${k.bySymbol.length > 40 ? `<div class="rp-legend">${k.bySymbol.length - 40} more markets. The worst: ${k.bySymbol.slice(-3).map((x) => `${esc(x.key.split('|')[1])} ${usd(x.pnl, true)}`).join(', ')}</div>` : ''}</div>
+      <div class="rp-card"><h3>Months (by entry)</h3>${barRows(groupRows(k.byMonth, 'month', monthName), filter.month)}
+      <h3 style="margin-top:14px">Strategies</h3>${barRows(groupRows(k.byStrategy, 'strategy', (x) => stratOf(x)?.name ?? x), filter.strategy)}
+      <h3 style="margin-top:14px">Feeds</h3>${barRows(groupRows(k.byVenue, 'venue', (x) => x), filter.venue)}
+      <h3 style="margin-top:14px">Sides</h3>${barRows(groupRows(k.byDir, 'dir', (x) => x), filter.dir)}</div>
+      <div class="rp-card"><h3>Weekday of entry (UTC)</h3>${barRows(groupRows(k.byWeekday, 'wd', (x) => x), filter.wd)}</div>
+      <div class="rp-card"><h3>Hour of entry (UTC)</h3>${barRows(groupRows(k.byHour, 'hour', (x) => `${x}:00`), filter.hour)}</div>
+      <div class="rp-card" style="grid-column:1/-1"><h3>Weekday × hour (UTC) · trades per cell, colour = net R · click a cell to keep that hour</h3><div style="overflow-x:auto">${heat}</div></div>
+    </div>`;
+  };
+
+  const risk = (k: Kpis, rNet: number[], a: number, b: number, mo: SimOpts): string => {
+    const mc = monteCarlo(rNet, mo, 1000, 7);
+    const xs = mc.bands.map((_, i) => a + ((b - a) * i) / Math.max(1, mc.bands.length - 1));
+    const kv = (pairs: Array<[string, string, string?]>) => `<div class="rp-kv">${pairs.map(([l, v, h]) => `<div title="${esc(h ?? '')}"><span>${l}</span><b>${v}</b></div>`).join('')}</div>`;
+    return `<div class="rp-grid2">
+      <div class="rp-card"><h3>Monte Carlo · ${mc.runs} reshuffled runs of these ${rNet.length} trades</h3>
+      ${mc.runs ? lineChart([], a, b, { bands: mc.bands, bandX: xs, base: S.balance, yFmt: (v) => `$${fmt(v, 0)}` }) : '<div class="rp-empty">No trades</div>'}
+      <div class="rp-legend"><span><i style="background:var(--accent);opacity:.45"></i>5th–95th percentile of balances</span><span><i style="background:var(--accent)"></i>median path</span><span>trades drawn at random with replacement, same sizing</span></div>
+      ${kv([
+        ['Runs ending in profit', pct(mc.profitPct), 'Share of runs that finish above the starting balance'],
+        ['Runs that ran out of money', `<span class="${mc.ruinPct > 0 ? 'rp-neg' : ''}">${pct(mc.ruinPct)}</span>`, 'Share of runs where the balance could no longer fund one trade'],
+        ['End balance · 5th percentile', usd(mc.end[0])],
+        ['End balance · median', usd(mc.end[2])],
+        ['End balance · 95th percentile', usd(mc.end[4])],
+        ['Max drawdown · median run', pct(-mc.ddPct[0])],
+        ['Max drawdown · 95th percentile', pct(-mc.ddPct[1]), '1 run in 20 had a deeper drop than this'],
+      ])}</div>
+      <div class="rp-card"><h3>Drawdown and streaks</h3>${kv([
+        ['Max drawdown', `${pct(-k.maxDdPct)} · ${usd(-k.maxDdUsd)}`],
+        ['Longest time below a high', `${fmt(k.maxDdDays, 1)} days`],
+        ['Time under water', pct(k.underwaterPct), 'Share of the period spent below the previous balance high'],
+        ['Ulcer index', fmt(k.ulcer), 'Root-mean-square drawdown %: lower is smoother'],
+        ['Martin ratio', fmt(k.martin), 'Return % ÷ Ulcer index'],
+        ['Recovery factor', fmt(k.recoveryFactor), 'Net profit ÷ max drawdown $'],
+        ['Longest losing streak', `${k.maxLossStreak} (chance alone ≈ ${fmt(k.expectedLossStreak, 0)})`, 'Expected by chance ≈ ln N ÷ −ln(1 − win rate)'],
+        ['Longest winning streak', String(k.maxWinStreak)],
+        ['Largest win · loss', `${usd(k.largestWin, true)} · ${usd(k.largestLoss, true)}`],
+        ['Volatility of daily returns (yearly)', pct(k.volPct)],
+      ])}
+      <h3 style="margin-top:14px">Edge and position sizing</h3>${kv([
+        ['t-statistic (mean R vs 0)', fmt(k.tStat)],
+        ['p-value', `<span class="${k.pValue < 0.05 ? 'rp-pos' : 'rp-warn'}">${fmt(k.pValue, 4)}</span>`, 'Chance of an average this far from zero if the strategy had no edge; below 0.05 is significant'],
+        ['SQN', fmt(k.sqn), 'below 1.6 poor · 1.6–2 average · 2–3 good · 3–5 excellent'],
+        ['Kelly fraction', pct(k.kellyPct), 'Share of the balance a full-Kelly bettor would risk per trade at this win rate and payoff; most traders use a quarter of it or less'],
+        ['Your sizing', sizingText()],
+        ['Equivalent risk per trade', mo.sizing === 'fixed' ? `${usd(mo.risk)} = ${pct((mo.risk / S.balance) * 100)} of the start` : pct(mo.risk), 'What a stop-out costs on average with your sizing'],
+        ...(k.stopBeyondLiq ? ([['Stops beyond liquidation', `<span class="rp-neg">${k.stopBeyondLiq} trades · ${k.liquidations} liquidated</span>`, 'At this leverage the liquidation price sat before the stop: a loss took the whole margin']] as Array<[string, string, string]>) : []),
+        ['Average win · loss', `${fR(k.avgWinR)} · ${fR(k.avgLossR)}`],
+        ['Skew · excess kurtosis', `${fmt(k.skew)} · ${fmt(k.kurtosis)}`, 'Shape of the R distribution: positive skew = a few large winners carry the result'],
+        ['Costs paid', usd(k.costs)],
+        ['Trades not taken', `${k.skippedMoney} no free money · ${k.skippedCap} over the cap`],
+      ])}</div></div>`;
+  };
+
+  // ── AI: NVIDIA chat analyst + TM Kumo AI forecasts (window.trademaxAi, desktop app; key set in the Kumo AI panel) ──
+  type AiApi = {
+    status(): Promise<{ hasKey: boolean; model: string }>;
+    forecast(req: { system: string; user: string }): Promise<{ text?: string; model?: string; error?: string }>;
+    kumo(payload: Record<string, unknown>): Promise<{ result?: unknown; error?: string }>;
+  };
+  const aiApi = (): AiApi | undefined => (window as unknown as { trademaxAi?: AiApi }).trademaxAi;
+  let aiStatus: { hasKey: boolean; model: string } | undefined;
+  let aiText = '';
+  let aiMeta = '';
+  let aiBusy = '';
+  let aiErr = '';
+  let kumoBusy = '';
+  let kumoN = 10;
+  const RK = 'trademax.report.kumo.v1';
+  const loadRecs = (key: string): KumoRecord[] => {
+    try {
+      const r = JSON.parse(localStorage.getItem(key) ?? '[]') as KumoRecord[];
+      return Array.isArray(r) ? r : [];
+    } catch {
+      return [];
+    }
+  };
+  let reportRecs = loadRecs(RK);
+  const saveRecs = () => {
+    try {
+      localStorage.setItem(RK, JSON.stringify(reportRecs.slice(-500)));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  /** Forecasts from the Kumo AI panel and from this report. */
+  const kumoRecs = (): KumoRecord[] => [...loadRecs('trademax.kumo.v1'), ...reportRecs];
+  const MODELS = (drawStudy as unknown as { classes: Record<string, { model: DrawModel }> }).classes;
+  const refreshAiStatus = () =>
+    void aiApi()
+      ?.status()
+      .then((st) => {
+        aiStatus = st;
+        if (tab === 'ai') render(false);
+      })
+      .catch(() => undefined);
+
+  const analyse = async (k: Kpis, taken: SimTrade[], base: BtTrade[]) => {
+    const api = aiApi();
+    if (!api || aiBusy || !run) return;
+    aiBusy = 'The AI analyst is reading the report…';
+    aiErr = '';
+    render(false);
+    try {
+      const [a, b] = period();
+      const ad = advise(taken, opts(), k);
+      const groups = (['agree', 'disagree', 'range'] as KumoTag[])
+        .map((tag) => {
+          const ts = simulate(base.filter((t) => match(t, { ...filter, kumo: tag })), opts(), a).taken;
+          return { tag, n: ts.length, winRate: ts.length ? (ts.filter((t) => t.pnl > 0).length / ts.length) * 100 : 0, r: ts.reduce((s2, t) => s2 + t.rNet, 0) };
+        })
+        .filter((x) => x.n > 0);
+      const prompt = analystPrompt({
+        label: run.label,
+        period: [a, b],
+        account: { balance: S.balance, sizing: sizingText(), risk: S.risk, costPerTrade: S.cost, maxOpen: S.maxOpen },
+        filter: Object.fromEntries(Object.entries(filter).map(([fk, v]) => [fk, v ? filterLabel(fk as keyof Filter, v) : undefined])),
+        k,
+        mc: monteCarlo(taken.map((t) => t.rNet), mcOpts(simulate(taken, opts(), a)), 1000, 7),
+        advice: ad,
+        kumo: groups.length ? groups : undefined,
+        strategyNames: { ...Object.fromEntries(REPORT_STRATEGIES.map((x) => [x.id, x.name])), [COMBO_ID]: `Combined: ${comboName()}` },
+      });
+      const res = await api.forecast(prompt);
+      if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
+      aiText = res.text;
+      aiMeta = `${res.model ?? 'NVIDIA chat model'} · ${new Date().toLocaleString()}${Object.values(filter).some(Boolean) ? ' · on the drill-down shown' : ''}`;
+    } catch (e) {
+      aiErr = String((e as Error).message ?? e).slice(0, 300);
+    } finally {
+      aiBusy = '';
+      render(false);
+    }
+  };
+
+  /** Asks TM Kumo AI for a forecast on the report's best (or most traded) markets, one request each. */
+  const askKumo = async (k: Kpis) => {
+    const api = aiApi();
+    const R = run;
+    if (!api || kumoBusy || !R) return;
+    const picks = k.bySymbol.slice(0, kumoN);
+    const now = Date.now();
+    try {
+      for (let i = 0; i < picks.length; i++) {
+        const [venue, symbol] = picks[i].key.split('|');
+        const cov = R.cov.find((c) => c.venue === venue && c.symbol === symbol);
+        if (!cov) continue;
+        kumoBusy = `Asking Kumo AI about ${symbol} (${i + 1} of ${picks.length})…`;
+        render(false);
+        try {
+          const rb = await loadRange(cov.kind, symbol, cov.tf, now - 1200 * cov.tf, now, new AbortController().signal);
+          const bars: ExpBar[] = rb.bars.map((x) => ({ t: x.t, o: x.o, h: x.h, l: x.l, c: x.c, v: x.v }));
+          const cat = categoryOf(cov.kind, symbol);
+          const req = buildKumoRelational(bars, { model: cat ? MODELS[cat]?.model : undefined });
+          if (!req) throw new Error(`needs 300+ candles (have ${bars.length})`);
+          let res = await api.kumo(req.payload);
+          if (res.error && /wait/i.test(res.error)) {
+            await new Promise((r) => setTimeout(r, 4500));
+            res = await api.kumo(req.payload);
+          }
+          if (res.error || res.result === undefined) throw new Error(res.error ?? 'no answer');
+          const fc = kumoRelationalForecast(parseKumoRelational(res.result, req), req);
+          const last = bars[bars.length - 1];
+          reportRecs.push({ id: `r${Date.now().toString(36)}${i}`, symbol, kind: cov.kind, tfMs: cov.tf, at: last.t, price: last.c, dir: fc.dir, target: fc.target, invalidation: fc.invalidation, horizonBars: fc.horizonBars, confidence: fc.confidence, model: 'nvidia/kumo-relational' });
+          saveRecs();
+        } catch (e) {
+          R.notes.push(`Kumo AI · ${symbol}: ${String((e as Error).message ?? e).slice(0, 100)}`);
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    } finally {
+      kumoBusy = '';
+      render(true);
+    }
+  };
+
+  /** Scores this report's past Kumo forecasts against the candles that followed (cached data, no AI call). */
+  let scoring = false;
+  const scoreRecs = async () => {
+    if (scoring) return;
+    scoring = true;
+    let changedAny = false;
+    try {
+      for (const r of reportRecs.filter((x) => !x.outcome && Date.now() > x.at + x.tfMs * 2)) {
+        try {
+          const rb = await loadRange(r.kind, r.symbol, r.tfMs, r.at - r.tfMs, Date.now(), new AbortController().signal);
+          const sc = scoreKumo(r, rb.bars.map((x) => ({ t: x.t, o: x.o, h: x.h, l: x.l, c: x.c, v: x.v })));
+          if (sc) {
+            Object.assign(r, sc);
+            changedAny = true;
+          }
+        } catch {
+          /* try again next time */
+        }
+      }
+    } finally {
+      scoring = false;
+      if (changedAny) {
+        saveRecs();
+        if (tab === 'ai') render(false);
+      }
+    }
+  };
+
+  let aiCtx: { k: Kpis; taken: SimTrade[]; base: BtTrade[] } | undefined;
+  const aiView = (R: Run, k: Kpis, taken: SimTrade[], base: BtTrade[], a: number, b: number): string => {
+    aiCtx = { k, taken, base };
+    if (!aiStatus) refreshAiStatus();
+    void scoreRecs();
+    const api = aiApi();
+    const keyOk = !!aiStatus?.hasKey;
+    const need = !api ? 'AI needs the TradeMax desktop app.' : !keyOk ? 'Add your NVIDIA API key in Indicators → Institutional → 🔮 TM Kumo AI forecast, then come back.' : '';
+    const recs = kumoRecs();
+    // Did trades that Kumo agreed with do better?
+    const groups = (['agree', 'disagree', 'range', 'none'] as KumoTag[]).map((tag) => {
+      const s2 = simulate(base.filter((t) => match(t, { ...filter, kumo: tag })), opts(), a);
+      return { tag, k: kpis(s2, a, b) };
+    });
+    const agreeRows = groups
+      .filter((g2) => g2.k.trades > 0)
+      .map((g2) => ({ label: KUMO_TAG_NAMES[g2.tag], sub: `${g2.k.trades} trades · ${fmt(g2.k.winRate, 0)} % win · PF ${fmt(g2.k.profitFactor)}`, v: g2.k.net, text: usd(g2.k.net, true), extra: `${fR(g2.k.expectancyR)} a trade`, f: 'kumo' as const, key: g2.tag }));
+    const st = kumoStats(recs.filter((r) => r.at >= a - 30 * DAY));
+    const mine = [...reportRecs].reverse().slice(0, 40);
+    const stratView = (venueSym: string) => {
+      const ts = R.trades.filter((t) => `${t.venue}|${t.symbol}` === venueSym);
+      const lastT = ts[ts.length - 1];
+      return { n: ts.length, r: ts.reduce((s2, t) => s2 + t.r, 0), side: lastT ? (lastT.dir === 1 ? 'up' : 'down') : undefined };
+    };
+    const kumoTable = mine.length
+      ? `<div class="rp-tw"><table class="rp-t"><tr><th>Asked (UTC)</th><th class="l">Market</th><th>Timeframe</th><th>Price</th><th class="l">Kumo says</th><th>Target</th><th>Invalidation</th><th>Confidence</th><th class="l">Strategy's last trade</th><th class="l">Agreement</th><th class="l">Outcome</th></tr>${mine
+          .map((r) => {
+            const venue = R.cov.find((c) => c.symbol === r.symbol && c.kind === r.kind)?.venue ?? r.kind;
+            const sv = stratView(`${venue}|${r.symbol}`);
+            const agree = r.dir === 'range' || !sv.side ? '–' : r.dir === sv.side ? '<span class="rp-pos">✓ same way</span>' : '<span class="rp-neg">✗ opposite</span>';
+            const out = r.outcome ? (r.outcome === 'target' ? '<span class="rp-pos">target hit</span>' : r.outcome === 'invalidated' ? '<span class="rp-neg">invalidated</span>' : `expired${r.rightSide ? ' (right side)' : ''}`) : 'open';
+            return `<tr data-f="symbol" data-v="${esc(`${venue}|${r.symbol}`)}"><td>${when(r.at)}</td><td class="l"><b>${esc(r.symbol)}</b> <span class="rp-ax">${esc(venue)}</span></td><td>${tfName(r.tfMs)}</td><td>${fmt(r.price, r.price >= 100 ? 2 : 5)}</td><td class="l ${r.dir === 'up' ? 'rp-pos' : r.dir === 'down' ? 'rp-neg' : ''}">${r.dir === 'up' ? '↑ up' : r.dir === 'down' ? '↓ down' : '↔ range'}</td><td>${fmt(r.target, r.target >= 100 ? 2 : 5)}</td><td>${fmt(r.invalidation, r.invalidation >= 100 ? 2 : 5)}</td><td>${fmt(r.confidence * 100, 0)} %</td><td class="l">${sv.side ? `${sv.side === 'up' ? 'long' : 'short'} · ${fR(sv.r)} in ${sv.n}` : '–'}</td><td class="l">${agree}</td><td class="l">${out}</td></tr>`;
+          })
+          .join('')}</table></div>`
+      : '<div class="rp-empty">No Kumo forecasts from the report yet.</div>';
+    return `<div class="rp-grid2">
+      <div class="rp-card" style="grid-column:1/-1"><h3>✨ AI analyst · NVIDIA chat model reads this report (the current drill-down) and writes insights, recommendations and a risk plan</h3>
+        ${need ? `<div class="rp-warn">${esc(need)}</div>` : ''}
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 8px"><button type="button" class="rp-btn" data-act="analyse" ${need || aiBusy || !k.trades ? 'disabled' : ''}>✨ Analyse this report</button>
+        <span class="rp-ax" style="font-size:11px">${esc(aiBusy || (aiStatus?.model ? `Model: ${aiStatus.model}` : ''))}</span></div>
+        ${aiErr ? `<div class="rp-neg">${esc(aiErr)}</div>` : ''}
+        ${aiText ? `<div class="rp-ai">${mdLite(aiText)}</div><div class="rp-legend">${esc(aiMeta)} · the AI only sees this report's numbers; it can be wrong. Not financial advice.</div>` : '<div class="rp-empty">Press Analyse: one request with your NVIDIA key. The AI gets the KPIs, breakdowns, sessions, risk ladder, Monte Carlo and Kumo agreement shown in this report, nothing else.</div>'}
+      </div>
+      <div class="rp-card"><h3>🔮 TM Kumo AI · forecasts for this report's markets now</h3>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><label class="rp-ax" style="font-size:12px">Markets <select data-act="kumoN">${[5, 10, 20]
+          .map((n) => `<option value="${n}" ${kumoN === n ? 'selected' : ''}>best ${n}</option>`)
+          .join('')}</select></label><button type="button" class="rp-btn" data-act="kumo" ${need || kumoBusy || !k.bySymbol.length ? 'disabled' : ''}>🔮 Ask Kumo about ${Math.min(kumoN, k.bySymbol.length)} markets</button><span class="rp-ax" style="font-size:11px">${esc(kumoBusy || `${Math.min(kumoN, k.bySymbol.length)} NVIDIA requests`)}</span></div>
+        <div class="rp-legend" style="margin:0 0 8px">Kumo reads the Liquidity Map, Liquidity scan and Top-down MTF readings of each market's last ~1,200 candles (the report's timeframe) and says where price goes next. Agreement compares it with the strategy's last trade there. Forecasts are scored against what price did, here and in the Kumo panel's track record.</div>
+        ${kumoTable}</div>
+      <div class="rp-card"><h3>Did following Kumo help? · report trades with a Kumo forecast made before the entry · click to drill down</h3>
+        ${barRows(agreeRows, filter.kumo)}
+        <div class="rp-kv" style="margin-top:10px"><div title="Up / down forecasts decided by target or invalidation"><span>Kumo forecasts decided</span><b>${st.decided}</b></div><div><span>Kumo hit rate</span><b>${st.hitRate !== undefined ? pct(st.hitRate * 100) : '–'}</b></div><div title="What the distance to target vs invalidation alone predicts"><span>Chance from distance alone</span><b>${st.baseline !== undefined ? pct(st.baseline * 100) : '–'}</b></div><div title="(hits − expected) ÷ standard error; 2+ on 30+ forecasts suggests real skill"><span>Edge over chance (z)</span><b>${st.z !== undefined ? fmt(st.z) : '–'}</b></div></div>
+        <div class="rp-legend">${recs.length} Kumo forecasts known (Kumo panel + report). Trades only count as agreed / disagreed if a forecast on that market was made before the entry and was still inside its horizon.</div></div>
+    </div>`;
+  };
+
+  // ── Chart: one market's candles with every setup (closed trades, open trades, waiting setups) ──
+  let chartKey = '';
+  let chartSpan = 300;
+  let chartBars: { key: string; bars: Array<{ t: number; o: number; h: number; l: number; c: number }> } | undefined;
+  const chartView = (R: Run, taken: SimTrade[]): string => {
+    const markets = [...new Map(R.cov.filter((c) => c.bars > 0).map((c) => [`${c.venue}|${c.symbol}`, c])).values()];
+    if (!markets.length) return '<div class="rp-empty">No market loaded yet.</div>';
+    if (filter.symbol && markets.some((c) => `${c.venue}|${c.symbol}` === filter.symbol)) chartKey = filter.symbol;
+    if (!markets.some((c) => `${c.venue}|${c.symbol}` === chartKey)) chartKey = [...new Set(taken.map((t) => `${t.venue}|${t.symbol}`))][0] ?? `${markets[0].venue}|${markets[0].symbol}`;
+    const cov = markets.find((c) => `${c.venue}|${c.symbol}` === chartKey)!;
+    if (chartBars?.key !== chartKey) {
+      const want = chartKey;
+      void loadRange(cov.kind, cov.symbol, cov.tf, cov.loadFrom, R.to, new AbortController().signal)
+        .then((rb) => {
+          chartBars = { key: want, bars: rb.bars };
+          if (tab === 'chart') render(false);
+        })
+        .catch(() => undefined);
+    }
+    const mine = taken.filter((t) => `${t.venue}|${t.symbol}` === chartKey);
+    const live = R.open.filter((t) => `${t.venue}|${t.symbol}` === chartKey);
+    const opts2 = markets.map((c) => `<option value="${esc(`${c.venue}|${c.symbol}`)}" ${`${c.venue}|${c.symbol}` === chartKey ? 'selected' : ''}>${esc(c.symbol)} · ${esc(c.venue)}</option>`).join('');
+    const spans: Array<[number, string]> = [[150, '150 bars'], [300, '300'], [800, '800'], [100000, 'All']];
+    const list = [...live, ...mine.slice(-12).reverse()]
+      .map((t) => `<tr><td>${t.open ? (t.pending ? '<b class="rp-warn">waiting</b>' : '<b class="rp-warn">open now</b>') : when(t.tFill)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${fmt(t.entry, 5)}</td><td>${fmt(t.sl, 5)}</td><td>${t.tp !== undefined ? fmt(t.tp, 5) : '–'}</td><td class="${tone(t.r)}">${fR('rNet' in t ? (t as SimTrade).rNet : t.r)}${t.open && !t.pending ? ' (unrealised)' : ''}</td></tr>`)
+      .join('');
+    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span><span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
+      <canvas id="rpChart" style="width:100%;height:440px;display:block;border-radius:8px;background:rgba(0,0,0,.25)"></canvas>
+      <div class="rp-legend"><span><i style="background:#3fcf97"></i>target zone</span><span><i style="background:#f07a72"></i>stop zone</span><span>▲▼ entry · ● exit</span><span><i style="background:#f2b705"></i>open trade / waiting setup now (dashed)</span></div>
+      <div class="rp-tw" style="margin-top:8px"><table class="rp-t"><tr><th>Entry (UTC)</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>R</th></tr>${list || '<tr><td colspan="7">No trades on this market</td></tr>'}</table></div></div>`;
+  };
+  const drawChart = () => {
+    const cv = view.querySelector<HTMLCanvasElement>('#rpChart');
+    const R = run;
+    if (!cv || !R || !chartBars || chartBars.key !== chartKey) return;
+    const dpr = devicePixelRatio || 1;
+    const W = cv.clientWidth;
+    const Hh = cv.clientHeight;
+    cv.width = W * dpr;
+    cv.height = Hh * dpr;
+    const g = cv.getContext('2d')!;
+    g.scale(dpr, dpr);
+    const bars = chartBars.bars.slice(-chartSpan);
+    if (bars.length < 2) return;
+    const [a] = period();
+    const sim = simulate(inPeriod(viewTrades(R)).filter((t) => match(t, filter)), opts(), a).taken.filter((t) => `${t.venue}|${t.symbol}` === chartKey);
+    const live = R.open.filter((t) => `${t.venue}|${t.symbol}` === chartKey);
+    const tf = bars[1].t - bars[0].t;
+    const t0 = bars[0].t;
+    const t1 = bars[bars.length - 1].t + tf * 10;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const b of bars) {
+      lo = Math.min(lo, b.l);
+      hi = Math.max(hi, b.h);
+    }
+    for (const t of [...sim, ...live]) if (t.tExit >= t0) for (const p of [t.entry, t.sl, t.tp ?? t.entry]) {
+      lo = Math.min(lo, p);
+      hi = Math.max(hi, p);
+    }
+    const pad = (hi - lo) * 0.05 || 1;
+    lo -= pad;
+    hi += pad;
+    const L = 8;
+    const RR = 74;
+    const x = (t: number) => L + ((t - t0) / (t1 - t0)) * (W - L - RR);
+    const y = (p: number) => 10 + ((hi - p) / (hi - lo)) * (Hh - 30);
+    g.font = '10px ui-monospace,Consolas,monospace';
+    for (let k = 0; k <= 5; k++) {
+      const p = lo + ((hi - lo) * k) / 5;
+      g.fillStyle = 'rgba(128,128,128,.15)';
+      g.fillRect(L, y(p), W - L - RR, 1);
+      g.fillStyle = '#a8957d';
+      g.fillText(fmt(p, Math.abs(p) >= 100 ? 2 : 5), W - RR + 6, y(p) + 3);
+    }
+    for (let k = 0; k <= 4; k++) {
+      const t = t0 + ((bars[bars.length - 1].t - t0) * k) / 4;
+      g.fillText(new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }), x(t), Hh - 6);
+    }
+    const bw = Math.max(1, ((W - L - RR) / ((t1 - t0) / tf)) * 0.7);
+    for (const b of bars) {
+      g.strokeStyle = g.fillStyle = b.c >= b.o ? '#3fcf97' : '#f07a72';
+      const xm = x(b.t + tf / 2);
+      g.beginPath();
+      g.moveTo(xm, y(b.h));
+      g.lineTo(xm, y(b.l));
+      g.stroke();
+      g.fillRect(xm - bw / 2, Math.min(y(b.o), y(b.c)), bw, Math.max(1, Math.abs(y(b.c) - y(b.o))));
+    }
+    const box = (t: BtTrade, x0: number, x1: number, dashed: boolean, rNow: number) => {
+      const ye = y(t.entry);
+      const ys = y(t.sl);
+      g.fillStyle = 'rgba(240,122,114,.18)';
+      g.fillRect(x0, Math.min(ye, ys), x1 - x0, Math.abs(ys - ye));
+      if (t.tp !== undefined) {
+        const yt = y(t.tp);
+        g.fillStyle = 'rgba(63,207,151,.18)';
+        g.fillRect(x0, Math.min(ye, yt), x1 - x0, Math.abs(yt - ye));
+      }
+      g.setLineDash(dashed ? [4, 3] : []);
+      g.strokeStyle = dashed ? '#f2b705' : 'rgba(220,220,220,.85)';
+      g.beginPath();
+      g.moveTo(x0, ye);
+      g.lineTo(x1, ye);
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = t.dir === 1 ? '#3fcf97' : '#f07a72';
+      g.beginPath();
+      g.moveTo(x0, ye);
+      g.lineTo(x0 - 5, ye + (t.dir === 1 ? 8 : -8));
+      g.lineTo(x0 + 5, ye + (t.dir === 1 ? 8 : -8));
+      g.fill();
+      g.fillStyle = dashed ? '#f2b705' : rNow > 0 ? '#3fcf97' : '#f07a72';
+      g.fillText(`${dashed ? (t.pending ? 'WAIT ' : 'OPEN ') : ''}${fR(rNow)}`, Math.min(x1 + 3, W - RR - 50), ye - 4);
+    };
+    for (const t of sim) {
+      if (t.tExit < t0) continue;
+      const x0 = x(t.tFill);
+      const x1 = Math.max(x0 + 3, x(t.tExit + tf));
+      box(t, x0, x1, false, t.rNet);
+      const exitPx = t.entry + t.r * Math.abs(t.entry - t.sl) * t.dir;
+      g.fillStyle = t.rNet > 0 ? '#3fcf97' : '#f07a72';
+      g.beginPath();
+      g.arc(x1, y(exitPx), 3.5, 0, Math.PI * 2);
+      g.fill();
+    }
+    for (const t of live) box(t, Math.max(L, x(t.tFill)), x(t1) - 2, true, t.r);
+  };
+  /** Robustness: in-sample vs out-of-sample, cost stress, rolling edge. */
+  const robustView = (ts: BtTrade[], a: number, b: number): string => {
+    if (!ts.length) return '<div class="rp-empty">No trades in this selection.</div>';
+    const rb = robustness(ts, opts(), a, b);
+    const row = (name: string, k: Kpis) =>
+      `<tr><td>${name}</td><td>${k.trades}</td><td>${fmt(k.winRate, 1)} %</td><td class="${tone(k.expectancyR)}">${fR(k.expectancyR)}</td><td>${fmt(k.profitFactor)}</td><td class="${tone(k.net)}">${usd(k.net, true)}</td><td>${pct(-k.maxDdPct)}</td><td>${fmt(k.pValue, 3)}</td></tr>`;
+    const held =
+      rb.is.trades < 10 || rb.oos.trades < 10
+        ? '<span class="rp-warn">Too few trades in one half to judge (need 10+ each). Use a longer period.</span>'
+        : rb.is.expectancyR > 0 && rb.oos.expectancyR > 0
+          ? `<span class="rp-pos">The edge held on the later 30 % (${fR(rb.oos.expectancyR)} a trade vs ${fR(rb.is.expectancyR)} before).</span>`
+          : rb.is.expectancyR > 0
+            ? `<span class="rp-neg">The edge did not hold: ${fR(rb.is.expectancyR)} a trade in the first 70 %, ${fR(rb.oos.expectancyR)} after. The early result may be luck or a regime that ended.</span>`
+            : rb.oos.expectancyR > 0
+              ? '<span class="rp-warn">Losing early, winning late: the recent regime suits it. Watch whether it lasts.</span>'
+              : '<span class="rp-neg">Negative in both parts.</span>';
+    const be = rb.breakEvenCostR;
+    const riskUsd = S.sizing === 'fixed' ? S.risk : (S.balance * S.risk) / 100;
+    const roll = rb.rolling;
+    return `<div class="rp-grid2">
+      <div class="rp-card"><h3>In-sample vs out-of-sample · first 70 % vs last 30 % of the period (split ${when(rb.split)} UTC)</h3>
+        <div class="rp-tw"><table class="rp-t"><tr><th>Part</th><th>Trades</th><th>Win</th><th>Per trade</th><th>PF</th><th>Net</th><th>Max DD</th><th>p-value</th></tr>${row('First 70 %', rb.is)}${row('Last 30 %', rb.oos)}</table></div>
+        <div class="rp-verdict" style="margin-top:8px">${held}</div></div>
+      <div class="rp-card"><h3>Cost stress test · extra cost per trade, in R of the risk</h3>
+        <div class="rp-tw"><table class="rp-t"><tr><th>Extra cost</th><th>$ a trade (total)</th><th>Per trade</th><th>PF</th><th>Net</th></tr>${rb.costRows
+          .map((c) => `<tr><td>${c.costR ? `+${fmt(c.costR, 2)}R` : 'as set'}</td><td>${usd(c.costUsd)}</td><td class="${tone(c.expR)}">${fR(c.expR)}</td><td>${fmt(c.pf)}</td><td class="${tone(c.net)}">${usd(c.net, true)}</td></tr>`)
+          .join('')}</table></div>
+        <div class="rp-verdict" style="margin-top:8px">${be > 0 ? `Break-even cost: about <b>${fR(be)}</b> a trade (${usd(be * riskUsd)} at ${usd(riskUsd)} risk). Spread + commission + slippage above that turns the result into a loss.` : '<span class="rp-neg">No edge before costs.</span>'}</div></div>
+      <div class="rp-card" style="grid-column:1/-1"><h3>Rolling ${rb.window}-trade expectancy and win rate · is the edge steady, fading or growing?</h3>
+        ${roll.length > 1 ? lineChart([{ pts: roll.map(([t, , e]) => [t, e] as [number, number]), color: '#f2b705' }], a, b, { h: 170, base: 0, yFmt: (v) => fR(v), names: ['Expectancy'] }) + lineChart([{ pts: roll.map(([t, w]) => [t, w] as [number, number]), color: '#7aa7ff' }], a, b, { h: 120, base: S.sizing ? undefined : undefined, yFmt: (v) => `${fmt(v, 0)}%`, names: ['Win rate'] }) : '<div class="rp-empty">Needs more trades.</div>'}
+        <div class="rp-legend"><span><i style="background:#f2b705"></i>mean R of the last ${rb.window} trades (above the dashed line = making money)</span><span><i style="background:#7aa7ff"></i>win rate of the last ${rb.window} trades</span></div></div>
+    </div>`;
+  };
+
+  // ── Saved runs: snapshots of finished reports to compare over time ──
+  interface Saved {
+    id: string;
+    at: number;
+    label: string;
+    settings: ReportSettings;
+    period: [number, number];
+    k: Pick<Kpis, 'trades' | 'winRate' | 'expectancyR' | 'profitFactor' | 'net' | 'returnPct' | 'maxDdPct' | 'sharpe' | 'pValue' | 'sqn'>;
+    filter: string;
+  }
+  const SK = 'trademax.report.saved.v1';
+  const savedRuns = (): Saved[] => {
+    try {
+      const v = JSON.parse(localStorage.getItem(SK) ?? '[]') as Saved[];
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  const putSaved = (list: Saved[]) => {
+    try {
+      localStorage.setItem(SK, JSON.stringify(list.slice(-50)));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  const snapshot = (k: Kpis) => {
+    if (!run || run.running || !k.trades) return;
+    const f = Object.entries(filter)
+      .filter(([, v]) => v)
+      .map(([fk, v]) => filterLabel(fk as keyof Filter, v!))
+      .join(', ');
+    putSaved([
+      ...savedRuns(),
+      {
+        id: Date.now().toString(36),
+        at: Date.now(),
+        label: S.combine !== 'portfolio' && run.strategies.length > 1 ? `${run.label} · ${comboName()}` : run.label,
+        settings: { ...S },
+        period: period(),
+        k: { trades: k.trades, winRate: k.winRate, expectancyR: k.expectancyR, profitFactor: k.profitFactor, net: k.net, returnPct: k.returnPct, maxDdPct: k.maxDdPct, sharpe: k.sharpe, pValue: k.pValue, sqn: k.sqn },
+        filter: f,
+      },
+    ]);
+  };
+  const savedView = (k: Kpis | undefined): string => {
+    const list = savedRuns().reverse();
+    const save = k && run && !run.running && k.trades ? '<button type="button" class="rp-btn" data-act="snap">💾 Save this report</button>' : '';
+    if (!list.length) return `<div class="rp-card"><h3>Saved runs</h3>${save}<div class="rp-empty">Nothing saved yet. Save a report to compare strategies, settings and months over time.</div></div>`;
+    return `<div class="rp-card"><h3>Saved runs · click a heading to sort · load = put its settings back on the Report tab</h3><div style="margin-bottom:8px">${save}</div>
+      <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th>Saved</th><th class="l">Report</th><th>Trades</th><th>Win %</th><th>Per trade</th><th>PF</th><th>Net</th><th>Return</th><th>Max DD</th><th>Sharpe</th><th>SQN</th><th>p-value</th><th></th></tr>${list
+        .map(
+          (x) =>
+            `<tr><td>${new Date(x.at).toLocaleDateString()}</td><td class="l" style="white-space:normal;min-width:260px">${esc(x.label)}${x.filter ? `<div class="rp-ax">only: ${esc(x.filter)}</div>` : ''}<div class="rp-ax">${usd(x.settings.balance)} · ${x.settings.sizing === 'fixed' ? `${usd(x.settings.risk)} risk` : x.settings.sizing === 'percent' ? `${pct(x.settings.risk)} risk` : x.settings.sizing === 'contracts' ? `${x.settings.risk} contracts` : `${x.settings.sizing === 'notional' ? usd(x.settings.risk) : pct(x.settings.risk)} × ${x.settings.lev ?? 10}`} a trade · costs ${usd(x.settings.cost)}</div></td><td>${x.k.trades}</td><td>${fmt(x.k.winRate, 1)}</td><td class="${tone(x.k.expectancyR)}">${fR(x.k.expectancyR)}</td><td>${fmt(x.k.profitFactor)}</td><td class="${tone(x.k.net)}">${usd(x.k.net, true)}</td><td class="${tone(x.k.returnPct)}">${pct(x.k.returnPct, true)}</td><td>${pct(-x.k.maxDdPct)}</td><td>${fmt(x.k.sharpe)}</td><td>${fmt(x.k.sqn)}</td><td>${fmt(x.k.pValue, 3)}</td><td><button type="button" class="rp-x" data-load="${x.id}" title="Put these settings back on the Report tab">Load</button> <button type="button" class="rp-x" data-del="${x.id}" title="Delete this saved run">✕</button></td></tr>`,
+        )
+        .join('')}</table></div></div>`;
+  };
+
+  /** Suggestions: safe risk, balance, sessions and rules, from this run's trades (src/report/advice.ts). */
+  const suggestions = (k: Kpis, taken: SimTrade[]): string => {
+    if (!k.trades) return '<div class="rp-empty">No closed trades in this selection.</div>';
+    const ad = advise(taken, opts(), k);
+    const userRisk = S.sizing === 'fixed' ? S.risk : S.sizing === 'percent' ? (S.balance * S.risk) / 100 : taken.length ? taken.reduce((s2, t) => s2 + t.riskUsd, 0) / taken.length : 0;
+    const off = -new Date().getTimezoneOffset() / 60;
+    const levNote =
+      S.sizing === 'notional' || S.sizing === 'margin'
+        ? `<div class="rp-verdict">Your sizing: <b>${esc(sizingText())}</b>. A stop-out costs about ${usd(userRisk)} on average (${pct((userRisk / S.balance) * 100)} of the balance). Liquidation sits ${pct(Math.max(0, 100 / S.lev - S.mmPct))} from the entry${k.stopBeyondLiq ? `; <span class="rp-neg">${k.stopBeyondLiq} stops were beyond it and ${k.liquidations} trades were liquidated: lower the leverage below ${Math.max(1, Math.floor(100 / (S.mmPct + 100 * Math.max(...taken.map((t) => Math.abs(t.entry - t.sl) / t.entry)))))}×</span>` : ''}.</div>`
+        : S.sizing === 'contracts'
+          ? `<div class="rp-verdict">Your sizing: <b>${esc(sizingText())}</b>. A stop-out costs about ${usd(userRisk)} on average (${pct((userRisk / S.balance) * 100)} of the balance).</div>`
+          : '';
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+    const local = (h: number) => `${String((((h + off) % 24) + 24) % 24).padStart(2, '0')}:${String(Math.round((Math.abs(off) % 1) * 60)).padStart(2, '0')}`;
+    const span = (a: number, b: number) => `${String(a % 24).padStart(2, '0')}:00–${String(b % 24).padStart(2, '0')}:00 UTC · ${local(a)}–${local(b)} ${esc(tz)}`;
+    const riskTiles = [
+      tile('Suggested risk a trade', `<b class="${ad.riskPct ? 'rp-pos' : 'rp-neg'}">${ad.riskPct ? `${fmt(ad.riskPct, 2)} %` : 'Do not trade live'}</b>`, ad.riskPct ? `${usd(ad.riskUsd)} on ${usd(S.balance)}` : 'no proven edge in this test', 'Largest % on the ladder where Monte Carlo runs of these trades ran out of money ≤ 1 % of the time, the 95th-percentile drawdown stayed within 30 % and the median run made money; capped at a quarter of Kelly'),
+      tile('Balance for your risk', `<b>${ad.balanceForRisk ? usd(ad.balanceForRisk) : '–'}</b>`, `to risk ${usd(userRisk)} a trade at the suggested %`, 'Your $ risk ÷ the suggested %'),
+      tile('Your risk now', `<b class="${ad.riskPct && (userRisk / S.balance) * 100 > ad.riskPct * 1.25 ? 'rp-neg' : ''}">${fmt((userRisk / S.balance) * 100, 2)} %</b>`, `${ad.lossesToRuin} losses in a row empty the account`, 'Your risk ÷ your balance'),
+      tile('Losing run to expect', `<b>${ad.streak95}</b>`, '95 % of reshuffled runs stay at or below this', 'Longest losing streak, 95th percentile, from resampled trade sequences', 'risk'),
+      tile('Quarter Kelly', `<b>${fmt(ad.quarterKellyPct, 2)} %</b>`, `full Kelly ${fmt(k.kellyPct, 1)} %`, 'A common upper bound for risk per trade'),
+      tile('Daily stop', `<b>−${ad.dailyStopR}R</b>`, `max ${ad.maxOpenSuggest} trades open`, 'Stop trading for the day after this loss; cap on trades open at once'),
+    ].join('');
+    const ladder = `<div class="rp-tw"><table class="rp-t"><tr><th>Risk a trade</th><th>$ on ${usd(S.balance)}</th><th>Runs out of money</th><th>Drawdown (95th pct)</th><th>Median end balance</th></tr>${ad.ladder
+      .map((r) => {
+        const ok = r.ruinPct <= 1 && r.dd95 <= 30 && r.medianEnd > S.balance;
+        return `<tr class="${r.pct === ad.riskPct ? 'rp-pos' : ''}"><td>${fmt(r.pct, 2)} %${r.pct === ad.riskPct ? ' ← suggested' : ''}</td><td>${usd((S.balance * r.pct) / 100)}</td><td class="${r.ruinPct > 1 ? 'rp-neg' : ''}">${pct(r.ruinPct)}</td><td class="${r.dd95 > 30 ? 'rp-neg' : ''}">${pct(-r.dd95)}</td><td class="${tone(r.medianEnd - S.balance)}">${usd(r.medianEnd)}${ok ? '' : ''}</td></tr>`;
+      })
+      .join('')}</table></div>`;
+    const sess = barRows(
+      ad.sessions.map((x) => ({ label: x.name, sub: `${span(x.from, x.to)} · ${x.n} trades · ${fmt(x.winRate, 0)} % win`, v: x.r, text: fR(x.r), extra: `${fR(x.avgR)} a trade`, f: 'hour' as const, key: String(x.from).padStart(2, '0') })),
+    );
+    return `${levNote}<div class="rp-verdict">${ad.hasEdge ? `This run made money. To keep it from blowing up, risk about <b class="rp-pos">${fmt(ad.riskPct, 2)} % a trade</b> (${usd(ad.riskUsd)} on ${usd(S.balance)})${ad.bestWindow ? ` and trade mainly <b>${span(ad.bestWindow.from, ad.bestWindow.to)}</b>` : ''}.` : '<span class="rp-warn">This run did not show an edge, so no risk size is safe for live trading with these settings.</span>'} Suggestions come from past results in this report, not a forecast.</div>
+    <div class="rp-tiles">${riskTiles}</div>
+    <div class="rp-grid2">
+      <div class="rp-card"><h3>Steps to avoid blowing the account</h3><ol style="margin:0;padding-left:18px;display:grid;gap:6px;font-size:13px;line-height:1.45">${ad.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>
+      <div class="rp-card"><h3>Risk ladder · Monte Carlo of these trades at each % of balance</h3>${ladder}</div>
+      <div class="rp-card"><h3>Sessions · best time to trade this strategy (entry time)</h3>${sess}
+      ${ad.bestWindow ? `<div class="rp-legend" style="font-size:12px">Best 4-hour window: <b class="${tone(ad.bestWindow.r)}">${span(ad.bestWindow.from, ad.bestWindow.to)}</b> · ${ad.bestWindow.n} trades · ${fR(ad.bestWindow.r)} · ${fmt(ad.bestWindow.winRate, 0)} % won</div>` : ''}
+      ${ad.worstHours.length ? `<div class="rp-legend" style="font-size:12px">Weakest hours: ${ad.worstHours.map(esc).join(' · ')}</div>` : ''}</div>
+      <div class="rp-card"><h3>Markets</h3><div class="rp-kv"><div><span>Best</span><b>${esc(ad.bestMarkets.join(', ') || '–')}</b></div><div><span>Drop or review</span><b class="rp-neg">${esc(ad.skipMarkets.join(', ') || '–')}</b></div></div>
+      <div class="rp-legend">Your time zone: ${esc(tz)} (UTC${off >= 0 ? '+' : ''}${off}). Click a session or market elsewhere in the report to see only its trades.</div></div>
+    </div>`;
+  };
+
+  const trades = (ts: SimTrade[]): string => {
+    const q = tradeQuery.toLowerCase();
+    const list = ts
+      .filter((t) => !q || t.symbol.toLowerCase().includes(q) || t.venue.toLowerCase().includes(q))
+      .slice(-1000)
+      .reverse();
+    const px = (n: number) => (Math.abs(n) >= 1000 ? fmt(n, 2) : Math.abs(n) >= 1 ? fmt(n, 4) : n.toPrecision(5));
+    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap"><input id="rpQ" placeholder="Search market or feed" value="${esc(tradeQuery)}" style="width:220px"><span class="rp-legend" style="margin:0">${list.length} of ${ts.length} trades (newest first, up to 1,000) · click a row to keep only that market · ⬇ CSV on the ribbon saves them all</span></div>
+    <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th>Entry (UTC)</th><th class="l">Market</th><th class="l">Feed</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit (UTC)</th><th class="l">Exit</th><th>R</th><th>P&amp;L</th><th>Balance</th></tr>${list
+      .map(
+        (t) =>
+          `<tr data-f="symbol" data-v="${esc(`${t.venue}|${t.symbol}`)}"><td>${when(t.tFill)}</td><td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${esc(t.venue)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${px(t.entry)}</td><td>${px(t.sl)}</td><td>${t.tp !== undefined ? px(t.tp) : '–'}</td><td>${when(t.tExit)}</td><td class="l">${esc(t.how)}</td><td class="${tone(t.rNet)}">${fR(t.rNet)}</td><td class="${tone(t.pnl)}">${usd(t.pnl, true)}</td><td>${usd(t.balAfter)}</td></tr>`,
+      )
+      .join('')}</table></div></div>`;
+  };
+
+  const coverage = (R: Run): string => {
+    const partial = (c: Cov) => c.first !== undefined && c.first > R.from + 2 * DAY;
+    const rows = [...R.cov].sort((x, y) => x.venue.localeCompare(y.venue) || x.symbol.localeCompare(y.symbol));
+    return `<div class="rp-card"><h3>What was loaded · ${rows.length} downloads · ${rows.filter(partial).length} start after the period begins · ${rows.filter((c) => c.err).length} failed</h3>
+    <div class="rp-legend" style="margin:0 0 8px">Strategies warm up on 10 days (or 400 bars) before the period; only trades that fill inside the period count. Venues that keep little history (Vest: its latest ~500 candles) cover only the end of a long period.</div>
+    <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th>Market</th><th class="l">Feed</th><th>Timeframe</th><th>Bars</th><th>First bar</th><th>Last bar</th><th>Trades</th><th class="l">Note</th></tr>${rows
+      .map(
+        (c) =>
+          `<tr><td><b>${esc(c.symbol)}</b></td><td class="l">${esc(c.venue)}</td><td>${tfName(c.tf)}</td><td>${fmt(c.bars, 0)}</td><td class="${partial(c) ? 'rp-warn' : ''}">${c.first ? when(c.first) : '–'}</td><td>${c.last ? when(c.last) : '–'}</td><td>${c.trades}</td><td class="l ${c.err ? 'rp-neg' : ''}">${esc(c.err ?? (partial(c) ? 'starts late (venue history)' : ''))}</td></tr>`,
+      )
+      .join('')}</table></div></div>`;
+  };
+
+  const saveBlob = (blob: Blob, name: string) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  /** What the report shows now (combination, period, drill-down) as one document for every export format. */
+  const buildDoc = (): ReportDoc | undefined => {
+    const R = run;
+    if (!R) return undefined;
+    const [a, b] = period();
+    const sim = simulate(inPeriod(viewTrades(R)).filter((t) => match(t, filter)), opts(), a);
+    const k = kpis(sim, a, b);
+    const ad = k.trades ? advise(sim.taken, opts(), k) : undefined;
+    const only = Object.entries(filter)
+      .filter(([, v]) => v)
+      .map(([fk, v]) => filterLabel(fk as keyof Filter, v!))
+      .join(', ');
+    const g = (title: string, gs: Group[], name: (x: string) => string): DocTable => ({
+      title,
+      head: [title.replace(/^By /, ''), 'Trades', 'Win %', 'R', 'P&L $'],
+      rows: gs.map((x) => [name(x.key), x.n, +x.winRate.toFixed(1), +x.r.toFixed(2), +x.pnl.toFixed(2)]),
+    });
+    const px = (n: number | undefined) => (n === undefined ? '' : +n.toPrecision(8));
+    const stripTags = (h: string) => h.replace(/<[^>]+>/g, '').replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c)));
+    return {
+      title: 'TradeMax backtest report',
+      subtitle: `${S.combine !== 'portfolio' && R.strategies.length > 1 ? `Combined: ${comboName()}` : R.label}${only ? ` · only: ${only}` : ''}`,
+      generated: `${dayStr(a)} → ${dayStr(b - 1)} (UTC) · balance ${usd(S.balance)} · ${sizingText()} · costs ${usd(S.cost)} a trade · made ${new Date().toLocaleString()}`,
+      verdict: stripTags(verdict(k)),
+      kpis: [
+        ['Net profit', usd(k.net, true), `end balance ${usd(k.end)}`],
+        ['Return', pct(k.returnPct, true), k.days >= 90 ? `CAGR ${pct(k.cagrPct, true)}` : 'CAGR needs 3+ months'],
+        ['Win rate', pct(k.winRate), `95 % range ${fmt(k.winCi[0], 0)}–${fmt(k.winCi[1], 0)} %`],
+        ['Profit factor', fmt(k.profitFactor), `${usd(k.grossProfit)} won · ${usd(k.grossLoss)} lost`],
+        ['Expectancy', fR(k.expectancyR), `${usd(k.expectancyUsd, true)} a trade`],
+        ['Payoff ratio', fmt(k.payoff), `break-even win ${fmt(k.breakEvenWin, 0)} %`],
+        ['Max drawdown', pct(-k.maxDdPct), `${usd(-k.maxDdUsd)} · ${fmt(k.maxDdDays, 0)} days`],
+        ['Sharpe · Sortino', `${fmt(k.sharpe)} · ${fmt(k.sortino)}`, 'daily returns, annualised'],
+        ['Calmar · Recovery', `${fmt(k.calmar)} · ${fmt(k.recoveryFactor)}`, ''],
+        ['SQN · p-value', `${fmt(k.sqn)} · ${fmt(k.pValue, 3)}`, `t ${fmt(k.tStat)}`],
+        ['Trades', String(k.trades), `${fmt(k.tradesPerDay, 1)} a day · ${k.skipped} not taken`],
+        ['Suggested risk', ad?.riskPct ? `${fmt(ad.riskPct, 2)} %` : 'Do not trade live', ad?.bestWindow ? `best window ${ad.bestWindow.name}` : ''],
+      ],
+      equity: [...sim.curve, [b, k.end]],
+      startBalance: S.balance,
+      from: a,
+      to: b,
+      monthly: k.monthly.map(([m, v]) => [monthName(m), v] as [string, number]),
+      insights: reportInsights(k, ad),
+      steps: ad?.steps ?? [],
+      ai: aiText || undefined,
+      tables: [
+        g('By strategy', k.byStrategy, (x) => stratOf(x)?.name ?? x),
+        g('By feed', k.byVenue, (x) => x),
+        g('By month', k.byMonth, monthName),
+        g('By side', k.byDir, (x) => x),
+        ...(ad ? [{ title: 'Sessions (entry time, UTC)', head: ['Session', 'UTC', 'Trades', 'Win %', 'R'], rows: ad.sessions.map((x) => [x.name, `${x.from}:00–${x.to}:00`, x.n, +x.winRate.toFixed(1), +x.r.toFixed(2)]) }] : []),
+        { title: 'By market', head: ['Market', 'Feed', 'Trades', 'Win %', 'R', 'P&L $'], rows: k.bySymbol.map((x) => [x.key.split('|')[1], x.key.split('|')[0], x.n, +x.winRate.toFixed(1), +x.r.toFixed(2), +x.pnl.toFixed(2)]) },
+        ...(ad ? [{ title: 'Risk ladder (Monte Carlo)', head: ['Risk %', 'Runs out of money %', 'Drawdown 95th pct %', 'Median end $'], rows: ad.ladder.map((x) => [x.pct, +x.ruinPct.toFixed(1), +x.dd95.toFixed(1), Math.round(x.medianEnd)]) }] : []),
+      ],
+      trades: {
+        title: 'Trades',
+        head: ['Entry (UTC)', 'Exit (UTC)', 'Feed', 'Market', 'Strategy', 'Side', 'Entry', 'Stop', 'Target', 'Exit', 'R', 'P&L $', 'Balance $'],
+        rows: [...sim.taken]
+          .reverse()
+          .map((t) => [new Date(t.tFill).toISOString().slice(0, 16).replace('T', ' '), new Date(t.tExit).toISOString().slice(0, 16).replace('T', ' '), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'Long' : 'Short', px(t.entry), px(t.sl), px(t.tp), t.how, +t.rNet.toFixed(3), +t.pnl.toFixed(2), +t.balAfter.toFixed(2)]),
+      },
+      note: 'Backtest of past candles with the indicators’ saved settings; entries fill as the engines model them, costs as set. Past results do not guarantee future results. Not financial advice. Made with TradeMax.',
+    };
+  };
+  const exportAs = async (kind: string) => {
+    if (kind === 'csv') return exportCsv();
+    const d = buildDoc();
+    if (!d) return;
+    const name = `trademax-report-${dayStr(Date.now())}`;
+    try {
+      if (kind === 'xlsx') {
+        const sheets = [
+          { name: 'Summary', rows: [['Measure', 'Value', 'Detail'], [d.title, d.subtitle, d.generated], ['Verdict', d.verdict, ''], ...d.kpis] },
+          { name: 'Trades', rows: [d.trades.head, ...d.trades.rows] },
+          ...d.tables.map((t) => ({ name: t.title.replace(/^By /, 'By '), rows: [t.head, ...t.rows] })),
+          { name: 'Balance', rows: [['Time (UTC)', 'Balance $'], ...d.equity.map(([t, v]) => [new Date(t).toISOString().slice(0, 16).replace('T', ' '), +v.toFixed(2)])] },
+          { name: 'Insights', rows: [['Insights and suggestions'], ...d.insights.map((x) => [x]), ...d.steps.map((x) => [x]), ...(d.ai ? d.ai.split(/\r?\n/).filter((l) => l.trim()).map((l) => [l.trim()]) : [])] },
+        ];
+        saveBlob(new Blob([xlsx(sheets) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${name}.xlsx`);
+      } else if (kind === 'docx') saveBlob(new Blob([docx(d) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), `${name}.docx`);
+      else if (kind === 'pptx') saveBlob(await pptx(d), `${name}.pptx`);
+      else {
+        const html = reportHtml(d, d.ai ? mdLite(d.ai) : undefined);
+        if (kind === 'html') saveBlob(new Blob([html], { type: 'text/html' }), `${name}.html`);
+        else {
+          const desk = (window as unknown as { trademaxDesktop?: { reportPdf?: (h: string) => Promise<{ data?: string; error?: string }> } }).trademaxDesktop;
+          if (desk?.reportPdf) {
+            const res = await desk.reportPdf(html);
+            if (res.error || !res.data) throw new Error(res.error ?? 'No PDF.');
+            const bin = atob(res.data);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            saveBlob(new Blob([bytes], { type: 'application/pdf' }), `${name}.pdf`);
+          } else {
+            // Outside the desktop app: open the report and let the browser save it as PDF.
+            const w = window.open('', '_blank');
+            if (!w) throw new Error('Allow pop-ups to print the PDF, or export HTML instead.');
+            w.document.write(html);
+            w.document.close();
+            setTimeout(() => w.print(), 400);
+          }
+        }
+      }
+    } catch (e) {
+      run?.notes.push(`Export ${kind.toUpperCase()} failed: ${String((e as Error).message ?? e).slice(0, 120)}`);
+      render(false);
+    }
+  };
+  const exportCsv = () => {
+    if (!run) return;
+    const ts = simulate(
+      inPeriod(viewTrades(run)).filter((t) => match(t, filter)),
+      opts(),
+      period()[0],
+    ).taken;
+    const head = ['entry_utc', 'exit_utc', 'feed', 'market', 'strategy', 'side', 'entry', 'stop', 'target', 'exit_reason', 'r_gross', 'r_net', 'risk_usd', 'pnl_usd', 'balance_after'];
+    const lines = ts.map((t) =>
+      [new Date(t.tFill).toISOString(), new Date(t.tExit).toISOString(), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'long' : 'short', t.entry, t.sl, t.tp ?? '', t.how, t.r.toFixed(4), t.rNet.toFixed(4), t.riskUsd.toFixed(2), t.pnl.toFixed(2), t.balAfter.toFixed(2)]
+        .map((x) => `"${String(x).replace(/"/g, '""')}"`)
+        .join(','),
+    );
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' }));
+    a.download = `trademax-report-${dayStr(Date.now())}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+
+  view.addEventListener('click', (e) => {
+    const el = e.target as HTMLElement;
+    if (el.closest('[data-act="close"]')) {
+      view.hidden = true;
+      return;
+    }
+    const span = el.closest<HTMLElement>('[data-span]')?.dataset.span;
+    if (span) {
+      chartSpan = Number(span);
+      render(false);
+      return;
+    }
+    const act = el.closest<HTMLElement>('[data-act]')?.dataset.act;
+    if (act === 'snap') {
+      const R = run;
+      if (R) {
+        const [a, b] = period();
+        snapshot(kpis(simulate(inPeriod(viewTrades(R)).filter((t) => match(t, filter)), opts(), a), a, b));
+        render(true);
+      }
+      return;
+    }
+    const load = el.closest<HTMLElement>('[data-load]')?.dataset.load;
+    if (load) {
+      const x = savedRuns().find((q) => q.id === load);
+      if (x) {
+        Object.assign(S, x.settings);
+        save();
+        stale = !!run;
+        syncPane();
+        render(false);
+      }
+      return;
+    }
+    const del = el.closest<HTMLElement>('[data-del]')?.dataset.del;
+    if (del) {
+      putSaved(savedRuns().filter((q) => q.id !== del));
+      render(false);
+      return;
+    }
+    if (act === 'analyse' && aiCtx) {
+      void analyse(aiCtx.k, aiCtx.taken, aiCtx.base);
+      return;
+    }
+    if (act === 'kumo' && aiCtx) {
+      void askKumo(aiCtx.k);
+      return;
+    }
+    const tb = el.closest<HTMLElement>('[data-tab]')?.dataset.tab as Tab | undefined;
+    if (tb) {
+      tab = tb;
+      render(true);
+      return;
+    }
+    const un = el.closest<HTMLElement>('[data-unf]')?.dataset.unf;
+    if (un) {
+      if (un === '*') filter = {};
+      else delete filter[un as keyof Filter];
+      render(true);
+      return;
+    }
+    const d = el.closest<HTMLElement>('[data-f]');
+    if (d?.dataset.f && d.dataset.v !== undefined) {
+      const f = d.dataset.f as keyof Filter;
+      filter = { ...filter, [f]: filter[f] === d.dataset.v ? undefined : d.dataset.v };
+      render(true);
+    }
+  });
+  const tip = document.createElement('div');
+  tip.id = 'rpTip';
+  tip.hidden = true;
+  document.body.append(tip);
+  const chartAt = (e: MouseEvent) => {
+    const svg = (e.target as Element).closest?.('svg.rp-hov') as SVGSVGElement | null;
+    const c = svg ? CHARTS.get(svg.dataset.chart ?? '') : undefined;
+    if (!svg || !c) return undefined;
+    const r = svg.getBoundingClientRect();
+    const W = Number(svg.dataset.w);
+    const L = Number(svg.dataset.l);
+    const R = Number(svg.dataset.r);
+    const xs = ((e.clientX - r.left) / r.width) * W;
+    const f = Math.max(0, Math.min(1, (xs - L) / (W - L - R)));
+    return { svg, c, t: c.x0 + f * (c.x1 - c.x0), xs: Math.max(L, Math.min(W - R, xs)) };
+  };
+  view.addEventListener('mousemove', (e) => {
+    const h = chartAt(e);
+    for (const l of Array.from(view.querySelectorAll<SVGLineElement>('.rp-cross'))) if (!h || l.ownerSVGElement !== h.svg) l.setAttribute('visibility', 'hidden');
+    if (!h) {
+      tip.hidden = true;
+      return;
+    }
+    const cross = h.svg.querySelector<SVGLineElement>('.rp-cross');
+    cross?.setAttribute('x1', String(h.xs));
+    cross?.setAttribute('x2', String(h.xs));
+    cross?.setAttribute('visibility', 'visible');
+    const rows = h.c.series.map((s, i) => {
+      let v = s.pts[0]?.[1];
+      for (const [t, y] of s.pts) {
+        if (t > h.t) break;
+        v = y;
+      }
+      return `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.color};margin-right:5px"></i>${esc(h.c.names?.[i] ?? '')} ${v !== undefined ? esc(h.c.yFmt(v)) : '–'}</div>`;
+    });
+    tip.innerHTML = `<div style="color:var(--muted);margin-bottom:3px">${when(h.t)} UTC · click: only ${monthName(monthOf(h.t))}</div>${rows.join('')}`;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 10)}px`;
+  });
+  view.addEventListener('mouseleave', () => (tip.hidden = true));
+  view.addEventListener(
+    'click',
+    (e) => {
+      const h = chartAt(e);
+      if (h) {
+        e.stopPropagation();
+        const m = monthOf(h.t);
+        filter = { ...filter, month: filter.month === m ? undefined : m };
+        tip.hidden = true;
+        render(true);
+        return;
+      }
+      // Any report table sorts by the clicked column (numbers by value, text alphabetically; again = reverse).
+      const th = (e.target as HTMLElement).closest('th');
+      const table = th?.closest('table.rp-t');
+      if (!th || !table) return;
+      e.stopPropagation();
+      const head = th.parentElement!;
+      const col = Array.from(head.children).indexOf(th);
+      const rows = Array.from(table.querySelectorAll('tr')).filter((tr) => tr !== head);
+      const dir = th.dataset.dir === 'desc' ? 1 : -1;
+      for (const x of Array.from(head.children) as HTMLElement[]) {
+        if (x !== th) delete x.dataset.dir;
+        x.textContent = (x.textContent ?? '').replace(/ [▲▼]$/, '');
+      }
+      th.dataset.dir = dir === -1 ? 'desc' : 'asc';
+      th.textContent += dir === -1 ? ' ▼' : ' ▲';
+      const val = (tr: Element): number | string => {
+        const txt = (tr.children[col]?.textContent ?? '').trim();
+        const n = Number(txt.replace(/[−–]/g, '-').replace(/← suggested|· ran out/g, '').replace(/[$,%R+\s]/g, ''));
+        return txt && Number.isFinite(n) ? n : txt.toLowerCase();
+      };
+      rows.sort((p, q) => {
+        const a = val(p);
+        const b = val(q);
+        return dir * (typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b)));
+      });
+      const parent = rows[0]?.parentElement;
+      for (const r of rows) parent?.append(r);
+    },
+    true,
+  );
+  view.addEventListener('change', (e) => {
+    const t = e.target as HTMLSelectElement;
+    if (t.id === 'rpChartMkt') {
+      chartKey = t.value;
+      filter = { ...filter, symbol: undefined };
+      render(false);
+      return;
+    }
+    if (t.dataset.act === 'kumoN') kumoN = Number(t.value) || 10;
+    render(false);
+  });
+  view.addEventListener('input', (e) => {
+    const t = e.target as HTMLInputElement;
+    if (t.id !== 'rpQ') return;
+    tradeQuery = t.value;
+    const pos = t.selectionStart;
+    render(false);
+    const q = view.querySelector<HTMLInputElement>('#rpQ');
+    q?.focus();
+    if (pos !== null) q?.setSelectionRange(pos, pos);
+  });
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !view.hidden && !pop && !(e.target as HTMLElement).closest?.('input,select,textarea')) view.hidden = true;
+  });
+  syncPane();
+}

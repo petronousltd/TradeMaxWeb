@@ -30,7 +30,7 @@ export interface RowStatus {
 }
 
 /** Venues reachable on this network (others are DNS-blocked here but kept selectable). */
-export const REACHABLE_VENUES = ['hyperliquid', 'energy', 'okx', 'deribit', 'bitstamp', 'deriv'];
+export const REACHABLE_VENUES = ['hyperliquid', 'energy', 'okx', 'deribit', 'bitstamp', 'deriv', 'weltrade'];
 export const OTHER_VENUES = ['binance', 'bybit', 'bitget', 'kraken', 'coinbase'];
 
 /** Every timeframe (core/timeframes), as [label, ms]. */

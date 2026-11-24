@@ -7,6 +7,7 @@
  */
 import study from './quantStudy.json';
 import gatedStudy from './quantGated.json';
+import { weltradeSpec } from '../feeds/weltrade';
 
 export type QuantCat = 'forex' | 'crypto' | 'gold' | 'stocks' | 'indices' | 'synthetic' | 'commodities';
 export const QUANT_CATS: QuantCat[] = ['forex', 'crypto', 'gold', 'stocks', 'indices', 'synthetic', 'commodities'];
@@ -77,6 +78,18 @@ export function categoryOf(venue: string, symbol: string): QuantCat | undefined 
     if (s.startsWith('OTC_')) return 'indices';
     // Everything else Deriv streams is a synthetic index (Volatility, Boom / Crash, Jump, Step, Range, Daily, baskets).
     return /^(R_|1HZ|BOOM|CRASH|JD|STPRNG|RB|RDB|WLD)/.test(s) ? 'synthetic' : undefined;
+  }
+  if (venue === 'weltrade') {
+    const g = (weltradeSpec(symbol)?.group ?? '').toLowerCase();
+    const b = s.replace(/_R$/, '');
+    if (g === 'syntx' || /BREAKX|SPIKEX|SFX|GAINX|PAINX/.test(b)) return 'synthetic';
+    if (g === 'metals' || /^(XAU|XAG|XPT|XPD)/.test(b)) return b.startsWith('XAU') ? 'gold' : 'commodities';
+    if (g === 'commodities') return 'commodities';
+    if (g === 'crypto') return 'crypto';
+    if (g.startsWith('indices')) return 'indices';
+    if (g.includes('stock')) return 'stocks';
+    if (g.startsWith('forex') || /^[A-Z]{6}$/.test(b)) return 'forex';
+    return undefined;
   }
   if (venue === 'oanda') {
     const [b, q] = s.split('_');

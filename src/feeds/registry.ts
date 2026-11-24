@@ -9,6 +9,7 @@ import { CCXT_VENUES, CcxtFeed, ccxtFxRow, ccxtQuoteScale, isCcxtKind } from './
 import { DerivFeed, derivRowSize, normalizeDerivSymbol } from './deriv';
 import { BitgetFeed, CoinbaseFeed, DeribitFeed, EnergyFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
 import { VestFeed, vestSymbol } from './vest';
+import { normalizeWeltradeSymbol, WeltradeFeed, weltradeRowSize } from './weltrade';
 import { BreakoutFeed, breakoutCoin, breakoutMarketOf } from './breakout';
 import { MarketFeed } from './feed';
 import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
@@ -34,6 +35,7 @@ import { resolveTradingViewSymbol, TradingViewNoSourceFeed, TradingViewPresetFee
 
 /** Default symbol per kind that has a symbol picker. */
 export const DEFAULT_SYMBOL: Record<string, string> = {
+  weltrade: 'EURUSD_r',
   binance: 'BTCUSDT',
   bybit: 'BTCUSDT',
   okx: 'BTC-USDT-SWAP',
@@ -84,6 +86,7 @@ export function normalizeSymbol(kind: string, raw: string): string {
   if (kind === 'mt5') return raw.trim() || 'MT5';
   const s = raw.trim() || DEFAULT_SYMBOL[kind] || (isVendorKind(kind) ? VENDOR_DEFAULT_SYMBOL : 'BTCUSDT');
   if (kind === 'deriv') return normalizeDerivSymbol(s);
+  if (kind === 'weltrade') return normalizeWeltradeSymbol(s);
   if (kind === 'oanda') return oandaInstrument(s);
   if (kind === 'bitstamp') return normalizeBitstampPair(s);
   if (kind === 'bitfinex') return normalizeBitfinexPair(s);
@@ -136,6 +139,7 @@ function fallbackCryptoRow(symbol: string): number {
 /** Automatic footprint row size for an instrument. */
 export function autoRowSize(kind: string, symbol: string): number {
   if (kind === 'deriv') return derivRowSize(symbol, cachedSymbol('deriv', symbol)?.pip);
+  if (kind === 'weltrade') return weltradeRowSize(symbol);
   if (kind === 'oanda') return oandaRowSize(symbol);
   // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
@@ -225,6 +229,8 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
       return new EnergyFeed(symbol, row);
     case 'vest':
       return new VestFeed(symbol, row);
+    case 'weltrade':
+      return new WeltradeFeed(symbol, row);
     case 'breakout':
       return new BreakoutFeed(symbol, row);
     case 'bitstamp':

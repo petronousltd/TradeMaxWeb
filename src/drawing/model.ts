@@ -92,10 +92,20 @@ export interface PositionProps {
   tpAmt?: number;
   /** Prop position: sized by the Prop calc engine (drawdown ÷ N, the Prop calc account) — src/exec/propPosition.ts. */
   prop?: boolean;
+  /** Prop positions: the exchange order ticket under the box (src/exec/orderTicket.ts); on unless false. */
+  ticket?: boolean;
+  /** Ticket size: the prop risk size, a USD order value, or a % of trading power (account × leverage). */
+  tMode?: 'risk' | 'usd' | 'pct';
+  /** Ticket leverage ×, USD amount, % of trading power, fee % per side, maintenance margin %. */
+  tLev?: number;
+  tUsd?: number;
+  tPct?: number;
+  tFee?: number;
+  tMm?: number;
 }
 
 /** Numeric calculator fields kept when drawings are loaded. */
-export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin', 'slAmt', 'tpAmt'] as const;
+export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin', 'slAmt', 'tpAmt', 'tLev', 'tUsd', 'tPct', 'tFee', 'tMm'] as const;
 
 export interface DObj {
   id: string;
@@ -462,6 +472,8 @@ export function validateObj(x: unknown): DObj | undefined {
     out.pos = { account: pos.account, riskPct: pos.riskPct, ...(isNum(pos.qty) ? { qty: pos.qty } : {}) };
     if (typeof pos.calc === 'boolean') out.pos.calc = pos.calc;
     if (pos.prop === true) out.pos.prop = true;
+    if (typeof pos.ticket === 'boolean') out.pos.ticket = pos.ticket;
+    if (pos.tMode === 'risk' || pos.tMode === 'usd' || pos.tMode === 'pct') out.pos.tMode = pos.tMode;
     if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult' || pos.market === 'fut') out.pos.market = pos.market;
     for (const k of POS_CALC_NUMS) {
       const v = pos[k];

@@ -7,6 +7,7 @@ import { TRADINGVIEW_POPULAR } from './tradingview';
 import { mt5Symbols } from './mt5Data';
 import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
 import { BREAKOUT_MARKETS } from './breakout';
+import { parseWeltradeSymbols, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
 
 /**
  * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
@@ -300,6 +301,7 @@ export function fallbackSymbols(kind: string): SymbolInfo[] {
       ...POPULAR.slice(0, 12).map((b) => ({ symbol: `${b}_USDT`, base: b, quote: 'USDT', market: 'spot' })),
     ];
   if (kind === 'deriv') return DERIV_POPULAR.map((s) => ({ symbol: s, base: s.replace(/^(frx|cry)/, ''), quote: '' }));
+  if (kind === 'weltrade') return ['EURUSD', 'GBPUSD', 'USDJPY', 'XAUUSD', 'BTCUSD', 'US30', 'NAS100', 'SP500'].map((b) => ({ symbol: `${b}_r`, base: b, quote: '' }));
   if (kind === 'bitstamp')
     // Bitstamp REST sends no CORS headers, so in a browser renderer the live list fails and this list is used.
     return ['btcusd', 'ethusd', 'xrpusd', 'solusd', 'dogeusd', 'adausd', 'linkusd', 'ltcusd', 'avaxusd', 'usdcusd', 'btceur', 'etheur', 'btcgbp', 'eurusd', 'gbpusd'].map((s) => ({ symbol: s, base: s.slice(0, -3).toUpperCase(), quote: s.slice(-3).toUpperCase() }));
@@ -513,6 +515,13 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
       case 'vest':
         symbols = await fetchVestSymbols(fetchFn);
         break;
+      case 'weltrade': {
+        // CORS-open list; RAW_SPREAD (…_r) + SyntX with their groups (src/feeds/weltrade.ts).
+        const specs = parseWeltradeSymbols(await getJson(fetchFn, WELTRADE_SYMBOLS_URL));
+        rememberWeltradeSpecs(specs);
+        symbols = specs.map((s) => ({ symbol: s.code, base: s.base, quote: s.quote, name: s.name, pip: s.pip, market: s.group, last: s.last }));
+        break;
+      }
       case 'breakout':
         symbols = await fetchBreakoutSymbols(fetchFn);
         break;

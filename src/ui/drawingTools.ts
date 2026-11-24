@@ -978,6 +978,16 @@ export class DrawingTools {
           row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
           row('Futures leverage ×', '<span style="display:flex;flex-wrap:wrap;gap:3px">' + [1, 5, 10, 25, 50, 100].map((v) => `<button type="button" data-levx="${v}" class="dt-tog${(d.pos!.leverage ?? 0) === v ? ' on' : ''}">${v}×</button>`).join('') + `<button type="button" data-levx="0" class="dt-tog${!(d.pos!.leverage && d.pos!.leverage > 0) ? ' on' : ''}" title="Default: the margin $ per contract">default</button></span>`) +
           row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
+          (d.pos.prop
+            ? '<div class="dt-sub">🎟 Order ticket (exchange view, under the box): leverage, order value, margin, fee, liquidation price, account health</div>' +
+              row('Show on chart', `<label class="dt-inl"><input data-f="ticket" type="checkbox"${d.pos.ticket !== false ? ' checked' : ''}></label>`) +
+              row('Leverage ×', `<input data-f="tLev" type="number" step="1" min="1" value="${d.pos.tLev ?? 10}" style="width:64px"><span style="display:flex;flex-wrap:wrap;gap:3px">${[1, 3, 5, 10, 20, 25, 50, 100].map((v) => `<button type="button" data-tlev="${v}" class="dt-tog${(d.pos!.tLev ?? 10) === v ? ' on' : ''}">${v}×</button>`).join('')}</span>`) +
+              row('Size', `<select data-f="tMode">${([['risk', 'Prop risk size (the ÷N budget)'], ['usd', 'Amount: USD order value'], ['pct', '% of trading power (account × leverage)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.tMode ?? 'risk') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
+              row('Amount USD', `<input data-f="tUsd" type="number" step="any" min="0" value="${d.pos.tUsd ?? 1000}" title="Order value in USD (Size: Amount)">`) +
+              row('% of trading power', `<input data-f="tPct" type="number" step="1" min="0" max="100" value="${d.pos.tPct ?? 25}" style="width:64px"><span style="display:flex;gap:3px">${[25, 50, 75, 100].map((v) => `<button type="button" data-tpct="${v}" class="dt-tog${(d.pos!.tPct ?? 25) === v ? ' on' : ''}">${v}%</button>`).join('')}</span>`) +
+              row('Fee % per side', `<input data-f="tFee" type="number" step="0.005" min="0" value="${d.pos.tFee ?? 0.035}" title="Exchange taker fee, % of the order value (e.g. 0.035 taker, 0.01 maker)">`) +
+              row('Maint. margin %', `<input data-f="tMm" type="number" step="0.1" min="0" value="${d.pos.tMm ?? 0.5}" title="Maintenance margin, % of the order value: sets the liquidation price">`)
+            : '') +
           '<div class="dt-stats" data-stats></div>'
         : '';
       const panes: Record<typeof tab, string> = {
@@ -1125,7 +1135,20 @@ export class DrawingTools {
           case 'contractMargin':
           case 'slAmt':
           case 'tpAmt':
+          case 'tUsd':
+          case 'tPct':
+          case 'tFee':
+          case 'tMm':
             if (d.pos) d.pos = { ...d.pos, [f]: Math.max(0, Number(v) || 0) };
+            break;
+          case 'tLev':
+            if (d.pos) d.pos = { ...d.pos, tLev: Math.max(1, Number(v) || 1) };
+            break;
+          case 'ticket':
+            if (d.pos) d.pos = { ...d.pos, ticket: chk };
+            break;
+          case 'tMode':
+            if (d.pos && (v === 'risk' || v === 'usd' || v === 'pct')) d.pos = { ...d.pos, tMode: v };
             break;
           case 'calc':
             if (d.pos) d.pos = { ...d.pos, calc: chk };
@@ -1188,6 +1211,16 @@ export class DrawingTools {
       const tog = t.closest<HTMLElement>('[data-tog]')?.dataset.tog as 'bold' | 'italic' | undefined;
       if (tog) {
         mutate((d) => (d.style[tog] = !d.style[tog] || undefined));
+        return build();
+      }
+      const tlev = t.closest<HTMLElement>('[data-tlev]')?.dataset.tlev;
+      if (tlev !== undefined) {
+        mutate((d) => d.pos && (d.pos = { ...d.pos, tLev: Number(tlev) || 1 }));
+        return build();
+      }
+      const tpct = t.closest<HTMLElement>('[data-tpct]')?.dataset.tpct;
+      if (tpct !== undefined) {
+        mutate((d) => d.pos && (d.pos = { ...d.pos, tPct: Number(tpct) || 0, tMode: 'pct' }));
         return build();
       }
       const levx = t.closest<HTMLElement>('[data-levx]')?.dataset.levx;

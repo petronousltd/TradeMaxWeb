@@ -16,6 +16,8 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'whitebit.com': 'whitebit',
   // Kraken Futures charts / history REST answer with an empty Access-Control-Allow-Origin (verified 2026-11-10).
   'futures.kraken.com': 'krakenfut',
+  // Weltrade chart history (weltradecharts.com/v1/charts/history) sends no CORS header (verified 2026-11-24).
+  'weltradecharts.com': 'weltrade',
 };
 
 interface DesktopRest {

@@ -92,7 +92,7 @@ export class OrderSizes {
 }
 
 /** Feeds whose prints are price ticks (size 1, side guessed): no order sizes to read. */
-export const TICKS_ONLY_FEEDS = new Set(['deriv', 'oanda']);
+export const TICKS_ONLY_FEEDS = new Set(['deriv', 'oanda', 'weltrade']);
 
 /**
  * Do the order sizes carry information? On tick-volume data every order is 1 tick, so the 99th percentile equals the

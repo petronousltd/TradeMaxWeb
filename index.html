@@ -28,6 +28,7 @@
           <button class="rtab" data-rtab="analysis">Analysis</button>
           <button class="rtab" data-rtab="toolsR">Tools</button>
           <button class="rtab" data-rtab="view">View</button>
+          <button class="rtab" data-rtab="report" title="Backtest report: run strategies over many markets and dates, with account results, KPIs and comparisons">Report</button>
           <button class="rtab" data-rtab="help">Help</button>
         </nav>
         <button class="rcollapse" id="ribbonCollapse" title="Collapse / expand the ribbon (Ctrl+F1)">⌃</button>
@@ -113,6 +114,9 @@
               <option value="multi-open">Multi-exchange BTC (Deribit+Hyperliquid+Bitstamp)</option>
               <option value="multi">Multi-exchange BTC (Binance+Bybit+OKX+Coinbase)</option>
               <option value="spread">Spread BTC − 20×ETH (Binance)</option>
+            </optgroup>
+            <optgroup label="Forex · metals · indices · crypto · stocks · SyntX (Weltrade, free)">
+              <option value="weltrade">Weltrade — Forex majors / minors, metals, commodities, crypto, indices, stocks, SyntX (tick data)</option>
             </optgroup>
             <optgroup label="Forex · indices · synthetics (Deriv, free)">
               <option value="deriv">Deriv — forex, indices, synthetics (tick data)</option>
@@ -280,6 +284,9 @@
           <button class="rbig" id="newChartWindow" title="Open another full chart window — its own feed, indicators, scanners and strategies. Drag it to any monitor; it reopens where you left it."><span>⧉</span>New window</button>
         </div><div class="rcap">Layout (Ctrl+1…4)</div></div>
       </section>
+
+      <!-- REPORT (built by src/ui/reportMount.ts) -->
+      <section class="rpane" data-rpane="report" hidden></section>
 
       <!-- HELP -->
       <section class="rpane" data-rpane="help" hidden>

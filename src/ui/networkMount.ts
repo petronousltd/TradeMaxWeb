@@ -50,6 +50,7 @@ export const EXCHANGE_CHECKS: Array<{ kind: string; label: string; url: string }
   { kind: 'hyperliquid', label: 'Hyperliquid', url: 'https://api.hyperliquid.xyz/info' },
   { kind: 'bitstamp', label: 'Bitstamp', url: 'https://www.bitstamp.net/api/v2/ticker/btcusd/' },
   { kind: 'deriv', label: 'Deriv', url: 'https://api.derivws.com/' },
+  { kind: 'weltrade', label: 'Weltrade', url: 'https://calc.sharewt.com/api/symbols' },
 ];
 
 export const RESOLVER_PRESETS: Array<[string, string]> = [

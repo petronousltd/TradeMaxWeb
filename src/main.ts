@@ -172,9 +172,9 @@ function applyFeedPreset(kind: string): void {
   if (finnhubWrap) finnhubWrap.hidden = kind !== 'finnhub';
   if (alpacaWrap) alpacaWrap.hidden = kind !== 'alpaca';
   // Minimum 5-min bar volume: coins for crypto, ticks for Deriv (tick volume), shares for IEX/Finnhub stocks.
-  const participation = crypto ? '300' : kind === 'deriv' ? '100' : kind === 'finnhub' || kind === 'alpaca' ? '1000' : '20000';
+  const participation = crypto ? '300' : kind === 'deriv' || kind === 'weltrade' ? '100' : kind === 'finnhub' || kind === 'alpaca' ? '1000' : '20000';
   $<HTMLInputElement>('participation').value = participation;
-  $<HTMLInputElement>('pointValue').value = crypto || kind === 'deriv' || kind === 'finnhub' || kind === 'alpaca' ? '1' : '2';
+  $<HTMLInputElement>('pointValue').value = crypto || kind === 'deriv' || kind === 'weltrade' || kind === 'finnhub' || kind === 'alpaca' ? '1' : '2';
   pointValueAuto = true; // a bridge hello may set the instrument's real point value until the user edits it
 }
 
@@ -483,6 +483,7 @@ const multi = new MultiChart($('charts'), {
     ['breakout', 'Breakout Prop'],
     ['tradingview', 'TradingView sym'],
     ['deriv', 'Deriv (ticks)'],
+    ['weltrade', 'Weltrade (ticks)'],
     ['synthetic', 'Synthetic'],
   ],
 });
@@ -786,7 +787,7 @@ async function runFeedTest(): Promise<void> {
 // ── Feed reachability: flag venues this network cannot reach (DNS/ISP blocks) ──
 const BLOCKED_SUFFIX = ' — blocked on this network';
 /** Preference order when the selected feed turns out to be unreachable. */
-const REACHABLE_PREFERENCE = ['bybit', 'okx', 'deribit', 'hyperliquid', 'bitstamp', 'coinbase', 'bitget', 'kraken', 'binance', 'bitfinex', 'phemex', 'whitebit', 'deriv'];
+const REACHABLE_PREFERENCE = ['bybit', 'okx', 'deribit', 'hyperliquid', 'bitstamp', 'coinbase', 'bitget', 'kraken', 'binance', 'bitfinex', 'phemex', 'whitebit', 'deriv', 'weltrade'];
 
 async function markBlockedFeeds(): Promise<void> {
   const sel = $<HTMLSelectElement>('feed');
@@ -1010,6 +1011,8 @@ lazyMounts.push(
 );
 // ERL/IRL versions of the indicators (loads every engine through its adapter, so it is lazy).
 lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, chart })));
+// Report ribbon tab: multi-market backtests with an account, KPIs, comparisons and drill-down.
+lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

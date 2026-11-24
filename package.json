@@ -1,6 +1,6 @@
 {
   "name": "trademax",
-  "version": "1.42.70",
+  "version": "1.42.71",
   "private": true,
   "type": "module",
   "description": "Open-source order-flow and volume-analysis platform (footprint, profiles, CVD, heatmap, DOM, absorption, Creamer-style strategy engine).",
@@ -110,7 +110,8 @@
     }
   },
   "dependencies": {
-    "ccxt": "4.5.91"
+    "ccxt": "4.5.91",
+    "pptxgenjs": "4.0.0"
   },
   "overrides": {
     "undici": "^7.30.1"

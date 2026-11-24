@@ -34,7 +34,7 @@ const NEEDS: Record<string, Need> = {
 /** How good the current feed's trade stream is. */
 export function feedTradeQuality(kind: string, bridgeMode?: 'trade' | 'quote'): Quality {
   if (kind === 'synthetic') return 'sim';
-  if (kind === 'deriv') return 'none';
+  if (kind === 'deriv' || kind === 'weltrade') return 'none';
   if (kind === 'finnhub' || kind === 'alpaca' || kind === 'oanda') return 'estimated';
   if (kind === 'mt5') return bridgeMode === 'trade' ? 'real' : bridgeMode === 'quote' ? 'estimated' : 'unknown';
   if (kind === 'csv') return 'unknown';

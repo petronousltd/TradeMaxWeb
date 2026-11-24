@@ -27,6 +27,7 @@ import { Dash, DObj } from './model';
 import { maxOf } from '../core/arrayStats';
 import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
 import { propAccountNow, propPosition, propPositionLines } from '../exec/propPosition';
+import { orderTicket, ticketLines } from '../exec/orderTicket';
 
 /** Subset of ChartTransform the drawing layer needs. */
 export interface Proj {
@@ -502,6 +503,23 @@ export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
         const step = tUp ? 16 : -16;
         const sc = PL.status === 'trade' ? '#0d47a1' : PL.status === 'defensive' ? '#8d6e00' : PL.status === 'target' ? '#1b5e20' : '#7f1d1d';
         const rows: Array<[string, string]> = [[PL.size, sc], ...(PL.account ? ([[PL.account, '#263238']] as Array<[string, string]>) : []), ...(PL.plan ? ([[PL.plan, sc]] as Array<[string, string]>) : []), ...PL.branches.map((b): [string, string] => [b, b.startsWith('⚠') ? '#8d6e00' : '#263238'])];
+        // Exchange order ticket: leverage, order value, margin, fee, liquidation, P&L after fees, account health.
+        if (pos.ticket !== false && PL.status !== 'invalid') {
+          const side = d.kind === 'long' ? 'long' : 'short';
+          const lev = pos.tLev && pos.tLev >= 1 ? pos.tLev : 10;
+          const mode = pos.tMode ?? 'risk';
+          const last = ctx.bars.length ? ctx.bars[ctx.bars.length - 1].close : undefined;
+          const tk = orderTicket({ side, entry: entry.p, stop: stop.p, target: tgt.p, price: last, accountValue: acct.balance, leverage: lev, mode, riskQty: pp.lots * pp.spec.usdPerPoint, amountUsd: pos.tUsd ?? 1000, pct: pos.tPct ?? 25, feePct: pos.tFee ?? 0.035, mmPct: pos.tMm ?? 0.5 });
+          const tl = ticketLines(tk, { side, leverage: lev, mode, pct: pos.tPct ?? 25, feePct: pos.tFee ?? 0.035 }, fmtP);
+          tl.forEach((txt, k) => rows.push([txt, k === 1 && tk.liqBeforeStop ? '#7f1d1d' : k === 2 ? (tk.pnlTarget >= 0 ? '#1b5e20' : '#7f1d1d') : '#0b3954']));
+          for (const w of tk.warnings.filter((w2) => !/before your stop/.test(w2))) rows.push([`⚠ ${w}`, '#8d6e00']);
+          // Liquidation line across the box (dashed), like an exchange's liq. price marker.
+          if (tk.liq !== undefined) {
+            const yl = pr.pToY(tk.liq);
+            out.push({ k: 'seg', x0: xl, y0: yl, x1: xr, y1: yl, c: '#ff9800', w: 1, dash: 'dash', alpha: 0.9 });
+            out.push(lbl(xr + 4, yl, `Liq ${fmtP(tk.liq)}`, '#ff9800', { base: 'middle', size: 10 }));
+          }
+        }
         rows.forEach(([txt, bg], k) => out.push(lbl(xl, yb + k * step, txt, '#ffffff', { base, bg, size: 10 })));
         break;
       }

@@ -2,6 +2,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('trademaxDesktop', {
+  /** Report tab: the report's HTML printed to PDF (base64) by the main process. */
+  reportPdf: (html) => ipcRenderer.invoke('report-pdf', String(html ?? '')),
   /** Opens another full TradeMax chart window (its own feed, indicators, scanners and strategies; any monitor). */
   openChartWindow: (opts) =>
     ipcRenderer.invoke('chart-window-open', {
