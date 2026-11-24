@@ -645,12 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
-## v1.42.74 — Weltrade: unknown symbols are reported instead of sitting "live" with no prices
+## v1.42.74 — Weltrade auto-picks a symbol it quotes; SyntX symbols stream
 
-- Weltrade acknowledges any symbol and then only sends heartbeats, so a Deriv name carried over from another feed
-  (e.g. R_50 → R_50_r) showed "live" with no trades. The feed now checks the symbol against Weltrade's list when it
-  starts and, if it is not quoted, stops with a clear message and real alternatives (SyntX names such as FX-Vol-60 for
-  Deriv-style names). Includes 1.42.73 (Report Optimizer) and 1.42.72 (Deriv auto-reconnect).
+- SyntX symbols now use Weltrade's stream / history code (FX-Vol-60, GainX-600 …): the symbol list's spaced keys
+  ("FX Vol 60") are rejected by the stream (c: 1002), so SyntX never ticked before. Spaced names still resolve.
+- A symbol Weltrade does not quote (e.g. a Deriv R_50 from a recent connection) is auto-picked to the closest one it
+  does: Deriv volatility indices → the nearest FX-Vol index (R_50 → FX-Vol-60, R_75 → FX-Vol-80, 1HZ100V → FX-Vol-99),
+  Boom → GainX and Crash → PainX nearest in ticks per spike, Deriv forex / crypto codes → their RAW_SPREAD code, else
+  EURUSD_r. Connect waits briefly for Weltrade's list, writes the pick into the symbol box and logs it; a feed that
+  starts before the list loads switches to the pick itself. Previously it showed "live" with no prices.
+- Includes 1.42.73 (Report Optimizer) and 1.42.72 (Deriv auto-reconnect).
 
 ## v1.42.73 — Report Optimizer: auto-find the best strategy or combination per feed and asset
 

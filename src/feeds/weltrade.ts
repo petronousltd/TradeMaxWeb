@@ -7,7 +7,7 @@ import { TickRule } from './sideRules';
  * Endpoints (read from the chart app, verified live 2026-11-24):
  *  - symbols:  GET https://calc.sharewt.com/api/symbols → { data: { accountTypeList: { RAW_SPREAD: { symbols: { "EURUSD_r":
  *              { code, description, symbolGroup, pipSize, digits, contractSize, currencyBase, currencyProfit, bidLast, … } } },
- *              syntx: { … "BreakX 1200" … }, Cent, micro, premium, pro } } } (CORS open). The chart trades the RAW_SPREAD
+ *              syntx: { … "BreakX 1200": { code: "BreakX-1200" } … }, Cent, micro, premium, pro } } } (CORS open). The chart trades the RAW_SPREAD
  *              codes (suffix _r) and the SyntX synthetics; groups: Forex Majors / Minors, Metals, Commodities, Crypto,
  *              Indices CFDs, Stocks / CFD on US Stocks, Synthetics (shown as SyntX).
  *  - history:  GET https://weltradecharts.com/v1/charts/history?symbol=EURUSD_r&to=<unix s>&resolution=<1|5|15|30|60|240|1D>&limit=2000
@@ -52,7 +52,10 @@ export function parseWeltradeSymbols(json: unknown): WeltradeSpec[] {
   const out: WeltradeSpec[] = [];
   const seen = new Set<string>();
   for (const type of ['RAW_SPREAD', 'syntx']) {
-    for (const [code, s] of Object.entries(acc[type]?.symbols ?? {})) {
+    for (const [key, s] of Object.entries(acc[type]?.symbols ?? {})) {
+      // The stream and history name: SyntX keys are spaced ("FX Vol 60") but quoted as their code ("FX-Vol-60");
+      // subscribing to the key is rejected (c: 1002) and never ticks.
+      const code = String(s.code ?? key);
       if (seen.has(code)) continue;
       seen.add(code);
       const group = String(s.symbolGroup ?? (type === 'syntx' ? 'Synthetics' : ''));
@@ -80,17 +83,59 @@ export function rememberWeltradeSpecs(list: readonly WeltradeSpec[]): void {
   for (const s of list) specs.set(s.code, s);
 }
 
-/** Bare names (EURUSD, xauusd) → the chart's RAW_SPREAD code (EURUSD_r); SyntX names stay as they are. */
+/**
+ * Bare names (EURUSD, xauusd) → the chart's RAW_SPREAD code (EURUSD_r); SyntX names stay as they are. Once the symbol
+ * list is loaded, a name Weltrade does not quote is auto-picked to the closest real one (pickWeltradeSymbol).
+ */
 export function normalizeWeltradeSymbol(raw: string): string {
   const s = raw.trim();
   if (!s) return 'EURUSD_r';
   if (specs.has(s)) return s;
   const up = s.toUpperCase().replace(/[/\s-]/g, '');
   if (specs.has(`${up}_r`)) return `${up}_r`;
-  for (const k of specs.keys()) if (k.toUpperCase() === s.toUpperCase()) return k;
+  const bare = (x: string) => x.toUpperCase().replace(/[-_\s]+/g, '');
+  for (const k of specs.keys()) if (bare(k) === bare(s)) return k;
+  if (specs.size) return pickWeltradeSymbol(s);
   if (/\s/.test(s)) return s;
   if (/_r$/i.test(s)) return `${s.slice(0, -2).toUpperCase()}_r`;
   return `${up}_r`;
+}
+
+/** The listed code of a family (e.g. FX-Vol-) whose number is nearest to n (ties go to the higher one). */
+function nearestOf(prefix: string, n: number): string | undefined {
+  let best: { k: string; d: number; v: number } | undefined;
+  for (const k of specs.keys()) {
+    // Compare with any separator (FX-Vol-60, FX Vol 60).
+    const kk = k.toUpperCase().replace(/[-_\s]+/g, ' ');
+    const pp = prefix.toUpperCase().replace(/[-_\s]+/g, ' ');
+    if (!kk.startsWith(pp)) continue;
+    const v = Number(kk.slice(pp.length));
+    if (!Number.isFinite(v)) continue;
+    const d = Math.abs(v - n);
+    if (!best || d < best.d || (d === best.d && v > best.v)) best = { k, d, v };
+  }
+  return best?.k;
+}
+
+/**
+ * A symbol Weltrade does not quote → the closest one it does: Deriv volatility indices (R_50, 1HZ75V) → the FX-Vol
+ * index nearest in volatility; Boom (upward spikes) → GainX and Crash (drops) → PainX nearest in ticks per spike;
+ * Deriv forex / crypto codes (frxEURUSD, cryBTCUSD) and other bare pairs → their RAW_SPREAD code; otherwise EURUSD_r
+ * (or the first listed symbol). Needs the symbol list loaded (ensureWeltradeSpecs).
+ */
+export function pickWeltradeSymbol(raw: string): string {
+  const s = raw.trim();
+  if (specs.has(s)) return s;
+  const vol = /^(?:R_|1HZ)(\d+)V?$/i.exec(s);
+  if (vol) return nearestOf('FX-Vol-', Number(vol[1])) ?? 'EURUSD_r';
+  const boom = /^BOOM_?(\d+)/i.exec(s);
+  if (boom) return nearestOf('GainX-', Number(boom[1])) ?? nearestOf('FX-Vol-', 60) ?? 'EURUSD_r';
+  const crash = /^CRASH_?(\d+)/i.exec(s);
+  if (crash) return nearestOf('PainX-', Number(crash[1])) ?? nearestOf('FX-Vol-', 60) ?? 'EURUSD_r';
+  const bare = s.replace(/^(frx|cry|OTC_)/i, '').replace(/_r$/i, '').toUpperCase().replace(/[/\s-]/g, '');
+  if (specs.has(`${bare}_r`)) return `${bare}_r`;
+  if (/^(stpRNG|JD\d+|RDBEAR|RDBULL|STEP|RANGE)/i.test(s)) return nearestOf('FX-Vol-', 60) ?? 'EURUSD_r';
+  return specs.has('EURUSD_r') ? 'EURUSD_r' : ([...specs.keys()][0] ?? 'EURUSD_r');
 }
 
 /**
@@ -111,15 +156,6 @@ export function ensureWeltradeSpecs(fetchFn: (url: string) => Promise<Response> 
       return false;
     });
   return specsLoad;
-}
-
-/** Why a symbol gets no prices on Weltrade, with real alternatives (SyntX ones for Deriv-style names). */
-export function weltradeUnknownMessage(raw: string, code: string): string {
-  const deriv = /^(R_\d+|1HZ\d+V|BOOM|CRASH|stpRNG|JD\d+|RDBEAR|RDBULL|frx|cry)/i.test(raw.trim());
-  const pick = (re: RegExp) => [...specs.keys()].filter((k) => re.test(k)).slice(0, 4);
-  const alt = deriv ? pick(/^(FX-Vol|GainX|PainX|BreakX)/i) : pick(/^(EURUSD|XAUUSD|BTCUSD|US30)/i);
-  const what = raw.trim() && raw.trim() !== code ? `“${raw.trim()}” (${code})` : `“${code}”`;
-  return `${what} is not a Weltrade symbol, so it has no prices${deriv ? ' (it is a Deriv name; Weltrade’s synthetics are SyntX)' : ''}. Pick one from the Weltrade list${alt.length ? `, e.g. ${alt.join(', ')}` : ''}.`;
 }
 
 /** Footprint row size: 10 pips (from the symbol list), else a guess from the code. */
@@ -242,7 +278,10 @@ export function weltradeWsUrl(): string {
 export class WeltradeFeed extends FeedBase {
   readonly name = 'Weltrade (tick data)';
   readonly hasDepth = false;
-  readonly symbol: string;
+  /** Not readonly: an unknown symbol is swapped for the closest Weltrade one when the feed starts. */
+  symbol: string;
+  /** Set when the asked-for symbol was auto-picked to another one. */
+  autoPicked?: { from: string; to: string };
   private readonly socket: ReconnectingSocket;
   private readonly rule = new TickRule();
   private lastBid = NaN;
@@ -277,7 +316,13 @@ export class WeltradeFeed extends FeedBase {
     this.emitStatus('connecting', 'checking the Weltrade symbol list');
     void ensureWeltradeSpecs().then((known) => {
       if (this.stopped) return;
-      if (known && !specs.has(this.symbol)) return this.emitStatus('error', weltradeUnknownMessage(this.raw, this.symbol));
+      if (known && !specs.has(this.symbol)) {
+        // Auto-pick the closest symbol Weltrade does quote (R_50 → FX-Vol-60 …) instead of streaming nothing.
+        const was = this.symbol;
+        this.symbol = pickWeltradeSymbol(this.raw);
+        this.autoPicked = { from: this.raw.trim() || was, to: this.symbol };
+        this.emitStatus('connecting', `${this.autoPicked.from} is not on Weltrade: using ${this.symbol}`);
+      }
       this.socket.start();
     });
   }

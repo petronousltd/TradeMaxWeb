@@ -12,7 +12,7 @@ import {
   weltradeHistory,
   weltradeRowSize,
   ensureWeltradeSpecs,
-  weltradeUnknownMessage,
+  pickWeltradeSymbol,
 } from '../src/feeds/weltrade';
 
 // Shapes as recorded from calc.sharewt.com / weltradecharts.com on 2026-11-24.
@@ -30,7 +30,7 @@ const SYMBOLS = {
           BTCUSD_r: { code: 'BTCUSD_r', description: 'Bitcoin vs US Dollar', symbolGroup: 'Crypto', pipSize: 0.01, digits: 2 },
         },
       },
-      syntx: { name: 'syntx', symbols: { 'BreakX 1200': { code: 'BreakX 1200', description: 'BreakX 1200 Index', symbolGroup: 'Synthetics', pipSize: 0.01, digits: 2 } } },
+      syntx: { name: 'syntx', symbols: { 'BreakX 1200': { code: 'BreakX-1200', description: 'BreakX 1200 Index', symbolGroup: 'Synthetics', pipSize: 0.01, digits: 2 } } },
     },
   },
 };
@@ -38,20 +38,20 @@ const SYMBOLS = {
 describe('Weltrade symbols', () => {
   it('takes the chart universe (RAW_SPREAD + SyntX) with groups, pips and names', () => {
     const list = parseWeltradeSymbols(SYMBOLS);
-    expect(list.map((s) => s.code)).toEqual(['EURUSD_r', 'XAUUSD_r', 'US30_r', 'BTCUSD_r', 'BreakX 1200']);
+    expect(list.map((s) => s.code)).toEqual(['EURUSD_r', 'XAUUSD_r', 'US30_r', 'BTCUSD_r', 'BreakX-1200']);
     expect(list[0]).toMatchObject({ name: 'Euro vs US Dollar', group: 'Forex Majors', pip: 0.00001, digits: 5, contractSize: 100000, base: 'EUR', quote: 'USD', last: 1.16207 });
     expect(list[4].group).toBe('SyntX');
     rememberWeltradeSpecs(list);
     expect(normalizeWeltradeSymbol('eurusd')).toBe('EURUSD_r');
     expect(normalizeWeltradeSymbol('XAU/USD')).toBe('XAUUSD_r');
-    expect(normalizeWeltradeSymbol('breakx 1200')).toBe('BreakX 1200');
+    expect(normalizeWeltradeSymbol('breakx 1200')).toBe('BreakX-1200'); // the spaced list key → its stream code
     expect(weltradeRowSize('EURUSD_r')).toBe(0.0001);
     expect(weltradeRowSize('XAUUSD_r')).toBe(0.1);
     expect(categoryOf('weltrade', 'EURUSD_r')).toBe('forex');
     expect(categoryOf('weltrade', 'XAUUSD_r')).toBe('gold');
     expect(categoryOf('weltrade', 'US30_r')).toBe('indices');
     expect(categoryOf('weltrade', 'BTCUSD_r')).toBe('crypto');
-    expect(categoryOf('weltrade', 'BreakX 1200')).toBe('synthetic');
+    expect(categoryOf('weltrade', 'BreakX-1200')).toBe('synthetic');
   });
 });
 
@@ -121,24 +121,42 @@ describe('Weltrade live ticks', () => {
   });
 });
 
-describe('Weltrade: unknown symbols are reported, not left "live" with no prices', () => {
-  it('names a Deriv symbol and suggests SyntX ones', async () => {
+describe('Weltrade: symbols it does not quote are auto-picked', () => {
+  // Real SyntX stream codes (calc.sharewt.com `code`, 2026-11-24); SFX / MAX ones must not be picked for R_ / Boom / Crash.
+  const SYN = ['FX-Vol-20', 'FX-Vol-40', 'FX-Vol-60', 'FX-Vol-80', 'FX-Vol-99', 'SFX-Vol-60', 'GainX-400', 'GainX-600', 'GainX-999', 'MAX-GainX-1000', 'PainX-400', 'PainX-600', 'PainX-1200', 'MAX-PainX-1000'];
+  const load = () => {
     rememberWeltradeSpecs(parseWeltradeSymbols(SYMBOLS));
-    rememberWeltradeSpecs([{ code: 'FX-Vol-60', name: 'FX-Vol-60', group: 'SyntX' } as never]);
+    rememberWeltradeSpecs(SYN.map((code) => ({ code, name: code, group: 'SyntX' }) as never));
+    rememberWeltradeSpecs([{ code: 'EURUSD_r', name: 'EURUSD_r', group: 'Forex' } as never]);
+  };
+
+  it('maps Deriv names to the closest Weltrade symbol', async () => {
+    load();
     expect(await ensureWeltradeSpecs(() => Promise.reject(new Error('no network')))).toBe(true);
-    const msg = weltradeUnknownMessage('R_50', normalizeWeltradeSymbol('R_50'));
-    expect(msg).toContain('“R_50” (R_50_r) is not a Weltrade symbol');
-    expect(msg).toContain('Deriv name');
-    expect(msg).toContain('FX-Vol-60');
+    expect(pickWeltradeSymbol('R_50')).toBe('FX-Vol-60'); // 40 and 60 tie: the higher one
+    expect(pickWeltradeSymbol('R_75')).toBe('FX-Vol-80');
+    expect(pickWeltradeSymbol('1HZ100V')).toBe('FX-Vol-99');
+    expect(pickWeltradeSymbol('R_10')).toBe('FX-Vol-20');
+    expect(pickWeltradeSymbol('BOOM500')).toBe('GainX-600');
+    expect(pickWeltradeSymbol('CRASH1000')).toBe('PainX-1200');
+    expect(pickWeltradeSymbol('frxEURUSD')).toBe('EURUSD_r');
+    expect(pickWeltradeSymbol('NOPE123')).toBe('EURUSD_r');
+    // The normaliser (chart title, history, row size) uses the same pick once the list is loaded.
+    expect(normalizeWeltradeSymbol('R_50')).toBe('FX-Vol-60');
+    expect(normalizeWeltradeSymbol('FX-Vol-40')).toBe('FX-Vol-40');
   });
 
-  it('stops before connecting when the symbol is not in the list', async () => {
+  it('a feed built before the list loaded switches to the pick when it starts', async () => {
+    load();
     const f = new WeltradeFeed('R_50', 0.1);
+    (f as unknown as { symbol: string }).symbol = 'R_50_r'; // as if built before the list was loaded
     const seen: string[] = [];
     f.onStatus((s, d) => seen.push(`${s}:${d ?? ''}`));
     f.start();
     await new Promise((r) => setTimeout(r, 0));
-    expect(seen.at(-1)).toMatch(/^error:.*not a Weltrade symbol/);
+    expect(f.symbol).toBe('FX-Vol-60');
+    expect(f.autoPicked).toEqual({ from: 'R_50', to: 'FX-Vol-60' });
+    expect(seen.some((x) => x.includes('R_50 is not on Weltrade: using FX-Vol-60'))).toBe(true);
     f.stop();
   });
 });

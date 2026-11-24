@@ -7,6 +7,7 @@ import { mountIndicatorSettings } from './ui/indicatorSettings';
 import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
+import { ensureWeltradeSpecs, weltradeSpec } from './feeds/weltrade';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
 import { checkFeed, FEED_CATALOG, probeKind } from './feeds/health';
@@ -506,6 +507,20 @@ $('layout').addEventListener('change', (e) => {
 let starting = false;
 $('start').addEventListener('click', async () => {
   if (starting) return;
+  // Weltrade: with its symbol list loaded a name it does not quote (a Deriv R_50 from a recent connection …) is
+  // auto-picked to the closest one it does (FX-Vol-60), and the symbol box shows that pick.
+  if ($<HTMLSelectElement>('feed').value === 'weltrade') {
+    starting = true;
+    await Promise.race([ensureWeltradeSpecs(), new Promise((r) => setTimeout(r, 5000))]);
+    starting = false;
+    const asked = val('symbol').trim();
+    const picked = normalizeSymbol('weltrade', asked);
+    if (weltradeSpec(picked) && picked !== asked) {
+      $<HTMLInputElement>('symbol').value = picked;
+      if (asked && `${asked.toUpperCase().replace(/_R$/, '')}_R` !== picked.toUpperCase())
+        app.pushEvent({ ts: Date.now(), level: 'info', text: `Weltrade has no ${asked}: auto-picked ${picked}` });
+    }
+  }
   const feed = makeFeed();
   if (!feed) return;
   starting = true;
