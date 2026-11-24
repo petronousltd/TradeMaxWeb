@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.73 — Report Optimizer: auto-find the best strategy or combination per feed and asset
+
+- New 🏆 Optimizer tab in the Report and an Optimize button on the Report ribbon: one run with every strategy that
+  works on the chosen timeframe, then a search of every primary alone, the top primaries × each secondary (signal-only
+  and bias ones included) × confirm / exit / both, and pairs of each top primary's best secondaries × all / any.
+- Ranked overall, per feed and per asset by a robustness score (mean R / max(sd, 1R) × √trades) with an in-sample /
+  out-of-sample split in time ("robust" when the later part still made money); rank by score, expectancy, profit
+  factor or net, with a minimum trade count.
+- Apply on any row sets the primary, secondaries, combine mode and agreement (and, for an asset row, the feed and
+  market) and runs the full report.
+
 ## v1.42.72 — Report: Deriv history auto-reconnects
 
 - Report backtests load Deriv history over one shared connection (requests multiplexed by req_id) instead of a new

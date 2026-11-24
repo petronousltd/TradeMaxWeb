@@ -28,6 +28,7 @@ import { docx, DocTable, pptx, ReportDoc, reportHtml, xlsx } from '../report/exp
 import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
 import { BtTrade, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
+import { candidateTrades, OptInput, OptResult, OptRow, optimize, rankRows, RankBy } from '../report/optimizer';
 
 const KEY = 'trademax.report.v1';
 const M = 60_000;
@@ -125,7 +126,7 @@ interface Run {
   signals: BtTrade[];
 }
 type Filter = Partial<Record<'venue' | 'strategy' | 'symbol' | 'month' | 'dir' | 'wd' | 'hour' | 'kumo', string>>;
-type Tab = 'overview' | 'chart' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
+type Tab = 'overview' | 'chart' | 'opt' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (n: number, d = 2) => (Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : n > 0 ? '∞' : '–');
@@ -283,6 +284,14 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   let tab: Tab = 'overview';
   let tradeQuery = '';
   let stale = false;
+  // Optimizer: its own run with every strategy, the search result and the view's choices.
+  let optRun: Run | undefined;
+  let optIn: OptInput | undefined;
+  let opt: OptResult | undefined;
+  let optBusy = '';
+  let optBy: RankBy = 'score';
+  let optMin = 8;
+  let optShown: OptRow[] = [];
 
   if (!document.getElementById('rp-style')) {
     const st = document.createElement('style');
@@ -406,6 +415,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   pane.innerHTML = `
 <div class="rgroup"><div class="rrow">
   <button class="rbig rp-runbtn" id="rpRun" title="Download the data (cached) and backtest every strategy on every market"><span>▶</span>Run</button>
+  <button class="rbig" id="rpOpt" title="Optimizer: backtest every strategy and primary + secondary combination on these feeds and markets, then rank the best overall, per feed and per asset"><span>🏆</span>Optimize</button>
   <button class="rbig" id="rpStop" title="Stop the run (keeps what is done)"><span>■</span>Stop</button>
   <button class="rbig" id="rpOpen" title="Show the report"><span>📊</span>Report</button>
   <button class="rbig" id="rpCsv" title="Export the report as it is shown (with the current drill-down): Excel, Word, PowerPoint, HTML, PDF or CSV"><span>⬇</span>Export ▾</button>
@@ -469,6 +479,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const busy = !!run?.running;
     $('rpRun').classList.toggle('rp-busy', busy);
     $('rpRun').innerHTML = busy ? `<span>⟳</span>${run!.done}/${run!.total}` : '<span>▶</span>Run';
+    const ob = !!optRun?.running || optBusy === 'searching';
+    $('rpOpt').classList.toggle('rp-busy', ob);
+    $('rpOpt').innerHTML = ob ? `<span>⟳</span>${optRun?.running ? `${optRun.done}/${optRun.total}` : 'Ranking'}` : '<span>🏆</span>Optimize';
   };
 
   // Checklist popovers (feeds, strategies).
@@ -601,27 +614,38 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const n = S.markets === 'top10' ? 10 : S.markets === 'top25' ? 25 : S.markets === 'top50' ? 50 : Infinity;
     return all.slice(0, n);
   };
-  const start = async () => {
-    if (run?.running) return;
-    const strategies = S.strategies.map((id) => REPORT_STRATEGIES.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
+  /** Optimizer timeframe: the chosen one, or 15m when the Report is on Auto (one download per market). */
+  const optTf = () => S.tf || 15 * M;
+  /** mode 'opt': every strategy that works on the timeframe, into optRun, then the optimizer search. */
+  const start = async (mode: 'report' | 'opt' = 'report') => {
+    if (run?.running || optRun?.running) return;
+    const isOpt = mode === 'opt';
+    const strategies = isOpt ? REPORT_STRATEGIES.filter((s) => !s.tfProblem(optTf())) : S.strategies.map((id) => REPORT_STRATEGIES.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
     const [from, to] = reportPeriod(S);
     const R: Run = { from, to, trades: [], cov: [], done: 0, total: 0, running: true, label: '', strategies: strategies.map((s) => s.id), notes: [], states: {}, open: [], signals: [] };
-    run = R;
-    stale = false;
-    filter = {};
+    if (isOpt) {
+      optRun = R;
+      opt = undefined;
+      optBusy = 'loading';
+    } else {
+      run = R;
+      stale = false;
+      filter = {};
+    }
     ac = new AbortController();
     const signal = ac.signal;
-    R.label = `${strategies.map((s) => s.name).join(' + ') || 'No strategy'} · ${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${dayStr(from)} → ${dayStr(to - 1)}`;
+    R.label = `${isOpt ? `Optimizer · ${strategies.length} strategies` : strategies.map((s) => s.name).join(' + ') || 'No strategy'} · ${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${dayStr(from)} → ${dayStr(to - 1)}`;
     if (!strategies.length || !S.feeds.length) R.notes.push('Pick at least one feed and one strategy on the Report tab.');
     const byTf = new Map<number, ReportStrategy[]>();
     for (const s of strategies) {
-      const { tf, why } = tfFor(s, S.tf);
+      const { tf, why } = tfFor(s, isOpt ? optTf() : S.tf);
       if (why) {
         R.notes.push(`${s.name} left out: ${why}.`);
         continue;
       }
       byTf.set(tf, [...(byTf.get(tf) ?? []), s]);
     }
+    if (isOpt) tab = 'opt';
     open(true);
     type Task = { kind: string; info: SymbolInfo; tf: number; strats: ReportStrategy[] };
     const tasks: Task[] = [];
@@ -657,7 +681,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
                 (R.states[st.id] ??= {})[`${venue}|${k.info.symbol}`] = st.state(rb.bars, k.tf);
                 continue;
               }
-              const all = st.run(rb.bars, k.info.symbol, venue, k.tf);
+              let all: BtTrade[];
+              try {
+                all = st.run(rb.bars, k.info.symbol, venue, k.tf);
+              } catch (e) {
+                // One engine failing must not lose the market's other strategies.
+                const msg = `${st.name} failed on ${k.info.symbol}: ${String((e as Error).message ?? e).slice(0, 60)}`;
+                if (!R.notes.includes(msg) && R.notes.length < 12) R.notes.push(msg);
+                continue;
+              }
               for (const t of all) t.strategy = st.id;
               if (st.secondaryOnly) {
                 R.signals.push(...all);
@@ -686,10 +718,34 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     await Promise.all([worker(), worker(), worker(), worker()]);
     R.running = false;
     if (signal.aborted) R.notes.push(`Stopped after ${R.done} of ${R.total} downloads; the report covers those.`);
+    if (isOpt) {
+      optBusy = 'searching';
+      syncPane();
+      render(false);
+      await new Promise((r) => setTimeout(r, 30));
+      const all = REPORT_STRATEGIES.filter((s) => R.strategies.includes(s.id));
+      optIn = {
+        trades: R.trades,
+        signals: R.signals,
+        states: R.states,
+        primaries: all.filter((s) => !s.secondaryOnly && !s.state).map((s) => s.id),
+        secondaries: all.map((s) => s.id),
+        from: R.from,
+        to: R.to,
+        windowMs: S.comboH * H,
+        minTrades: optMin,
+      };
+      opt = optimize(optIn);
+      optBusy = '';
+    }
     syncPane();
     render(true);
   };
   $('rpRun').addEventListener('click', () => void start());
+  $('rpOpt').addEventListener('click', () => {
+    tab = 'opt';
+    void start('opt');
+  });
   $('rpStop').addEventListener('click', () => ac?.abort());
   $('rpOpen').addEventListener('click', () => open(true));
   $('rpCsv').addEventListener('click', (e) => {
@@ -778,6 +834,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const tabs: Array<[Tab, string]> = [
       ['overview', 'Overview'],
       ['chart', '📈 Chart'],
+      ['opt', '🏆 Optimizer'],
       ['advice', 'Suggestions'],
       ['ai', '✨ AI insights'],
       ['compare', 'Compare'],
@@ -797,7 +854,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ? `<div class="rp-chips">Showing only: ${chips.map(([k, v]) => `<button type="button" class="rp-chip" data-unf="${k}" title="Remove this filter">${esc(filterLabel(k, v))} ✕</button>`).join('')}<button type="button" class="rp-chip" data-unf="*">Clear all</button></div>`
       : '';
     let body: string;
-    if (!R) body = tab === 'saved' ? savedView(undefined) : '<div class="rp-empty">No run yet.</div>';
+    if (tab === 'opt') body = optView();
+    else if (!R) body = tab === 'saved' ? savedView(undefined) : '<div class="rp-empty">No run yet.</div>';
     else {
       const base = inPeriod(viewTrades(R));
       const ts = base.filter((t) => match(t, filter));
@@ -1415,6 +1473,100 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     for (const t of live) box(t, Math.max(L, x(t.tFill)), x(t1) - 2, true, t.r);
   };
   /** Robustness: in-sample vs out-of-sample, cost stress, rolling edge. */
+  // ── Optimizer ──
+  const sName = (id: string) => REPORT_STRATEGIES.find((s) => s.id === id)?.name ?? id;
+  const candName = (r: OptRow) => {
+    const c = r.cand;
+    if (c.mode === 'portfolio') return `<b>${esc(sName(c.primary))}</b>`;
+    const secs = c.secondaries.map((s) => esc(sName(s))).join(c.agree === 'any' ? ' or ' : ' + ');
+    const how = c.mode === 'filter' ? 'confirmed by' : c.mode === 'exit' ? 'exits on' : 'confirmed by + exits on';
+    return `<b>${esc(sName(c.primary))}</b> <small class="rp-ax">${how}</small> ${secs}`;
+  };
+  const optRowHtml = (r: OptRow, i: number, money?: Kpis, scopeCol?: string) => {
+    optShown.push(r);
+    const idx = optShown.length - 1;
+    return `<tr>${scopeCol !== undefined ? `<td class="l">${esc(scopeCol)}</td>` : `<td>${i + 1}</td>`}<td class="l">${candName(r)}</td><td>${r.n}</td><td>${fmt(r.winRate, 0)} %</td><td class="${tone(r.meanR)}">${fR(r.meanR)}</td><td>${fmt(r.pf)}</td><td class="${tone(r.sumR)}">${fR(r.sumR)}</td>${money ? `<td class="${tone(money.net)}">${usd(money.net, true)}</td><td>${pct(-money.maxDdPct)}</td>` : ''}<td class="${tone(r.oosMeanR)}">${r.oosN ? `${fR(r.oosMeanR)} <small class="rp-ax">${r.oosN}</small>` : '–'}</td><td>${r.robust ? '<span class="rp-pos" title="Still made money in the last 30 % of the period">✓</span>' : '<span class="rp-ax" title="Did not hold up in the last 30 % of the period">–</span>'}</td><td><button type="button" class="rp-x" data-apply="${idx}" title="Put this on the Report tab and run the full report">Apply ▶</button></td></tr>`;
+  };
+  const optView = (): string => {
+    optShown = [];
+    const R = optRun;
+    const tfTxt = tfName(optTf());
+    const [pa, pb] = R ? [R.from, R.to] : reportPeriod(S);
+    // A finished or running search describes what it ran on (the ribbon may have changed since, e.g. after Apply).
+    const scope = R
+      ? `Searched: ${esc(R.label.replace(/^Optimizer · /, ''))} · ${R.total} markets · ${tfName(R.cov[0]?.tf ?? optTf())}`
+      : `${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${esc($<HTMLSelectElement>('rpMarkets').selectedOptions[0]?.textContent ?? S.markets)} · ${tfTxt} · ${dayStr(pa)} → ${dayStr(pb - 1)}`;
+    const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <button type="button" class="rp-btn" data-act="opt-run" ${R?.running || optBusy ? 'disabled' : ''}>🏆 ${opt ? 'Run the optimizer again' : 'Run the optimizer'}</button>
+      <label class="rp-ax" style="font-size:12px">Rank by <select data-act="opt-by">${(
+        [
+          ['score', 'Score (edge × consistency)'],
+          ['expectancy', 'Avg R per trade'],
+          ['pf', 'Profit factor'],
+          ['total', 'Total R'],
+        ] as Array<[RankBy, string]>
+      )
+        .map(([v, l]) => `<option value="${v}" ${optBy === v ? 'selected' : ''}>${l}</option>`)
+        .join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px">Min trades <input type="number" data-act="opt-min" min="3" max="200" step="1" value="${optMin}" style="width:56px"></label>
+      <span class="rp-ax" style="font-size:12px">${scope}${R ? '' : ` · uses the feeds, markets, timeframe, period, window (±${S.comboH} h) and account on the Report tab`}</span></div>`;
+    const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets, then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries. It ranks them overall, per feed and per asset. Rows must have at least ${optMin} trades. <b>✓ robust</b> means the setup still made money in the last 30 % of the period (out of sample), not only where it was picked. Apply puts a row on the Report tab and runs the full report.</div>`;
+    if (!R) return ctl + intro + '<div class="rp-empty">Press 🏆 Run the optimizer (or Optimize on the Report tab).</div>';
+    if (R.running) return `${ctl}<div class="rp-verdict">Backtesting ${R.strategies.length} strategies: ${R.done} of ${R.total} downloads…</div>`;
+    if (optBusy === 'searching' || !opt || !optIn) return `${ctl}<div class="rp-verdict">Ranking the single strategies and combinations…</div>`;
+    const notes = R.notes.length ? `<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>')}</div>` : '';
+    const all = rankRows(opt.rows, optBy, 'all', optMin);
+    if (!all.length) return `${ctl}${notes}<div class="rp-verdict rp-warn">No strategy or combination had ${optMin} trades in this period (${R.trades.length} strategy trades on ${opt.markets} markets). Lower Min trades, pick a longer period, more markets or a shorter timeframe.</div>`;
+    const money = (r: OptRow) => kpis(simulate(candidateTrades(optIn!, r.cand), opts(), pa), pa, pb);
+    const best = all[0];
+    // optShown[0] is the best row ("Apply the best"); the tables' rows follow.
+    optShown = [best];
+    const bk = money(best);
+    const head = '<th>Trades</th><th>Win</th><th>Avg R</th><th>PF</th><th>Total R</th>';
+    const tail = '<th title="Average R in the last 30 % of the period (trades)">Later 30 %</th><th>Robust</th><th></th>';
+    const top = all.slice(0, 20);
+    const overall = `<div class="rp-card" style="margin-bottom:12px"><h3>Best overall · top ${top.length} of ${opt.tested} tested</h3><div class="rp-tw"><table class="rp-t"><tr><th>#</th><th class="l">Strategy</th>${head}<th>Net $</th><th>Max DD</th>${tail}</tr>${top.map((r, i) => optRowHtml(r, i, i === 0 ? bk : money(r))).join('')}</table></div></div>`;
+    const feeds = rankRows(opt.rows, optBy, 'feed', optMin, 3);
+    const byFeed = feeds.length
+      ? `<div class="rp-card" style="margin-bottom:12px"><h3>Best per feed · top 3 each</h3><div class="rp-tw"><table class="rp-t"><tr><th class="l">Feed</th><th class="l">Strategy</th>${head}${tail}</tr>${feeds.map((r, i) => optRowHtml(r, i, undefined, r.scope)).join('')}</table></div></div>`
+      : '';
+    const assets = rankRows(opt.rows, optBy, 'asset', optMin, 1);
+    const byAsset = assets.length
+      ? `<div class="rp-card"><h3>Best per asset · ${assets.length} markets (at least ${optMin} trades each)</h3><div class="rp-tw"><table class="rp-t"><tr><th class="l">Market</th><th class="l">Strategy</th>${head}${tail}</tr>${assets.map((r, i) => optRowHtml(r, i, undefined, `${r.scope.split('|')[1]} · ${r.scope.split('|')[0]}`)).join('')}</table></div></div>`
+      : '<div class="rp-verdict rp-ax">No single market had enough trades for a per-asset ranking.</div>';
+    const verdict = `<div class="rp-tiles">
+      <div class="rp-tile" style="grid-column:span 2"><span>🏆 Best overall</span><b style="font-size:14px">${candName(best)}</b><small>${best.n} trades · ${fmt(best.winRate, 0)} % win · ${fR(best.meanR)} a trade · PF ${fmt(best.pf)}</small></div>
+      <div class="rp-tile"><span>Net with your account</span><b class="${tone(bk.net)}">${usd(bk.net, true)}</b><small>${pct(bk.returnPct, true)} · max DD ${pct(bk.maxDdPct)}</small></div>
+      <div class="rp-tile"><span>Later 30 % (out of sample)</span><b class="${tone(best.oosMeanR)}">${best.oosN ? fR(best.oosMeanR) : '–'}</b><small>${best.oosN} trades · ${best.robust ? 'held up ✓' : 'did not hold up'}</small></div>
+      <div class="rp-tile"><span>Searched</span><b>${opt.tested}</b><small>${R.strategies.length} strategies · ${opt.markets} markets · ${opt.feeds} feeds</small></div>
+    </div>
+    <div class="rp-verdict"><button type="button" class="rp-btn" data-apply="0">Apply the best ▶</button> <span class="rp-ax">The search picks the best of many tries, so expect the live result to be weaker than shown; trust ✓ robust rows with more trades most.</span></div>`;
+    return ctl + notes + verdict + overall + byFeed + byAsset;
+  };
+  const applyOpt = (r: OptRow) => {
+    const c = r.cand;
+    S.strategies = [c.primary, ...c.secondaries];
+    if (c.mode === 'portfolio') S.combine = 'portfolio';
+    else {
+      S.combine = c.mode;
+      S.agree = c.agree;
+    }
+    if (r.kind !== 'all') {
+      const venue = r.scope.split('|')[0];
+      const kind = optRun?.cov.find((x) => x.venue === venue)?.kind;
+      if (kind) S.feeds = [kind];
+      if (r.kind === 'asset') {
+        S.markets = 'list';
+        S.list = r.scope.split('|')[1];
+      }
+    }
+    if (!S.tf) S.tf = optTf();
+    save();
+    syncPane();
+    tab = 'overview';
+    void start();
+  };
+
   const robustView = (ts: BtTrade[], a: number, b: number): string => {
     if (!ts.length) return '<div class="rp-empty">No trades in this selection.</div>';
     const rb = robustness(ts, opts(), a, b);
@@ -1732,7 +1884,17 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       render(false);
       return;
     }
+    const ap = el.closest<HTMLElement>('[data-apply]')?.dataset.apply;
+    if (ap !== undefined) {
+      const r = optShown[Number(ap)];
+      if (r) applyOpt(r);
+      return;
+    }
     const act = el.closest<HTMLElement>('[data-act]')?.dataset.act;
+    if (act === 'opt-run') {
+      void start('opt');
+      return;
+    }
     if (act === 'snap') {
       const R = run;
       if (R) {
@@ -1880,6 +2042,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       return;
     }
     if (t.dataset.act === 'kumoN') kumoN = Number(t.value) || 10;
+    if (t.dataset.act === 'opt-by') optBy = t.value as RankBy;
+    if (t.dataset.act === 'opt-min') optMin = Math.max(3, Math.min(200, Math.round(Number(t.value)) || 8));
     render(false);
   });
   view.addEventListener('input', (e) => {
