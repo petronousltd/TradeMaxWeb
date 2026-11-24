@@ -1,4 +1,4 @@
-// Secure DNS for TradeMax (user setting, off until the user turns it on).
+// Secure DNS for TradeMax (user setting: auto by default, or always on / off).
 //
 // Some networks (mobile carriers, routers) answer "name does not exist" for exchange domains. With
 // Secure DNS on, TradeMax's own network stack resolves names with DNS-over-HTTPS through resolvers the
@@ -12,9 +12,11 @@ const path = require('node:path');
 
 // 'secure' = every name is resolved with DNS-over-HTTPS. (Chromium's 'automatic' mode ignores custom
 // resolvers unless the system DNS server is itself a known DoH provider, so it cannot fix a carrier's DNS.)
-const MODES = ['off', 'secure'];
+// 'auto' (default) = the network's DNS, switched to 'secure' for the session when the startup check finds the
+// network's DNS hiding exchange names (NAME_NOT_RESOLVED) and the DoH resolvers do resolve them. A saved 'off' stays off.
+const MODES = ['auto', 'off', 'secure'];
 const DEFAULTS = {
-  mode: 'off',
+  mode: 'auto',
   servers: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'],
   /** The user dismissed the "blocked by your network" prompt for good. */
   dontAsk: false,
@@ -63,17 +65,17 @@ function sanitize(c) {
     ? c.servers.map(String).map((s) => s.trim()).filter(knownDoh).slice(0, 4)
     : [];
   return {
-    mode: c?.mode === 'automatic' ? 'secure' : MODES.includes(c?.mode) ? c.mode : DEFAULTS.mode,
+    mode: c?.mode === 'automatic' ? 'auto' : MODES.includes(c?.mode) ? c.mode : DEFAULTS.mode,
     servers: servers.length ? servers : DEFAULTS.servers.slice(),
     dontAsk: !!c?.dontAsk,
   };
 }
 
-function apply(c) {
-  if (c.mode === 'off') {
+function apply(c, autoSecure = false) {
+  if (c.mode === 'off' || (c.mode === 'auto' && !autoSecure)) {
     app.configureHostResolver({ secureDnsMode: 'off' });
   } else {
-    app.configureHostResolver({ enableBuiltInResolver: true, secureDnsMode: c.mode, secureDnsServers: c.servers });
+    app.configureHostResolver({ enableBuiltInResolver: true, secureDnsMode: 'secure', secureDnsServers: c.servers });
   }
 }
 
@@ -103,10 +105,31 @@ async function probeOne(url, timeoutMs = 7000) {
 /** Hosts that are normally reachable, used to confirm the resolvers work. */
 const SELF_TEST = ['https://www.deribit.com/api/v2/public/get_time', 'https://api.hyperliquid.xyz/info'];
 
+/** Exchange hosts the auto check looks up (ones carriers commonly hide). */
+const AUTO_TEST = ['https://api.binance.com/api/v3/time', 'https://api.bybit.com/v5/market/time', 'https://futures.kraken.com/derivatives/api/v3/instruments/status'];
+
+/**
+ * Auto mode: if the network's DNS cannot resolve the exchanges, try DoH; keep it for this session when it resolves them
+ * (any HTTP answer, even a region refusal, means the name resolved), else go back to the network's DNS.
+ */
+async function autoDetect(cfg, onChange) {
+  if (cfg.mode !== 'auto') return;
+  const plain = await Promise.all(AUTO_TEST.map((u) => probeOne(u, 6000)));
+  if (!plain.some((t) => t.dns)) return onChange(false);
+  apply(cfg, true);
+  const viaDoh = await Promise.all(AUTO_TEST.map((u) => probeOne(u, 8000)));
+  const fixed = viaDoh.filter((t) => t.status > 0).length > plain.filter((t) => t.status > 0).length;
+  if (!fixed) apply(cfg, false);
+  onChange(fixed);
+}
+
 function register(ipcMain) {
   let cfg = load();
+  let autoActive = false;
   apply(cfg);
-  ipcMain.handle('net-get', () => cfg);
+  const recheck = () => autoDetect(cfg, (on) => (autoActive = on)).catch(() => undefined);
+  void recheck();
+  ipcMain.handle('net-get', () => ({ ...cfg, autoActive }));
   const persist = () => {
     try {
       fs.writeFileSync(file(), JSON.stringify(cfg, null, 2));
@@ -118,8 +141,10 @@ function register(ipcMain) {
     const wasOff = cfg.mode === 'off';
     cfg = sanitize({ ...cfg, ...next });
     apply(cfg);
+    autoActive = false;
+    if (cfg.mode === 'auto') await recheck();
     let error;
-    if (cfg.mode !== 'off' && (wasOff || next?.servers)) {
+    if (cfg.mode === 'secure' && (wasOff || next?.servers)) {
       // Strict DoH has no fallback: make sure the resolvers answer before keeping it on.
       const tests = await Promise.all(SELF_TEST.map((u) => probeOne(u, 6000)));
       if (!tests.some((t) => t.status > 0)) {
@@ -129,7 +154,7 @@ function register(ipcMain) {
       }
     }
     persist();
-    return error ? { ...cfg, error } : cfg;
+    return error ? { ...cfg, autoActive, error } : { ...cfg, autoActive };
   });
   ipcMain.handle('net-probe', async (_e, urls) => {
     const list = Array.isArray(urls) ? urls.map(String).filter(probeAllowed).slice(0, 20) : [];

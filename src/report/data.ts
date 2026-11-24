@@ -175,14 +175,48 @@ async function derivRange(symbol: string, tf: number, from: number, to: number, 
   return resample(raw, tf, gran * 1000).map(({ t, o, h, l, c, v }) => ({ t, o, h, l, c, v }));
 }
 
+/** Network trouble worth another try on any feed: dropped fetches, timeouts, rate limits, 5xx. Not "unknown symbol". */
+export const transientError = (e: unknown): boolean => {
+  const m = String((e as Error)?.message ?? e);
+  return /failed to fetch|fetch failed|networkerror|network ?error|load failed|econnreset|socket hang up|timed? ?out|timeout|aborted by timeout|\b429\b|too many|rate ?limit|\b50[0-4]\b|bad gateway|service unavailable|temporar|connection|dropped/i.test(m);
+};
+
+/** Runs f, retrying transient failures after 1, 2, 4, 8 s (the user's Stop still cancels at once). */
+export async function withRetry<T>(f: () => Promise<T>, signal: AbortSignal, tries = 5, baseMs = 1000): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await f();
+    } catch (e) {
+      if (signal.aborted || (e as Error)?.name === 'AbortError' || !transientError(e) || attempt >= tries - 1) throw e;
+      await sleep(Math.min(15_000, baseMs * 2 ** attempt), signal);
+    }
+  }
+}
+
+/** At most `n` history downloads at once per feed, so parallel Report workers don't trip a venue's rate limit. */
+const slots = new Map<string, { busy: number; wait: Array<() => void> }>();
+async function inSlot<T>(kind: string, f: () => Promise<T>, n = 2): Promise<T> {
+  const s = slots.get(kind) ?? { busy: 0, wait: [] };
+  slots.set(kind, s);
+  while (s.busy >= n) await new Promise<void>((r) => s.wait.push(r));
+  s.busy++;
+  try {
+    return await f();
+  } finally {
+    s.busy--;
+    s.wait.shift()?.();
+  }
+}
+
 async function pagedRange(kind: string, symbol: string, tf: number, from: number, signal: AbortSignal): Promise<RangeBar[]> {
   const feed = createFeed(kind, symbol);
   if (!feed) throw new Error('this feed cannot load history');
   const grid = new PriceGrid(1);
   const want = Math.ceil((Date.now() - from) / tf) + 5;
-  let bars = await fetchHistoryBars(feed, tf, grid, Math.min(want, 5000), signal, 20_000);
+  let bars = await withRetry(() => fetchHistoryBars(feed, tf, grid, Math.min(want, 5000), signal, 20_000), signal);
   for (let k = 0; k < 40 && bars.length && bars[0].start > from && !signal.aborted; k++) {
-    const older = await fetchHistoryBarsBefore(feed, tf, grid, bars[0].start, Math.min(5000, Math.ceil((bars[0].start - from) / tf) + 5), signal, 30_000);
+    const before = bars[0].start;
+    const older = await withRetry(() => fetchHistoryBarsBefore(feed, tf, grid, before, Math.min(5000, Math.ceil((before - from) / tf) + 5), signal, 30_000), signal);
     if (!older.length) break;
     bars = [...older, ...bars];
   }
@@ -195,7 +229,7 @@ export async function loadRange(kind: string, symbol: string, tf: number, from: 
   const hit = cache.get(key);
   const now = Date.now();
   if (hit && hit.from <= from && (hit.last ?? 0) + 2 * tf >= Math.min(to, now - tf)) return slice(hit, from, to);
-  const raw = kind === 'deriv' ? await derivRange(symbol, tf, from, Math.min(to, now), signal) : await pagedRange(kind, symbol, tf, from, signal);
+  const raw = kind === 'deriv' ? await derivRange(symbol, tf, from, Math.min(to, now), signal) : await inSlot(kind, () => pagedRange(kind, symbol, tf, from, signal));
   const seen = new Set<number>();
   const bars = raw.filter((b) => b.t + tf <= now && Number.isFinite(b.c) && !seen.has(b.t) && (seen.add(b.t), true)).sort((a, b) => a.t - b.t);
   const r = { bars, first: bars[0]?.t, last: bars.at(-1)?.t, from };

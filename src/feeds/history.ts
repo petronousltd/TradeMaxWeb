@@ -326,6 +326,14 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         (await getJson<{ data: string[][] }>(`https://api.bitget.com/api/v2/mix/market/candles?symbol=${sym}&productType=USDT-FUTURES&granularity=${code(map, ms)}&limit=${n}`, s)).data.map((k) => ({
           t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]),
         })),
+      // Paging back: `candles` with endTime (≤ 1000, recent months), then `history-candles` (≤ 200) for older spans.
+      older: async (ms, n, before, s) => {
+        const q = `symbol=${sym}&productType=USDT-FUTURES&granularity=${code(map, ms)}&endTime=${before - 1}`;
+        const rows = (u: string) => getJson<{ data: string[][] }>(u, s).then((r) => (r.data ?? []).map((k) => ({ t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]) })));
+        const a = await rows(`https://api.bitget.com/api/v2/mix/market/candles?${q}&limit=${Math.min(1000, n)}`).catch(() => []);
+        return a.length ? a : rows(`https://api.bitget.com/api/v2/mix/market/history-candles?${q}&limit=${Math.min(200, n)}`);
+      },
+      olderMax: 1000,
     };
   }
   if (feed instanceof CoinbaseFeed) {
@@ -408,6 +416,12 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         (await getJson<{ data: { ohlc: Array<Record<string, string>> } }>(`https://www.bitstamp.net/api/v2/ohlc/${sym}/?step=${ms / 1000}&limit=${n}`, s)).data.ohlc.map((k) => ({
           t: num(k.timestamp) * 1000, o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume),
         })),
+      // Paging back: the `limit` candles ending at `end` (unix seconds, inclusive).
+      older: async (ms, n, before, s) =>
+        (await getJson<{ data: { ohlc: Array<Record<string, string>> } }>(`https://www.bitstamp.net/api/v2/ohlc/${sym}/?step=${ms / 1000}&limit=${Math.min(1000, n)}&end=${Math.floor((before - 1) / 1000)}`, s)).data.ohlc.map((k) => ({
+          t: num(k.timestamp) * 1000, o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume),
+        })),
+      olderMax: 1000,
     };
   }
   if (feed instanceof BitfinexFeed) {
@@ -479,6 +493,20 @@ function sourceFor(feed: MarketFeed): Source | undefined {
           return parsePhemexKlines(rows);
         }
       },
+      // Paging back: kline/list over [from, to) in seconds (≤ 1000 rows), same row shape as kline/last.
+      older: async (ms, n, before, s) => {
+        const to = Math.floor((before - 1) / 1000);
+        const from = to - Math.min(1000, n) * (ms / 1000);
+        const j = await getJson<{ code?: number; msg?: string; data?: { rows?: unknown[][] } }>(
+          `https://api.phemex.com/exchange/public/md/v2/kline/list?symbol=${sym}&resolution=${ms / 1000}&from=${from}&to=${to}&limit=1000`,
+          s,
+          undefined,
+          publicFetch,
+        );
+        if (j.code) throw new Error(`Phemex ${j.code} ${j.msg ?? ''}`);
+        return parsePhemexKlines(j.data?.rows ?? []).filter((k) => k.t < before);
+      },
+      olderMax: 1000,
     };
   }
   if (feed instanceof WhitebitFeed) {

@@ -60,3 +60,33 @@ describe('Report data: Deriv auto-reconnect', () => {
     expect(derivRetryable(new Error('Invalid symbol'))).toBe(false);
   });
 });
+
+describe('Report data: every feed retries transient failures', () => {
+  it('retries "Failed to fetch" and rate limits, then succeeds', async () => {
+    const { withRetry, transientError } = await import('../src/report/data');
+    for (const m of ['Failed to fetch', 'TypeError: NetworkError when attempting to fetch resource.', 'HTTP 429', 'HTTP 503 Service Unavailable', 'timeout after 20000 ms']) expect(transientError(new Error(m))).toBe(true);
+    expect(transientError(new Error('unknown symbol XYZ'))).toBe(false);
+    let n = 0;
+    const r = await withRetry(
+      async () => {
+        if (++n < 3) throw new TypeError('Failed to fetch');
+        return 'ok';
+      },
+      new AbortController().signal,
+      5,
+      1,
+    );
+    expect(r).toBe('ok');
+    expect(n).toBe(3);
+  });
+
+  it('does not retry a real error, and gives up after the last try', async () => {
+    const { withRetry } = await import('../src/report/data');
+    let n = 0;
+    await expect(withRetry(async () => { n++; throw new Error('unknown symbol'); }, new AbortController().signal, 5, 1)).rejects.toThrow('unknown symbol');
+    expect(n).toBe(1);
+    n = 0;
+    await expect(withRetry(async () => { n++; throw new TypeError('Failed to fetch'); }, new AbortController().signal, 4, 1)).rejects.toThrow('Failed to fetch');
+    expect(n).toBe(4);
+  });
+});

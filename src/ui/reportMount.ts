@@ -24,11 +24,11 @@ import drawStudy from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
 import { analystPrompt, KUMO_TAG_NAMES, KumoTag, kumoTag, mdLite, reportInsights } from '../report/ai';
 import { advise } from '../report/advice';
-import { docx, DocTable, pptx, ReportDoc, reportHtml, xlsx } from '../report/export';
+import { docx, DocTable, pptx, ReportDoc, reportHtml, Sheet, xlsx } from '../report/export';
 import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
 import { BtTrade, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
-import { candidateTrades, OptInput, OptResult, OptRow, optimize, rankRows, RankBy } from '../report/optimizer';
+import { candidateTrades, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
 
 const KEY = 'trademax.report.v1';
 const M = 60_000;
@@ -292,6 +292,16 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   let optBy: RankBy = 'score';
   let optMin = 8;
   let optShown: OptRow[] = [];
+  let optW: RankWeights = { ...DEFAULT_WEIGHTS };
+  let optFolds = 5;
+  let optAnchored = false;
+  let optStep = '';
+  let optSub: OptSub = 'rank';
+  let optParetoOnly = false;
+  /** Candidate inspected on the Winner view ('' = the best). */
+  let optFocus = '';
+  /** Analyses of the current search, keyed by their settings. */
+  const optCache = new Map<string, unknown>();
 
   if (!document.getElementById('rp-style')) {
     const st = document.createElement('style');
@@ -481,7 +491,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     $('rpRun').innerHTML = busy ? `<span>⟳</span>${run!.done}/${run!.total}` : '<span>▶</span>Run';
     const ob = !!optRun?.running || optBusy === 'searching';
     $('rpOpt').classList.toggle('rp-busy', ob);
-    $('rpOpt').innerHTML = ob ? `<span>⟳</span>${optRun?.running ? `${optRun.done}/${optRun.total}` : 'Ranking'}` : '<span>🏆</span>Optimize';
+    $('rpOpt').innerHTML = ob ? `<span>⟳</span>${optRun?.running ? `${optRun.done}/${optRun.total}` : optStep || 'Ranking'}` : '<span>🏆</span>Optimize';
   };
 
   // Checklist popovers (feeds, strategies).
@@ -718,8 +728,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     await Promise.all([worker(), worker(), worker(), worker()]);
     R.running = false;
     if (signal.aborted) R.notes.push(`Stopped after ${R.done} of ${R.total} downloads; the report covers those.`);
-    if (isOpt) {
+    if (isOpt && signal.aborted) optBusy = '';
+    else if (isOpt) {
       optBusy = 'searching';
+      // The search's own stop handle from this moment (a Stop pressed before it starts must still cancel it).
+      optStep = '';
+      const sac = new AbortController();
+      ac = sac;
       syncPane();
       render(false);
       await new Promise((r) => setTimeout(r, 30));
@@ -735,7 +750,25 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
         windowMs: S.comboH * H,
         minTrades: optMin,
       };
-      opt = optimize(optIn);
+      optCache.clear();
+      optFocus = '';
+      let last = 0;
+      try {
+        opt = await optimizeAsync(optIn, {
+          signal: sac.signal,
+          onStep: (d, t) => {
+            optStep = `${d}/${t}`;
+            if (performance.now() - last > 300) {
+              last = performance.now();
+              syncPane();
+              render(false);
+            }
+          },
+        });
+      } catch {
+        opt = undefined;
+        R.notes.push('Optimizer stopped before the search finished: press Run the optimizer to start again.');
+      }
       optBusy = '';
     }
     syncPane();
@@ -1474,75 +1507,390 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   /** Robustness: in-sample vs out-of-sample, cost stress, rolling edge. */
   // ── Optimizer ──
+  type OptSub = 'rank' | 'robust' | 'portfolio' | 'winner' | 'assets' | 'saved';
+  interface OptSaved {
+    id: string;
+    at: number;
+    label: string;
+    tested: number;
+    best: string;
+    n: number;
+    meanR: number;
+    oosMeanR: number;
+    robust: boolean;
+    dsr: number;
+    pbo: number;
+    wfe: number;
+    settings: Partial<ReportSettings>;
+  }
+  const OPT_SK = 'trademax.report.opt.v1';
+  const optSaved = (): OptSaved[] => {
+    try {
+      const v = JSON.parse(localStorage.getItem(OPT_SK) ?? '[]') as OptSaved[];
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  const putOptSaved = (list: OptSaved[]) => {
+    try {
+      localStorage.setItem(OPT_SK, JSON.stringify(list.slice(-30)));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  if (!document.getElementById('rp-opt-style')) {
+    const st = document.createElement('style');
+    st.id = 'rp-opt-style';
+    st.textContent = `
+#rpView .rp-osub{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 12px}
+#rpView .rp-osub button{background:var(--panel);border:1px solid var(--border);color:var(--fg,inherit);border-radius:999px;padding:4px 12px;cursor:pointer;font-size:12px}
+#rpView .rp-osub button.rp-on{background:var(--accent);color:#1a1205;border-color:var(--accent);font-weight:700}
+#rpView .rp-heat td{min-width:54px;text-align:center;font-variant-numeric:tabular-nums}
+#rpView .rp-heat th{font-size:10px;max-width:90px;white-space:normal;line-height:1.2}
+#rpView .rp-ocards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+#rpView .rp-ocard{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+#rpView .rp-ocard h4{margin:0;font-size:13px;display:flex;justify-content:space-between;gap:6px}
+#rpView .rp-gauge{height:6px;border-radius:3px;background:var(--border);overflow:hidden}
+#rpView .rp-gauge i{display:block;height:100%}
+#rpView .rp-hours{display:flex;align-items:flex-end;gap:2px;height:90px;margin-top:6px}
+#rpView .rp-hours div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;font-size:9px;color:var(--muted)}
+#rpView .rp-hours i{display:block;width:100%;border-radius:2px 2px 0 0;min-height:1px}
+#rpView .rp-oprog{height:4px;background:var(--border);border-radius:2px;overflow:hidden;max-width:420px}
+#rpView .rp-oprog i{display:block;height:100%;background:var(--accent);transition:width .2s}`;
+    document.head.append(st);
+  }
+  const memo = <T,>(k: string, f: () => T): T => {
+    if (!optCache.has(k)) optCache.set(k, f());
+    return optCache.get(k) as T;
+  };
   const sName = (id: string) => REPORT_STRATEGIES.find((s) => s.id === id)?.name ?? id;
-  const candName = (r: OptRow) => {
-    const c = r.cand;
+  const howOf = (c: OptCandidate) => (c.mode === 'portfolio' ? 'alone' : c.mode === 'filter' ? 'confirmed by' : c.mode === 'exit' ? 'exits on' : 'confirmed by + exits on');
+  const candText = (c: OptCandidate) => (c.mode === 'portfolio' ? sName(c.primary) : `${sName(c.primary)} ${howOf(c)} ${c.secondaries.map(sName).join(c.agree === 'any' ? ' or ' : ' + ')}`);
+  const candName = (c: OptCandidate) => {
     if (c.mode === 'portfolio') return `<b>${esc(sName(c.primary))}</b>`;
     const secs = c.secondaries.map((s) => esc(sName(s))).join(c.agree === 'any' ? ' or ' : ' + ');
-    const how = c.mode === 'filter' ? 'confirmed by' : c.mode === 'exit' ? 'exits on' : 'confirmed by + exits on';
-    return `<b>${esc(sName(c.primary))}</b> <small class="rp-ax">${how}</small> ${secs}`;
+    return `<b>${esc(sName(c.primary))}</b> <small class="rp-ax">${howOf(c)}</small> ${secs}`;
   };
-  const optRowHtml = (r: OptRow, i: number, money?: Kpis, scopeCol?: string) => {
+  const scopeName = (s: string) => (s === '*' ? 'All markets' : s.includes('|') ? `${s.split('|')[1]} · ${s.split('|')[0]}` : s);
+  const ranked = (kind: OptRow['kind'], perScope = Infinity) => (opt ? rankRows(opt.rows, optBy, kind, optMin, perScope, optW) : []);
+  const moneyOf = (c: OptCandidate) => {
+    const [pa, pb] = optRun ? [optRun.from, optRun.to] : reportPeriod(S);
+    return memo(`$|${c.key}|${JSON.stringify(opts())}`, () => {
+      const sim = simulate(candidateTrades(optIn!, c), opts(), pa);
+      return { k: kpis(sim, pa, pb), sim };
+    });
+  };
+  const robustMark = (r: OptStats) => (r.robust ? '<span class="rp-pos" title="Still made money in the last 30 % of the period">✓</span>' : '<span class="rp-ax" title="Did not hold up in the last 30 % of the period">–</span>');
+  /** Remember a row for its buttons (data-apply / data-optfocus = index). */
+  const reg = (r: OptRow) => {
     optShown.push(r);
-    const idx = optShown.length - 1;
-    return `<tr>${scopeCol !== undefined ? `<td class="l">${esc(scopeCol)}</td>` : `<td>${i + 1}</td>`}<td class="l">${candName(r)}</td><td>${r.n}</td><td>${fmt(r.winRate, 0)} %</td><td class="${tone(r.meanR)}">${fR(r.meanR)}</td><td>${fmt(r.pf)}</td><td class="${tone(r.sumR)}">${fR(r.sumR)}</td>${money ? `<td class="${tone(money.net)}">${usd(money.net, true)}</td><td>${pct(-money.maxDdPct)}</td>` : ''}<td class="${tone(r.oosMeanR)}">${r.oosN ? `${fR(r.oosMeanR)} <small class="rp-ax">${r.oosN}</small>` : '–'}</td><td>${r.robust ? '<span class="rp-pos" title="Still made money in the last 30 % of the period">✓</span>' : '<span class="rp-ax" title="Did not hold up in the last 30 % of the period">–</span>'}</td><td><button type="button" class="rp-x" data-apply="${idx}" title="Put this on the Report tab and run the full report">Apply ▶</button></td></tr>`;
+    return optShown.length - 1;
   };
+  const rowActions = (r: OptRow) => {
+    const idx = reg(r);
+    return `<td style="white-space:nowrap"><button type="button" class="rp-x" data-optfocus="${idx}" title="Inspect: sessions, hours and how sensitive it is to the window and agree rule">🔬</button> <button type="button" class="rp-x" data-apply="${idx}" title="Put this on the Report tab and run the full report">Apply ▶</button></td>`;
+  };
+  const OPT_HEAD = '<th>Trades</th><th>Win</th><th>Avg R</th><th>PF</th><th title="Per-trade Sharpe (avg R ÷ sd)">Sharpe</th><th title="Largest fall of cumulative R">Max DD</th><th>Total R</th>';
+  const OPT_TAIL = '<th title="Average R in the last 30 % of the period (trades)">Later 30 %</th><th>Robust</th><th></th>';
+  const statCells = (r: OptStats) =>
+    `<td>${r.n}</td><td>${fmt(r.winRate, 0)} %</td><td class="${tone(r.meanR)}">${fR(r.meanR)}</td><td>${fmt(r.pf)}</td><td>${fmt(r.sharpe)}</td><td>${fmt(r.maxDdR, 1)}R</td><td class="${tone(r.sumR)}">${fR(r.sumR)}</td>`;
+  const oosCells = (r: OptStats) => `<td class="${tone(r.oosMeanR)}">${r.oosN ? `${fR(r.oosMeanR)} <small class="rp-ax">${r.oosN}</small>` : '–'}</td><td>${robustMark(r)}</td>`;
+  const gauge = (v: number, good: boolean, warn: boolean) => `<div class="rp-gauge"><i style="width:${Math.max(2, Math.min(100, v * 100)).toFixed(0)}%;background:${good ? '#3fcf97' : warn ? '#e8b04a' : '#f07a72'}"></i></div>`;
+
+  /** Over-fitting checks and walk-forward for the current ranking (cached). */
+  const optChecks = (best: OptRow) => ({
+    of: memo(`of|${best.cand.key}|${optMin}`, () => overfit(opt!, best.cand.key, { minTrades: optMin })),
+    wf: memo(`wf|${optFolds}|${optAnchored}|${optBy}|${optMin}`, () => walkForward(opt!, { folds: optFolds, anchored: optAnchored, by: optBy, minTrades: optMin })),
+  });
+  const verdictOf = (of: Overfit, wf: WalkForward) => {
+    const pboOk = !Number.isFinite(of.pbo) || of.pbo <= 0.2;
+    if (of.dsr >= 0.95 && pboOk && wf.efficiency >= 0.5) return ['rp-pos', 'Strong: survives the deflation for the search, low over-fitting probability, and walk-forward kept most of its edge.'];
+    if (of.dsr >= 0.8 && (!Number.isFinite(of.pbo) || of.pbo <= 0.5) && wf.efficiency > 0) return ['rp-warn', 'Fair: some edge survives the checks, but size it down and keep testing forward.'];
+    return ['rp-neg', 'Weak: after allowing for how many setups were tried, this looks more like luck than edge. Test longer or on more markets before trading it.'];
+  };
+
   const optView = (): string => {
     optShown = [];
     const R = optRun;
-    const tfTxt = tfName(optTf());
     const [pa, pb] = R ? [R.from, R.to] : reportPeriod(S);
-    // A finished or running search describes what it ran on (the ribbon may have changed since, e.g. after Apply).
     const scope = R
       ? `Searched: ${esc(R.label.replace(/^Optimizer · /, ''))} · ${R.total} markets · ${tfName(R.cov[0]?.tf ?? optTf())}`
-      : `${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${esc($<HTMLSelectElement>('rpMarkets').selectedOptions[0]?.textContent ?? S.markets)} · ${tfTxt} · ${dayStr(pa)} → ${dayStr(pb - 1)}`;
-    const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-      <button type="button" class="rp-btn" data-act="opt-run" ${R?.running || optBusy ? 'disabled' : ''}>🏆 ${opt ? 'Run the optimizer again' : 'Run the optimizer'}</button>
-      <label class="rp-ax" style="font-size:12px">Rank by <select data-act="opt-by">${(
-        [
-          ['score', 'Score (edge × consistency)'],
-          ['expectancy', 'Avg R per trade'],
-          ['pf', 'Profit factor'],
-          ['total', 'Total R'],
-        ] as Array<[RankBy, string]>
-      )
-        .map(([v, l]) => `<option value="${v}" ${optBy === v ? 'selected' : ''}>${l}</option>`)
-        .join('')}</select></label>
+      : `${S.feeds.map(feedLabel).join(' + ') || 'no feed'} · ${esc($<HTMLSelectElement>('rpMarkets').selectedOptions[0]?.textContent ?? S.markets)} · ${tfName(optTf())} · ${dayStr(pa)} → ${dayStr(pb - 1)}`;
+    const busy = !!R?.running || !!optBusy;
+    const wIn = (k: keyof RankWeights, l: string) => `<label class="rp-ax" style="font-size:11px">${l} <input type="number" data-act="opt-w" data-w="${k}" min="0" max="5" step="0.5" value="${optW[k]}" style="width:46px"></label>`;
+    const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      ${busy ? '<button type="button" class="rp-btn" data-act="opt-stop">■ Stop</button>' : `<button type="button" class="rp-btn" data-act="opt-run">🏆 ${opt ? 'Run the optimizer again' : 'Run the optimizer'}</button>`}
+      <label class="rp-ax" style="font-size:12px">Rank by <select data-act="opt-by">${RANK_BY.map(([v, l]) => `<option value="${v}" ${optBy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="rp-ax" style="font-size:12px">Min trades <input type="number" data-act="opt-min" min="3" max="200" step="1" value="${optMin}" style="width:56px"></label>
-      <span class="rp-ax" style="font-size:12px">${scope}${R ? '' : ` · uses the feeds, markets, timeframe, period, window (±${S.comboH} h) and account on the Report tab`}</span></div>`;
-    const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets, then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries. It ranks them overall, per feed and per asset. Rows must have at least ${optMin} trades. <b>✓ robust</b> means the setup still made money in the last 30 % of the period (out of sample), not only where it was picked. Apply puts a row on the Report tab and runs the full report.</div>`;
+      <label class="rp-ax" style="font-size:12px" title="Walk-forward: the period is cut into folds + 1 parts; each fold picks the best on its in-sample part and trades it on the next">Walk-forward <select data-act="opt-folds">${[3, 4, 5, 6, 8].map((f) => `<option value="${f}" ${optFolds === f ? 'selected' : ''}>${f} folds</option>`).join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px" title="Anchored: every in-sample window starts at the beginning of the period; rolling: only the part before"><input type="checkbox" data-act="opt-anch" ${optAnchored ? 'checked' : ''}> anchored</label>
+      ${opt ? '<button type="button" class="rp-x" data-act="opt-xlsx" title="All optimizer tables as an Excel workbook">⬇ Excel</button><button type="button" class="rp-x" data-act="opt-csv" title="The overall ranking as CSV">⬇ CSV</button><button type="button" class="rp-x" data-act="opt-save" title="Keep this optimizer result to compare later">💾 Save</button>' : ''}
+    </div>${optBy === 'blend' ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><span class="rp-ax" style="font-size:12px">Blend weights:</span>${wIn('edge', 'Edge (avg R)')}${wIn('drawdown', 'Low drawdown')}${wIn('trades', 'More trades')}${wIn('oos', 'Out of sample')}</div>` : ''}
+    <div class="rp-ax" style="font-size:12px;margin-bottom:10px">${scope}${R ? '' : ` · uses the feeds, markets, timeframe, period, window (±${S.comboH} h) and account on the Report tab`}</div>`;
+    const subs: Array<[OptSub, string]> = [
+      ['rank', '🏆 Rankings'],
+      ['robust', '🧪 Robustness'],
+      ['portfolio', '💼 Portfolio'],
+      ['winner', '🔬 Winner'],
+      ['assets', '📍 Per asset'],
+      ['saved', `💾 Saved${optSaved().length ? ` (${optSaved().length})` : ''}`],
+    ];
+    const subNav = `<div class="rp-osub">${subs.map(([k, l]) => `<button type="button" data-optsub="${k}" class="${optSub === k ? 'rp-on' : ''}">${l}</button>`).join('')}</div>`;
+    const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets. It then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries, and ranks them overall, per feed and per asset. Then it checks the winners for <b>over-fitting</b>: a deflated Sharpe ratio for the number of setups tried, the probability of backtest over-fitting (CSCV), and a walk-forward re-pick. It also builds a <b>portfolio</b> of low-correlated strategy × asset legs. ✓ robust means a setup still made money in the last 30 % of the period.</div>`;
+    if (optSub === 'saved') return ctl + subNav + savedOptView();
     if (!R) return ctl + intro + '<div class="rp-empty">Press 🏆 Run the optimizer (or Optimize on the Report tab).</div>';
-    if (R.running) return `${ctl}<div class="rp-verdict">Backtesting ${R.strategies.length} strategies: ${R.done} of ${R.total} downloads…</div>`;
-    if (optBusy === 'searching' || !opt || !optIn) return `${ctl}<div class="rp-verdict">Ranking the single strategies and combinations…</div>`;
+    if (R.running) return `${ctl}<div class="rp-verdict">Backtesting ${R.strategies.length} strategies: ${R.done} of ${R.total} downloads…</div><div class="rp-oprog"><i style="width:${R.total ? (R.done / R.total) * 100 : 0}%"></i></div>`;
+    if (!opt && !optBusy) return `${ctl}<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>') || 'The optimizer was stopped.'}</div>`;
+    if (optBusy === 'searching' || !opt || !optIn) {
+      const [d, t] = optStep.split('/').map(Number);
+      return `${ctl}<div class="rp-verdict">Searching single strategies and combinations… ${optStep ? `${d} of ${t} steps` : ''}</div><div class="rp-oprog"><i style="width:${t ? (d / t) * 100 : 3}%"></i></div>`;
+    }
     const notes = R.notes.length ? `<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>')}</div>` : '';
-    const all = rankRows(opt.rows, optBy, 'all', optMin);
-    if (!all.length) return `${ctl}${notes}<div class="rp-verdict rp-warn">No strategy or combination had ${optMin} trades in this period (${R.trades.length} strategy trades on ${opt.markets} markets). Lower Min trades, pick a longer period, more markets or a shorter timeframe.</div>`;
-    const money = (r: OptRow) => kpis(simulate(candidateTrades(optIn!, r.cand), opts(), pa), pa, pb);
+    const all = ranked('all');
+    if (!all.length) return `${ctl}${notes}<div class="rp-verdict rp-warn">No strategy or combination had ${optMin} trades in this period (${R.trades.length} strategy trades on ${opt.markets} markets). Lower Min trades, or pick a longer period, more markets or a shorter timeframe.</div>`;
     const best = all[0];
     // optShown[0] is the best row ("Apply the best"); the tables' rows follow.
     optShown = [best];
-    const bk = money(best);
-    const head = '<th>Trades</th><th>Win</th><th>Avg R</th><th>PF</th><th>Total R</th>';
-    const tail = '<th title="Average R in the last 30 % of the period (trades)">Later 30 %</th><th>Robust</th><th></th>';
-    const top = all.slice(0, 20);
-    const overall = `<div class="rp-card" style="margin-bottom:12px"><h3>Best overall · top ${top.length} of ${opt.tested} tested</h3><div class="rp-tw"><table class="rp-t"><tr><th>#</th><th class="l">Strategy</th>${head}<th>Net $</th><th>Max DD</th>${tail}</tr>${top.map((r, i) => optRowHtml(r, i, i === 0 ? bk : money(r))).join('')}</table></div></div>`;
-    const feeds = rankRows(opt.rows, optBy, 'feed', optMin, 3);
-    const byFeed = feeds.length
-      ? `<div class="rp-card" style="margin-bottom:12px"><h3>Best per feed · top 3 each</h3><div class="rp-tw"><table class="rp-t"><tr><th class="l">Feed</th><th class="l">Strategy</th>${head}${tail}</tr>${feeds.map((r, i) => optRowHtml(r, i, undefined, r.scope)).join('')}</table></div></div>`
-      : '';
-    const assets = rankRows(opt.rows, optBy, 'asset', optMin, 1);
-    const byAsset = assets.length
-      ? `<div class="rp-card"><h3>Best per asset · ${assets.length} markets (at least ${optMin} trades each)</h3><div class="rp-tw"><table class="rp-t"><tr><th class="l">Market</th><th class="l">Strategy</th>${head}${tail}</tr>${assets.map((r, i) => optRowHtml(r, i, undefined, `${r.scope.split('|')[1]} · ${r.scope.split('|')[0]}`)).join('')}</table></div></div>`
-      : '<div class="rp-verdict rp-ax">No single market had enough trades for a per-asset ranking.</div>';
-    const verdict = `<div class="rp-tiles">
-      <div class="rp-tile" style="grid-column:span 2"><span>🏆 Best overall</span><b style="font-size:14px">${candName(best)}</b><small>${best.n} trades · ${fmt(best.winRate, 0)} % win · ${fR(best.meanR)} a trade · PF ${fmt(best.pf)}</small></div>
+    const bk = moneyOf(best.cand).k;
+    const { of, wf } = optChecks(best);
+    const [vTone, vText] = verdictOf(of, wf);
+    const tiles = `<div class="rp-tiles">
+      <div class="rp-tile" style="grid-column:span 2"><span>🏆 Best overall · ${esc(RANK_BY.find(([v]) => v === optBy)?.[1] ?? '')}</span><b style="font-size:14px">${candName(best.cand)}</b><small>${best.n} trades · ${fmt(best.winRate, 0)} % win · ${fR(best.meanR)} a trade · PF ${fmt(best.pf)} · Sharpe ${fmt(best.sharpe)}</small></div>
       <div class="rp-tile"><span>Net with your account</span><b class="${tone(bk.net)}">${usd(bk.net, true)}</b><small>${pct(bk.returnPct, true)} · max DD ${pct(bk.maxDdPct)}</small></div>
       <div class="rp-tile"><span>Later 30 % (out of sample)</span><b class="${tone(best.oosMeanR)}">${best.oosN ? fR(best.oosMeanR) : '–'}</b><small>${best.oosN} trades · ${best.robust ? 'held up ✓' : 'did not hold up'}</small></div>
+      <div class="rp-tile rp-go" data-optsub="robust" style="cursor:pointer" title="Open the robustness checks"><span>Deflated Sharpe</span><b class="${of.dsr >= 0.95 ? 'rp-pos' : of.dsr >= 0.8 ? 'rp-warn' : 'rp-neg'}">${fmt(of.dsr * 100, 0)} %</b>${gauge(of.dsr, of.dsr >= 0.95, of.dsr >= 0.8)}<small>chance the edge is real after ${of.trials} tries</small></div>
+      <div class="rp-tile rp-go" data-optsub="robust" style="cursor:pointer" title="Open the robustness checks"><span>Over-fitting (PBO)</span><b class="${!Number.isFinite(of.pbo) ? '' : of.pbo <= 0.2 ? 'rp-pos' : of.pbo <= 0.5 ? 'rp-warn' : 'rp-neg'}">${Number.isFinite(of.pbo) ? `${fmt(of.pbo * 100, 0)} %` : '–'}</b>${Number.isFinite(of.pbo) ? gauge(1 - of.pbo, of.pbo <= 0.2, of.pbo <= 0.5) : ''}<small>lower is better</small></div>
+      <div class="rp-tile rp-go" data-optsub="robust" style="cursor:pointer" title="Open the walk-forward table"><span>Walk-forward efficiency</span><b class="${wf.efficiency >= 0.5 ? 'rp-pos' : wf.efficiency > 0 ? 'rp-warn' : 'rp-neg'}">${fmt(wf.efficiency * 100, 0)} %</b><small>${wf.positiveFolds} of ${wf.folds.length} folds positive</small></div>
       <div class="rp-tile"><span>Searched</span><b>${opt.tested}</b><small>${R.strategies.length} strategies · ${opt.markets} markets · ${opt.feeds} feeds</small></div>
     </div>
-    <div class="rp-verdict"><button type="button" class="rp-btn" data-apply="0">Apply the best ▶</button> <span class="rp-ax">The search picks the best of many tries, so expect the live result to be weaker than shown; trust ✓ robust rows with more trades most.</span></div>`;
-    return ctl + notes + verdict + overall + byFeed + byAsset;
+    <div class="rp-verdict"><b class="${vTone}">${vText}</b></div>
+    <div class="rp-verdict"><button type="button" class="rp-btn" data-apply="0">Apply the best ▶</button> <span class="rp-ax">The search picks the best of many tries, so expect live results to be weaker than shown. Trust ✓ robust rows with more trades, a high deflated Sharpe and a low PBO most.</span></div>`;
+    const body =
+      optSub === 'robust' ? robustOptView(all, of, wf) : optSub === 'portfolio' ? portfolioOptView() : optSub === 'winner' ? winnerOptView(best) : optSub === 'assets' ? assetsOptView() : rankOptView(all);
+    return ctl + notes + tiles + subNav + body;
   };
+
+  const rankOptView = (all: OptRow[]): string => {
+    const front = memo(`pareto|${optMin}`, () => pareto(opt!.rows.filter((r) => r.kind === 'all' && r.n >= optMin)));
+    const list = (optParetoOnly ? all.filter((r) => front.has(r.cand.key)) : all).slice(0, 20);
+    const overall = `<div class="rp-card" style="margin-bottom:12px"><h3>Best overall · top ${list.length} of ${opt!.tested} tested <label class="rp-ax" style="font-size:12px;font-weight:400;margin-left:10px" title="Only setups no other beats on avg R, drawdown and number of trades at once"><input type="checkbox" data-act="opt-pareto" ${optParetoOnly ? 'checked' : ''}> Pareto front only (${[...front].length})</label></h3>
+      <div class="rp-tw"><table class="rp-t"><tr><th>#</th><th class="l">Strategy</th>${OPT_HEAD}<th>Net $</th><th>Max DD %</th>${OPT_TAIL}</tr>${list
+        .map((r, i) => {
+          const m = moneyOf(r.cand).k;
+          return `<tr><td>${i + 1}${front.has(r.cand.key) ? ' <span title="On the Pareto front: nothing beats it on avg R, drawdown and trades together" style="color:var(--accent)">◆</span>' : ''}</td><td class="l">${candName(r.cand)}</td>${statCells(r)}<td class="${tone(m.net)}">${usd(m.net, true)}</td><td>${pct(-m.maxDdPct)}</td>${oosCells(r)}${rowActions(r)}</tr>`;
+        })
+        .join('')}</table></div></div>`;
+    const feeds = ranked('feed', 3);
+    const byFeed = feeds.length
+      ? `<div class="rp-card" style="margin-bottom:12px"><h3>Best per feed · top 3 each</h3><div class="rp-tw"><table class="rp-t"><tr><th class="l">Feed</th><th class="l">Strategy</th>${OPT_HEAD}${OPT_TAIL}</tr>${feeds.map((r) => `<tr><td class="l">${esc(r.scope)}</td><td class="l">${candName(r.cand)}</td>${statCells(r)}${oosCells(r)}${rowActions(r)}</tr>`).join('')}</table></div></div>`
+      : '';
+    const by = optBy === 'blend' ? 'score' : optBy;
+    const hm = memo(`hm|${by}|${optMin}`, () => heatmap(opt!.rows, by, optMin));
+    const cols = hm.secondaries.slice(0, 14);
+    const vals = [...hm.cell.values()].filter(Number.isFinite);
+    const lo = Math.min(0, ...vals);
+    const hi = Math.max(1e-9, ...vals);
+    const shade = (v: number | undefined) => {
+      if (v === undefined) return 'style="color:var(--muted)"';
+      const a = v >= 0 ? Math.min(1, v / hi) : Math.min(1, v / lo);
+      return `style="background:${v >= 0 ? `rgba(63,207,151,${(0.12 + 0.55 * a).toFixed(2)})` : `rgba(240,122,114,${(0.12 + 0.55 * a).toFixed(2)})`}"`;
+    };
+    const fmtV = (v: number | undefined) => (v === undefined ? '·' : optBy === 'expectancy' ? fR(v) : fmt(v));
+    const heat = hm.primaries.length
+      ? `<div class="rp-card"><h3>Heatmap · primary × secondary (${esc(RANK_BY.find(([v]) => v === by)?.[1] ?? by)}, best mode; ${optMin}+ trades)</h3><div class="rp-tw"><table class="rp-t rp-heat"><tr><th class="l">Primary</th><th>alone</th>${cols.map((s) => `<th>${esc(sName(s))}</th>`).join('')}</tr>${hm.primaries
+          .map((p) => `<tr><td class="l"><b>${esc(sName(p))}</b></td><td ${shade(hm.cell.get(`${p}|`))}>${fmtV(hm.cell.get(`${p}|`))}</td>${cols.map((s) => `<td ${shade(hm.cell.get(`${p}|${s}`))}>${fmtV(hm.cell.get(`${p}|${s}`))}</td>`).join('')}</tr>`)
+          .join('')}</table></div><div class="rp-ax" style="font-size:11px;margin-top:6px">Green beats red. A column that is green across many primaries is a secondary that helps in general, not just for one strategy.</div></div>`
+      : '';
+    return overall + byFeed + heat;
+  };
+
+  const robustOptView = (all: OptRow[], of: Overfit, wf: WalkForward): string => {
+    const best = all[0];
+    const ofCard = `<div class="rp-card" style="margin-bottom:12px"><h3>Over-fitting checks · ${candName(best.cand)}</h3>
+      <div class="rp-tw"><table class="rp-t"><tr><th class="l">Check</th><th>Value</th><th class="l">What it means</th></tr>
+      <tr><td class="l">Deflated Sharpe ratio</td><td class="${of.dsr >= 0.95 ? 'rp-pos' : of.dsr >= 0.8 ? 'rp-warn' : 'rp-neg'}">${fmt(of.dsr * 100, 1)} %</td><td class="l">Probability the true per-trade Sharpe is above 0, after allowing for the best of ${of.trials} tries (skew and fat tails included). Above 95 % is strong.</td></tr>
+      <tr><td class="l">Sharpe vs luck</td><td>${fmt(of.sharpe, 3)} vs ${fmt(of.sharpe0, 3)}</td><td class="l">The winner's per-trade Sharpe next to the Sharpe the best of ${of.trials} pure-luck tries would be expected to reach.</td></tr>
+      <tr><td class="l">Probability of over-fitting (CSCV)</td><td class="${!Number.isFinite(of.pbo) ? '' : of.pbo <= 0.2 ? 'rp-pos' : of.pbo <= 0.5 ? 'rp-warn' : 'rp-neg'}">${Number.isFinite(of.pbo) ? `${fmt(of.pbo * 100, 1)} %` : '–'}</td><td class="l">The period is cut into 8 blocks and every half/half split is tried. PBO is how often the in-sample winner ranks below the median out of sample. Below 20 % is good; 50 % is a coin toss.</td></tr>
+      <tr><td class="l">p-value · adjusted for ${of.trials} tries</td><td>${fmt(of.p, 4)} · ${fmt(of.pAdj, 4)}</td><td class="l">The chance of an average this good from zero edge, then multiplied by the number of setups tried (Bonferroni). Below 0.05 after adjusting is significant.</td></tr>
+      </table></div></div>`;
+    const wfCard = `<div class="rp-card" style="margin-bottom:12px"><h3>Walk-forward · ${wf.folds.length} folds, ${wf.anchored ? 'anchored' : 'rolling'} · re-picks the best (${esc(RANK_BY.find(([v]) => v === (optBy === 'blend' ? 'score' : optBy))?.[1] ?? '')}) on each in-sample window</h3>
+      <div class="rp-tiles"><div class="rp-tile"><span>Efficiency</span><b class="${wf.efficiency >= 0.5 ? 'rp-pos' : wf.efficiency > 0 ? 'rp-warn' : 'rp-neg'}">${fmt(wf.efficiency * 100, 0)} %</b><small>out-of-sample ÷ in-sample avg R</small></div>
+      <div class="rp-tile"><span>Out-of-sample trades</span><b class="${tone(wf.oosSumR)}">${fR(wf.oosSumR)}</b><small>${wf.oosN} trades · ${fR(wf.oosMeanR)} a trade</small></div>
+      <div class="rp-tile"><span>Positive folds</span><b>${wf.positiveFolds} / ${wf.folds.length}</b><small>in-sample ${fR(wf.isMeanR)} a trade</small></div>
+      <div class="rp-tile"><span>Stability</span><b>${fmt(wf.stability * 100, 0)} %</b><small>folds that picked the most common setup</small></div></div>
+      <div class="rp-tw"><table class="rp-t"><tr><th>Fold</th><th>In sample</th><th class="l">Picked</th><th>IS avg R</th><th>Out of sample</th><th>OOS avg R</th></tr>${wf.folds
+        .map((f, i) => {
+          const c = f.key ? opt!.cands.get(f.key) : undefined;
+          return `<tr><td>${i + 1}</td><td>${dayStr(f.isFrom)} → ${dayStr(f.isTo - 1)}</td><td class="l">${c ? candName(c) : '<span class="rp-ax">nothing with enough trades</span>'}</td><td class="${tone(f.isMeanR)}">${f.isN ? `${fR(f.isMeanR)} <small class="rp-ax">${f.isN}</small>` : '–'}</td><td>${dayStr(f.isTo)} → ${dayStr(f.oosTo - 1)}</td><td class="${tone(f.oosMeanR)}">${f.oosN ? `${fR(f.oosMeanR)} <small class="rp-ax">${f.oosN}</small>` : '–'}</td></tr>`;
+        })
+        .join('')}</table></div></div>`;
+    const top = all.slice(0, 5);
+    const mcs = memo(`mc|${top.map((r) => r.cand.key).join(',')}|${JSON.stringify(opts())}`, () =>
+      top.map((r) => {
+        const { sim } = moneyOf(r.cand);
+        return { r, mc: monteCarlo(sim.taken.map((t) => t.rNet), mcOpts(sim), 1000, 11) };
+      }),
+    );
+    const mcCard = `<div class="rp-card"><h3>Monte Carlo · top ${top.length} · 1,000 reshuffles each with your account (${esc(sizingText())})</h3>
+      <div class="rp-tw"><table class="rp-t"><tr><th class="l">Strategy</th><th>Trades</th><th>Median end</th><th>Worst 5 % end</th><th>Median max DD</th><th>95 % max DD</th><th>Profitable runs</th><th>Risk of ruin</th></tr>${mcs
+        .map(({ r, mc }) => `<tr><td class="l">${candName(r.cand)}</td><td>${r.n}</td><td class="${tone(mc.end[2] - S.balance)}">${usd(mc.end[2])}</td><td class="${tone(mc.end[0] - S.balance)}">${usd(mc.end[0])}</td><td>${pct(mc.ddPct[0])}</td><td class="${mc.ddPct[1] > 30 ? 'rp-neg' : ''}">${pct(mc.ddPct[1])}</td><td>${pct(mc.profitPct, false, 0)}</td><td class="${mc.ruinPct > 1 ? 'rp-neg' : 'rp-pos'}">${pct(mc.ruinPct, false, 1)}</td></tr>`)
+        .join('')}</table></div><div class="rp-ax" style="font-size:11px;margin-top:6px">If the 95 % drawdown is more than you can sit through, lower the risk per trade on the Report tab: every $ figure here updates.</div></div>`;
+    return ofCard + wfCard + mcCard;
+  };
+
+  const portfolioOptView = (): string => {
+    const pf = memo(`pf|${optMin}`, () => portfolio(opt!, opt!.rows, { minTrades: optMin }));
+    if (!pf) return `<div class="rp-verdict rp-warn">No portfolio: it needs at least two markets whose best setup has ${optMin}+ trades and held up out of sample. Add markets or lengthen the period.</div>`;
+    const legRow = (l: Leg, i: number) => {
+      const c = opt!.cands.get(l.key)!;
+      const row = opt!.rows.find((r) => r.kind === 'asset' && r.scope === l.scope && r.cand.key === l.key);
+      const risk = S.sizing === 'fixed' ? usd(S.risk * l.riskShare) : S.sizing === 'percent' ? pct(S.risk * l.riskShare, false, 2) : `${fmt(l.riskShare * 100, 0)} % of your size`;
+      return `<tr><td>${i + 1}</td><td class="l"><b>${esc(scopeName(l.scope))}</b></td><td class="l">${candName(c)}</td><td>${l.n}</td><td class="${tone(l.meanR)}">${fR(l.meanR)}</td><td class="${tone(l.sumR)}">${fR(l.sumR)}</td><td>${fmt(l.dailyScore)}</td><td><b>${fmt(l.riskShare * 100, 0)} %</b></td><td>${risk}</td>${row ? rowActions(row) : '<td></td>'}</tr>`;
+    };
+    const names = pf.legs.map((l) => scopeName(l.scope).split(' · ')[0]);
+    const corr = `<div class="rp-tw"><table class="rp-t rp-heat"><tr><th></th>${names.map((n) => `<th>${esc(n)}</th>`).join('')}</tr>${pf.corr
+      .map((row, i) => `<tr><td class="l"><b>${esc(names[i])}</b></td>${row.map((v, j) => `<td style="${i === j ? '' : `background:rgba(${v > 0 ? '240,122,114' : '63,207,151'},${Math.min(0.6, Math.abs(v) * 0.9).toFixed(2)})`}">${i === j ? '–' : fmt(v)}</td>`).join('')}</tr>`)
+      .join('')}</table></div>`;
+    const gain = pf.bestSingle > 0 ? (pf.dailyScore / pf.bestSingle - 1) * 100 : 0;
+    return `<div class="rp-tiles">
+      <div class="rp-tile"><span>Legs</span><b>${pf.legs.length}</b><small>different markets, daily R correlation ≤ 0.5</small></div>
+      <div class="rp-tile"><span>Portfolio total</span><b class="${tone(pf.sumR)}">${fR(pf.sumR)}</b><small>max DD ${fmt(pf.maxDdR, 1)}R (all legs at 1R)</small></div>
+      <div class="rp-tile"><span>Daily consistency</span><b>${fmt(pf.dailyScore)}</b><small>vs ${fmt(pf.bestSingle)} for the best single leg${gain > 0 ? ` · <b class="rp-pos">+${fmt(gain, 0)} %</b>` : ''}</small></div>
+    </div>
+    <div class="rp-card" style="margin-bottom:12px"><h3>Suggested portfolio · risk split by inverse volatility</h3><div class="rp-tw"><table class="rp-t"><tr><th>#</th><th class="l">Market</th><th class="l">Strategy</th><th>Trades</th><th>Avg R</th><th>Total R</th><th title="Daily R mean ÷ sd × √days">Daily score</th><th>Risk share</th><th>Risk a trade</th><th></th></tr>${pf.legs.map(legRow).join('')}</table></div>
+    <div class="rp-ax" style="font-size:11px;margin-top:6px">Each leg risks its share of your per-trade risk (${esc(sizingText())}), so trading all legs together keeps the account's risk where you set it. Steadier legs get more.</div></div>
+    <div class="rp-card"><h3>Correlation of daily R between legs</h3>${corr}<div class="rp-ax" style="font-size:11px;margin-top:6px">Near 0 means the legs win and lose on different days, which is what smooths the equity curve.</div></div>`;
+  };
+
+  const winnerOptView = (best: OptRow): string => {
+    const focus = (optFocus && opt!.rows.find((r) => r.kind === 'all' && r.cand.key === optFocus)) || best;
+    const s = opt!.series.get(focus.cand.key);
+    if (!s) return '';
+    const se = memo(`ses|${focus.cand.key}`, () => sessions(s));
+    const sens = memo(`sens|${focus.cand.key}`, () => sensitivity(optIn!, focus.cand, [1, 2, 4, 8, 12, 24], opt!.splitAt));
+    const maxAbs = Math.max(1e-9, ...se.hours.map((h) => Math.abs(h.sumR)));
+    const hours = `<div class="rp-hours">${se.hours.map((h) => `<div title="${h.name} UTC · ${h.n} trades · ${fR(h.meanR)} a trade · ${fmt(h.winRate, 0)} % win"><i style="height:${((Math.abs(h.sumR) / maxAbs) * 70).toFixed(0)}px;background:${h.sumR >= 0 ? '#3fcf97' : '#f07a72'}"></i>${h.name.slice(0, 2)}</div>`).join('')}</div>`;
+    const bestSes = [...se.sessions].filter((x) => x.n >= 3).sort((a, b) => b.meanR - a.meanR)[0];
+    const sesCard = `<div class="rp-card" style="margin-bottom:12px"><h3>When it works · ${candName(focus.cand)}</h3>
+      <div class="rp-tw"><table class="rp-t"><tr><th class="l">Session</th><th>Trades</th><th>Win</th><th>Avg R</th><th>Total R</th></tr>${se.sessions.map((x) => `<tr><td class="l">${esc(x.name)}${bestSes && x.name === bestSes.name ? ' <b class="rp-pos">best</b>' : ''}</td><td>${x.n}</td><td>${x.n ? `${fmt(x.winRate, 0)} %` : '–'}</td><td class="${tone(x.meanR)}">${x.n ? fR(x.meanR) : '–'}</td><td class="${tone(x.sumR)}">${fR(x.sumR)}</td></tr>`).join('')}</table></div>
+      <div class="rp-ax" style="font-size:11px;margin-top:8px">Total R by hour of entry (UTC). Hover a bar for details.</div>${hours}</div>`;
+    let sensCard = '<div class="rp-verdict rp-ax">This setup has no secondary, so there is no window or agree rule to vary.</div>';
+    if (sens.length) {
+      const agrees = [...new Set(sens.map((c) => c.agree))];
+      const hrs = [...new Set(sens.map((c) => c.hours))];
+      const cell = (h: number, a: AgreeRule) => sens.find((c) => c.hours === h && c.agree === a)!.stats;
+      const cur = (h: number, a: AgreeRule) => h === S.comboH && a === focus.cand.agree;
+      const meanAll = sens.filter((c) => c.stats.n >= optMin);
+      const posShare = meanAll.length ? meanAll.filter((c) => c.stats.meanR > 0).length / meanAll.length : 0;
+      sensCard = `<div class="rp-card"><h3>Sensitivity · confluence window × agree rule (${esc(howOf(focus.cand))})</h3>
+        <div class="rp-tw"><table class="rp-t rp-heat"><tr><th>Window</th>${agrees.map((a) => `<th>${esc(AGREE_RULES.find(([v]) => v === a)?.[1] ?? a)}</th>`).join('')}</tr>${hrs
+          .map((h) => `<tr><td>±${h} h</td>${agrees.map((a) => {
+            const x = cell(h, a);
+            return `<td style="${cur(h, a) ? 'outline:2px solid var(--accent);' : ''}background:${x.n < optMin ? 'transparent' : x.meanR >= 0 ? 'rgba(63,207,151,.25)' : 'rgba(240,122,114,.25)'}">${x.n ? `${fR(x.meanR)} <small class="rp-ax">${x.n}</small>` : '–'}</td>`;
+          }).join('')}</tr>`)
+          .join('')}</table></div>
+        <div class="rp-ax" style="font-size:11px;margin-top:6px">The outlined cell is the current setting. ${fmt(posShare * 100, 0)} % of the variants with ${optMin}+ trades are profitable: ${posShare >= 0.8 ? '<b class="rp-pos">a broad plateau, not a lucky spike</b>' : posShare >= 0.5 ? '<b class="rp-warn">works in some settings only</b>' : '<b class="rp-neg">a narrow spike, likely fragile</b>'}.</div></div>`;
+    }
+    return sesCard + sensCard;
+  };
+
+  const assetsOptView = (): string => {
+    const assets = ranked('asset', 2);
+    if (!assets.length) return `<div class="rp-verdict rp-warn">No single market had ${optMin}+ trades for a per-asset pick.</div>`;
+    const byM = new Map<string, OptRow[]>();
+    for (const r of assets) byM.set(r.scope, [...(byM.get(r.scope) ?? []), r]);
+    const cards = [...byM.entries()]
+      .map(([m, rs]) => {
+        const r = rs[0];
+        const alt = rs[1];
+        const idx = reg(r);
+        return `<div class="rp-ocard"><h4><span>📍 ${esc(scopeName(m))}</span>${r.robust ? '<span class="rp-pos" title="Held up in the last 30 %">✓ robust</span>' : '<span class="rp-warn">not robust</span>'}</h4>
+          <div>${candName(r.cand)}</div>
+          <div class="rp-ax" style="font-size:12px">${r.n} trades · ${fmt(r.winRate, 0)} % win · <b class="${tone(r.meanR)}">${fR(r.meanR)}</b> a trade · PF ${fmt(r.pf)} · max DD ${fmt(r.maxDdR, 1)}R</div>
+          <div class="rp-ax" style="font-size:12px">Later 30 %: <b class="${tone(r.oosMeanR)}">${r.oosN ? fR(r.oosMeanR) : '–'}</b> over ${r.oosN} trades</div>
+          ${alt ? `<div class="rp-ax" style="font-size:11px">Runner-up: ${candName(alt.cand)} (${fR(alt.meanR)}, ${alt.n})</div>` : ''}
+          <div style="display:flex;gap:6px"><button type="button" class="rp-x" data-optfocus="${idx}">🔬 Inspect</button><button type="button" class="rp-btn" data-apply="${idx}">Apply to ${esc(m.split('|')[1])} ▶</button></div></div>`;
+      })
+      .join('');
+    return `<div class="rp-ocards">${cards}</div>`;
+  };
+
+  const savedOptView = (): string => {
+    const list = optSaved();
+    if (!list.length) return '<div class="rp-empty">No saved optimizer results yet. Run the optimizer and press 💾 Save to keep one and compare it later.</div>';
+    return `<div class="rp-card"><h3>Saved optimizer results · compare</h3><div class="rp-tw"><table class="rp-t"><tr><th>Saved</th><th class="l">Searched</th><th class="l">Best</th><th>Tested</th><th>Trades</th><th>Avg R</th><th>Later 30 %</th><th>Deflated Sharpe</th><th>PBO</th><th>WF efficiency</th><th></th></tr>${list
+      .slice()
+      .reverse()
+      .map((x) => `<tr><td>${new Date(x.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td><td class="l">${esc(x.label)}</td><td class="l">${esc(x.best)}</td><td>${x.tested}</td><td>${x.n}</td><td class="${tone(x.meanR)}">${fR(x.meanR)}</td><td class="${tone(x.oosMeanR)}">${fR(x.oosMeanR)} ${x.robust ? '✓' : ''}</td><td>${fmt(x.dsr * 100, 0)} %</td><td>${Number.isFinite(x.pbo) ? `${fmt(x.pbo * 100, 0)} %` : '–'}</td><td>${fmt(x.wfe * 100, 0)} %</td><td style="white-space:nowrap"><button type="button" class="rp-x" data-optload="${esc(x.id)}" title="Put these feeds, markets, timeframe and period on the Report tab">Load</button> <button type="button" class="rp-x" data-optdel="${esc(x.id)}" title="Delete">✕</button></td></tr>`)
+      .join('')}</table></div></div>`;
+  };
+
+  const saveOpt = () => {
+    if (!opt || !optRun) return;
+    const best = ranked('all')[0];
+    if (!best) return;
+    const { of, wf } = optChecks(best);
+    const x: OptSaved = {
+      id: `o${Date.now().toString(36)}`,
+      at: Date.now(),
+      label: optRun.label.replace(/^Optimizer · /, ''),
+      tested: opt.tested,
+      best: candText(best.cand),
+      n: best.n,
+      meanR: best.meanR,
+      oosMeanR: best.oosMeanR,
+      robust: best.robust,
+      dsr: of.dsr,
+      pbo: of.pbo,
+      wfe: wf.efficiency,
+      settings: { feeds: S.feeds, markets: S.markets, list: S.list, group: S.group, tf: S.tf, period: S.period, from: S.from, to: S.to, comboH: S.comboH },
+    };
+    putOptSaved([...optSaved(), x]);
+  };
+
+  const exportOpt = (kind: 'csv' | 'xlsx') => {
+    if (!opt) return;
+    const statHead = ['Trades', 'Win %', 'Avg R', 'PF', 'Sharpe', 'Sortino', 'Calmar', 'SQN', 'Max DD R', 'Total R', 'Later 30 % avg R', 'Later 30 % trades', 'Robust'];
+    const statRow = (r: OptStats): Array<string | number> => [r.n, +r.winRate.toFixed(1), +r.meanR.toFixed(4), Number.isFinite(r.pf) ? +r.pf.toFixed(3) : 'inf', +r.sharpe.toFixed(4), Number.isFinite(r.sortino) ? +r.sortino.toFixed(4) : 'inf', Number.isFinite(r.calmar) ? +r.calmar.toFixed(3) : 'inf', +r.sqn.toFixed(3), +r.maxDdR.toFixed(2), +r.sumR.toFixed(2), +r.oosMeanR.toFixed(4), r.oosN, r.robust ? 'yes' : 'no'];
+    const front = pareto(opt.rows.filter((r) => r.kind === 'all' && r.n >= optMin));
+    const overall: Array<Array<string | number>> = [['#', 'Strategy', 'Primary', 'How', 'Secondaries', 'Agree', ...statHead, 'Pareto'], ...ranked('all').map((r, i) => [i + 1, candText(r.cand), sName(r.cand.primary), howOf(r.cand), r.cand.secondaries.map(sName).join(' + '), r.cand.agree, ...statRow(r), front.has(r.cand.key) ? 'yes' : ''])];
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (kind === 'csv') {
+      const q = (v: string | number) => (typeof v === 'number' ? String(v) : `"${v.replace(/"/g, '""')}"`);
+      saveBlob(new Blob([overall.map((r) => r.map(q).join(',')).join('\n')], { type: 'text/csv' }), `optimizer-${stamp}.csv`);
+      return;
+    }
+    const best = ranked('all')[0];
+    const sheets: Sheet[] = [
+      { name: 'Overall', rows: overall },
+      { name: 'Per feed', rows: [['Feed', 'Strategy', ...statHead], ...ranked('feed', 5).map((r) => [r.scope, candText(r.cand), ...statRow(r)])] },
+      { name: 'Per asset', rows: [['Market', 'Feed', 'Strategy', ...statHead], ...ranked('asset', 3).map((r) => [r.scope.split('|')[1], r.scope.split('|')[0], candText(r.cand), ...statRow(r)])] },
+    ];
+    if (best) {
+      const { of, wf } = optChecks(best);
+      sheets.push({
+        name: 'Over-fitting',
+        rows: [
+          ['Check', 'Value'],
+          ['Best', candText(best.cand)],
+          ['Candidates tried (with enough trades)', of.trials],
+          ['Deflated Sharpe ratio', +of.dsr.toFixed(4)],
+          ['Per-trade Sharpe', +of.sharpe.toFixed(4)],
+          ['Expected best Sharpe from luck', +of.sharpe0.toFixed(4)],
+          ['Probability of backtest over-fitting (CSCV)', Number.isFinite(of.pbo) ? +of.pbo.toFixed(4) : ''],
+          ['p-value', +of.p.toFixed(6)],
+          ['p-value × tries (Bonferroni)', +of.pAdj.toFixed(6)],
+          ['Walk-forward efficiency', +wf.efficiency.toFixed(4)],
+        ],
+      });
+      sheets.push({ name: 'Walk-forward', rows: [['Fold', 'IS from', 'IS to', 'Picked', 'IS trades', 'IS avg R', 'OOS to', 'OOS trades', 'OOS avg R'], ...wf.folds.map((f, i) => [i + 1, dayStr(f.isFrom), dayStr(f.isTo - 1), f.key ? candText(opt!.cands.get(f.key)!) : '', f.isN, +f.isMeanR.toFixed(4), dayStr(f.oosTo - 1), f.oosN, +f.oosMeanR.toFixed(4)])] });
+    }
+    const pf = portfolio(opt, opt.rows, { minTrades: optMin });
+    if (pf) sheets.push({ name: 'Portfolio', rows: [['Market', 'Strategy', 'Trades', 'Avg R', 'Total R', 'Daily score', 'Risk share'], ...pf.legs.map((l) => [scopeName(l.scope), candText(opt!.cands.get(l.key)!), l.n, +l.meanR.toFixed(4), +l.sumR.toFixed(2), +l.dailyScore.toFixed(3), +l.riskShare.toFixed(4)])] });
+    saveBlob(new Blob([xlsx(sheets) as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `optimizer-${stamp}.xlsx`);
+  };
+
   const applyOpt = (r: OptRow) => {
     const c = r.cand;
     S.strategies = [c.primary, ...c.secondaries];
@@ -1884,6 +2232,40 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       render(false);
       return;
     }
+    const osub = el.closest<HTMLElement>('[data-optsub]')?.dataset.optsub;
+    if (osub) {
+      optSub = osub as OptSub;
+      render(false);
+      return;
+    }
+    const ofc = el.closest<HTMLElement>('[data-optfocus]')?.dataset.optfocus;
+    if (ofc !== undefined) {
+      const r = optShown[Number(ofc)];
+      if (r) {
+        optFocus = r.cand.key;
+        optSub = 'winner';
+        render(false);
+        view.querySelector('.rp-osub')?.scrollIntoView({ block: 'start' });
+      }
+      return;
+    }
+    const oload = el.closest<HTMLElement>('[data-optload]')?.dataset.optload;
+    if (oload) {
+      const x = optSaved().find((q) => q.id === oload);
+      if (x) {
+        Object.assign(S, x.settings);
+        save();
+        syncPane();
+        render(false);
+      }
+      return;
+    }
+    const odel = el.closest<HTMLElement>('[data-optdel]')?.dataset.optdel;
+    if (odel) {
+      putOptSaved(optSaved().filter((q) => q.id !== odel));
+      render(false);
+      return;
+    }
     const ap = el.closest<HTMLElement>('[data-apply]')?.dataset.apply;
     if (ap !== undefined) {
       const r = optShown[Number(ap)];
@@ -1893,6 +2275,20 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const act = el.closest<HTMLElement>('[data-act]')?.dataset.act;
     if (act === 'opt-run') {
       void start('opt');
+      return;
+    }
+    if (act === 'opt-stop') {
+      ac?.abort();
+      return;
+    }
+    if (act === 'opt-csv' || act === 'opt-xlsx') {
+      exportOpt(act === 'opt-csv' ? 'csv' : 'xlsx');
+      return;
+    }
+    if (act === 'opt-save') {
+      saveOpt();
+      optSub = 'saved';
+      render(false);
       return;
     }
     if (act === 'snap') {
@@ -2044,6 +2440,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (t.dataset.act === 'kumoN') kumoN = Number(t.value) || 10;
     if (t.dataset.act === 'opt-by') optBy = t.value as RankBy;
     if (t.dataset.act === 'opt-min') optMin = Math.max(3, Math.min(200, Math.round(Number(t.value)) || 8));
+    if (t.dataset.act === 'opt-w') {
+      const k = t.dataset.w as keyof RankWeights;
+      optW = { ...optW, [k]: Math.max(0, Math.min(5, Number(t.value) || 0)) };
+    }
+    if (t.dataset.act === 'opt-folds') optFolds = Number(t.value) || 5;
+    if (t.dataset.act === 'opt-anch') optAnchored = (t as unknown as HTMLInputElement).checked;
+    if (t.dataset.act === 'opt-pareto') optParetoOnly = (t as unknown as HTMLInputElement).checked;
     render(false);
   });
   view.addEventListener('input', (e) => {

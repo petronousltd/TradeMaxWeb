@@ -15,11 +15,13 @@ import './network.css';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-type Mode = 'off' | 'secure';
+type Mode = 'auto' | 'off' | 'secure';
 interface NetCfg {
   mode: Mode;
   servers: string[];
   dontAsk: boolean;
+  /** Auto mode: the startup check found exchanges hidden by the network's DNS and switched to the resolvers. */
+  autoActive?: boolean;
   /** Set when turning it on failed and it was switched back off. */
   error?: string;
 }
@@ -111,8 +113,8 @@ export function mountNetwork(): void {
   };
 
   const paintLabel = () => {
-    const on = !!cfg && cfg.mode !== 'off';
-    lbl.textContent = net ? `Secure DNS: ${on ? 'On' : 'Off'}` : 'Secure DNS';
+    const on = !!cfg && (cfg.mode === 'secure' || (cfg.mode === 'auto' && !!cfg.autoActive));
+    lbl.textContent = net ? `Secure DNS: ${cfg?.mode === 'auto' ? `Auto${on ? ' (on)' : ''}` : on ? 'On' : 'Off'}` : 'Secure DNS';
     group.querySelector('#netDnsBtn')!.classList.toggle('active', on);
   };
 
@@ -142,6 +144,7 @@ export function mountNetwork(): void {
       <p class="net-warn">Only use this where you’re allowed to: if a site is blocked by law in your country, or an exchange’s terms exclude your
       region, changing DNS does not make using it permitted.</p>
       <div class="net-modes">
+        <label><input type="radio" name="netMode" value="auto" ${c.mode === 'auto' ? 'checked' : ''}> Auto — use the network’s DNS, and switch to the resolvers below when it hides exchanges${c.mode === 'auto' ? (c.autoActive ? ' <b>(on now: your network’s DNS was hiding exchanges)</b>' : ' <span class="muted">(not needed now)</span>') : ''}</label>
         <label><input type="radio" name="netMode" value="off" ${c.mode === 'off' ? 'checked' : ''}> Off — use the network’s DNS</label>
         <label><input type="radio" name="netMode" value="secure" ${c.mode === 'secure' ? 'checked' : ''}> On — look up every address through the resolvers below</label>
       </div>
@@ -215,6 +218,11 @@ export function mountNetwork(): void {
   void (async () => {
     cfg = await net.get();
     paintLabel();
+    // Auto mode decides in the main process at startup (≈ 6–14 s); show its outcome when it is in.
+    if (cfg.mode === 'auto') {
+      setTimeout(() => void net.get().then((c) => ((cfg = c), paintLabel())), 15_000);
+      return;
+    }
     if (cfg.mode !== 'off' || cfg.dontAsk) return;
     const res = await net.probe(EXCHANGE_CHECKS.map((x) => x.url));
     last = EXCHANGE_CHECKS.map((x, i) => ({ kind: x.kind, label: x.label, p: res[i] }));

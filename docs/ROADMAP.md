@@ -645,8 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
-## v1.42.74 — Weltrade auto-picks a symbol it quotes; SyntX symbols stream
+## v1.42.74 — Backfills for every feed (auto-retry, auto secure DNS, deeper paging), Weltrade auto-pick, advanced Optimizer
 
+- Report history for every feed retries transient failures ("Failed to fetch", timeouts, 429, 5xx) after 1, 2, 4 and
+  8 s, with at most 2 downloads at once per feed; real errors still show at once.
+- Secure DNS has a new default, Auto: at startup it checks whether the network's DNS hides exchanges (Binance, Bybit,
+  Kraken …) and, if DNS-over-HTTPS resolves them, uses it for the session. Connections stay direct from your own IP;
+  exchanges that refuse your region (e.g. BitMEX here) still refuse. A saved Off stays off. Tools → Network shows it.
+- Deeper backfills: Bitget (candles + history-candles with endTime), Bitstamp (ohlc end) and Phemex (kline/list
+  from / to) now page back, so a month of 15m loads (before: their latest 1,000 candles, ~10 days). Vest's API only
+  serves its latest 500 candles (≈ 7 days at 15m), whatever the parameters.
+- Report Optimizer, advanced: walk-forward (rolling or anchored folds), deflated Sharpe, probability of backtest
+  overfitting (CSCV), Pareto front and weighted blend ranking, window / agree sensitivity, session breakdown, Monte Carlo
+  of the leaders, a low-correlation portfolio builder, per-asset recommendation cards, Excel / CSV export, saved runs,
+  progress and Stop.
 - SyntX symbols now use Weltrade's stream / history code (FX-Vol-60, GainX-600 …): the symbol list's spaced keys
   ("FX Vol 60") are rejected by the stream (c: 1002), so SyntX never ticked before. Spaced names still resolve.
 - A symbol Weltrade does not quote (e.g. a Deriv R_50 from a recent connection) is auto-picked to the closest one it
