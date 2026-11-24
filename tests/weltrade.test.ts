@@ -11,6 +11,8 @@ import {
   WeltradeFeed,
   weltradeHistory,
   weltradeRowSize,
+  ensureWeltradeSpecs,
+  weltradeUnknownMessage,
 } from '../src/feeds/weltrade';
 
 // Shapes as recorded from calc.sharewt.com / weltradecharts.com on 2026-11-24.
@@ -116,5 +118,27 @@ describe('Weltrade live ticks', () => {
     expect(trades[2].side).toBe('sell');
     expect(trades[2].ts).toBe(1150); // 1150 is after the last emitted tick (1100)
     expect(f.ask).toBe(102.4); // the last tick of this symbol
+  });
+});
+
+describe('Weltrade: unknown symbols are reported, not left "live" with no prices', () => {
+  it('names a Deriv symbol and suggests SyntX ones', async () => {
+    rememberWeltradeSpecs(parseWeltradeSymbols(SYMBOLS));
+    rememberWeltradeSpecs([{ code: 'FX-Vol-60', name: 'FX-Vol-60', group: 'SyntX' } as never]);
+    expect(await ensureWeltradeSpecs(() => Promise.reject(new Error('no network')))).toBe(true);
+    const msg = weltradeUnknownMessage('R_50', normalizeWeltradeSymbol('R_50'));
+    expect(msg).toContain('“R_50” (R_50_r) is not a Weltrade symbol');
+    expect(msg).toContain('Deriv name');
+    expect(msg).toContain('FX-Vol-60');
+  });
+
+  it('stops before connecting when the symbol is not in the list', async () => {
+    const f = new WeltradeFeed('R_50', 0.1);
+    const seen: string[] = [];
+    f.onStatus((s, d) => seen.push(`${s}:${d ?? ''}`));
+    f.start();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(seen.at(-1)).toMatch(/^error:.*not a Weltrade symbol/);
+    f.stop();
   });
 });

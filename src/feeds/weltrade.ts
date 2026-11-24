@@ -93,6 +93,35 @@ export function normalizeWeltradeSymbol(raw: string): string {
   return `${up}_r`;
 }
 
+/**
+ * Loads Weltrade's symbol list once (CORS-open) so a feed can check its symbol. Resolves false when it cannot be
+ * loaded: the caller then connects anyway rather than block on the list.
+ */
+let specsLoad: Promise<boolean> | undefined;
+export function ensureWeltradeSpecs(fetchFn: (url: string) => Promise<Response> = (u) => fetch(u)): Promise<boolean> {
+  if (specs.size) return Promise.resolve(true);
+  specsLoad ??= fetchFn(WELTRADE_SYMBOLS_URL)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((j) => {
+      rememberWeltradeSpecs(parseWeltradeSymbols(j));
+      return specs.size > 0;
+    })
+    .catch(() => {
+      specsLoad = undefined;
+      return false;
+    });
+  return specsLoad;
+}
+
+/** Why a symbol gets no prices on Weltrade, with real alternatives (SyntX ones for Deriv-style names). */
+export function weltradeUnknownMessage(raw: string, code: string): string {
+  const deriv = /^(R_\d+|1HZ\d+V|BOOM|CRASH|stpRNG|JD\d+|RDBEAR|RDBULL|frx|cry)/i.test(raw.trim());
+  const pick = (re: RegExp) => [...specs.keys()].filter((k) => re.test(k)).slice(0, 4);
+  const alt = deriv ? pick(/^(FX-Vol|GainX|PainX|BreakX)/i) : pick(/^(EURUSD|XAUUSD|BTCUSD|US30)/i);
+  const what = raw.trim() && raw.trim() !== code ? `“${raw.trim()}” (${code})` : `“${code}”`;
+  return `${what} is not a Weltrade symbol, so it has no prices${deriv ? ' (it is a Deriv name; Weltrade’s synthetics are SyntX)' : ''}. Pick one from the Weltrade list${alt.length ? `, e.g. ${alt.join(', ')}` : ''}.`;
+}
+
 /** Footprint row size: 10 pips (from the symbol list), else a guess from the code. */
 export function weltradeRowSize(code: string): number {
   const sp = specs.get(code);
@@ -218,6 +247,9 @@ export class WeltradeFeed extends FeedBase {
   private readonly rule = new TickRule();
   private lastBid = NaN;
   private lastTs = 0;
+  private stopped = false;
+  /** The symbol as asked for (before normalising), for messages. */
+  private readonly raw: string;
   /** Last bid / ask (the spread). */
   bid?: number;
   ask?: number;
@@ -227,6 +259,7 @@ export class WeltradeFeed extends FeedBase {
     readonly rowSizeHint = 0.0001,
   ) {
     super();
+    this.raw = symbol;
     this.symbol = normalizeWeltradeSymbol(symbol);
     this.socket = new ReconnectingSocket(weltradeWsUrl, {
       onOpen: () => this.socket.send(JSON.stringify({ event: 's', data: [this.symbol] })),
@@ -238,10 +271,19 @@ export class WeltradeFeed extends FeedBase {
   }
 
   start(): void {
-    this.socket.start();
+    // Weltrade acknowledges a subscription to any name and then just sends heartbeats, so an unknown symbol (e.g. a
+    // Deriv "R_50" carried over from another feed) would sit "live" with no prices. Check it against the symbol list.
+    this.stopped = false;
+    this.emitStatus('connecting', 'checking the Weltrade symbol list');
+    void ensureWeltradeSpecs().then((known) => {
+      if (this.stopped) return;
+      if (known && !specs.has(this.symbol)) return this.emitStatus('error', weltradeUnknownMessage(this.raw, this.symbol));
+      this.socket.start();
+    });
   }
 
   stop(): void {
+    this.stopped = true;
     this.socket.send(JSON.stringify({ event: 'u', data: [this.symbol] }));
     this.socket.stop();
     this.emitStatus('stopped');

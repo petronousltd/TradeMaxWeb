@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.74 — Weltrade: unknown symbols are reported instead of sitting "live" with no prices
+
+- Weltrade acknowledges any symbol and then only sends heartbeats, so a Deriv name carried over from another feed
+  (e.g. R_50 → R_50_r) showed "live" with no trades. The feed now checks the symbol against Weltrade's list when it
+  starts and, if it is not quoted, stops with a clear message and real alternatives (SyntX names such as FX-Vol-60 for
+  Deriv-style names). Includes 1.42.73 (Report Optimizer) and 1.42.72 (Deriv auto-reconnect).
+
 ## v1.42.73 — Report Optimizer: auto-find the best strategy or combination per feed and asset
 
 - New 🏆 Optimizer tab in the Report and an Optimize button on the Report ribbon: one run with every strategy that
