@@ -645,6 +645,13 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.72 — Report: Deriv history auto-reconnects
+
+- Report backtests load Deriv history over one shared connection (requests multiplexed by req_id) instead of a new
+  socket per window; it reconnects by itself and each request is retried after 1, 2, 4, 8 and 15 s on connection
+  failures, drops, timeouts and rate limits. Real Deriv errors (e.g. an invalid symbol) are not retried. Fixes rows of
+  "Deriv connection failed" in Data coverage.
+
 ## v1.42.71 — Report tab (world-class backtest), Weltrade feed, futures / leverage sizing, Prop order ticket
 
 - New **Report** ribbon tab: pick feeds, markets (top 10, a group or your list), a primary strategy and timeframe,
