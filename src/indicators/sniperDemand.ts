@@ -248,7 +248,8 @@ export function demandCandle(b: readonly AlcBar[], iStart: number, iEnd: number,
 export function runSniper(bars: readonly AlcBar[], params: Partial<SniperParams> = {}): SniperResult {
   const P: SniperParams = { ...SNIPER_DEFAULTS, ...params };
   const n = bars.length;
-  const pip = P.pip > 0 ? P.pip : autoPip(bars[n - 1]?.c ?? NaN);
+  // The first bar's price, not the last: sizing from the last bar made every setup depend on where price ends up.
+  const pip = P.pip > 0 ? P.pip : autoPip(bars[0]?.c ?? NaN);
   const empty: SniperStats = { setups: 0, filled: 0, filledPct: 0, trades: 0, wins: 0, winRate: 0, avgR: 0, totalR: 0, avgMaePips: 0, zeroDdPct: 0, skippedRR: 0 };
   if (n < P.pivot * 2 + 16) return { setups: [], stats: empty, pip };
   const atr = atr14(bars);

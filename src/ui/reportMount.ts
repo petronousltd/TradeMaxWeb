@@ -16,6 +16,7 @@ import type { OrderflowApp } from '../app';
 import { TIMEFRAMES } from '../core/timeframes';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { loadRange } from '../report/data';
+import { createAutoTrade } from './autoTradeMount';
 import { KumoRecord, kumoStats, scoreKumo } from '../ai/kumo';
 import { buildKumoRelational, kumoRelationalForecast, parseKumoRelational } from '../ai/kumoRelational';
 import type { ExpBar } from '../indicators/expansion';
@@ -28,7 +29,7 @@ import { docx, DocTable, pptx, ReportDoc, reportHtml, Sheet, xlsx } from '../rep
 import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
 import { BtTrade, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
-import { candidateTrades, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
+import { apMethodLab, ApLab, AP_METHODS, AP_RULES, ApPool, apPoolSteps, ApRank, ApRuleCompare, apSimulate, AutoPilot, candidateTrades, compareApRules, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
 
 const KEY = 'trademax.report.v1';
 const M = 60_000;
@@ -628,7 +629,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   const optTf = () => S.tf || 15 * M;
   /** mode 'opt': every strategy that works on the timeframe, into optRun, then the optimizer search. */
   const start = async (mode: 'report' | 'opt' = 'report') => {
-    if (run?.running || optRun?.running) return;
+    // optBusy covers the optimizer's search too (its downloads are done, so optRun.running is already false).
+    if (run?.running || optRun?.running || optBusy) return;
     const isOpt = mode === 'opt';
     const strategies = isOpt ? REPORT_STRATEGIES.filter((s) => !s.tfProblem(optTf())) : S.strategies.map((id) => REPORT_STRATEGIES.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
     const [from, to] = reportPeriod(S);
@@ -760,14 +762,23 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
             optStep = `${d}/${t}`;
             if (performance.now() - last > 300) {
               last = performance.now();
-              syncPane();
-              render(false);
+              // A progress redraw must never end the search: show its error in the console only.
+              try {
+                syncPane();
+                render(false);
+              } catch (e) {
+                console.error('Optimizer progress redraw failed', e);
+              }
             }
           },
         });
-      } catch {
+      } catch (e) {
         opt = undefined;
-        R.notes.push('Optimizer stopped before the search finished: press Run the optimizer to start again.');
+        if (sac.signal.aborted || (e as Error)?.name === 'AbortError') R.notes.push('Optimizer stopped before the search finished: press Run the optimizer to start again.');
+        else {
+          console.error('Optimizer search failed', e);
+          R.notes.push(`Optimizer search failed: ${String((e as Error)?.message ?? e).slice(0, 160)}. Press Run the optimizer to try again.`);
+        }
       }
       optBusy = '';
     }
@@ -859,6 +870,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     return ts.filter((t) => t.tFill >= a && t.tFill < b);
   };
   const filterLabel = (k: keyof Filter, v: string) => (k === 'kumo' ? KUMO_TAG_NAMES[v as KumoTag] : k === 'strategy' ? (stratOf(v)?.name ?? v) : k === 'symbol' ? v.split('|')[1] : k === 'month' ? monthName(v) : k === 'hour' ? `${v}:00 UTC` : v);
+
+  // ⚡ Auto-trade engine (paper by default): ticks in the background whether or not the Report view is open.
+  const atUi = createAutoTrade({
+    app,
+    venueOf: (k) => feedLabel(k),
+    report: () => ({ ...S, rule: apRule() }),
+    rerender: () => render(false),
+    visible: () => !view.hidden && tab === 'opt' && optSub === 'trade' && !(document.activeElement as HTMLElement | null)?.closest?.('.rp-body input'),
+  });
 
   const render = (anim: boolean) => {
     if (view.hidden) return;
@@ -1380,6 +1400,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   // ── Chart: one market's candles with every setup (closed trades, open trades, waiting setups) ──
   let chartKey = '';
   let chartSpan = 300;
+  /** A trade picked from the Trades tab (📈): the chart centres on its entry and outlines it; 0 = latest bars. */
+  let chartFocus = 0;
   let chartBars: { key: string; bars: Array<{ t: number; o: number; h: number; l: number; c: number }> } | undefined;
   const chartView = (R: Run, taken: SimTrade[]): string => {
     const markets = [...new Map(R.cov.filter((c) => c.bars > 0).map((c) => [`${c.venue}|${c.symbol}`, c])).values()];
@@ -1403,7 +1425,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const list = [...live, ...mine.slice(-12).reverse()]
       .map((t) => `<tr><td>${t.open ? (t.pending ? '<b class="rp-warn">waiting</b>' : '<b class="rp-warn">open now</b>') : when(t.tFill)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${fmt(t.entry, 5)}</td><td>${fmt(t.sl, 5)}</td><td>${t.tp !== undefined ? fmt(t.tp, 5) : '–'}</td><td class="${tone(t.r)}">${fR('rNet' in t ? (t as SimTrade).rNet : t.r)}${t.open && !t.pending ? ' (unrealised)' : ''}</td></tr>`)
       .join('');
-    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span><span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
+    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span>${chartFocus ? `<button type="button" class="rp-x" data-act="chart-latest" title="Stop centring on the picked trade">Trade of ${esc(when(chartFocus))} · ✕ back to latest</button>` : ''}<span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
       <canvas id="rpChart" style="width:100%;height:440px;display:block;border-radius:8px;background:rgba(0,0,0,.25)"></canvas>
       <div class="rp-legend"><span><i style="background:#3fcf97"></i>target zone</span><span><i style="background:#f07a72"></i>stop zone</span><span>▲▼ entry · ● exit</span><span><i style="background:#f2b705"></i>open trade / waiting setup now (dashed)</span></div>
       <div class="rp-tw" style="margin-top:8px"><table class="rp-t"><tr><th>Entry (UTC)</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>R</th></tr>${list || '<tr><td colspan="7">No trades on this market</td></tr>'}</table></div></div>`;
@@ -1419,7 +1441,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     cv.height = Hh * dpr;
     const g = cv.getContext('2d')!;
     g.scale(dpr, dpr);
-    const bars = chartBars.bars.slice(-chartSpan);
+    let bars = chartBars.bars.slice(-chartSpan);
+    if (chartFocus) {
+      // Centre the window on the picked trade's entry (a third of the span before it, the rest after).
+      const all = chartBars.bars;
+      let i = all.findIndex((b) => b.t >= chartFocus);
+      if (i < 0) i = all.length - 1;
+      const st = Math.max(0, Math.min(all.length - chartSpan, i - Math.floor(chartSpan / 3)));
+      bars = all.slice(st, st + chartSpan);
+    }
     if (bars.length < 2) return;
     const [a] = period();
     const sim = simulate(inPeriod(viewTrades(R)).filter((t) => match(t, filter)), opts(), a).taken.filter((t) => `${t.venue}|${t.symbol}` === chartKey);
@@ -1492,11 +1522,20 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       g.fillStyle = dashed ? '#f2b705' : rNow > 0 ? '#3fcf97' : '#f07a72';
       g.fillText(`${dashed ? (t.pending ? 'WAIT ' : 'OPEN ') : ''}${fR(rNow)}`, Math.min(x1 + 3, W - RR - 50), ye - 4);
     };
+    const tEnd = bars[bars.length - 1].t + tf;
     for (const t of sim) {
-      if (t.tExit < t0) continue;
+      if (t.tExit < t0 || t.tFill > tEnd) continue;
       const x0 = x(t.tFill);
       const x1 = Math.max(x0 + 3, x(t.tExit + tf));
       box(t, x0, x1, false, t.rNet);
+      if (chartFocus && t.tFill === chartFocus) {
+        // The trade picked on the Trades tab: outlined in amber across its whole stop-to-target range.
+        const ys = [t.entry, t.sl, t.tp ?? t.entry].map(y);
+        g.strokeStyle = '#f2b705';
+        g.lineWidth = 2;
+        g.strokeRect(x0 - 3, Math.min(...ys) - 3, x1 - x0 + 6, Math.max(...ys) - Math.min(...ys) + 6);
+        g.lineWidth = 1;
+      }
       const exitPx = t.entry + t.r * Math.abs(t.entry - t.sl) * t.dir;
       g.fillStyle = t.rNet > 0 ? '#3fcf97' : '#f07a72';
       g.beginPath();
@@ -1507,7 +1546,26 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   /** Robustness: in-sample vs out-of-sample, cost stress, rolling edge. */
   // ── Optimizer ──
-  type OptSub = 'rank' | 'robust' | 'portfolio' | 'winner' | 'assets' | 'saved';
+  type OptSub = 'rank' | 'robust' | 'portfolio' | 'winner' | 'assets' | 'pilot' | 'trade' | 'saved';
+  // Auto-pilot simulation (daily re-optimisation): result, settings and its own stop handle.
+  let ap: AutoPilot | undefined;
+  let apBusy = '';
+  let apAc: AbortController | undefined;
+  let apLook = 14;
+  let apTest = 30;
+  let apShare = 1 / 3;
+  let apRank: ApRank = 'net';
+  let apStick = 0;
+  let apRecent = 0;
+  let apMinNet = 0;
+  let apHold = 1;
+  let apGate = false;
+  let apCons = 0;
+  let apTopK = 1;
+  let apLab: ApLab | undefined;
+  /** The candidate pool, built once per optimizer run (keyed by its input) and reused by every rule. */
+  let apPool: { for: OptInput; pool: ApPool } | undefined;
+  let apCmp: ApRuleCompare | undefined;
   interface OptSaved {
     id: string;
     at: number;
@@ -1610,6 +1668,251 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     return ['rp-neg', 'Weak: after allowing for how many setups were tried, this looks more like luck than edge. Test longer or on more markets before trading it.'];
   };
 
+  /**
+   * The optimizer's test setup (period, data, account, sizing) and what that account did with the best setup, plus a
+   * risk that keeps its worst losing streak inside a 20 % drawdown.
+   */
+  const setupCard = (R: Run, k: Kpis): string => {
+    const days = Math.max(1, Math.round((R.to - R.from) / DAY));
+    const cell = (l: string, v: string, sub = '') => `<div><span class="rp-ax" style="font-size:11px">${l}</span><br><b>${v}</b>${sub ? `<br><small class="rp-ax">${sub}</small>` : ''}</div>`;
+    const riskUsd = S.sizing === 'fixed' ? S.risk : S.sizing === 'percent' ? (S.balance * S.risk) / 100 : NaN;
+    const streak = Math.max(1, k.maxLossStreak);
+    const safeUsd = (S.balance * 0.2) / Math.max(streak + 2, 6);
+    const grid = (cells: string[]) => `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 16px;margin:6px 0 10px">${cells.join('')}</div>`;
+    return `<div class="rp-card" style="margin:10px 0"><h3>Account &amp; test setup</h3>
+      ${grid([
+        cell('Period', `${dayStr(R.from)} → ${dayStr(R.to - 1)}`, `${days} days`),
+        cell('Timeframe', tfName(R.cov[0]?.tf ?? optTf())),
+        cell('Feeds', esc(S.feeds.map(feedLabel).join(' + ') || '–')),
+        cell('Markets', `${opt?.markets ?? R.total}`, `${R.cov.filter((c) => c.err).length} failed downloads`),
+        cell('Confirm / exit window', `± ${S.comboH} h`),
+        cell('Account balance', usd(S.balance)),
+        cell('Risk per trade', esc(sizingText()), Number.isFinite(riskUsd) ? `${pct((riskUsd / S.balance) * 100)} of the balance` : ''),
+        cell('Max open trades', S.maxOpen > 0 ? String(S.maxOpen) : 'no limit', S.maxOpen > 0 ? `${k.skippedCap} trades skipped by the cap` : 'every signal is taken'),
+        cell('Costs per trade', S.cost > 0 ? usd(S.cost) : '<span class="rp-warn">$0 — no spread</span>', S.cost > 0 ? '' : 'real fills pay the spread: set Costs on the Report tab'),
+      ])}
+      <h3 style="margin-top:4px">The best setup with this account</h3>
+      ${grid([
+        cell('Ending balance', `<span class="${tone(k.net)}">${usd(k.end)}</span>`, `${pct(k.returnPct, true)} in ${days} days`),
+        cell('Per trade', `<span class="${tone(k.expectancyUsd)}">${usd(k.expectancyUsd, true)}</span>`, `avg win ${usd(k.avgWinUsd)} · avg loss ${usd(k.avgLossUsd)}`),
+        cell('Max drawdown', `<span class="rp-neg">${usd(-Math.abs(k.maxDdUsd))}</span>`, `${pct(k.maxDdPct)} of the peak`),
+        cell('Worst losing streak', `${k.maxLossStreak} in a row`, Number.isFinite(riskUsd) ? `= ${usd(-k.maxLossStreak * riskUsd)} at this risk` : ''),
+        cell('Profit factor · Sharpe', `${fmt(k.profitFactor)} · ${fmt(k.sharpe)}`),
+        cell('Kelly', `${pct(k.kellyPct)}`, 'use a quarter of it at most'),
+        cell('Trades a day', fmt(k.tradesPerDay, 1), `${k.trades} trades`),
+        cell('Largest win · loss', `${usd(k.largestWin, true)} · ${usd(k.largestLoss, true)}`),
+        cell('Suggested risk', usd(safeUsd), `keeps a ${streak + 2}-loss run under a 20 % drawdown (${pct((safeUsd / S.balance) * 100)} a trade)`),
+      ])}${k.ruinAt ? `<div class="rp-verdict rp-warn">This account ran out of money on ${esc(when(k.ruinAt))} with this risk: lower the risk or cap open trades.</div>` : ''}${S.maxOpen === 0 && k.maxOpen > 3 ? `<div class="rp-verdict rp-warn">Up to ${k.maxOpen} trades were open at once with no cap, so the $ figures assume ${usd(Number.isFinite(riskUsd) ? riskUsd * k.maxOpen : NaN)} at risk together. Set Max open on the Report tab for a realistic account result.</div>` : ''}
+    </div>`;
+  };
+
+  /** Auto-pilot: re-optimise every 24 h on the look-back only, trade the low-drawdown pick with the highest net R. */
+  const runPilot = async () => {
+    if (!optIn || apBusy) return;
+    const ac2 = new AbortController();
+    apAc = ac2;
+    apBusy = '0/1';
+    render(false);
+    let t0 = performance.now();
+    try {
+      if (apPool?.for !== optIn) {
+        const g = apPoolSteps(optIn);
+        for (;;) {
+          if (ac2.signal.aborted) throw new DOMException('stopped', 'AbortError');
+          const x = g.next();
+          if (x.done) {
+            apPool = { for: optIn, pool: x.value };
+            apCmp = undefined;
+            break;
+          }
+          if (performance.now() - t0 > 30) {
+            apBusy = `${x.value.done}/${x.value.total}`;
+            render(false);
+            await new Promise((r) => setTimeout(r, 0));
+            t0 = performance.now();
+          }
+        }
+      }
+      ap = apSimulate(apPool.pool, apRule());
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') console.error('Auto-pilot failed', e);
+    }
+    apBusy = '';
+    render(true);
+  };
+  /** The rule set on the Auto-pilot controls. */
+  const apRule = () => ({ lookbackDays: apLook, testDays: apTest, minTrades: Math.max(3, Math.round(optMin / 2)), ddShare: apShare, rank: apRank, stick: apStick, recentDays: apRecent, minNetR: apMinNet, holdDays: apHold, edgeGate: apGate, consistency: apCons, topK: apTopK });
+  /** Honest rule finder: every rule over a tune month, then the unseen check month; chosen on the tune month only. */
+  const findRule = async () => {
+    if (!optIn || apBusy) return;
+    if (apPool?.for !== optIn) await runPilot();
+    if (!apPool) return;
+    apBusy = 'rules';
+    render(false);
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      apCmp = compareApRules(apPool.pool, { lookbackDays: apLook, minTrades: Math.max(3, Math.round(optMin / 2)) }, Math.max(7, Math.min(30, apTest)));
+    } catch (e) {
+      console.error('Rule finder failed', e);
+    }
+    apBusy = '';
+    render(false);
+  };
+  const useRule = (r: ApRuleCompare['chosen']) => {
+    apShare = r.rule.ddShare ?? 1 / 3;
+    apRank = r.rule.rank ?? 'net';
+    apStick = r.rule.stick ?? 0;
+    apRecent = r.rule.recentDays ?? 0;
+    apMinNet = r.rule.minNetR ?? 0;
+    if (apPool) ap = apSimulate(apPool.pool, apRule());
+    render(true);
+  };
+  /** Method lab: every pick method in consecutive 30-day blocks (out of sample), plus the honest meta choice. */
+  const runLab = async () => {
+    if (!optIn || apBusy) return;
+    if (apPool?.for !== optIn) await runPilot();
+    if (!apPool) return;
+    apBusy = 'lab';
+    render(false);
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      apLab = apMethodLab(apPool.pool, { lookbackDays: apLook, minTrades: Math.max(3, Math.round(optMin / 2)) }, AP_METHODS, 30);
+    } catch (e) {
+      console.error('Method lab failed', e);
+    }
+    apBusy = '';
+    render(false);
+  };
+  const useMethod = (i: number) => {
+    const r = apLab?.rows[i]?.rule;
+    if (!r) return;
+    apHold = r.holdDays ?? 1;
+    apRank = r.rank ?? 'net';
+    apShare = r.ddShare ?? 1 / 3;
+    apGate = !!r.edgeGate;
+    apCons = r.consistency ?? 0;
+    apTopK = r.topK ?? 1;
+    apMinNet = r.minNetR && r.minNetR < 1e6 ? r.minNetR : 0;
+    apStick = r.stick ?? 0;
+    apRecent = r.recentDays ?? 0;
+    if (apPool) ap = apSimulate(apPool.pool, { ...apRule(), testDays: 100_000 });
+    apTest = 365;
+    render(true);
+  };
+  const labView = (): string => {
+    if (!apLab) return '';
+    const L = apLab;
+    const riskUsd = S.sizing === 'fixed' ? S.risk : S.sizing === 'percent' ? (S.balance * S.risk) / 100 : NaN;
+    const money = (r: number) => (Number.isFinite(riskUsd) ? `<br><small class="rp-ax">≈ ${usd(r * riskUsd, true)}</small>` : '');
+    const months = L.blockStarts.map((t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }));
+    if (!L.blockStarts.length) return '<div class="rp-verdict rp-warn">The method lab needs at least one 30-day block after the look-back: pick a 3M, 6M or 1Y period on the Report tab and run the optimizer again.</div>';
+    const byTotal = [...L.rows].sort((a, b) => b.sumR - a.sumR);
+    const bestTotal = byTotal[0];
+    const never = L.rows.find((r) => /Never/.test(r.label));
+    const beatsNever = L.rows.filter((r) => r.sumR > 0.5 && !/Never/.test(r.label));
+    const rows = L.rows
+      .map((r, i) => `<tr${r === bestTotal ? ' style="background:color-mix(in srgb,var(--accent) 10%,transparent)"' : ''}><td class="l">${esc(r.label)}</td>${r.blocks.map((b) => `<td class="${tone(b)}">${fR(b)}</td>`).join('')}<td class="${tone(r.sumR)}"><b>${fR(r.sumR)}</b>${money(r.sumR)}</td><td>${fmt(r.posShare * 100, 0)} %</td><td class="${tone(r.worst)}">${fR(r.worst)}</td><td>${fmt(r.ddR, 1)}R</td><td>${r.n}</td><td>${/Never/.test(r.label) ? '' : `<button type="button" class="rp-x" data-aplab="${i}" title="Set the Auto-pilot to this method and show its simulation">Use</button>`}</td></tr>`)
+      .join('');
+    const meta = L.meta.blocks.length
+      ? `<tr style="border-top:2px solid var(--line,#444)"><td class="l"><b>Meta: last months' best method, next month</b><br><small class="rp-ax">${L.meta.picks.map((p, j) => `${months[j + 1]}: ${esc(p)}`).join(' · ')}</small></td><td>–</td>${L.meta.blocks.map((b) => `<td class="${tone(b)}">${fR(b)}</td>`).join('')}<td class="${tone(L.meta.sumR)}"><b>${fR(L.meta.sumR)}</b>${money(L.meta.sumR)}</td><td>${fmt(L.meta.posShare * 100, 0)} %</td><td colspan="4"></td></tr>`
+      : '';
+    const verdict = !beatsNever.length
+      ? `<b class="rp-warn">No pick method beat “never trade” on these markets and dates.</b> The strategies have no edge here that a picking rule can find — try other markets (forex, metals, crypto) or a longer period.`
+      : L.meta.blocks.length && L.meta.sumR <= 0
+        ? `<b class="rp-warn">Some methods ended up, but choosing between them month by month did not (meta ${fR(L.meta.sumR)}).</b> The winner in this table is likely luck; trust a method only if it is up in most months and the meta row is positive too.`
+        : `<b class="rp-pos">${esc(bestTotal.label)} led (${fR(bestTotal.sumR)}, up in ${fmt(bestTotal.posShare * 100, 0)} % of months)</b> and choosing month by month held up (meta ${fR(L.meta.sumR)}). Use it on demo first; re-check on new months before risking money.`;
+    return `<div class="rp-card" style="margin-top:10px"><h3>🧪 Method lab — which way of picking works</h3>
+      <div class="rp-verdict">Every method re-picks on its own schedule from the last ${apLook} days only and trades out of sample; the results are cut into 30-day blocks. A method that is good, not lucky, is up in most months with a small worst month. The meta row picks, before each month, the method that did best in the months before it — that is the honest answer to “which method should I use?”.</div>
+      <div class="rp-verdict">${verdict}${never ? '' : ''}</div>
+      <div class="rp-tw"><table class="rp-t"><tr><th class="l">Method</th>${months.map((m) => `<th>${m}</th>`).join('')}<th>Total</th><th>Months up</th><th>Worst month</th><th>Max DD</th><th>Trades</th><th></th></tr>${rows}${meta}</table></div></div>`;
+  };
+  const rulesView = (): string => {
+    if (!apCmp) return '';
+    const c = apCmp;
+    const riskUsd = S.sizing === 'fixed' ? S.risk : S.sizing === 'percent' ? (S.balance * S.risk) / 100 : NaN;
+    const money = (r: number) => (Number.isFinite(riskUsd) ? ` <small class="rp-ax">≈ ${usd(r * riskUsd, true)}</small>` : '');
+    const cellR = (x: { sumR: number; ddR: number; n: number }) => `<span class="${tone(x.sumR)}">${fR(x.sumR)}</span>${money(x.sumR)}<br><small class="rp-ax">max DD ${fmt(x.ddR, 1)}R · ${x.n} trades</small>`;
+    const span = (a: number, b: number) => `${dayStr(a)} → ${dayStr(b - 1)}`;
+    const better = c.chosen.check.sumR > c.baseline.check.sumR;
+    const top = c.rows.slice(0, 12);
+    return `<div class="rp-card" style="margin-top:10px"><h3>Best pick rule — chosen honestly</h3>
+      <div class="rp-verdict">${AP_RULES.length} rules were run over the <b>tune month</b> (${span(c.tuneFrom, c.checkFrom)}); the one with the highest net there was then run on the <b>check month</b> (${span(c.checkFrom, c.to)}), which played no part in choosing it. The check month is the honest number.</div>
+      <div class="rp-tiles">
+        <div class="rp-tile" style="grid-column:span 2"><span>Chosen rule</span><b style="font-size:13px">${esc(c.chosen.label)}</b><small>tune ${fR(c.chosen.tune.sumR)} → <b class="${tone(c.chosen.check.sumR)}">check ${fR(c.chosen.check.sumR)}</b>${money(c.chosen.check.sumR)}</small></div>
+        <div class="rp-tile" style="grid-column:span 2"><span>Today’s rule (for comparison)</span><b style="font-size:13px">lowest-DD third · highest net</b><small>tune ${fR(c.baseline.tune.sumR)} → <b class="${tone(c.baseline.check.sumR)}">check ${fR(c.baseline.check.sumR)}</b>${money(c.baseline.check.sumR)}</small></div>
+        <div class="rp-tile"><span>Verdict</span><b class="${better ? 'rp-pos' : 'rp-warn'}">${better ? 'Better on unseen days' : 'Not better on unseen days'}</b><small>${better ? 'the improvement held on the check month' : 'the tune-month gain did not carry over: keep today’s rule'}</small></div>
+      </div>
+      <div class="rp-verdict"><button type="button" class="rp-btn" data-act="ap-use">Use the chosen rule ▶</button> <span class="rp-ax">Sets the controls above and re-runs the simulation with it.</span></div>
+      <div class="rp-tw"><table class="rp-t"><tr><th class="l">Rule (best tune-month first)</th><th>Tune month</th><th>Check month (unseen)</th></tr>${top.map((r) => `<tr><td class="l">${esc(r.label)}</td><td>${cellR(r.tune)}</td><td>${cellR(r.check)}</td></tr>`).join('')}</table></div>
+      <div class="rp-verdict rp-ax">Picking the rule with the best check month instead would be tuning on the answer, so the table is sorted by the tune month only.</div></div>`;
+  };
+  const pilotView = (): string => {
+    const sel = (act: string, cur: number, list: Array<[number, string]>) => `<select data-act="${act}">${list.map(([v, l]) => `<option value="${v}" ${Math.abs(cur - v) < 1e-9 ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const controls = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 10px">
+      ${apBusy ? '<button type="button" class="rp-btn" data-act="ap-stop">■ Stop</button>' : `<button type="button" class="rp-btn" data-act="ap-run">🤖 ${ap ? 'Run the simulation again' : 'Run the auto-pilot simulation'}</button>`}
+      <label class="rp-ax" style="font-size:12px" title="How often the optimizer re-picks; the pick is held in between">Re-pick every ${sel('ap-hold', apHold, [[1, 'day'], [7, 'week'], [30, 'month']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="History each pick is chosen from">Look back ${sel('ap-look', apLook, [[7, '7 days'], [14, '14 days'], [21, '21 days'], [30, '30 days']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="Days simulated at the end of the period">Simulate ${sel('ap-test', apTest, [[7, 'last 7 days'], [14, 'last 14 days'], [30, 'last 30 days'], [60, 'last 60 days']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="Low drawdown: the share of profitable candidates with the smallest max drawdown; the pick is the highest net profit among them">Low drawdown ${sel('ap-share', apShare, [[0.25, 'lowest quarter'], [1 / 3, 'lowest third'], [0.5, 'lowest half'], [1, 'any (net only)']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="How the low-drawdown ones are ranked">Rank by <select data-act="ap-rank">${([['net', 'highest net'], ['netDd', 'net ÷ drawdown'], ['score', 'score'], ['lcb', 'shrunk (LCB)']] as Array<[ApRank, string]>).map(([v, l]) => `<option value="${v}" ${apRank === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px" title="Keep yesterday's pick while it still qualifies and ranks within this much of the best (fewer switches)">Stick ${sel('ap-stick', apStick, [[0, 'off'], [0.1, '10 %'], [0.25, '25 %'], [0.5, '50 %']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="The pick must also have made money over the last days of the look-back">Recent form ${sel('ap-recent', apRecent, [[0, 'off'], [2, 'up 2 days'], [3, 'up 3 days'], [5, 'up 5 days']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="Stay flat when even the pick made less than this in the look-back">Skip weak days ${sel('ap-minnet', apMinNet, [[0, 'off'], [3, '< +3R'], [5, '< +5R'], [10, '< +10R']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="Stay flat unless the pick's lower confidence bound is above 0 (its edge does not look like luck)"><input type="checkbox" data-act="ap-gate" ${apGate ? 'checked' : ''}> only real-looking edges</label>
+      <label class="rp-ax" style="font-size:12px" title="The pick must have made money in each part of the look-back">Consistent ${sel('ap-cons', apCons, [[0, 'off'], [2, 'both halves'], [3, 'all 3 thirds']])}</label>
+      <label class="rp-ax" style="font-size:12px" title="Trade several picks at once, the risk split between them (the live engine trades the first pick)">Picks at once ${sel('ap-topk', apTopK, [[1, '1'], [3, '3'], [5, '5']])}</label>
+      ${apBusy ? '' : `<button type="button" class="rp-x" data-act="ap-lab" title="Compare ${AP_METHODS.length} pick methods month by month (out of sample) and choose honestly">🧪 Method lab</button>`}
+      ${apBusy ? '' : `<button type="button" class="rp-x" data-act="ap-find" title="Run ${AP_RULES.length} pick rules on a tune month, choose the best there, and show how it did on the unseen month after">🔎 Find the best rule (honest)</button>`}
+    </div>`;
+    const shareName = apShare >= 1 ? 'all' : apShare === 0.5 ? 'half' : apShare === 0.25 ? 'quarter' : 'third';
+    const intro = `<div class="rp-verdict">What an auto-trader would have done: at <b>00:00 UTC every ${apHold === 30 ? 'month (30 days)' : apHold === 7 ? 'week' : 'day'}</b> it re-runs the optimizer on the <b>last ${apLook} days only</b>, keeps the profitable setups with enough trades, takes the <b>${shareName} with the lowest max drawdown</b>, picks the one with the <b>${apRank === 'net' ? 'highest net profit' : apRank === 'netDd' ? 'highest net ÷ drawdown' : 'best score'}</b>${apStick ? ` (keeping yesterday’s pick within ${fmt(apStick * 100, 0)} %)` : ''}${apRecent ? `, only if it is up over the last ${apRecent} days` : ''}${apMinNet ? `, and stays flat when that is under +${apMinNet}R` : ''} and trades only its entries that day (each held to its own exit). Every pick uses data from before its day only. Costs: ${S.cost > 0 ? usd(S.cost) : '<span class="rp-warn">$0 — set Costs on the Report tab for spread</span>'} a trade.</div>`;
+    if (apBusy === 'lab') return controls + `<div class="rp-verdict">Running ${AP_METHODS.length} pick methods month by month…</div><div class="rp-oprog"><i style="width:60%"></i></div>`;
+    if (apBusy === 'rules') return controls + `<div class="rp-verdict">Comparing ${AP_RULES.length} pick rules on the tune month and the unseen check month…</div><div class="rp-oprog"><i style="width:60%"></i></div>`;
+    if (apBusy) {
+      const [d, t] = apBusy.split('/').map(Number);
+      return controls + intro + `<div class="rp-verdict">Building the daily candidates… ${d} of ${t}</div><div class="rp-oprog"><i style="width:${t ? (d / t) * 100 : 3}%"></i></div>`;
+    }
+    if (!ap) return controls + intro + '<div class="rp-empty">Press 🤖 Run the auto-pilot simulation. Tip: a 3-month period gives a full 30-day simulation after the look-back.</div>';
+    const res = ap;
+    const sim = simulate(res.trades, opts(), res.from);
+    const k = kpis(sim, res.from, res.to);
+    const wk0 = Math.max(res.from, res.to - 7 * DAY);
+    const sim7 = simulate(res.trades.filter((t) => t.tFill >= wk0), opts(), wk0);
+    const k7 = kpis(sim7, wk0, res.to);
+    const nDays = res.days.length;
+    const traded = res.days.filter((d) => d.trades.length).length;
+    const tile = (l: string, kk: Kpis, days: number) => `<div class="rp-tile" style="grid-column:span 2"><span>${l}</span><b class="${tone(kk.net)}">${usd(kk.net, true)}</b><small>${pct(kk.returnPct, true)} · max DD ${usd(-Math.abs(kk.maxDdUsd))} (${pct(kk.maxDdPct)}) · ${kk.trades} trades · ${fmt(kk.winRate, 0)} % win · ${fmt(days, 0)} days</small></div>`;
+    const tiles = `<div class="rp-tiles">${tile('Last 7 days', k7, Math.min(7, nDays))}${tile(`Whole simulation (${nDays} days)`, k, nDays)}
+      <div class="rp-tile"><span>Ending balance</span><b>${usd(k.end)}</b><small>from ${usd(S.balance)}</small></div>
+      <div class="rp-tile"><span>Days traded</span><b>${traded} / ${nDays}</b><small>${nDays - traded} days with no qualifying setup</small></div>
+      <div class="rp-tile"><span>Candidates tested daily</span><b>${res.tested}</b><small>look-back ${res.lookbackDays} days</small></div>
+      <div class="rp-tile"><span>Worst losing streak</span><b>${k.maxLossStreak}</b><small>Kelly ${pct(k.kellyPct)}</small></div></div>`;
+    const curve = lineChart([{ pts: [...sim.curve, [res.to, sim.end] as [number, number]], color: k.net >= 0 ? '#3fcf97' : '#f07a72', step: true }], res.from, res.to, { base: S.balance, area: true, yFmt: (v) => `$${fmt(v, 0)}`, names: ['Balance'] });
+    // Day rows: the pick, its look-back stats, and that day's result from the account simulation.
+    const byDay = new Map<number, { n: number; r: number; pnl: number; bal: number }>();
+    for (const t of sim.taken) {
+      const d = Math.floor(t.tFill / DAY) * DAY;
+      const x = byDay.get(d) ?? { n: 0, r: 0, pnl: 0, bal: 0 };
+      x.n++;
+      x.r += t.rNet;
+      x.pnl += t.pnl;
+      x.bal = t.balAfter;
+      byDay.set(d, x);
+    }
+    let bal = S.balance;
+    const rows = res.days
+      .map((d) => {
+        const x = byDay.get(d.day);
+        if (x) bal = x.bal;
+        const dayName = new Date(d.day).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+        return `<tr><td>${esc(dayName)}</td><td class="l">${d.cand ? candName(d.cand) : '<span class="rp-ax">no setup qualified — flat</span>'}</td><td>${d.cand ? fR(d.isSumR) : '–'}</td><td>${d.cand ? `${fmt(d.isMaxDdR, 1)}R` : '–'}</td><td>${d.cand ? d.isN : '–'}</td><td>${d.eligible}</td><td>${x?.n ?? 0}</td><td class="${tone(x?.r ?? 0)}">${x ? fR(x.r) : '–'}</td><td class="${tone(x?.pnl ?? 0)}">${x ? usd(x.pnl, true) : '–'}</td><td>${usd(bal)}</td></tr>`;
+      })
+      .join('');
+    const table = `<div class="rp-card"><h3>Day by day</h3><div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th>Day (UTC)</th><th class="l">Pick for the day</th><th>Look-back net</th><th>Look-back max DD</th><th>Look-back trades</th><th>Qualified</th><th>Trades</th><th>Day R</th><th>Day P&amp;L</th><th>Balance</th></tr>${rows}</table></div></div>`;
+    const caveat = `<div class="rp-verdict rp-ax">A simulation is not a promise: real fills pay spread and slippage, and a pick that worked on the last ${apLook} days can stop working. Run it on demo first, at small size, with Max open and Costs set.</div>`;
+    return controls + intro + tiles + labView() + rulesView() + `<div class="rp-card"><h3>Account balance</h3>${curve}</div>` + table + caveat;
+  };
+
   const optView = (): string => {
     optShown = [];
     const R = optRun;
@@ -1634,14 +1937,18 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ['portfolio', '💼 Portfolio'],
       ['winner', '🔬 Winner'],
       ['assets', '📍 Per asset'],
+      ['pilot', '🤖 Auto-pilot'],
+      ['trade', `⚡ Auto-trade${atUi.engine.st.enabled ? (atUi.engine.armed ? ' · LIVE' : ' · paper') : ''}`],
       ['saved', `💾 Saved${optSaved().length ? ` (${optSaved().length})` : ''}`],
     ];
     const subNav = `<div class="rp-osub">${subs.map(([k, l]) => `<button type="button" data-optsub="${k}" class="${optSub === k ? 'rp-on' : ''}">${l}</button>`).join('')}</div>`;
     const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets. It then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries, and ranks them overall, per feed and per asset. Then it checks the winners for <b>over-fitting</b>: a deflated Sharpe ratio for the number of setups tried, the probability of backtest over-fitting (CSCV), and a walk-forward re-pick. It also builds a <b>portfolio</b> of low-correlated strategy × asset legs. ✓ robust means a setup still made money in the last 30 % of the period.</div>`;
+    if (optSub === 'trade') return ctl + subNav + atUi.view();
     if (optSub === 'saved') return ctl + subNav + savedOptView();
-    if (!R) return ctl + intro + '<div class="rp-empty">Press 🏆 Run the optimizer (or Optimize on the Report tab).</div>';
-    if (R.running) return `${ctl}<div class="rp-verdict">Backtesting ${R.strategies.length} strategies: ${R.done} of ${R.total} downloads…</div><div class="rp-oprog"><i style="width:${R.total ? (R.done / R.total) * 100 : 0}%"></i></div>`;
-    if (!opt && !optBusy) return `${ctl}<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>') || 'The optimizer was stopped.'}</div>`;
+    if (optSub === 'pilot' && R && !R.running && optIn) return ctl + subNav + pilotView();
+    if (!R) return ctl + subNav + intro + '<div class="rp-empty">Press 🏆 Run the optimizer (or Optimize on the Report tab). ⚡ Auto-trade runs its own daily optimisation and needs no run here.</div>';
+    if (R.running) return `${ctl}${subNav}<div class="rp-verdict">Backtesting ${R.strategies.length} strategies: ${R.done} of ${R.total} downloads…</div><div class="rp-oprog"><i style="width:${R.total ? (R.done / R.total) * 100 : 0}%"></i></div>`;
+    if (!opt && !optBusy) return `${ctl}${subNav}<div class="rp-verdict rp-warn">${R.notes.map(esc).join('<br>') || 'The optimizer was stopped.'}</div>`;
     if (optBusy === 'searching' || !opt || !optIn) {
       const [d, t] = optStep.split('/').map(Number);
       return `${ctl}<div class="rp-verdict">Searching single strategies and combinations… ${optStep ? `${d} of ${t} steps` : ''}</div><div class="rp-oprog"><i style="width:${t ? (d / t) * 100 : 3}%"></i></div>`;
@@ -1664,6 +1971,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       <div class="rp-tile rp-go" data-optsub="robust" style="cursor:pointer" title="Open the walk-forward table"><span>Walk-forward efficiency</span><b class="${wf.efficiency >= 0.5 ? 'rp-pos' : wf.efficiency > 0 ? 'rp-warn' : 'rp-neg'}">${fmt(wf.efficiency * 100, 0)} %</b><small>${wf.positiveFolds} of ${wf.folds.length} folds positive</small></div>
       <div class="rp-tile"><span>Searched</span><b>${opt.tested}</b><small>${R.strategies.length} strategies · ${opt.markets} markets · ${opt.feeds} feeds</small></div>
     </div>
+    ${setupCard(R, bk)}
     <div class="rp-verdict"><b class="${vTone}">${vText}</b></div>
     <div class="rp-verdict"><button type="button" class="rp-btn" data-apply="0">Apply the best ▶</button> <span class="rp-ax">The search picks the best of many tries, so expect live results to be weaker than shown. Trust ✓ robust rows with more trades, a high deflated Sharpe and a low PBO most.</span></div>`;
     const body =
@@ -2058,11 +2366,11 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       .slice(-1000)
       .reverse();
     const px = (n: number) => (Math.abs(n) >= 1000 ? fmt(n, 2) : Math.abs(n) >= 1 ? fmt(n, 4) : n.toPrecision(5));
-    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap"><input id="rpQ" placeholder="Search market or feed" value="${esc(tradeQuery)}" style="width:220px"><span class="rp-legend" style="margin:0">${list.length} of ${ts.length} trades (newest first, up to 1,000) · click a row to keep only that market · ⬇ CSV on the ribbon saves them all</span></div>
-    <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th>Entry (UTC)</th><th class="l">Market</th><th class="l">Feed</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit (UTC)</th><th class="l">Exit</th><th>R</th><th>P&amp;L</th><th>Balance</th></tr>${list
+    return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap"><input id="rpQ" placeholder="Search market or feed" value="${esc(tradeQuery)}" style="width:220px"><span class="rp-legend" style="margin:0">${list.length} of ${ts.length} trades (newest first, up to 1,000) · 📈 shows a trade on the chart · click a row to keep only that market · ⬇ CSV on the ribbon saves them all</span></div>
+    <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th></th><th>Entry (UTC)</th><th class="l">Market</th><th class="l">Feed</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit (UTC)</th><th class="l">Exit</th><th>R</th><th>P&amp;L</th><th>Balance</th></tr>${list
       .map(
         (t) =>
-          `<tr data-f="symbol" data-v="${esc(`${t.venue}|${t.symbol}`)}"><td>${when(t.tFill)}</td><td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${esc(t.venue)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${px(t.entry)}</td><td>${px(t.sl)}</td><td>${t.tp !== undefined ? px(t.tp) : '–'}</td><td>${when(t.tExit)}</td><td class="l">${esc(t.how)}</td><td class="${tone(t.rNet)}">${fR(t.rNet)}</td><td class="${tone(t.pnl)}">${usd(t.pnl, true)}</td><td>${usd(t.balAfter)}</td></tr>`,
+          `<tr data-f="symbol" data-v="${esc(`${t.venue}|${t.symbol}`)}"><td><button type="button" class="rp-x" data-show="${esc(`${t.venue}|${t.symbol}`)}" data-at="${t.tFill}" title="Show this trade on the chart">📈</button></td><td>${when(t.tFill)}</td><td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${esc(t.venue)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${px(t.entry)}</td><td>${px(t.sl)}</td><td>${t.tp !== undefined ? px(t.tp) : '–'}</td><td>${when(t.tExit)}</td><td class="l">${esc(t.how)}</td><td class="${tone(t.rNet)}">${fR(t.rNet)}</td><td class="${tone(t.pnl)}">${usd(t.pnl, true)}</td><td>${usd(t.balAfter)}</td></tr>`,
       )
       .join('')}</table></div></div>`;
   };
@@ -2222,8 +2530,23 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 
   view.addEventListener('click', (e) => {
     const el = e.target as HTMLElement;
+    const show = el.closest<HTMLElement>('[data-show]');
+    if (show) {
+      // Trades tab 📈: open the chart on that market, centred on the trade.
+      chartKey = show.dataset.show ?? chartKey;
+      chartFocus = Number(show.dataset.at) || 0;
+      if (chartSpan > 800 || !Number.isFinite(chartSpan)) chartSpan = 300;
+      tab = 'chart';
+      render(false);
+      return;
+    }
     if (el.closest('[data-act="close"]')) {
       view.hidden = true;
+      return;
+    }
+    if (el.closest('[data-act="chart-latest"]')) {
+      chartFocus = 0;
+      render(false);
       return;
     }
     const span = el.closest<HTMLElement>('[data-span]')?.dataset.span;
@@ -2232,6 +2555,32 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       render(false);
       return;
     }
+    if (el.closest('[data-act="ap-run"]')) {
+      void runPilot();
+      return;
+    }
+    if (el.closest('[data-act="ap-lab"]')) {
+      void runLab();
+      return;
+    }
+    const apl = el.closest<HTMLElement>('[data-aplab]')?.dataset.aplab;
+    if (apl !== undefined) {
+      useMethod(Number(apl));
+      return;
+    }
+    if (el.closest('[data-act="ap-find"]')) {
+      void findRule();
+      return;
+    }
+    if (el.closest('[data-act="ap-use"]')) {
+      if (apCmp) useRule(apCmp.chosen);
+      return;
+    }
+    if (el.closest('[data-act="ap-stop"]')) {
+      apAc?.abort();
+      return;
+    }
+    if (atUi.click(el)) return;
     const osub = el.closest<HTMLElement>('[data-optsub]')?.dataset.optsub;
     if (osub) {
       optSub = osub as OptSub;
@@ -2431,8 +2780,10 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   );
   view.addEventListener('change', (e) => {
     const t = e.target as HTMLSelectElement;
+    if (atUi.change(t)) return;
     if (t.id === 'rpChartMkt') {
       chartKey = t.value;
+      chartFocus = 0;
       filter = { ...filter, symbol: undefined };
       render(false);
       return;
@@ -2445,6 +2796,19 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       optW = { ...optW, [k]: Math.max(0, Math.min(5, Number(t.value) || 0)) };
     }
     if (t.dataset.act === 'opt-folds') optFolds = Number(t.value) || 5;
+    if (t.dataset.act === 'ap-look') apLook = Number(t.value) || 14;
+    if (t.dataset.act === 'ap-test') apTest = Number(t.value) || 30;
+    if (t.dataset.act === 'ap-share') apShare = Number(t.value) || 1 / 3;
+    if (t.dataset.act === 'ap-rank') apRank = t.value as ApRank;
+    if (t.dataset.act === 'ap-stick') apStick = Number(t.value) || 0;
+    if (t.dataset.act === 'ap-recent') apRecent = Number(t.value) || 0;
+    if (t.dataset.act === 'ap-minnet') apMinNet = Number(t.value) || 0;
+    if (t.dataset.act === 'ap-hold') apHold = Number(t.value) || 1;
+    if (t.dataset.act === 'ap-gate') apGate = (t as unknown as HTMLInputElement).checked;
+    if (t.dataset.act === 'ap-cons') apCons = Number(t.value) || 0;
+    if (t.dataset.act === 'ap-topk') apTopK = Number(t.value) || 1;
+    // A rule change re-simulates at once on the built pool (no new downloads or search).
+    if (/^ap-(share|rank|stick|recent|minnet|look|test|hold|gate|cons|topk)$/.test(t.dataset.act ?? '') && apPool && !apBusy) ap = apSimulate(apPool.pool, apRule());
     if (t.dataset.act === 'opt-anch') optAnchored = (t as unknown as HTMLInputElement).checked;
     if (t.dataset.act === 'opt-pareto') optParetoOnly = (t as unknown as HTMLInputElement).checked;
     render(false);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BtTrade } from '../src/report/metrics';
-import { candKey, heatmap, normInv, optimize, optimizeAsync, overfit, pareto, portfolio, rankRows, sensitivity, sessions, statsOf, walkForward } from '../src/report/optimizer';
+import { apMethodLab, AP_METHODS, apPoolSteps, apSimulate, autoPilot, autoPilotPicks, AP_RULES, candKey, compareApRules, heatmap, normInv, optimize, optimizeAsync, overfit, pareto, portfolio, rankRows, sensitivity, sessions, statsOf, walkForward } from '../src/report/optimizer';
 
 const H = 3_600_000;
 const T0 = Date.UTC(2026, 9, 1);
@@ -215,8 +215,9 @@ describe('Report optimizer: advanced analyses', () => {
     const signals: BtTrade[] = [];
     for (let i = 0; i < 60; i++) {
       trades.push(mk('p', 'X', i, 1, i % 2 ? 2 : -1));
-      // A secondary signal 1 h after winners only (the next trade is 5 h away): ±1–2 h finds winners only, ±8 h losers too.
-      if (i % 2) signals.push({ ...mk('s', 'X', i, 1, 0), tFill: T0 + i * 6 * H + H, tExit: T0 + i * 6 * H + H });
+      // A secondary signal 1 h BEFORE winners only (confirmations must be known at the entry): a 1–2 h window finds
+      // winners only; 8 h also reaches back to the previous winner's signal 7 h before each loser.
+      if (i % 2) signals.push({ ...mk('s', 'X', i, 1, 0), tFill: T0 + i * 6 * H - H, tExit: T0 + i * 6 * H - H });
     }
     const inp = { trades, signals, primaries: ['p'], secondaries: ['s'], ...span, windowMs: 2 * H };
     const res = optimize(inp);
@@ -259,5 +260,191 @@ describe('Report optimizer: advanced analyses', () => {
     const ac = new AbortController();
     ac.abort();
     await expect(optimizeAsync(inp, { signal: ac.signal })).rejects.toThrow('stopped');
+  });
+});
+
+describe('Optimizer at scale (95 markets, 100k+ secondary signals)', () => {
+  it('finishes without exceeding the engine argument limit', async () => {
+    const T0 = Date.UTC(2026, 9, 24);
+    const STEP = 15 * 60_000;
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const trades: BtTrade[] = [];
+    const signals: BtTrade[] = [];
+    const prims = Array.from({ length: 20 }, (_, i) => `p${i}`);
+    for (let m = 0; m < 95; m++) {
+      const symbol = `M${m}`;
+      for (const p of prims)
+        for (let k = 0; k < 12; k++) {
+          const i = Math.floor(rnd() * 2800);
+          trades.push({ symbol, venue: 'Deriv', strategy: p, dir: rnd() < 0.5 ? 1 : -1, entry: 100, sl: 99, r: rnd() < 0.45 ? 2 : -1, how: 'tp', tFill: T0 + i * STEP, tExit: T0 + (i + 6) * STEP });
+        }
+      // Key-Levels-like secondary: ~1,200 signals per market → 114k in all.
+      for (let k = 0; k < 1200; k++) {
+        const i = Math.floor(rnd() * 2880);
+        signals.push({ symbol, venue: 'Deriv', strategy: 'key-levels', dir: rnd() < 0.5 ? 1 : -1, entry: 100, sl: 99, r: 0, how: 'signal', tFill: T0 + i * STEP, tExit: T0 + i * STEP });
+      }
+    }
+    trades.sort((a, b) => a.tFill - b.tFill);
+    signals.sort((a, b) => a.tFill - b.tFill);
+    const t0 = performance.now();
+    const res = await optimizeAsync({ trades, signals, primaries: prims, secondaries: [...prims, 'key-levels'], from: T0, to: T0 + 30 * 86_400_000, windowMs: 4 * 3_600_000, minTrades: 8 });
+    const ms = performance.now() - t0;
+    expect(res).toBeTruthy();
+    expect(ms).toBeLessThan(120_000);
+  }, 180_000);
+});
+
+describe('Auto-pilot: re-optimise every 24 h, trade the low-drawdown pick with the highest net R', () => {
+  const D = 24 * H;
+  // Six strategies, 4 trades a day for 20 days (one market). Per-day R patterns:
+  //   big:   +3, −1, −1, +3  (net +4, deep swings)      mid: +2, −1, +1, 0  (net +2)
+  //   steady:+1, +1, −0.5, +0.5 (net +2, tiny DD)      calm: +0.5 ×4 (net +2, no DD)
+  //   flat:  +0.2, −0.2 …  (net 0)                       lose: −1 ×4
+  const pat: Record<string, number[]> = { big: [3, -1, -1, 3], mid: [2, -1, 1, 0], steady: [1, 1, -0.5, 0.5], calm: [0.4, 0.4, 0.4, 0.4], flat: [0.2, -0.2, 0.2, -0.2], lose: [-1, -1, -1, -1] };
+  const trades: BtTrade[] = [];
+  for (const [s, rs] of Object.entries(pat))
+    for (let d = 0; d < 20; d++)
+      rs.forEach((r, k) => trades.push({ ...mk(s, 'X', 0, 1, r), tFill: T0 + d * D + k * 5 * H + H, tExit: T0 + d * D + k * 5 * H + 2 * H }));
+  const inp = { trades, primaries: Object.keys(pat), secondaries: [], from: T0, to: T0 + 20 * D, windowMs: 4 * H };
+
+  it('keeps the low-drawdown third of the profitable ones and picks the highest net R among them', () => {
+    const ap = autoPilot(inp, { lookbackDays: 5, testDays: 10, minTrades: 6 });
+    expect(ap.days).toHaveLength(10);
+    // Profitable: big, mid, steady, calm (4) → low-DD third = 2 (calm DD 0, steady DD 0.5) → highest net: steady (+2/day vs +1.6).
+    for (const d of ap.days) expect(d.cand?.primary).toBe('steady');
+    expect(ap.days[0].eligible).toBe(4);
+    expect(ap.trades).toHaveLength(40);
+    expect(ap.trades.every((t) => t.strategy === 'steady')).toBe(true);
+    // Each day trades only its own entries.
+    for (const d of ap.days) for (const t of d.trades) expect(t.tFill >= d.day && t.tFill < d.day + D).toBe(true);
+  });
+
+  it('a pick never depends on the day it trades or later', () => {
+    const base = autoPilot(inp, { lookbackDays: 5, testDays: 10, minTrades: 6 });
+    // Make 'big' wonderful from day 15 on: picks for days before 15 must not change.
+    const changed = trades.map((t) => (t.strategy === 'big' && t.tFill >= T0 + 15 * D ? { ...t, r: 50 } : t));
+    const ap2 = autoPilot({ ...inp, trades: changed }, { lookbackDays: 5, testDays: 10, minTrades: 6, ddShare: 1 });
+    const ap1 = autoPilot(inp, { lookbackDays: 5, testDays: 10, minTrades: 6, ddShare: 1 });
+    for (let i = 0; i < ap1.days.length; i++) if (ap1.days[i].day <= T0 + 15 * D) expect(ap2.days[i].cand?.key).toBe(ap1.days[i].cand?.key);
+    expect(base.days.length).toBe(10);
+  });
+});
+
+describe('Auto-pilot rule options and the honest rule finder', () => {
+  const D = 24 * H;
+  // Two strategies that swap leadership every 4 days, plus a steady one.
+  const trades: BtTrade[] = [];
+  for (let d = 0; d < 60; d++)
+    for (let k = 0; k < 4; k++) {
+      const phase = Math.floor(d / 4) % 2;
+      const at = T0 + d * D + k * 5 * H + H;
+      trades.push({ ...mk('a', 'X', 0, 1, phase ? 1.5 : -0.5), tFill: at, tExit: at + H });
+      trades.push({ ...mk('b', 'X', 0, 1, phase ? -0.5 : 1.5), tFill: at + 1, tExit: at + H });
+      trades.push({ ...mk('c', 'X', 0, 1, k % 2 ? 0.6 : -0.2), tFill: at + 2, tExit: at + H });
+    }
+  const inp = { trades, primaries: ['a', 'b', 'c'], secondaries: [], from: T0, to: T0 + 60 * D, windowMs: H };
+  const build = () => {
+    const g = apPoolSteps(inp);
+    for (;;) {
+      const x = g.next();
+      if (x.done) return x.value;
+    }
+  };
+
+  it('stickiness keeps yesterday’s pick when it is close to the best; minNetR stays flat on weak days', () => {
+    const pool = build();
+    const loose = apSimulate(pool, { lookbackDays: 7, testDays: 30, minTrades: 6, ddShare: 1 });
+    const sticky = apSimulate(pool, { lookbackDays: 7, testDays: 30, minTrades: 6, ddShare: 1, stick: 0.9 });
+    const switches = (x: typeof loose) => x.days.filter((d, i) => i && d.cand?.key !== x.days[i - 1].cand?.key).length;
+    expect(switches(sticky)).toBeLessThan(switches(loose));
+    expect(sticky.days.some((d) => d.kept)).toBe(true);
+    const picky = apSimulate(pool, { lookbackDays: 7, testDays: 30, minTrades: 6, ddShare: 1, minNetR: 1e6 });
+    expect(picky.trades).toHaveLength(0);
+    expect(picky.days.every((d) => !d.cand)).toBe(true);
+  });
+
+  it('chooses the rule on the tune window only and reports the unseen check window', () => {
+    const pool = build();
+    const cmp = compareApRules(pool, { lookbackDays: 7, minTrades: 6 }, 20);
+    expect(cmp.rows).toHaveLength(AP_RULES.length);
+    expect(cmp.chosen.tune.sumR).toBe(Math.max(...cmp.rows.map((r) => r.tune.sumR)));
+    expect(cmp.checkFrom - cmp.tuneFrom).toBe(20 * D);
+    // The check result is whatever the chosen rule earns later — not the best check result of all rules.
+    for (const r of cmp.rows) expect(Number.isFinite(r.check.sumR)).toBe(true);
+    expect(cmp.baseline.label).toMatch(/today/);
+  });
+});
+
+describe('Auto-pilot re-pick interval', () => {
+  it('monthly re-pick holds one pick for 30 days, chosen on the 30 days before', () => {
+    const D = 24 * H;
+    const trades: BtTrade[] = [];
+    // 'early' wins in days 0–29 and loses after; 'late' the opposite.
+    for (let d = 0; d < 90; d++)
+      for (let k = 0; k < 3; k++) {
+        const at = T0 + d * D + k * 6 * H + H;
+        trades.push({ ...mk('early', 'X', 0, 1, d < 30 ? 1 : -1), tFill: at, tExit: at + H });
+        trades.push({ ...mk('late', 'X', 0, 1, d < 30 ? -1 : 1), tFill: at + 1, tExit: at + H });
+      }
+    const ap = autoPilot({ trades, primaries: ['early', 'late'], secondaries: [], from: T0, to: T0 + 90 * D, windowMs: H }, { lookbackDays: 30, testDays: 60, minTrades: 6, ddShare: 1, holdDays: 30 });
+    expect(ap.days).toHaveLength(60);
+    // Day 30: chosen on days 0–29 → 'early' (then it loses all month: the honest cost of a monthly pick).
+    expect(new Set(ap.days.slice(0, 30).map((d) => d.cand?.primary))).toEqual(new Set(['early']));
+    // Day 60: chosen on days 30–59 → 'late'.
+    expect(new Set(ap.days.slice(30).map((d) => d.cand?.primary))).toEqual(new Set(['late']));
+    expect(ap.days.filter((d) => !d.kept).length).toBe(2);
+  });
+});
+
+describe('Pick methods and the method lab', () => {
+  const D = 24 * H;
+  const build = (trades: BtTrade[], prims: string[], days: number) => {
+    const g = apPoolSteps({ trades, primaries: prims, secondaries: [], from: T0, to: T0 + days * D, windowMs: H });
+    for (;;) {
+      const x = g.next();
+      if (x.done) return x.value;
+    }
+  };
+  const at = (d: number, k: number) => T0 + d * D + k * 3 * H + H;
+
+  it('shrunk (LCB) prefers the same net over many trades to a lucky few; the edge gate stays flat on noise', () => {
+    const trades: BtTrade[] = [];
+    // 'few': 3 trades a day of +1, −1, +3 (net +3/day, wild); 'many': 6 a day of +0.5 (net +3/day, steady).
+    for (let d = 0; d < 20; d++) {
+      [1, -1, 3].forEach((r, k) => trades.push({ ...mk('few', 'X', 0, 1, r), tFill: at(d, k), tExit: at(d, k) + 1 }));
+      for (let k = 0; k < 6; k++) trades.push({ ...mk('many', 'X', 0, 1, 0.5), tFill: at(d, k) + 2, tExit: at(d, k) + 3 });
+    }
+    const pool = build(trades, ['few', 'many'], 20);
+    expect(autoPilotPicks(pool, T0 + 10 * D, { lookbackDays: 7, minTrades: 6, ddShare: 1, rank: 'lcb' })[0].cand?.primary).toBe('many');
+    // Pure noise: ±1 alternating → net ≈ 0, LCB < 0 → the gate keeps it flat.
+    const noise: BtTrade[] = [];
+    for (let d = 0; d < 20; d++) for (let k = 0; k < 6; k++) noise.push({ ...mk('coin', 'X', 0, 1, (d + k) % 2 ? 1.05 : -1), tFill: at(d, k), tExit: at(d, k) + 1 });
+    const np = build(noise, ['coin'], 20);
+    expect(autoPilotPicks(np, T0 + 10 * D, { lookbackDays: 7, minTrades: 6, ddShare: 1, rank: 'lcb', edgeGate: true })[0].cand).toBeUndefined();
+  });
+
+  it('top-K trades several picks with the risk split between them', () => {
+    const trades: BtTrade[] = [];
+    for (let d = 0; d < 20; d++) for (const s of ['a', 'b', 'c']) for (let k = 0; k < 3; k++) trades.push({ ...mk(s, 'X', 0, 1, 1), tFill: at(d, k) + s.charCodeAt(0), tExit: at(d, k) + 200 });
+    const ap = apSimulate(build(trades, ['a', 'b', 'c'], 20), { lookbackDays: 7, testDays: 5, minTrades: 6, ddShare: 1, topK: 3 });
+    expect(ap.days[0].also).toHaveLength(2);
+    expect(ap.trades.every((t) => Math.abs(t.r - 1 / 3) < 1e-12)).toBe(true);
+  });
+
+  it('the lab scores every method in blocks; the meta choice only uses earlier blocks', () => {
+    const trades: BtTrade[] = [];
+    for (let d = 0; d < 100; d++) for (let k = 0; k < 6; k++) trades.push({ ...mk('s', 'X', 0, 1, (d * 7 + k * 3) % 5 === 0 ? 2 : -0.4), tFill: at(d, k), tExit: at(d, k) + 1 });
+    const lab = apMethodLab(build(trades, ['s'], 100), { lookbackDays: 10, minTrades: 6 }, AP_METHODS, 30);
+    expect(lab.rows).toHaveLength(AP_METHODS.length);
+    expect(lab.blockStarts).toHaveLength(3);
+    const never = lab.rows.find((r) => /Never/.test(r.label))!;
+    expect(never.sumR).toBe(0);
+    expect(never.n).toBe(0);
+    expect(lab.meta.blocks).toHaveLength(2);
+    // Meta for block 1 = the method with the best block 0.
+    const best0 = lab.rows.reduce((b, r) => (r.blocks[0] > b.blocks[0] ? r : b));
+    expect(lab.meta.picks[0]).toBe(best0.label);
+    expect(lab.meta.blocks[0]).toBe(best0.blocks[1]);
   });
 });

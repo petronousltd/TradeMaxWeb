@@ -172,7 +172,33 @@ export function weltradeRowSize(code: string): number {
 
 /** Minimum gap between two history requests; a 429 pauses the queue for the server's Retry-After. */
 export const WELTRADE_GAP_MS = 2200;
-let chain: Promise<unknown> = Promise.resolve();
+/**
+ * The paced queue: one request at a time, ≥ gap apart. The live chart's symbol goes first (a scanner sweeping dozens of
+ * symbols must not leave the chart showing one candle for minutes); otherwise first come, first served.
+ */
+type Job = { pri: number; seq: number; go: () => Promise<void> };
+const jobs: Job[] = [];
+let pumping = false;
+let jobSeq = 0;
+let focusSymbol = '';
+/** The symbol on the live chart: its history requests jump the queue. */
+export function setWeltradeFocus(symbol: string): void {
+  focusSymbol = symbol;
+}
+async function pump(): Promise<void> {
+  if (pumping) return;
+  pumping = true;
+  try {
+    while (jobs.length) {
+      let k = 0;
+      for (let i = 1; i < jobs.length; i++) if (jobs[i].pri > jobs[k].pri || (jobs[i].pri === jobs[k].pri && jobs[i].seq < jobs[k].seq)) k = i;
+      const [job] = jobs.splice(k, 1);
+      await job.go();
+    }
+  } finally {
+    pumping = false;
+  }
+}
 let nextAt = 0;
 let pausedUntil = 0;
 const waitCbs = new Set<(untilMs: number) => void>();
@@ -184,7 +210,9 @@ export function onWeltradeWait(cb: (untilMs: number) => void): () => void {
 export const weltradePausedUntil = (): number => pausedUntil;
 /** Tests: reset the queue state. */
 export function resetWeltradeQueue(): void {
-  chain = Promise.resolve();
+  jobs.length = 0;
+  pumping = false;
+  focusSymbol = '';
   nextAt = 0;
   pausedUntil = 0;
 }
@@ -231,7 +259,15 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
       const wait = Math.max(nextAt, pausedUntil) - Date.now();
       if (wait > 0) await sleep(wait, signal);
       nextAt = Date.now() + gapMs;
-      const r = await fetchFn(url, { signal });
+      let r: Response;
+      try {
+        r = await fetchFn(url, { signal });
+      } catch (e) {
+        // A dropped request ("Failed to fetch", a reset connection) is retried quietly before giving up.
+        if (signal?.aborted || attempt >= 3) throw e;
+        await sleep(1500 * (attempt + 1), signal);
+        continue;
+      }
       if (r.status === 429) {
         const ra = num(r.headers.get('retry-after'), 60);
         pausedUntil = Date.now() + Math.min(600, Math.max(5, ra)) * 1000;
@@ -243,9 +279,10 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
     }
     throw new Error('Weltrade rate limit: try again in a few minutes');
   };
-  const p = chain.then(run, run);
-  chain = p.catch(() => undefined);
-  return p;
+  return new Promise<WeltradeBar[]>((res, rej) => {
+    jobs.push({ pri: symbol === focusSymbol ? 1 : 0, seq: jobSeq++, go: () => run().then(res, rej) });
+    void pump();
+  });
 }
 
 // ── Live ticks ────────────────────────────────────────────────────────────────
@@ -310,6 +347,8 @@ export class WeltradeFeed extends FeedBase {
   }
 
   start(): void {
+    // The live chart's symbol: its history requests go ahead of scanner / Report ones.
+    setWeltradeFocus(this.symbol);
     // Weltrade acknowledges a subscription to any name and then just sends heartbeats, so an unknown symbol (e.g. a
     // Deriv "R_50" carried over from another feed) would sit "live" with no prices. Check it against the symbol list.
     this.stopped = false;

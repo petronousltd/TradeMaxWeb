@@ -223,17 +223,20 @@ async function pagedRange(kind: string, symbol: string, tf: number, from: number
   return bars.map(toBar);
 }
 
-/** Closed candles of `tf` covering [from, to) where the venue has them (bars still forming are dropped). */
-export async function loadRange(kind: string, symbol: string, tf: number, from: number, to: number, signal: AbortSignal): Promise<RangeBars> {
+/**
+ * Closed candles of `tf` covering [from, to) where the venue has them (bars still forming are dropped). `fresh`: skip
+ * the cache and do not replace it (the auto-trade engine needs the bar that closed seconds ago).
+ */
+export async function loadRange(kind: string, symbol: string, tf: number, from: number, to: number, signal: AbortSignal, o: { fresh?: boolean } = {}): Promise<RangeBars> {
   const key = `${kind}|${symbol}|${tf}`;
   const hit = cache.get(key);
   const now = Date.now();
-  if (hit && hit.from <= from && (hit.last ?? 0) + 2 * tf >= Math.min(to, now - tf)) return slice(hit, from, to);
+  if (!o.fresh && hit && hit.from <= from && (hit.last ?? 0) + 2 * tf >= Math.min(to, now - tf)) return slice(hit, from, to);
   const raw = kind === 'deriv' ? await derivRange(symbol, tf, from, Math.min(to, now), signal) : await inSlot(kind, () => pagedRange(kind, symbol, tf, from, signal));
   const seen = new Set<number>();
   const bars = raw.filter((b) => b.t + tf <= now && Number.isFinite(b.c) && !seen.has(b.t) && (seen.add(b.t), true)).sort((a, b) => a.t - b.t);
   const r = { bars, first: bars[0]?.t, last: bars.at(-1)?.t, from };
-  cache.set(key, r);
+  if (!o.fresh || !hit || hit.from >= from) cache.set(key, r);
   return slice(r, from, to);
 }
 

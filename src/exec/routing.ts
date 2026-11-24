@@ -24,6 +24,7 @@ export const AUTO_SOURCES: Record<string, string> = {
   tm: 'Trade manager',
   algo: 'Exec algos',
   tv: 'TradingView alerts',
+  autotrade: 'Report auto-trade (Optimizer daily pick)',
 };
 export const PROP_WARNING =
   'Many prop firms (including Apex) restrict or prohibit fully automated trading on funded/PA accounts; check your firm’s rules — violations can forfeit the account.';

@@ -56,8 +56,9 @@ describe('report AI helpers', () => {
 
 describe('report: primary + secondary strategies', () => {
   const t = (strategy: string, h: number, dir: 1 | -1 = 1, symbol = 'A', r = 2, hold = 10): BtTrade => ({ symbol, venue: 'X', dir, entry: 100, sl: 99, r, how: 'tp', tFill: T0 + h * H, tExit: T0 + (h + hold) * H, strategy });
-  // Primary p at 0 (A long), 20 (A long), 40 (B long); secondaries s1 / s2.
-  const all = [t('p', 0), t('p', 20), t('p', 40, 1, 'B'), t('s1', 1), t('s2', 2), t('s1', 21), t('s2', 41, 1, 'B'), { ...t('s1', 25, -1), entry: 101.5 }];
+  // Primary p at 0 (A long), 20 (A long), 40 (B long); secondaries s1 / s2 shortly BEFORE them (a confirmation must be
+  // known at the entry), and an opposite s1 at 25 while the second trade is open (the exit).
+  const all = [t('p', 0), t('p', 20), t('p', 40, 1, 'B'), t('s1', -1), t('s2', -2), t('s1', 19), t('s2', 39, 1, 'B'), { ...t('s1', 25, -1), entry: 101.5 }];
   const rule = (mode: 'portfolio' | 'filter' | 'exit' | 'both', agree: 'all' | 'any' | 'two' = 'all') => ({ primary: 'p', secondaries: ['s1', 's2'], mode, agree, windowMs: 3 * H });
 
   it('entry confluence: all / any / at least two secondaries', async () => {

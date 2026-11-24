@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.75 — Bias audit fixes, Auto-pilot method lab, paper auto-trade engine, Weltrade chart-first backfill
+
+- Bias audit of every Report strategy, enforced by tests/reportBiasAudit.test.ts: no entry may change when the future
+  is swapped (look-ahead), and no strategy may make money on a driftless random walk (fill bias). Fixed: combine
+  confirmations only count secondaries at or before the entry (they could confirm from up to the window AFTER it);
+  7 Patterns computes R from the actual fill (it hard-coded +0.5R / +1.5R on slipped fills); Sniper sizes pips from the
+  first bar (it used the last). Look-back stats ignore trades still open at the decision time.
+- Optimizer: a 95-market search no longer stops on a redraw error or a second start; the result shows the account and
+  test setup (period, balance, risk, max open, costs) and what that account did, with a suggested risk.
+- Auto-pilot (Optimizer → 🤖): daily / weekly / monthly re-pick; rank by net, net ÷ drawdown, score or shrunk net (lower
+  confidence bound); only-real-looking-edges gate; consistency; several picks at once with the risk split; an honest
+  rule finder (tune month → unseen month) and a Method lab that scores 12 methods month by month with a meta choice.
+- ⚡ Auto-trade (Optimizer): runs the Auto-pilot pick in real time — re-optimises on schedule, takes fresh entries on
+  each closed bar, paper by default with daily-loss / max-drawdown stops and a kill switch; real orders only when armed
+  (Deriv multipliers through the Trade panel's LIVE AUTO "Report auto-trade" source, chart market only).
+- Report trades: 📈 opens the chart centred on that trade.
+- Weltrade: the live chart's history goes ahead of scanner / Report requests in the rate-limited queue, and dropped
+  requests are retried, so the chart no longer sits on one candle while scanners sweep.
+
 ## v1.42.74 — Backfills for every feed (auto-retry, auto secure DNS, deeper paging), Weltrade auto-pick, advanced Optimizer
 
 - Report history for every feed retries transient failures ("Failed to fetch", timeouts, 429, 5xx) after 1, 2, 4 and

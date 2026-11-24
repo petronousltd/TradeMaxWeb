@@ -452,8 +452,9 @@ export function kpis(sim: SimResult, from: number, to: number): Kpis {
     avgLossR,
     payoff,
     breakEvenWin: payoff > 0 ? (100 / (1 + payoff)) : 0,
-    largestWin: wins.length ? Math.max(...wins.map((t) => t.pnl)) : 0,
-    largestLoss: losses.length ? Math.min(...losses.map((t) => t.pnl)) : 0,
+    // reduce, not Math.max(...x): 100k+ trades exceed the engine's argument limit.
+    largestWin: wins.reduce((m, t) => (t.pnl > m ? t.pnl : m), wins.length ? -Infinity : 0),
+    largestLoss: losses.reduce((m, t) => (t.pnl < m ? t.pnl : m), losses.length ? Infinity : 0),
     maxDdUsd,
     maxDdPct,
     maxDdDays,

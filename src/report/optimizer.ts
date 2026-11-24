@@ -256,8 +256,9 @@ export function* optimizeSteps(inp: OptInput): Generator<{ done: number; total: 
   };
 
   const combo = (p: string, secs: string[], mode: CombineMode, agree: AgreeRule) => {
-    const pool: BtTrade[] = [...(byStrat.get(p) ?? [])];
-    for (const s of secs) pool.push(...(byStrat.get(s) ?? []));
+    // concat, not push(...x): a secondary on ~100 markets has 100k+ signals, past the engine's argument limit.
+    let pool: BtTrade[] = byStrat.get(p) ?? [];
+    for (const s of secs) pool = pool.concat(byStrat.get(s) ?? []);
     const st: Record<string, Record<string, BiasState>> = {};
     for (const s of secs) if (states[s]) st[s] = states[s];
     return combineTrades(pool, { primary: p, secondaries: secs, mode, agree, windowMs: inp.windowMs, states: st });
@@ -856,4 +857,461 @@ export function heatmap(rows: readonly OptRow[], by: RankBy, minTrades: number):
   const primaries = [...ps].filter((p) => [...ss].some((s) => cell.has(`${p}|${s}`))).sort((a, b) => best(b) - best(a));
   const colBest = (s: string) => Math.max(...primaries.map((p) => cell.get(`${p}|${s}`) ?? -1e9));
   return { primaries, secondaries: [...ss].sort((a, b) => colBest(b) - colBest(a)), cell };
+}
+
+// ── Auto-pilot simulation (daily re-optimisation) ───────────────────────────
+
+/** How the daily pick ranks the low-drawdown candidates: net R, net R ÷ max DD (≥ 1R), or the optimizer's score. */
+export type ApRank = 'net' | 'netDd' | 'score' | 'lcb';
+export interface ApOptions {
+  /** History each daily pick looks at (days before that day). */
+  lookbackDays?: number;
+  /** Days simulated at the end of the period (capped by period − lookback). */
+  testDays?: number;
+  /** Fewer trades in the look-back never qualify (default 6). */
+  minTrades?: number;
+  /** "Low drawdown" = this share of the profitable candidates with the smallest max DD (default 1/3). */
+  ddShare?: number;
+  /** Ranking among the low-drawdown ones (default 'net': the highest net profit). */
+  rank?: ApRank;
+  /** Keep yesterday's pick while it still qualifies and ranks within this share of the best (0 = off, 0.25 = 25 %). */
+  stick?: number;
+  /** The pick must also have made money over the last this many days of the look-back (0 = off). */
+  recentDays?: number;
+  /** Stay flat for the day when the pick made less than this many R in the look-back (0 = off). */
+  minNetR?: number;
+  /** Re-pick every this many days and hold the pick in between (1 = daily, 7 = weekly, 30 = monthly). */
+  holdDays?: number;
+  /** Stay flat unless the pick's lower confidence bound (net − 1.645 × sd × √n, sd ≥ 1R) is above 0. */
+  edgeGate?: boolean;
+  /** The pick must have made money in each of this many equal parts of the look-back (0 = off). */
+  consistency?: number;
+  /** Trade the best this many picks at once, the risk split equally between them (default 1). */
+  topK?: number;
+}
+export interface ApDay {
+  /** 00:00 UTC of the traded day. */
+  day: number;
+  cand?: OptCandidate;
+  /** The pick's look-back stats (net R, max DD in R, trades) and how many candidates qualified. */
+  isN: number;
+  isSumR: number;
+  isMaxDdR: number;
+  eligible: number;
+  /** True when the pick was kept from the day before (stickiness). */
+  kept?: boolean;
+  /** The other picks traded alongside (top-K), each with an equal share of the risk. */
+  also?: OptCandidate[];
+  /** New entries of the pick on that day (held to their own exits). */
+  trades: BtTrade[];
+}
+export interface AutoPilot {
+  days: ApDay[];
+  lookbackDays: number;
+  tested: number;
+  from: number;
+  to: number;
+  /** All simulated trades, in fill order. */
+  trades: BtTrade[];
+}
+/** Every candidate's in-period trades, built once and shared by any number of rule variants. */
+export interface ApPool {
+  cands: Array<{ cand: OptCandidate; ts: BtTrade[]; t: Float64Array; cs: Float64Array }>;
+  from: number;
+  to: number;
+}
+
+/**
+ * The candidate pool: each primary alone and each primary × each secondary × confirm / exit / both. It is built without
+ * any look at results, so the pool itself leaks nothing about the future.
+ */
+export function* apPoolSteps(inp: OptInput): Generator<{ done: number; total: number }, ApPool> {
+  const byStrat = new Map<string, BtTrade[]>();
+  for (const t of [...inp.trades, ...(inp.signals ?? [])]) {
+    if (!t.strategy) continue;
+    const a = byStrat.get(t.strategy);
+    if (a) a.push(t);
+    else byStrat.set(t.strategy, [t]);
+  }
+  const states = inp.states ?? {};
+  const secs = inp.secondaries.filter((s) => byStrat.has(s) || states[s]);
+  const prims = inp.primaries.filter((p) => byStrat.has(p));
+  const cands: ApPool['cands'] = [];
+  const keep = (c: Omit<OptCandidate, 'key'>, ts: readonly BtTrade[]) => {
+    const list = ts.filter((t) => !t.open && t.tFill >= inp.from && t.tFill < inp.to).sort((a, b) => a.tFill - b.tFill);
+    if (!list.length) return;
+    const cs = new Float64Array(list.length + 1);
+    for (let k = 0; k < list.length; k++) cs[k + 1] = cs[k] + list[k].r;
+    cands.push({ cand: { ...c, key: candKey(c) }, ts: list, t: Float64Array.from(list, (x) => x.tFill), cs });
+  };
+  const total = prims.length;
+  let done = 0;
+  yield { done, total };
+  for (const p of prims) {
+    keep({ primary: p, secondaries: [], mode: 'portfolio', agree: 'all' }, byStrat.get(p)!);
+    for (const s of secs) {
+      if (s === p) continue;
+      const base = (byStrat.get(p) ?? []).concat(byStrat.get(s) ?? []);
+      const st = states[s] ? { [s]: states[s] } : {};
+      for (const mode of MODES) keep({ primary: p, secondaries: [s], mode, agree: 'all' }, combineTrades(base, { primary: p, secondaries: [s], mode, agree: 'all', windowMs: inp.windowMs, states: st }));
+    }
+    yield { done: ++done, total };
+  }
+  return { cands, from: inp.from, to: inp.to };
+}
+
+const lowerBound = (a: Float64Array, x: number) => {
+  let lo = 0;
+  let hi = a.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (a[mid] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
+/** Look-back window stats of every candidate on one day: trades, net R, max DD (R), sd (R). */
+type ApWin = { i: number; n: number; sum: number; dd: number; sd: number };
+/** Per-day window stats for one look-back, computed once and shared by the rule variants. */
+export type ApCache = Map<number, ApWin[]>;
+
+function apWindows(pool: ApPool, d: number, L: number, cache?: ApCache): ApWin[] {
+  const hit = cache?.get(d);
+  if (hit) return hit;
+  const out: ApWin[] = [];
+  pool.cands.forEach((c, i) => {
+    const a = lowerBound(c.t, d - L);
+    const b = lowerBound(c.t, d);
+    if (b - a < 1) return;
+    let cum = 0;
+    let peak = 0;
+    let dd = 0;
+    let sq = 0;
+    let m = 0;
+    for (let k = a; k < b; k++) {
+      // A trade still open at 00:00 is not known yet (its result would be look-ahead; the live engine cannot see it).
+      if (c.ts[k].tExit >= d) continue;
+      m++;
+      const r = c.ts[k].r;
+      cum += r;
+      sq += r * r;
+      if (cum > peak) peak = cum;
+      if (peak - cum > dd) dd = peak - cum;
+    }
+    const n = m;
+    if (n < 1) return;
+    const mean = cum / n;
+    out.push({ i, n, sum: cum, dd, sd: n > 1 ? Math.sqrt(Math.max(0, (sq - n * mean * mean) / (n - 1))) : 0 });
+  });
+  cache?.set(d, out);
+  return out;
+}
+
+/** One day's pick (the live engine and the simulation share it, so they cannot drift apart). */
+export interface ApPick {
+  cand?: OptCandidate;
+  /** Index into pool.cands. */
+  i?: number;
+  isN: number;
+  isSumR: number;
+  isMaxDdR: number;
+  eligible: number;
+  /** Kept from the previous pick (stickiness). */
+  kept?: boolean;
+}
+
+/**
+ * The pick for the day starting at `day` (00:00 UTC) from trades before it only: profitable candidates with enough
+ * look-back trades (and recent form, if set) → the low-drawdown share → the best by `rank`; `prevKey` (yesterday's
+ * pick) is kept while it ranks within `stick` of the best; flat when the pick made less than `minNetR`.
+ */
+export function autoPilotPick(pool: ApPool, day: number, o: ApOptions = {}, prevKey?: string, cache?: ApCache): ApPick {
+  return autoPilotPicks(pool, day, { ...o, topK: 1 }, prevKey, cache)[0];
+}
+
+/** Lower confidence bound of a window's net R (one-sided 95 %, sd floored at 1R so a handful of trades cannot look sure). */
+const lcbOf = (w: { sum: number; sd: number; n: number }) => w.sum - 1.645 * Math.max(1, w.sd) * Math.sqrt(w.n);
+
+/**
+ * The picks for the day starting at `day` (00:00 UTC), from trades closed before it only: profitable candidates with
+ * enough look-back trades (recent form and consistency, if set) → the low-drawdown share → the best `topK` by `rank`;
+ * `prevKey` (yesterday's first pick) is kept first while it ranks within `stick` of the best; a pick under `minNetR`, or
+ * with a lower confidence bound ≤ 0 when `edgeGate` is on, is dropped. Always returns at least one entry (maybe flat).
+ */
+export function autoPilotPicks(pool: ApPool, day: number, o: ApOptions = {}, prevKey?: string, cache?: ApCache): ApPick[] {
+  const L = Math.max(1, o.lookbackDays ?? 14) * DAY;
+  const minN = Math.max(1, o.minTrades ?? 6);
+  const share = Math.min(1, Math.max(0.05, o.ddShare ?? 1 / 3));
+  const rank = o.rank ?? 'net';
+  const stick = Math.max(0, Math.min(0.9, o.stick ?? 0));
+  const recent = Math.max(0, o.recentDays ?? 0) * DAY;
+  const minNet = Math.max(0, o.minNetR ?? 0);
+  const parts = Math.max(0, Math.round(o.consistency ?? 0));
+  const K = Math.max(1, Math.round(o.topK ?? 1));
+  const value = (w: ApWin) => (rank === 'netDd' ? w.sum / Math.max(1, w.dd) : rank === 'score' ? (w.sum / w.n / Math.max(1, w.sd)) * Math.sqrt(w.n) : rank === 'lcb' ? lcbOf(w) : w.sum);
+  /** Net R of candidate i over [a, b), trades closed before 00:00 only. */
+  const netIn = (i: number, a: number, b: number) => {
+    const c = pool.cands[i];
+    let sum = 0;
+    for (let k = lowerBound(c.t, a), e = lowerBound(c.t, b); k < e; k++) if (c.ts[k].tExit < day) sum += c.ts[k].r;
+    return sum;
+  };
+  const recentOk = (i: number) => !recent || netIn(i, day - recent, day) > 0;
+  const consistent = (i: number) => {
+    if (parts < 2) return true;
+    for (let k = 0; k < parts; k++) if (!(netIn(i, day - L + (k * L) / parts, day - L + ((k + 1) * L) / parts) > 0)) return false;
+    return true;
+  };
+  const elig = apWindows(pool, day, L, cache).filter((w) => w.n >= minN && w.sum > 0 && recentOk(w.i) && consistent(w.i));
+  const none: ApPick = { isN: 0, isSumR: 0, isMaxDdR: 0, eligible: elig.length };
+  if (!elig.length) return [none];
+  const low = [...elig].sort((x, y) => x.dd - y.dd || y.sum - x.sum).slice(0, Math.max(1, Math.ceil(elig.length * share)));
+  const ranked = [...low].sort((x, y) => value(y) - value(x) || x.dd - y.dd);
+  let kept = false;
+  if (stick > 0 && prevKey !== undefined && pool.cands[ranked[0].i].cand.key !== prevKey) {
+    const at = ranked.findIndex((w) => pool.cands[w.i].cand.key === prevKey);
+    if (at > 0 && value(ranked[at]) >= value(ranked[0]) * (1 - stick)) {
+      ranked.unshift(...ranked.splice(at, 1));
+      kept = true;
+    }
+  }
+  const out: ApPick[] = [];
+  for (const w of ranked) {
+    if (out.length >= K) break;
+    if (w.sum < minNet) continue;
+    if (o.edgeGate && !(lcbOf(w) > 0)) continue;
+    out.push({ cand: pool.cands[w.i].cand, i: w.i, isN: w.n, isSumR: w.sum, isMaxDdR: w.dd, eligible: elig.length, kept: kept && !out.length });
+  }
+  return out.length ? out : [none];
+}
+
+/** The live engine's pool (the simulation's, with its size as `length`). */
+export function* autoPilotPoolSteps(inp: OptInput): Generator<{ done: number; total: number }, ApPool & { length: number }> {
+  const pool = yield* apPoolSteps(inp);
+  return Object.assign(pool, { length: pool.cands.length });
+}
+
+/** The day-by-day simulation of one rule on a built pool (every pick uses data before its day only). */
+export function apSimulate(pool: ApPool, o: ApOptions = {}, cache?: ApCache): AutoPilot {
+  const L = Math.max(1, o.lookbackDays ?? 14) * DAY;
+  const endDay = Math.ceil(pool.to / DAY) * DAY;
+  const firstDay = Math.max(Math.ceil((pool.from + L) / DAY) * DAY, endDay - Math.max(1, o.testDays ?? 30) * DAY);
+  const days: ApDay[] = [];
+  const all: BtTrade[] = [];
+  let prev: string | undefined;
+  const hold = Math.max(1, Math.round(o.holdDays ?? 1));
+  let held: ApPick[] | undefined;
+  for (let d = firstDay; d < pool.to; d += DAY) {
+    // New picks on re-pick days only (daily by default); in between the last picks are held, flat or not.
+    const repick = !held || Math.round((d - firstDay) / DAY) % hold === 0;
+    const ps = repick ? autoPilotPicks(pool, d, o, prev, cache) : held!.map((p) => ({ ...p, kept: true }));
+    held = ps;
+    const live = ps.filter((p) => p.cand && p.i !== undefined);
+    const p = ps[0];
+    const day: ApDay = { day: d, isN: p.isN, isSumR: p.isSumR, isMaxDdR: p.isMaxDdR, eligible: p.eligible, trades: [], ...(p.kept ? { kept: true } : {}) };
+    if (live.length) {
+      day.cand = live[0].cand;
+      if (live.length > 1) day.also = live.slice(1).map((x) => x.cand!);
+      // The risk is split equally between the picks: each trade counts 1/K of a full-risk trade.
+      for (const x of live) {
+        const c = pool.cands[x.i!];
+        for (const t of c.ts.slice(lowerBound(c.t, d), lowerBound(c.t, Math.min(d + DAY, pool.to)))) {
+          const tt = live.length > 1 ? { ...t, r: t.r / live.length } : t;
+          day.trades.push(tt);
+          all.push(tt);
+        }
+      }
+    }
+    prev = live[0]?.cand?.key;
+    days.push(day);
+  }
+  return { days, lookbackDays: L / DAY, tested: pool.cands.length, from: firstDay, to: pool.to, trades: all.sort((a, b) => a.tFill - b.tFill) };
+}
+
+/**
+ * What an auto-trader re-optimising every 24 h would have done. At 00:00 UTC of each simulated day it ranks every
+ * candidate on the look-back window only, keeps the profitable ones with enough trades, takes the low-drawdown share of
+ * them (smallest max DD in R) and picks by `rank` (default: the highest net R); it then takes only that pick's entries
+ * during the day. Every pick uses data before the day it trades.
+ */
+export function* autoPilotSteps(inp: OptInput, o: ApOptions = {}): Generator<{ done: number; total: number }, AutoPilot> {
+  const pool: ApPool = yield* apPoolSteps(inp);
+  return apSimulate(pool, o);
+}
+
+/** Run the auto-pilot simulation at once. */
+export function autoPilot(inp: OptInput, o: ApOptions = {}): AutoPilot {
+  const g = autoPilotSteps(inp, o);
+  for (;;) {
+    const x = g.next();
+    if (x.done) return x.value;
+  }
+}
+
+// ── Choosing the pick rule honestly (tune month → check month) ──────────────
+
+export interface ApRuleResult {
+  rule: ApOptions;
+  label: string;
+  /** Net R, max DD (R) and trades on the tune window (where the rule is chosen) and on the later check window. */
+  tune: { sumR: number; ddR: number; n: number; days: number };
+  check: { sumR: number; ddR: number; n: number; days: number };
+}
+export interface ApRuleCompare {
+  rows: ApRuleResult[];
+  /** The rule with the highest tune-window net R: its check-window result is the honest estimate. */
+  chosen: ApRuleResult;
+  /** Today's default rule (lowest third by DD, highest net), for comparison. */
+  baseline: ApRuleResult;
+  tuneFrom: number;
+  checkFrom: number;
+  to: number;
+}
+
+export const AP_RULES: Array<{ label: string; rule: ApOptions }> = (() => {
+  const out: Array<{ label: string; rule: ApOptions }> = [];
+  const rn: Record<ApRank, string> = { net: 'highest net', netDd: 'net ÷ drawdown', score: 'score', lcb: 'shrunk (LCB)' };
+  for (const rank of ['net', 'netDd', 'score'] as ApRank[])
+    for (const ddShare of [1 / 3, 0.5, 1])
+      for (const stick of [0, 0.25])
+        for (const recentDays of [0, 3])
+          for (const minNetR of [0, 5]) {
+            const parts = [`${ddShare >= 1 ? 'any DD' : ddShare === 0.5 ? 'lowest-DD half' : 'lowest-DD third'}`, rn[rank]];
+            if (stick) parts.push('sticky 25 %');
+            if (recentDays) parts.push('up in last 3 days');
+            if (minNetR) parts.push('skip < +5R');
+            out.push({ label: parts.join(' · '), rule: { rank, ddShare, stick, recentDays, minNetR } });
+          }
+  return out;
+})();
+
+/** Net R, max DD and trades of a simulation's trades in [a, b). */
+function apSpan(ap: AutoPilot, a: number, b: number) {
+  let cum = 0;
+  let peak = 0;
+  let dd = 0;
+  let n = 0;
+  for (const t of ap.trades) {
+    if (t.tFill < a || t.tFill >= b) continue;
+    n++;
+    cum += t.r;
+    if (cum > peak) peak = cum;
+    if (peak - cum > dd) dd = peak - cum;
+  }
+  return { sumR: cum, ddR: dd, n, days: Math.round((b - a) / DAY) };
+}
+
+/**
+ * Compare the pick rules without fooling ourselves: every rule runs over the tune window and then the check window
+ * (the last `checkDays`); the winner is chosen on the tune window only, so its check-window result is an honest
+ * estimate of what choosing a rule this way earns on days it has not seen.
+ */
+export function compareApRules(pool: ApPool, base: ApOptions = {}, checkDays = 30, rules = AP_RULES): ApRuleCompare {
+  const L = Math.max(1, base.lookbackDays ?? 14) * DAY;
+  const endDay = Math.ceil(pool.to / DAY) * DAY;
+  const avail = Math.floor((endDay - Math.ceil((pool.from + L) / DAY) * DAY) / DAY);
+  const check = Math.max(1, Math.min(checkDays, Math.floor(avail / 2)));
+  const checkFrom = endDay - check * DAY;
+  const tuneFrom = checkFrom - check * DAY;
+  const cache: ApCache = new Map();
+  const run = (label: string, rule: ApOptions): ApRuleResult => {
+    const ap = apSimulate(pool, { ...base, ...rule, testDays: 2 * check }, cache);
+    return { rule: { ...base, ...rule }, label, tune: apSpan(ap, tuneFrom, checkFrom), check: apSpan(ap, checkFrom, pool.to) };
+  };
+  const rows = rules.map((r) => run(r.label, r.rule)).sort((a, b) => b.tune.sumR - a.tune.sumR);
+  const baseline = run('today’s rule (lowest-DD third · highest net)', { rank: 'net', ddShare: 1 / 3, stick: 0, recentDays: 0, minNetR: 0 });
+  return { rows, chosen: rows[0], baseline, tuneFrom, checkFrom, to: pool.to };
+}
+
+// ── Method lab: which way of picking works, judged month by month ───────────
+
+export interface ApMethod {
+  label: string;
+  rule: ApOptions;
+}
+/** Pick methods compared by the lab (each with the look-back and minimum trades of the lab run). */
+export const AP_METHODS: ApMethod[] = [
+  { label: 'Never trade (the bar to beat)', rule: { minNetR: 1e9 } },
+  { label: 'Daily · highest net (lowest-DD third)', rule: { holdDays: 1, rank: 'net', ddShare: 1 / 3 } },
+  { label: 'Daily · shrunk (LCB)', rule: { holdDays: 1, rank: 'lcb', ddShare: 1 } },
+  { label: 'Daily · shrunk · only real-looking edges', rule: { holdDays: 1, rank: 'lcb', ddShare: 1, edgeGate: true } },
+  { label: 'Daily · consistent in 3 parts · shrunk', rule: { holdDays: 1, rank: 'lcb', ddShare: 1, consistency: 3 } },
+  { label: 'Daily · top-3 shrunk, risk split', rule: { holdDays: 1, rank: 'lcb', ddShare: 1, topK: 3 } },
+  { label: 'Weekly · shrunk · only real-looking edges', rule: { holdDays: 7, rank: 'lcb', ddShare: 1, edgeGate: true } },
+  { label: 'Weekly · top-3 shrunk · consistent, risk split', rule: { holdDays: 7, rank: 'lcb', ddShare: 1, consistency: 3, topK: 3 } },
+  { label: 'Monthly · #1 by score', rule: { holdDays: 30, rank: 'score', ddShare: 1 } },
+  { label: 'Monthly · shrunk · only real-looking edges', rule: { holdDays: 30, rank: 'lcb', ddShare: 1, edgeGate: true } },
+  { label: 'Monthly · top-5 shrunk, risk split', rule: { holdDays: 30, rank: 'lcb', ddShare: 1, topK: 5 } },
+  { label: 'Monthly · top-5 shrunk · consistent · only real edges', rule: { holdDays: 30, rank: 'lcb', ddShare: 1, consistency: 3, topK: 5, edgeGate: true } },
+];
+
+export interface ApLabRow {
+  label: string;
+  rule: ApOptions;
+  /** Net R in each block (out of sample: every pick uses data before its day). */
+  blocks: number[];
+  sumR: number;
+  /** Share of blocks with a profit (blocks with no trade count as not positive). */
+  posShare: number;
+  worst: number;
+  /** Max drawdown of the R curve over all blocks, and trades. */
+  ddR: number;
+  n: number;
+}
+export interface ApLab {
+  rows: ApLabRow[];
+  blockStarts: number[];
+  blockDays: number;
+  /**
+   * The honest "which method?" answer: before each block, the method with the best total R in the blocks before it is
+   * chosen and its next block taken. Its result is what choosing a method this way earns.
+   */
+  meta: { picks: string[]; blocks: number[]; sumR: number; posShare: number };
+}
+
+/** Compare the pick methods on one built pool, in consecutive blocks, plus the honest meta choice between them. */
+export function apMethodLab(pool: ApPool, base: ApOptions = {}, methods = AP_METHODS, blockDays = 30): ApLab {
+  const L = Math.max(1, base.lookbackDays ?? 14) * DAY;
+  const start = Math.ceil((pool.from + L) / DAY) * DAY;
+  const B = Math.max(7, blockDays) * DAY;
+  const nBlocks = Math.max(0, Math.floor((pool.to - start) / B));
+  const blockStarts = Array.from({ length: nBlocks }, (_, j) => start + j * B);
+  const cache: ApCache = new Map();
+  const rows: ApLabRow[] = methods.map((m) => {
+    const ap = apSimulate(pool, { ...base, ...m.rule, testDays: 100_000 }, cache);
+    const blocks = blockStarts.map(() => 0);
+    let cum = 0;
+    let peak = 0;
+    let dd = 0;
+    let n = 0;
+    for (const t of ap.trades) {
+      const j = Math.floor((t.tFill - start) / B);
+      if (j < 0 || j >= nBlocks) continue;
+      blocks[j] += t.r;
+      n++;
+      cum += t.r;
+      if (cum > peak) peak = cum;
+      if (peak - cum > dd) dd = peak - cum;
+    }
+    const sumR = blocks.reduce((a, b) => a + b, 0);
+    return { label: m.label, rule: { ...base, ...m.rule }, blocks, sumR, posShare: nBlocks ? blocks.filter((x) => x > 1e-9).length / nBlocks : 0, worst: nBlocks ? Math.min(...blocks) : 0, ddR: dd, n };
+  });
+  const meta = { picks: [] as string[], blocks: [] as number[], sumR: 0, posShare: 0 };
+  for (let j = 1; j < nBlocks; j++) {
+    let best = 0;
+    let bestV = -Infinity;
+    rows.forEach((r, i) => {
+      const v = r.blocks.slice(0, j).reduce((a, b) => a + b, 0);
+      if (v > bestV) {
+        bestV = v;
+        best = i;
+      }
+    });
+    meta.picks.push(rows[best].label);
+    meta.blocks.push(rows[best].blocks[j]);
+  }
+  meta.sumR = meta.blocks.reduce((a, b) => a + b, 0);
+  meta.posShare = meta.blocks.length ? meta.blocks.filter((x) => x > 1e-9).length / meta.blocks.length : 0;
+  return { rows, blockStarts, blockDays: B / DAY, meta };
 }

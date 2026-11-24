@@ -326,11 +326,15 @@ export function runSevenPatterns(bars: readonly SpBar[], params: Partial<SpParam
       }
     }
     const risk = Math.abs(s.entry - s.stop) || 1e-9;
+    // R from the actual fill: a stop order filled past its level (price already beyond it at the open) has a larger
+    // risk and smaller rewards than the book's 1 R / 2 R, so they are not hard-coded.
+    const r1 = ((s.t1 - s.entry) * s.dir) / risk;
+    const r2 = ((s.t2 - s.entry) * s.dir) / risk;
     let half = false, st = s.stop;
     for (let j = s.fillI!; j < n; j++) {
       const bj = bars[j];
       if (s.dir === 1 ? bj.l <= st : bj.h >= st) {
-        s.outcome = half ? { exitI: j, how: 'be', r: 0.5 } : { exitI: j, how: 'stop', r: ((st - s.entry) * s.dir) / risk };
+        s.outcome = half ? { exitI: j, how: 'be', r: 0.5 * r1 } : { exitI: j, how: 'stop', r: ((st - s.entry) * s.dir) / risk };
         break;
       }
       if (!half && (s.dir === 1 ? bj.h >= s.t1 : bj.l <= s.t1)) {
@@ -338,12 +342,12 @@ export function runSevenPatterns(bars: readonly SpBar[], params: Partial<SpParam
         st = s.entry;
       }
       if (s.dir === 1 ? bj.h >= s.t2 : bj.l <= s.t2) {
-        s.outcome = { exitI: j, how: 't2', r: 1.5 };
+        s.outcome = { exitI: j, how: 't2', r: half ? 0.5 * r1 + 0.5 * r2 : r2 };
         break;
       }
       if (j - s.fillI! >= P.maxHold) {
         const rest = ((bj.c - s.entry) * s.dir) / risk;
-        s.outcome = { exitI: j, how: 'time', r: half ? 0.5 + 0.5 * rest : rest };
+        s.outcome = { exitI: j, how: 'time', r: half ? 0.5 * r1 + 0.5 * rest : rest };
         break;
       }
     }

@@ -3,7 +3,8 @@
  * strategies (one, two or more) act on them:
  *  - 'portfolio': no combination — every trade of every selected strategy in one account;
  *  - 'filter':    entry confluence — a primary trade is kept only if the secondaries agree (all of them, any one, or at
- *                 least two) with an entry on the same market, same side, within ± window of the primary's entry;
+ *                 least two) with an entry on the same market, same side, in the window BEFORE (or at) the primary's
+ *                 entry — never after it, which would confirm trades with a signal not yet known (look-ahead);
  *  - 'exit':      exit logic — an open primary trade is closed early when any secondary enters the opposite way on the
  *                 same market: at that secondary entry's price and time (R recomputed from the primary's entry and stop);
  *  - 'both':      confluence on entry and secondary exits.
@@ -80,7 +81,8 @@ export function combineTrades(trades: readonly BtTrade[], rule: ComboRule): BtTr
       if (arr[mid] < t - rule.windowMs) lo = mid + 1;
       else hi = mid;
     }
-    return lo < arr.length && arr[lo] <= t + rule.windowMs;
+    // Only secondaries already known at the entry (t − window … t): a later one would be look-ahead.
+    return lo < arr.length && arr[lo] <= t;
   };
   const need = rule.agree === 'all' ? secs.length : rule.agree === 'two' ? Math.min(2, secs.length) : 1;
   const out: BtTrade[] = [];

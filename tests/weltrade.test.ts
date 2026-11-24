@@ -8,6 +8,7 @@ import {
   parseWeltradeTick,
   rememberWeltradeSpecs,
   resetWeltradeQueue,
+  setWeltradeFocus,
   WeltradeFeed,
   weltradeHistory,
   weltradeRowSize,
@@ -159,4 +160,27 @@ describe('Weltrade: symbols it does not quote are auto-picked', () => {
     expect(seen.some((x) => x.includes('R_50 is not on Weltrade: using FX-Vol-60'))).toBe(true);
     f.stop();
   });
+});
+
+describe('Weltrade queue priority and retries', () => {
+  beforeEach(() => resetWeltradeQueue());
+  it('the live chart symbol jumps ahead of queued scanner requests; a dropped request is retried', async () => {
+    const order: string[] = [];
+    let drops = 1;
+    const fake = async (u: string) => {
+      const sym = decodeURIComponent(/symbol=([^&]+)/.exec(u)![1]);
+      if (sym === 'CHART_r' && drops-- > 0) throw new TypeError('Failed to fetch');
+      order.push(sym);
+      return new Response(JSON.stringify({ status: 'success', data: [{ t: 1795511100, o: 1, h: 1, l: 1, c: 1 }] }), { status: 200 });
+    };
+    setWeltradeFocus('CHART_r');
+    const scans = ['S1_r', 'S2_r', 'S3_r', 'S4_r'].map((s) => weltradeHistory(s, 300_000, Date.now(), 10, undefined, fake as never, 5));
+    const chart = weltradeHistory('CHART_r', 300_000, Date.now(), 10, undefined, fake as never, 5);
+    const bars = await chart;
+    await Promise.all(scans);
+    expect(bars).toHaveLength(1);
+    // S1 was already running when the chart asked; the chart goes next, before S2–S4.
+    expect(order.indexOf('CHART_r')).toBeLessThanOrEqual(1);
+    expect(order).toHaveLength(5);
+  }, 20_000);
 });
