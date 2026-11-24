@@ -110,7 +110,7 @@ for (const [key, { g, syms, series }] of groups) {
   out[key] = { label: g.label, symbols: syms, bars: series.reduce((a, s) => a + s.length, 0), ...res, testGross: gross, hazard: hz };
   const T = res.test;
   console.log(
-    `\n${g.label} [${syms.join(', ')}] ${((Date.now() - t0) / 1000).toFixed(0)} s\n  verdict ${res.verdict} · passed validation ${res.passed} · top-down kept ${res.topDownKept} · ${res.tried} checked\n` +
+    `\n${g.label} [${syms.join(', ')}] ${((Date.now() - t0) / 1000).toFixed(0)} s\n  verdict ${res.verdict} · passed validation ${res.passed} · top-down kept ${res.topDownKept} · HTF swings kept ${res.htfKept} (entry ${res.params.htfEntry}, exit ${res.params.htfExit}) · ${res.tried} checked\n` +
       `  TEST (unseen): ${T.trades} trades · win ${f2(T.winRate)} % [${f2(T.winLo)}–${f2(T.winHi)}] · ${f2(T.avgR)} R/trade net · t ${f2(T.t)} · PF ${f2(T.pf)} · spike-hit ${f2(T.predHit)} % vs base ${f2(T.baseHit)} %\n` +
       `  test gross ${f2(gross.avgR)} R/trade · validate ${res.validate.trades} tr ${f2(res.validate.avgR)} R · tune ${res.tune.trades} tr ${f2(res.tune.avgR)} R\n` +
       `  spike next bar by bars since the last: ${hz.map((h) => `${h.since}: ${f2(h.pct)} %`).join(' · ')}\n  ${res.note}`,

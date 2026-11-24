@@ -4,7 +4,7 @@
  * none can exist (a driftless random walk; a fair Boom-like index whose spikes come at random).
  */
 import { describe, expect, it } from 'vitest';
-import { runSpikeSniper, spikeForecast, spikeGroup, SPIKE_DEFAULTS, SpikeBar, SpikeParams, walkForwardTune, topDownBias } from '../src/indicators/spikeSniper';
+import { htfSwingLevels, runSpikeSniper, spikeForecast, spikeGroup, SPIKE_DEFAULTS, SpikeBar, SpikeParams, walkForwardTune, topDownBias } from '../src/indicators/spikeSniper';
 import { REPORT_STRATEGIES } from '../src/report/strategies';
 
 const M = 60_000;
@@ -242,5 +242,92 @@ describe('Spike Sniper: no edge where none exists', () => {
     const res = walkForwardTune([boomLike(4000, 41), boomLike(4000, 42)], 'boom', { rounds: 2 });
     expect(res.verdict).not.toBe('edge');
     expect(res.test.trades).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('Spike Sniper: Top-down MTF swing levels for entry / exit', () => {
+  const H = 3_600_000;
+  it('HTF swing levels at a bar come only from completed HTF candles (future swap)', () => {
+    const base = boomLike(6000, 61);
+    const k = 4321;
+    const alt = [...base.slice(0, k), ...boomLike(6000 - k, 99, 1, base[k - 1].c, k)];
+    const a = htfSwingLevels(base, [H, 4 * H]);
+    const b = htfSwingLevels(alt, [H, 4 * H]);
+    for (let t = 0; t < 2; t++) {
+      expect(Array.from(b.hi[t].slice(0, k))).toEqual(Array.from(a.hi[t].slice(0, k)));
+      expect(Array.from(b.lo[t].slice(0, k))).toEqual(Array.from(a.lo[t].slice(0, k)));
+    }
+    // Levels exist and the high is above the low.
+    const i = 5000;
+    expect(a.hi[0][i]).toBeGreaterThan(a.lo[0][i]);
+  });
+
+  it('a confirmed HTF swing high is the highest high of its candle and the ones after it', () => {
+    // 1H candles from 1m bars: a peak in hour 5, lower hours around it.
+    const bars: SpikeBar[] = [];
+    const hourHigh = [10, 11, 12, 13, 14, 20, 15, 14, 13, 12, 11, 10];
+    hourHigh.forEach((hh, h) => {
+      for (let m = 0; m < 60; m++) bars.push({ t: T0 + (h * 60 + m) * M, o: hh - 1, h: m === 30 ? hh : hh - 0.5, l: hh - 2, c: hh - 1 });
+    });
+    const sw = htfSwingLevels(bars, [H]);
+    // Confirmed after 3 more completed hours (hours 6–8 done → visible from the first bar of hour 9).
+    expect(Number.isNaN(sw.hi[0][9 * 60 - 1])).toBe(true);
+    expect(sw.hi[0][9 * 60]).toBe(20);
+  });
+
+  it('real HTF history (before the chart) gives swings from the first bar; unfinished candles stay hidden', () => {
+    const H4 = 4 * H;
+    // 4H history: 20 candles before the chart with a clear swing high (index 10) and swing low (index 15).
+    const t0 = T0 - 20 * H4;
+    const ext = Array.from({ length: 20 }, (_, k) => {
+      const hh = k === 10 ? 130 : 110 - Math.abs(k - 10);
+      const ll = k === 15 ? 80 : 95 + Math.abs(k - 15) * 0.1;
+      return { t: t0 + k * H4, o: 100, h: hh, l: ll, c: 100 };
+    });
+    const chart = boomLike(600, 5, 1, 100);
+    const sw = htfSwingLevels(chart, [H4], 3, { [H4]: ext });
+    expect(sw.hi[0][0]).toBeGreaterThanOrEqual(130);
+    expect(sw.lo[0][0]).toBeLessThanOrEqual(80);
+    // A history candle that is still forming at bar 0 (opens 1 h before it) is not used at bar 0.
+    const forming = [...ext, { t: T0 - H, o: 100, h: 999, l: 1, c: 100 }];
+    const sw2 = htfSwingLevels(chart, [H4], 3, { [H4]: forming });
+    expect(sw2.hi[0][0]).toBe(sw.hi[0][0]);
+    expect(sw2.lo[0][0]).toBe(sw.lo[0][0]);
+    // Without history the chart alone (10 hours) cannot confirm a 4H swing.
+    expect(Number.isNaN(htfSwingLevels(chart, [H4]).hi[0][599])).toBe(true);
+    // History overlapping the chart is replaced by the chart's own candles (so a wrong history candle has no effect).
+    const wrong = [...ext, { t: T0 + H4, o: 0, h: 5000, l: -5000, c: 0 }];
+    expect(Array.from(htfSwingLevels(chart, [H4], 3, { [H4]: wrong }).hi[0])).toEqual(Array.from(sw.hi[0]));
+  });
+
+  it('the engine stays causal with the HTF entry and exit on, and the HTF target is an HTF level', () => {
+    const p: SpikeParams = { ...SPIKE_DEFAULTS, htfEntry: 'discount', htfExit: 'stopTarget' };
+    const base = boomLike(6000, 71);
+    const k = 4800;
+    const alt = [...base.slice(0, k), ...boomLike(6000 - k, 7171, 1, base[k - 1].c, k)];
+    const a = runSpikeSniper(base, p, 'boom');
+    const b = runSpikeSniper(alt, p, 'boom');
+    const key = (t: (typeof a.trades)[number]) => `${t.i}|${t.entry}|${t.stop}|${t.target}`;
+    expect(b.trades.filter((t) => t.iFill < k).map(key)).toEqual(a.trades.filter((t) => t.iFill < k).map(key));
+    const sw = htfSwingLevels(base);
+    const lv = (i: number) => sw.tfs.flatMap((_, q) => [sw.hi[q][i], sw.lo[q][i]]);
+    const plain = runSpikeSniper(base, { ...SPIKE_DEFAULTS }, 'boom');
+    let onLevels = 0;
+    for (const t of a.trades.filter((x) => x.status !== 'pending')) {
+      // Either an HTF swing level known at the signal, or the normal tpR × risk target.
+      const onLevel = lv(t.i).some((v) => Math.abs(v - t.target) < 1e-9);
+      const risk = (t.entry - t.stop) * t.dir;
+      const normal = Math.abs((t.target - t.entry) * t.dir - p.tpR * risk) < 1e-6 * Math.max(1, t.entry);
+      expect(onLevel || normal).toBe(true);
+      if (onLevel) onLevels++;
+      expect((t.entry - t.stop) * t.dir).toBeGreaterThan(0);
+      expect((t.target - t.entry) * t.dir).toBeGreaterThan(0);
+    }
+    expect(onLevels).toBeGreaterThan(0);
+    // The discount filter only removes signals: every HTF-entry signal is a plain signal bar too.
+    const disc = runSpikeSniper(base, { ...SPIKE_DEFAULTS, htfEntry: 'discount' }, 'boom');
+    const plainBars = new Set(plain.trades.map((t) => t.i));
+    expect(disc.trades.length).toBeLessThanOrEqual(plain.trades.length + 5);
+    expect(disc.trades.filter((t) => plainBars.has(t.i)).length).toBeGreaterThan(0);
   });
 });

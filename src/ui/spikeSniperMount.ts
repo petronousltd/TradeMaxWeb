@@ -10,7 +10,8 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { perfStats } from '../indicators/perfStats';
-import { runSpikeSniper, SPIKE_DEFAULTS, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, SpikeParams, spikeParamsFor, SpikeResult, walkForwardTune, TuneResult } from '../indicators/spikeSniper';
+import { fetchHistoryBars, hasHistory } from '../feeds/history';
+import { barMsOf, htfSwingLevels, HtfSwings, htfTfsFor, runSpikeSniper, spikePrep, SPIKE_DEFAULTS, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, SpikeParams, spikeParamsFor, SpikeResult, walkForwardTune, TuneResult } from '../indicators/spikeSniper';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
@@ -24,9 +25,12 @@ interface SpikeUi {
   alerts: boolean;
   spikes: boolean;
   weak: boolean;
+  /** Draw the Top-down MTF 1H / 4H / 1D swing levels. */
+  htfLines: boolean;
   p: SpikeParams;
 }
-const DEF: SpikeUi = { on: false, tested: true, alerts: true, spikes: true, weak: false, p: { ...SPIKE_DEFAULTS } };
+const DEF: SpikeUi = { on: false, tested: true, alerts: true, spikes: true, weak: false, htfLines: true, p: { ...SPIKE_DEFAULTS } };
+const HTF_NAME: Record<number, string> = { 3_600_000: '1H', 14_400_000: '4H', 86_400_000: '1D' };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const fR = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}R` : '–');
@@ -34,7 +38,7 @@ const f1 = (v: number | undefined, d = 1) => (v !== undefined && Number.isFinite
 /** Decimals for a price of this size. */
 const decOf = (p: number) => (Math.abs(p) >= 1000 ? 2 : Math.abs(p) >= 10 ? 3 : 5);
 
-type Cache = { key: string; t: number[]; r: SpikeResult; p: SpikeParams; fc: SpikeForecast[]; sym: string };
+type Cache = { key: string; t: number[]; r: SpikeResult; p: SpikeParams; fc: SpikeForecast[]; sym: string; htf?: HtfSwings };
 
 export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
@@ -72,6 +76,42 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
   });
 
   const symbol = () => app.feed?.symbol ?? '';
+
+  // ── Real 1H / 4H / 1D history (as the Top-down MTF panel loads it): the chart holds ~1,200 bars, too few for 4H /
+  // 1D swings to confirm. Loaded in the background per feed · symbol, refreshed every 10 min; closed candles only. ──
+  const HTF_COUNT: Record<number, number> = { 3_600_000: 300, 14_400_000: 200, 86_400_000: 150 };
+  let htfHist: { key: string; at: number; c: Record<number, Array<{ t: number; o: number; h: number; l: number; c: number }>> } | undefined;
+  let htfBusy = '';
+  const loadHtf = (tfs: number[]) => {
+    const feed = app.feed;
+    const grid = app.grid;
+    if (!feed || !grid || !hasHistory(feed)) return;
+    const key = `${feed.feedKind}|${feed.symbol}|${tfs.join(',')}`;
+    if (htfBusy === key || (htfHist?.key === key && Date.now() - htfHist.at < 600_000)) return;
+    htfBusy = key;
+    void (async () => {
+      const c: Record<number, Array<{ t: number; o: number; h: number; l: number; c: number }>> = {};
+      for (const tf of tfs) {
+        try {
+          const now = Date.now();
+          c[tf] = (await fetchHistoryBars(feed, tf, grid, HTF_COUNT[tf] ?? 200)).filter((b) => b.start + tf <= now).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
+        } catch {
+          c[tf] = [];
+        }
+        // The user switched market while it loaded: drop it.
+        if (app.feed !== feed) {
+          htfBusy = '';
+          return;
+        }
+      }
+      htfHist = { key, at: Date.now(), c };
+      htfBusy = '';
+      cache = undefined;
+      app.dirty = true;
+      render();
+    })();
+  };
+
   const result = (): Cache | undefined => {
     const sym = symbol();
     const g = spikeGroup(sym);
@@ -80,17 +120,25 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
     if (fp.length < 150) return undefined;
     const last = fp[fp.length - 1];
     const p = spikeParamsFor(g.key, { p: S.p, tested: S.tested });
-    const key = `${JSON.stringify(p)}|${sym}|${fp.length}|${fp[0].start}|${last.start}|${last.close}`;
+    const needHtf = S.htfLines || p.htfEntry !== 'off' || p.htfExit !== 'off';
+    const tfs = htfTfsFor(fp.length > 1 ? fp[fp.length - 1].start - fp[fp.length - 2].start : 60_000);
+    if (needHtf && tfs.length) loadHtf(tfs);
+    const key = `${JSON.stringify(p)}|${S.htfLines}|${htfHist?.key ?? ''}|${htfHist?.at ?? 0}|${sym}|${fp.length}|${fp[0].start}|${last.start}|${last.close}`;
     if (cache?.key === key) return cache;
     const bars = fp.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
-    const r = runSpikeSniper(bars, p, g.family);
+    const prep = spikePrep(bars, p.win);
+    if (needHtf) {
+      const ext = htfHist && htfHist.key.startsWith(`${app.feed?.feedKind}|${sym}|`) ? htfHist.c : undefined;
+      prep.htf = htfSwingLevels(bars, htfTfsFor(barMsOf(bars)), 3, ext);
+    }
+    const r = runSpikeSniper(bars, p, g.family, prep);
     const fc = spikeForecast(
       bars,
       r,
       p,
       fp.map((b) => b.volume),
     );
-    cache = { key, t: bars.map((b) => b.t), r, p, fc, sym };
+    cache = { key, t: bars.map((b) => b.t), r, p, fc, sym, htf: S.htfLines ? prep.htf : undefined };
     alertNew(cache);
     queueMicrotask(render);
     return cache;
@@ -160,6 +208,23 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
     g.rect(0, top, xR, tr.priceBottom - top);
     g.clip();
     g.font = '10px Inter, system-ui, sans-serif';
+    // Top-down MTF swing levels (1H / 4H / 1D) known at the last closed bar: what the HTF entry / exit use.
+    if (c.htf) {
+      const li = t.length - 1;
+      c.htf.tfs.forEach((tf, q) => {
+        for (const [v, hi] of [
+          [c.htf!.hi[q][li], true],
+          [c.htf!.lo[q][li], false],
+        ] as Array<[number, boolean]>) {
+          if (!Number.isFinite(v)) continue;
+          const y = tr.pToY(v);
+          const col = hi ? 'rgba(239,83,80,.75)' : 'rgba(38,166,154,.75)';
+          line(g, 0, xR, y, col, [8, 4]);
+          g.fillStyle = col;
+          g.fillText(`${HTF_NAME[tf] ?? `${tf / 3_600_000}H`} swing ${hi ? 'high' : 'low'} ${v.toFixed(d)}`, 6 + q * 4, y + (hi ? -3 : 11));
+        }
+      });
+    }
     // Key levels: where spikes started / ended repeatedly.
     for (const L of r.levels) {
       if (!L.valid && !S.weak) continue;
@@ -260,9 +325,9 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
       ? `<table class="spk-t"><tr><th>Group (unseen test, net)</th><th>Verdict</th><th>Trades</th><th>Win</th><th>R / trade</th><th>t</th><th>Spike came / any bar</th></tr>${groups
           .map(
             ([k, row]) =>
-              `<tr${g?.key === k ? ' class="spk-cur"' : ''}><td>${esc(row.label)}</td><td>${esc(row.verdict)}${row.topDownKept ? ' · TD' : ''}</td><td>${row.test.trades}</td><td>${f1(row.test.winRate)}%</td><td>${fR(row.test.avgR)}</td><td>${f1(row.test.t, 2)}</td><td>${f1(row.test.predHit, 0)}% / ${f1(row.test.baseHit, 0)}%</td></tr>`,
+              `<tr${g?.key === k ? ' class="spk-cur"' : ''}><td>${esc(row.label)}</td><td>${esc(row.verdict)}${row.topDownKept ? ' · TD' : ''}${row.htfKept ? ` · HTF ${esc(row.params.htfEntry)}/${esc(row.params.htfExit)}` : ''}</td><td>${row.test.trades}</td><td>${f1(row.test.winRate)}%</td><td>${fR(row.test.avgR)}</td><td>${f1(row.test.t, 2)}</td><td>${f1(row.test.predHit, 0)}% / ${f1(row.test.baseHit, 0)}%</td></tr>`,
           )
-          .join('')}</table><div class="spk-note">Walk-forward study ${esc(String(SPIKE_STUDY.generated ?? '').slice(0, 10))}, 1m: tuned on the oldest 50 %, validated on the next 20 %, tested once on the newest 30 %. Cost: ${f1((SPIKE_STUDY.costScale ?? 0.1) * 100, 0)} % of a median bar range per trade. TD = top-down filter kept (it improved validation).</div>`
+          .join('')}</table><div class="spk-note">Walk-forward study ${esc(String(SPIKE_STUDY.generated ?? '').slice(0, 10))}, 1m: tuned on the oldest 50 %, validated on the next 20 %, tested once on the newest 30 %. Cost: ${f1((SPIKE_STUDY.costScale ?? 0.1) * 100, 0)} % of a median bar range per trade. TD = top-down filter kept; HTF = 1H / 4H / 1D swing entry / exit kept (each only when it improved validation).</div>`
       : '<div class="spk-note">No walk-forward study yet (scripts/spikeSniperStudy.ts).</div>';
     const fcHtml = c?.fc.length
       ? c.fc
@@ -279,7 +344,7 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
           : `<div class="spk-note">${esc(tuned.msg ?? '')}</div>`
         : '';
     const html = `<div class="spk-win">
-<div class="spk-row"><label><input type="checkbox" data-spk="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-spk="tested" ${S.tested ? 'checked' : ''}> Tuned settings for the group</label><label><input type="checkbox" data-spk="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label><label><input type="checkbox" data-spk="spikes" ${S.spikes ? 'checked' : ''}> Past spikes</label><label><input type="checkbox" data-spk="weak" ${S.weak ? 'checked' : ''}> Levels not yet valid</label></div>
+<div class="spk-row"><label><input type="checkbox" data-spk="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-spk="tested" ${S.tested ? 'checked' : ''}> Tuned settings for the group</label><label><input type="checkbox" data-spk="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label><label><input type="checkbox" data-spk="spikes" ${S.spikes ? 'checked' : ''}> Past spikes</label><label><input type="checkbox" data-spk="weak" ${S.weak ? 'checked' : ''}> Levels not yet valid</label><label><input type="checkbox" data-spk="htfLines" ${S.htfLines ? 'checked' : ''}> 1H / 4H / 1D swing levels</label></div>
 ${perfPanelSettingsHtml('spikeSniper')}
 <div class="spk-note">${g ? `${esc(sym)} → <b>${esc(g.label)}</b>.` : `<b>${esc(sym || 'No symbol')}</b> is not a synthetic market: Spike Sniper runs on Deriv synthetics (Boom, Crash, Jump, Step, Volatility) and Weltrade SyntX (GainX, PainX, SFX-Vol, BreakX, SwitchX, TrendX, FX-Vol, FlipX) only.`} A key level is a price where spikes started or ended at least ${(c?.p ?? p).minTouches} times and that has held; a return to it flags the next spike (entry at the next bar's open, stop beyond the level).</div>
 <div class="spk-h">Where the next spike is expected</div>${fcHtml}
@@ -296,7 +361,18 @@ ${num('spikeK', 'Spike threshold (× range or z)')}${num('win', 'Scale window (b
       ['r', 'R multiple'],
       ['spike', 'Share of the level’s median spike'],
     ])}</label>
-${num('tpR', 'Target, R')}${num('tpSpike', 'Target, share of the spike')}${num('maxHold', 'Max bars in trade')}${num('cooldown', 'Bars between trades at a level')}${num('topDown', 'Top-down HTF (× chart bar, 0 = off)')}${num('tdLen', 'Top-down mean length (HTF closes)')}</details>
+${num('tpR', 'Target, R')}${num('tpSpike', 'Target, share of the spike')}${num('maxHold', 'Max bars in trade')}${num('cooldown', 'Bars between trades at a level')}${num('topDown', 'Top-down HTF (× chart bar, 0 = off)')}${num('tdLen', 'Top-down mean length (HTF closes)')}
+<label class="spk-row"><span>Entry by 1H / 4H / 1D swings</span>${sel('htfEntry', [
+      ['off', 'Off'],
+      ['discount', 'Long in the 1H discount, short in the premium'],
+      ['confluence', 'Spike level at an HTF swing level'],
+    ])}</label>
+<label class="spk-row"><span>Exit by 1H / 4H / 1D swings</span>${sel('htfExit', [
+      ['off', 'Off'],
+      ['target', 'Target the next HTF swing level'],
+      ['stopTarget', 'Stop beyond the 1H swing + next HTF swing target'],
+    ])}</label>
+${num('htfTolK', 'HTF confluence distance (× range)')}${num('htfMinRR', 'HTF target at least (R)')}${num('htfMaxRisk', 'HTF stop at most (× range)')}</details>
 <div class="spk-note">Synthetic indices are generated by a random number generator: spike timing has no memory, so levels (or any model) may not predict it — the study above says whether anything survived on unseen data. Chart results are gross; the study is net of the stated cost. Signals only; nothing is traded.</div></div>`;
     for (const b of bodies) b.innerHTML = html;
   }
@@ -304,7 +380,7 @@ ${num('tpR', 'Target, R')}${num('tpSpike', 'Target, share of the spike')}${num('
     const el = e.target as HTMLInputElement;
     const k = el.dataset.spk;
     if (!k) return;
-    if (k === 'on' || k === 'tested' || k === 'alerts' || k === 'spikes' || k === 'weak') (S as unknown as Record<string, boolean>)[k] = el.checked;
+    if (k === 'on' || k === 'tested' || k === 'alerts' || k === 'spikes' || k === 'weak' || k === 'htfLines') (S as unknown as Record<string, boolean>)[k] = el.checked;
     else {
       const cur = (S.p as unknown as Record<string, unknown>)[k];
       const v = typeof cur === 'number' ? Number(el.value) : el.value;

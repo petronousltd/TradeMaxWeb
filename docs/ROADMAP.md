@@ -645,6 +645,16 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.77 — Spike Sniper: top-down 1H / 4H / 1D swing levels for entry and exit
+
+- Spike Sniper loads real 1H, 4H and 1D history (as the Top-down MTF panel does) and uses those swing levels from
+  completed higher-timeframe candles only: entry filter ('discount' = long in the lower half / short in the upper half
+  of the 1H swing range; 'confluence' = the spike level near an HTF swing) and exit (target at the nearest HTF swing
+  beyond a minimum R; optional stop beyond the 1H swing). Kept only where it beats the plain version on validation.
+- Walk-forward study re-run (tune → validate → one unseen test): weak edges on Deriv Jump (13 test trades, 61.5 % won,
+  +1.02R), Weltrade Jump (24, +0.82R) and Deriv Step (25, +0.04R); none on Boom / Crash, Volatility, GainX / PainX.
+  Samples are small — paper-trade before risking money.
+
 ## v1.42.76 — Original setup drawings in the Report, ⚙ strategy inputs, breakeven / trailing stops, Spike Sniper
 
 - Report chart: every trade carries its strategy's own setup drawing — the same objects its chart overlay draws (POI

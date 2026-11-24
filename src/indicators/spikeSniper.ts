@@ -102,6 +102,21 @@ export interface SpikeParams {
   topDown: number;
   /** HTF closes in the bias mean. */
   tdLen: number;
+  /**
+   * Top-down MTF swing levels (the panel's 1H / 4H / 1D swings, from completed HTF candles only) for the entry:
+   * 'discount' = long only in the lower half of the 1H swing range, short only in the upper half (the panel's "good
+   * location"); 'confluence' = the spike level must sit within htfTolK × scale of an HTF swing level.
+   */
+  htfEntry: 'off' | 'discount' | 'confluence';
+  /**
+   * ... and for the exit: 'target' = the nearest HTF swing level beyond entry + htfMinRR × risk (else the normal
+   * target); 'stopTarget' = also the stop beyond the 1H swing (the panel's invalidation) when that risk ≤ htfMaxRisk ×
+   * scale and it is wider than the level stop.
+   */
+  htfExit: 'off' | 'target' | 'stopTarget';
+  htfTolK: number;
+  htfMinRR: number;
+  htfMaxRisk: number;
 }
 
 export const SPIKE_DEFAULTS: SpikeParams = {
@@ -124,6 +139,11 @@ export const SPIKE_DEFAULTS: SpikeParams = {
   useEnds: true,
   topDown: 0,
   tdLen: 10,
+  htfEntry: 'off',
+  htfExit: 'off',
+  htfTolK: 3,
+  htfMinRR: 1,
+  htfMaxRisk: 40,
 };
 
 export interface Spike {
@@ -255,6 +275,8 @@ export interface SpikePrep {
   /** Median and MAD (×1.4826) of the previous win close-to-close returns. */
   medR: Float64Array;
   madR: Float64Array;
+  /** HTF swing levels (filled on first use). */
+  htf?: HtfSwings;
 }
 
 /** Per-bar scales from bars before each bar only (no look-ahead). Reusable across parameter sets with the same win. */
@@ -348,6 +370,89 @@ export function topDownBias(bars: readonly SpikeBar[], mult: number, len: number
   return out;
 }
 
+export interface HtfSwings {
+  /** HTF candle lengths (ms), smallest first. */
+  tfs: number[];
+  /** Per HTF: the last confirmed swing high / low known at each chart bar (NaN = none yet), as the Top-down MTF panel
+   *  reads it (pivot = piv candles each side; the high extended by any higher high since, the low likewise). */
+  hi: Float64Array[];
+  lo: Float64Array[];
+}
+
+const H_MS = 3_600_000;
+/** The HTFs for a chart bar: 1H / 4H / 1D (the panel's swing levels), keeping those ≥ 4 chart bars. */
+export const htfTfsFor = (barMs: number): number[] => [H_MS, 4 * H_MS, 24 * H_MS].filter((t) => t >= 4 * barMs);
+
+/** Complete UTC buckets of `tf` built from the chart bars (the first, possibly partial, bucket and the unfinished last one are left out). */
+function bucketsOf(bars: readonly SpikeBar[], tf: number): SpikeBar[] {
+  const out: SpikeBar[] = [];
+  let cur: SpikeBar | undefined;
+  for (const b of bars) {
+    const k = Math.floor(b.t / tf) * tf;
+    if (!cur || cur.t !== k) {
+      if (cur) out.push(cur);
+      cur = { t: k, o: b.o, h: b.h, l: b.l, c: b.c };
+    } else {
+      cur.h = Math.max(cur.h, b.h);
+      cur.l = Math.min(cur.l, b.l);
+      cur.c = b.c;
+    }
+  }
+  // cur (the last bucket) may still be forming: it is revealed by the time rule below anyway, so keep it.
+  if (cur) out.push(cur);
+  return bars.length && out.length && out[0].t < bars[0].t ? out.slice(1) : out;
+}
+
+/**
+ * HTF swing levels per chart bar from COMPLETED HTF candles only: a candle opening at T counts from the first chart
+ * bar opening at or after T + tf, so bar i never sees an unfinished HTF candle. `ext`: real HTF history per tf (e.g.
+ * the venue's 1H / 4H / 1D candles, which reach further back than the chart); the chart's own complete buckets
+ * replace / extend it for the times the chart covers.
+ */
+export function htfSwingLevels(bars: readonly SpikeBar[], tfs: readonly number[] = htfTfsFor(barMsOf(bars)), piv = 3, ext?: Readonly<Record<number, readonly SpikeBar[]>>): HtfSwings {
+  const n = bars.length;
+  const out: HtfSwings = { tfs: [...tfs], hi: [], lo: [] };
+  for (const tf of tfs) {
+    const own = bucketsOf(bars, tf);
+    const byT = new Map<number, SpikeBar>();
+    for (const c of ext?.[tf] ?? []) if (Number.isFinite(c.h) && Number.isFinite(c.l)) byT.set(c.t, c);
+    for (const c of own) byT.set(c.t, c);
+    const candles = [...byT.values()].sort((a, b) => a.t - b.t);
+    const hiA = new Float64Array(n).fill(NaN);
+    const loA = new Float64Array(n).fill(NaN);
+    const hs: number[] = [];
+    const ls: number[] = [];
+    let swH = NaN;
+    let swL = NaN;
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      while (j < candles.length && candles[j].t + tf <= bars[i].t) {
+        const c = candles[j++];
+        hs.push(c.h);
+        ls.push(c.l);
+        if (Number.isFinite(swH)) swH = Math.max(swH, c.h);
+        if (Number.isFinite(swL)) swL = Math.min(swL, c.l);
+        const k = hs.length - 1 - piv;
+        if (k - piv >= 0) {
+          let isH = true;
+          let isL = true;
+          for (let q = 1; q <= piv; q++) {
+            if (!(hs[k] > hs[k - q] && hs[k] >= hs[k + q])) isH = false;
+            if (!(ls[k] < ls[k - q] && ls[k] <= ls[k + q])) isL = false;
+          }
+          if (isH) swH = Math.max(...hs.slice(k));
+          if (isL) swL = Math.min(...ls.slice(k));
+        }
+      }
+      hiA[i] = swH;
+      loA[i] = swL;
+    }
+    out.hi.push(hiA);
+    out.lo.push(loA);
+  }
+  return out;
+}
+
 const MAX_LEVELS = 60;
 
 /** Recency-weighted touch score of a level at bar i. */
@@ -364,6 +469,41 @@ export function runSpikeSniper(bars: readonly SpikeBar[], p: SpikeParams, family
   const spikeAt = new Map<number, Spike>();
   for (const s of spikes) spikeAt.set(s.i, s);
   const bias = p.topDown > 1 ? topDownBias(bars, p.topDown, Math.max(2, p.tdLen)) : undefined;
+  const useHtf = p.htfEntry !== 'off' || p.htfExit !== 'off';
+  const htf = useHtf ? (pr.htf ??= htfSwingLevels(bars)) : undefined;
+  /** HTF swing levels known at bar i (every HTF, highs and lows). */
+  const htfAt = (i: number): number[] => {
+    const o: number[] = [];
+    if (htf) for (let k = 0; k < htf.tfs.length; k++) for (const v of [htf.hi[k][i], htf.lo[k][i]]) if (Number.isFinite(v)) o.push(v);
+    return o;
+  };
+  /** Entry filter from the HTF swings (true = take it). */
+  const htfOkEntry = (i: number, d: 1 | -1, lvl: number, s: number): boolean => {
+    if (!htf || p.htfEntry === 'off') return true;
+    if (p.htfEntry === 'confluence') return htfAt(i).some((v) => Math.abs(v - lvl) <= p.htfTolK * s);
+    const hi = htf.hi[0]?.[i];
+    const lo = htf.lo[0]?.[i];
+    if (!(hi > lo)) return false;
+    const pos = (bars[i].c - lo) / (hi - lo);
+    return d === 1 ? pos <= 0.5 : pos >= 0.5;
+  };
+  /** Stop and target with the HTF exit (stop / target as given when off or not usable). */
+  const htfExit = (i: number, d: 1 | -1, entry: number, stop: number, target: number, s: number): [number, number] => {
+    if (!htf || p.htfExit === 'off') return [stop, target];
+    let st = stop;
+    if (p.htfExit === 'stopTarget') {
+      const sw = d === 1 ? htf.lo[0]?.[i] : htf.hi[0]?.[i];
+      const cand = Number.isFinite(sw) ? sw - d * 0.2 * s : NaN;
+      const risk = (entry - cand) * d;
+      if (risk > (entry - stop) * d && risk <= p.htfMaxRisk * s) st = cand;
+    }
+    const risk = (entry - st) * d;
+    const beyond = htfAt(i)
+      .filter((v) => (v - entry) * d >= p.htfMinRR * risk)
+      .sort((a, b) => (a - b) * d);
+    const tg = beyond.length ? beyond[0] : entry + ((target - entry) / ((entry - stop) * d)) * risk;
+    return [st, tg];
+  };
   let levels: SpikeLevel[] = [];
   const broken: SpikeLevel[] = [];
   const trades: SpikeTrade[] = [];
@@ -457,13 +597,17 @@ export function runSpikeSniper(bars: readonly SpikeBar[], p: SpikeParams, family
       if (L.testI === undefined) L.testI = i;
       if (!valid || spikeAt.has(i) || i <= busyUntil || i - L.lastTrade < p.cooldown) continue;
       if (bias && bias[i] !== d) continue;
+      if (!htfOkEntry(i, d, L.p, s)) continue;
       const stop = L.p - d * p.stopK * s;
       const base = { i, iFill: i + 1, dir: d, level: L.p, levelId: L.id, touches: L.touches.length, born: L.born, stop, scale: s };
       if (i + 1 >= n) {
         // Signal on the last closed bar: the fill is the next bar's open (not here yet). Shown, never counted.
         const risk = (b.c - stop) * d;
         const tgt = p.tpMode === 'spike' ? p.tpSpike * median(L.sizes) : p.tpR * risk;
-        if (risk > 0 && tgt > 0) trades.push({ ...base, entry: b.c, target: b.c + d * tgt, status: 'pending' });
+        if (risk > 0 && tgt > 0) {
+          const [st2, tg2] = htfExit(i, d, b.c, stop, b.c + d * tgt, s);
+          trades.push({ ...base, stop: st2, entry: b.c, target: tg2, status: 'pending' });
+        }
         continue;
       }
       const entry = bars[i + 1].o;
@@ -471,7 +615,9 @@ export function runSpikeSniper(bars: readonly SpikeBar[], p: SpikeParams, family
       if (!(risk > 0)) continue;
       const tgtDist = p.tpMode === 'spike' ? p.tpSpike * median(L.sizes) : p.tpR * risk;
       if (!(tgtDist > 0)) continue;
-      const T: SpikeTrade = { ...base, entry, target: entry + d * tgtDist, status: 'open' };
+      const [st2, tg2] = htfExit(i, d, entry, stop, entry + d * tgtDist, s);
+      if (!((entry - st2) * d > 0 && (tg2 - entry) * d > 0)) continue;
+      const T: SpikeTrade = { ...base, stop: st2, entry, target: tg2, status: 'open' };
       busyUntil = simulate(T);
       L.lastTrade = i;
       trades.push(T);
@@ -634,6 +780,8 @@ export interface TuneOpts {
   grid?: Partial<Record<keyof SpikeParams, ReadonlyArray<number | string | boolean>>>;
   /** Top-down HTF multiples tried on the chosen set (kept only if validation improves). */
   topDowns?: number[];
+  /** HTF swing entry / exit variants tried (kept only if validation passes and improves). [] = skip. */
+  htfVariants?: Array<Partial<SpikeParams>>;
   base?: SpikeParams;
 }
 
@@ -646,6 +794,8 @@ export interface TuneResult {
   passed: boolean;
   /** The top-down filter improved validation and is part of params. */
   topDownKept: boolean;
+  /** The HTF swing entry / exit (Top-down MTF levels) improved validation and is part of params. */
+  htfKept: boolean;
   rounds: number;
   tried: number;
   tune: SegStats;
@@ -793,7 +943,7 @@ export function walkForwardTune(series: readonly SpikeBar[][], family: SpikeFami
     }
     return e;
   };
-  let cands = expand({ ...(o.base ?? SPIKE_DEFAULTS), topDown: 0 }, grid);
+  let cands = expand({ ...(o.base ?? SPIKE_DEFAULTS), topDown: 0, htfEntry: 'off', htfExit: 'off' }, grid);
   let chosen: { p: SpikeParams; segs: [Seg, Seg, Seg] } | undefined;
   let round = 0;
   let tried = 0;
@@ -825,19 +975,48 @@ export function walkForwardTune(series: readonly SpikeBar[][], family: SpikeFami
       }
     }
   }
-  const pool = [...seen.values()].filter((x) => x.p.topDown === 0);
-  const best = chosen ?? pool.sort((a, b) => b.score - a.score)[0];
+  // HTF swing entry / exit (the Top-down MTF panel's 1H / 4H / 1D swings): variants of the chosen set (or, when none
+  // passed, of the best sets on tune), ranked on tune; the first that passes validation AND beats the plain set's
+  // validation is kept. The test part is still untouched.
+  let htfKept = false;
+  const plain = [...seen.values()].filter((x) => x.p.topDown === 0 && x.p.htfEntry === 'off' && x.p.htfExit === 'off' && Number.isFinite(x.score)).sort((a, b) => b.score - a.score);
+  const variants = o.htfVariants ?? [
+    { htfEntry: 'discount' },
+    { htfEntry: 'confluence' },
+    { htfExit: 'target' },
+    { htfExit: 'stopTarget' },
+    { htfEntry: 'discount', htfExit: 'target' },
+    { htfEntry: 'discount', htfExit: 'stopTarget' },
+    { htfEntry: 'confluence', htfExit: 'target' },
+  ];
+  if (variants.length) {
+    const seeds = chosen ? [chosen] : plain.slice(0, 4);
+    const v0 = chosen ? st(chosen.segs[1]).avgR : -Infinity;
+    const vs = seeds.flatMap((c) => variants.map((v) => evalP({ ...c.p, ...v } as SpikeParams))).filter((x) => Number.isFinite(x.score)).sort((a, b) => b.score - a.score);
+    for (const e of vs) {
+      tried++;
+      const v = st(e.segs[1]);
+      if (passes(e.segs[1]) && v.avgR > v0) {
+        chosen = e;
+        htfKept = true;
+        break;
+      }
+    }
+  }
+  const best = chosen ?? plain[0] ?? [...seen.values()][0];
   const test = st(best.segs[2]);
   const verdict: TuneResult['verdict'] = !chosen || test.avgR <= 0 || test.trades < 5 ? 'none' : test.t >= 1.65 && test.trades >= minTrades ? 'edge' : 'weak';
-  const td = topDownKept ? ` Top-down ${best.p.topDown}× kept (it improved validation).` : chosen ? ' Top-down left off (it did not improve validation).' : '';
+  const td =
+    (topDownKept ? ` Top-down ${best.p.topDown}× kept (it improved validation).` : chosen ? ' Top-down left off (it did not improve validation).' : '') +
+    (htfKept ? ` HTF swings kept (entry ${best.p.htfEntry}, exit ${best.p.htfExit}): they improved validation.` : chosen ? ' HTF swing entry / exit left off (no improvement on validation).' : ' HTF swing entry / exit did not pass validation either.');
   const note = !chosen
-    ? `No parameter set passed validation in ${round} round(s) (${seen.size} sets tried): no edge. The test row is the best set on the tune part, for information only.`
+    ? `No parameter set passed validation in ${round} round(s) (${seen.size} sets tried): no edge.${td} The test row is the best set on the tune part, for information only.`
     : verdict === 'edge'
       ? `Passed validation in round ${round}; the unseen test is positive and significant (t ${test.t.toFixed(2)}).${td}`
       : verdict === 'weak'
         ? `Passed validation in round ${round}; the unseen test is positive but not significant (t ${test.t.toFixed(2)}, ${test.trades} trades): no proven edge.${td}`
         : `Passed validation in round ${round}, but the unseen test lost (${test.avgR.toFixed(3)} R a trade): no edge.${td}`;
-  return { family, params: best.p, verdict, passed: !!chosen, topDownKept, rounds: round, tried, tune: st(best.segs[0]), validate: st(best.segs[1]), test, note };
+  return { family, params: best.p, verdict, passed: !!chosen, topDownKept, htfKept, rounds: round, tried, tune: st(best.segs[0]), validate: st(best.segs[1]), test, note };
 }
 
 // ── Tuned settings per synthetic group (scripts/spikeSniperStudy.ts writes spikeSniperStudy.json) ───────────────────
@@ -851,6 +1030,8 @@ export interface SpikeStudyRow {
   verdict: TuneResult['verdict'];
   passed: boolean;
   topDownKept: boolean;
+  /** Absent in studies written before the HTF swing options. */
+  htfKept?: boolean;
   tune: SegStats;
   validate: SegStats;
   test: SegStats;
