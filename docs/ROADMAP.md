@@ -645,6 +645,17 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.79 — BOE panels on every timeframe, stacked checklists, CRT·Loc follows lesson 2
+
+- BOE: the checklist and the performance panel always show while BOE is on. On a chart at or above the order-flow
+  timeframe (e.g. 15m) they say "NOT RUNNING — switch the chart to 1m" instead of drawing nothing. The BOE performance
+  panel defaults to the bottom left.
+- Top-right checklists (POI·CISD, BOE, CRT·Loc) stack downwards instead of drawing over each other.
+- CRT·Loc, checked against the lesson 2 transcript: stop beyond the FVG + buffer by default (beyond the sweep stays a
+  setting); "too late" no longer discards the setup — the FVG limit waits for the pullback (missed if it never comes);
+  end of pullback = the range and its sweep reach the Fib 50–78.6 % band on pullback candles without breaking the move's
+  start; supply / demand and major levels marked on 1H. 180 days, six markets: 343 trades, 46 % won, −0.08R gross.
+
 ## v1.42.78 — BOE scalping model, CRT·Loc (CRT at locations, from the two CRT lessons)
 
 - BOE scalping model (Indicators → 🎯 BOE; scanner; Report "BOE scalping"; ⚙ Inputs): Bias 4H — a candle sweep inside a
