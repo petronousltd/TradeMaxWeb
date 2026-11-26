@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.78 — BOE scalping model, CRT·Loc (CRT at locations, from the two CRT lessons)
+
+- BOE scalping model (Indicators → 🎯 BOE; scanner; Report "BOE scalping"; ⚙ Inputs): Bias 4H — a candle sweep inside a
+  4H IRL (fair value gap), targets the previous 4H low then the ERL, neutral once the ERL is taken; Orderflow 15m — a
+  liquidity sweep + structure shift leaves the 15m IRL (disrespected ones dropped, new ones while the order flow
+  holds); Entry 1m — after the retrace into the 15m IRL, a balanced price range or sweep → MSS → FVG, stop 1.5 pips
+  beyond the swing, 1:2. After the ERL, the retrace leg toward the new 4H IRL trades its 15m FVGs; the tap of that IRL
+  starts the IRL → ERL idea again. Every rule of the lesson pack is a setting (bias from the IRL / structure / both,
+  midline tap, CHoCH inside the retrace, FVG in the 15m zone, market entry, stop beyond the 15m / 4H IRL, targets at
+  the 15m swing / ERL / opposite IRL, partial, min RR, sessions, spread). Real 4H / 15m history is loaded; checklist
+  "BOE · 4H → 15m → 1m"; the pack's alert names. 40 days of GBP/USD 1m: 20 trades, 30 % won, −0.10R gross.
+- CRT·Loc (CRT applied at locations, from the two CRT lessons; next to CRT Pro, which is unchanged): range → sweep
+  closing back inside (a close beyond is invalid) → lower-timeframe FVG entry, target the other end or close 50 % at
+  1:1; only at supply / demand, the end of a pullback (Fib 50–78.6), a major structure level, or any candle; with-trend
+  CRT on counter-trend candles, premium / discount, the NY-session candle; the lesson's mistake filters. Drawn as in the
+  lesson (CRH / CRL, Range, Sweep, FVG, position with the 1:1 line) with a checklist; scanner, Report and ⚙ Inputs.
+  180 days on six markets: 106 trades, 48 % won, −0.085R gross (no edge overall).
+- Generic scanner: an indicator can ask for real higher-timeframe history per asset.
+
 ## v1.42.77 — Spike Sniper: top-down 1H / 4H / 1D swing levels for entry and exit
 
 - Spike Sniper loads real 1H, 4H and 1D history (as the Top-down MTF panel does) and uses those swing levels from
