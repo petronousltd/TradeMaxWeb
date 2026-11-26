@@ -18,7 +18,7 @@ import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { tfShort } from './poiCisdMount';
 import { onSettingsChanged } from './settingsBus';
 
@@ -47,7 +47,7 @@ const DEF: CrtLocUi = {
   on: false,
   alerts: true,
   tf: HOUR,
-  ctxTf: 4 * HOUR,
+  ctxTf: HOUR,
   newsMin: 30,
   showZone: true,
   showFib: true,
@@ -76,9 +76,22 @@ export const CRTLOC_CTX_TFS: Array<[number, string]> = [
   [24 * HOUR, '1D'],
 ];
 
+/** Settings version: 2 = the lesson-2 transcript defaults (stop beyond the FVG, zones on the CRT timeframe). */
+const CRTLOC_VER = 2;
 export function loadCrtLocUi(): CrtLocUi {
   try {
-    const raw = JSON.parse(localStorage.getItem(CRTLOC_KEY) ?? '{}') as Partial<CrtLocUi>;
+    const raw = JSON.parse(localStorage.getItem(CRTLOC_KEY) ?? '{}') as Partial<CrtLocUi> & { v?: number };
+    if (Object.keys(raw).length && raw.v !== CRTLOC_VER) {
+      // Older saves stored every default; let the corrected defaults apply.
+      delete raw.ctxTf;
+      if (raw.p) delete (raw.p as Partial<CrtLocParams>).slMode;
+      raw.v = CRTLOC_VER;
+      try {
+        localStorage.setItem(CRTLOC_KEY, JSON.stringify(raw));
+      } catch {
+        /* storage unavailable */
+      }
+    }
     return { ...DEF, ...raw, p: { ...CRTLOC_DEFAULTS, ...(raw.p ?? {}) } };
   } catch {
     return { ...DEF, p: { ...CRTLOC_DEFAULTS } };
@@ -111,7 +124,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
   const S: CrtLocUi = loadCrtLocUi();
   const save = () => {
     try {
-      localStorage.setItem(CRTLOC_KEY, JSON.stringify(S));
+      localStorage.setItem(CRTLOC_KEY, JSON.stringify({ ...S, v: CRTLOC_VER }));
     } catch {
       /* storage unavailable */
     }
@@ -515,7 +528,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const w = Math.min(520, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
-      const y = top + 36;
+      const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);
@@ -571,7 +584,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
 <div class="crtl-row"><label><input type="checkbox" data-crtl="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-crtl="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('crt-loc')}
 <div class="crtl-row"><button type="button" data-open-scan="crt-loc-scan">🔎 Open the CRT·Loc scanner (many assets)</button></div>
-<div class="crtl-note">Candle Range Theory as the two lessons teach it. Every ${tfC} candle is a range (CRH / CRL). The next candle sweeps one end and <b>closes back inside</b> (a close beyond = invalid; the next candle becomes the range). Only where it matters: a supply / demand zone, the end of a pullback (Fib 50–78.6 %) or a major level, with the trend. Wait for the sweep candle to close, then enter at the first FVG on this chart after the sweep; stop beyond the sweep, target the opposite end; close ${p.partialPct}% at 1:${p.partialR} and the rest runs risk-free.</div>
+<div class="crtl-note">Candle Range Theory as the two lessons teach it. Every ${tfC} candle is a range (CRH / CRL). The next candle sweeps one end and <b>closes back inside</b> (a close beyond = invalid; the next candle becomes the range). Only where it matters: a supply / demand zone that pushed price away at least twice, the end of a pullback (Fib 50–78.6 %, CRT on the pullback candles) or a major level, with the trend. Wait for the sweep candle to close, then wait for a pullback: a limit at the start of the first FVG on this chart after the sweep (or a long-wick rejection from it); stop beyond the gap, not too close; target the opposite end. Once price has filled half the range it is too late to enter at market. Close ${p.partialPct}% at 1:${p.partialR} and the rest runs risk-free.</div>
 <div class="crtl-row"><span>CRT candle → entry</span><span>${sel('tf', CRTLOC_TFS)} → this chart (1H → 5m or 15m · 4H → 15m · 1D → 1H · 15m → 1m)</span></div>
 <div class="crtl-h">1 · CRT</div>
 <div class="crtl-row crtl-chips">${pchk('waitClose', 'Wait for the sweep candle to close (no entry before)', 'Off = live mode: the setup starts when the forming candle has swept and a chart bar closed back inside; invalid if it then closes beyond')}</div>
@@ -612,12 +625,12 @@ ${psel('entryMode', 'Entry', [
   ['wick', 'Long-wick rejection from the FVG (at market)'],
   ['market', 'At market on the sweep candle close'],
 ])}
-<div class="crtl-row crtl-chips">${pchk('stack', 'Stack: each new FVG adds an order')}${pchk('skipHalf', 'Too late once half the range is filled')}${pchk('needShift', 'Structure shift first')}</div>
+<div class="crtl-row crtl-chips">${pchk('stack', 'Stack: each new FVG adds an order')}${pchk('skipHalf', 'Half the range filled: no market entry, wait for the FVG')}${pchk('needShift', 'Structure shift first')}</div>
 ${num('stackMax', 'Stacked orders at most')}${num('wickMin', 'Rejection wick at least (× candle)')}${num('ltfPivot', 'Shift: swing length (bars each side)')}${num('entryWindow', 'Order placed within (bars)')}${num('entryBars', 'Limit valid for (bars)')}
 <div class="crtl-h">6 · STOP & TARGET</div>
 ${psel('slMode', 'Stop', [
-  ['sweep', 'Beyond the sweep (the lessons)'],
-  ['fvg', 'Beyond the FVG'],
+  ['fvg', 'Beyond the FVG (lesson 2: above / below the gap)'],
+  ['sweep', 'Beyond the sweep (lesson 1)'],
   ['zone', 'Beyond the zone / level'],
 ])}${num('slBufPips', 'Stop buffer — not too close (pips)')}${num('pip', 'Pip size (0 = auto)')}
 ${psel('tpMode', 'Target', [

@@ -13,7 +13,7 @@ import { perfStats, PerfTrade } from '../indicators/perfStats';
 import { PcLeg, POI_CISD_DEFAULTS, PoiCisdAlert, poiCisdAlertJson, poiCisdChecklist, PoiCisdParams, PoiCisdResult, runPoiCisd } from '../indicators/poiCisd';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.poiCisd.v1';
@@ -366,7 +366,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       const w = Math.min(480, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
-      const y = top + 36;
+      const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

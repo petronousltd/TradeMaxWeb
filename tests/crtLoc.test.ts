@@ -100,8 +100,9 @@ describe('CRT Model + Location (lessons): range → sweep → entry', () => {
     expect(bad.invalids.some((x) => x.dir === -1 && x.tRange === S.tRange && x.close > x.crh)).toBe(true);
   });
 
-  it('pack §8: short at the FVG 1.12080, SL 1.12125 (sweep + 2 pips) → 1R = 4.5 pips, TP1 1.12035 (50 %), TP2 = CRL 1.12000', () => {
-    const r = runCrtLoc(scenario(), BARE);
+  it('pack §8 (stop beyond the sweep, lesson 1): short at the FVG 1.12080, SL 1.12125 (sweep + 2 pips) → 1R = 4.5 pips, TP1 1.12035 (50 %), TP2 = CRL 1.12000', () => {
+    const SW = { ...BARE, slMode: 'sweep' as const };
+    const r = runCrtLoc(scenario(), SW);
     const T = r.trades[0];
     expect(T.dir).toBe(-1);
     expect(T.from).toBe('limit');
@@ -117,13 +118,25 @@ describe('CRT Model + Location (lessons): range → sweep → entry', () => {
     // 50 % at 1R + 50 % at the CRL.
     expect(T.r!).toBeCloseTo(0.5 * 1 + 0.5 * (80 / 45), 6);
     // Without the partial: all at the CRL.
-    const full = runCrtLoc(scenario(), { ...BARE, partial: false }).trades[0];
+    const full = runCrtLoc(scenario(), { ...SW, partial: false }).trades[0];
     expect(full.r!).toBeCloseTo(80 / 45, 6);
+  });
+
+  it('lesson 2 default: sell limit at the start of the gap, stop above the gap (not too close: + buffer), target the CRL', () => {
+    const T = runCrtLoc(scenario(), BARE).trades[0];
+    expect(CRTLOC_DEFAULTS.slMode).toBe('fvg');
+    expect(T.entry).toBeCloseTo(1.1208, 10);
+    expect(T.sl).toBeCloseTo(1.1209 + 0.0002, 10);
+    expect(T.tp).toBeCloseTo(1.12, 10);
+    expect(T.rr).toBeCloseTo(80 / 30, 6);
+    expect(T.status).toBe('closed');
+    expect(T.how).toBe('tp');
   });
 
   it('lesson 2 at 4:40 (EUR/USD 5m): CRH 1.12245, CRL 1.12170, FVG 1.12240–1.12250 → entry 1.12240, stop 1.12262, ≈ 3.2R to the CRL', () => {
     const bars = scenario({ crh: 1.12245, crl: 1.1217, sw: 1.12252, gTop: 1.1225, gBot: 1.1224, close: 1.12235 });
-    const T = runCrtLoc(bars, { ...BARE, slBufPips: 1 }).trades[0];
+    // Stop above the gap (1.12250) with a 1.2-pip buffer = 1.12262, as drawn.
+    const T = runCrtLoc(bars, { ...BARE, slBufPips: 1.2 }).trades[0];
     expect(T.entry).toBeCloseTo(1.1224, 9);
     expect(T.sl).toBeCloseTo(1.12262, 9);
     expect(T.tp).toBeCloseTo(1.1217, 9);
@@ -132,7 +145,7 @@ describe('CRT Model + Location (lessons): range → sweep → entry', () => {
   });
 
   it('bullish mirror: swept the CRL, closed back inside → long at the bullish FVG, target the CRH', () => {
-    const r = runCrtLoc(mirror(scenario()), BARE);
+    const r = runCrtLoc(mirror(scenario()), { ...BARE, slMode: 'sweep' });
     const S = r.setups.find((x) => x.dir === 1)!;
     expect(S.sweepPrice).toBeCloseTo(2.241 - 1.12105, 10);
     const T = S.trades[0];
@@ -179,18 +192,24 @@ describe('CRT Model + Location (lessons): range → sweep → entry', () => {
     }
   });
 
-  it('skip rule: when half the range is covered before the entry it is too late; an unfilled limit at the target = missed', () => {
+  it('lesson 2 "too late" rule: half the range filled → no market entry, wait for the pullback into the FVG; a limit never reached before the target = missed', () => {
     // A drop past the middle (1.1205) inside the sweep candle after the extreme.
     const bars = scenario();
     bars[I_FVG + 1] = { ...bars[I_FVG + 1], l: 1.12045 };
+    // The FVG limit is still placed (it waits for the pullback) and fills on the retrace.
     const S = runCrtLoc(bars, BARE).setups.find((x) => x.dir === -1)!;
-    expect(S.status).toBe('late');
-    expect(S.trades.length).toBe(0);
-    expect(runCrtLoc(bars, { ...BARE, skipHalf: false }).setups.find((x) => x.dir === -1)!.trades.length).toBe(1);
-    // A limit that is never filled before price reaches the CRL: missed.
+    expect(S.trades.length).toBe(1);
+    expect(S.trades[0].from).toBe('limit');
+    expect(S.trades[0].entry).toBeCloseTo(1.1208, 10);
+    // At market on the sweep close: too late.
+    const mk = runCrtLoc(bars, { ...BARE, entryMode: 'market', minRR: 0 }).setups.find((x) => x.dir === -1)!;
+    expect(mk.status).toBe('late');
+    expect(mk.trades.length).toBe(0);
+    expect(runCrtLoc(bars, { ...BARE, entryMode: 'market', minRR: 0, skipHalf: false }).setups.find((x) => x.dir === -1)!.trades.length).toBe(1);
+    // A limit that is never filled before price reaches the CRL: missed (lesson 2, the tiny-FVG example).
     const b2 = scenario();
     b2[I_FILL] = { ...b2[I_FILL], h: 1.12078 };
-    const m = runCrtLoc(b2, { ...BARE, skipHalf: false }).trades[0];
+    const m = runCrtLoc(b2, BARE).trades[0];
     expect(m.status).toBe('missed');
   });
 });
@@ -243,10 +262,13 @@ describe('CRT Model + Location: higher timeframes, rules on a long series, hones
         else expect(S.sd.top >= S.sweepPrice && S.sd.bot <= S.crl).toBe(true);
       }
       if (S.fib) {
+        // The CRT forms at a pullback level: range near end ≤ 78.6 %, sweep ≥ 50 %, the impulse start not taken.
         const span = S.fib.hi - S.fib.lo;
-        const dep = S.dir === 1 ? (S.fib.hi - S.crl) / span : (S.crh - S.fib.lo) / span;
-        expect(dep).toBeGreaterThanOrEqual(0.5 - 1e-9);
-        expect(dep).toBeLessThanOrEqual(0.786 + 1e-9);
+        const near = S.dir === 1 ? (S.fib.hi - S.crh) / span : (S.crl - S.fib.lo) / span;
+        const sw = S.dir === 1 ? (S.fib.hi - S.sweepPrice) / span : (S.sweepPrice - S.fib.lo) / span;
+        expect(near).toBeLessThanOrEqual(0.786 + 1e-9);
+        expect(sw).toBeGreaterThanOrEqual(0.5 - 1e-9);
+        expect(sw).toBeLessThan(1);
       }
       if (S.level) {
         expect(S.level.touches).toBeGreaterThanOrEqual(3);
@@ -261,7 +283,7 @@ describe('CRT Model + Location: higher timeframes, rules on a long series, hones
     expect([...seen].sort()).toEqual(['level', 'pullback', 'sd']);
   });
 
-  it('every trade follows the rules: FVG after the sweep, stop beyond the sweep, target the opposite end, fills from the next bar', () => {
+  it('every trade follows the rules: FVG after the sweep, stop beyond the gap, target the opposite end, fills from the next bar', () => {
     const a = runCrtLoc(bars, { ...BARE });
     expect(a.trades.length).toBeGreaterThan(20);
     for (const T of a.trades) {
@@ -273,7 +295,7 @@ describe('CRT Model + Location: higher timeframes, rules on a long series, hones
       const g2 = bars[T.zone!.i];
       if (d === -1) expect(g2.h).toBeLessThan(g0.l);
       else expect(g2.l).toBeGreaterThan(g0.h);
-      expect(T.sl).toBeCloseTo(S.sweepPrice - d * 0.0002, 10);
+      expect(T.sl).toBeCloseTo((d === -1 ? T.zone!.top : T.zone!.bot) - d * 0.0002, 10);
       expect(T.tp).toBe(d === -1 ? S.crl : S.crh);
       if (T.from === 'limit') expect(T.entry).toBe(d === -1 ? T.zone!.bot : T.zone!.top);
       if (T.iFill !== undefined && T.from === 'limit') expect(T.iFill).toBeGreaterThan(T.iArm);

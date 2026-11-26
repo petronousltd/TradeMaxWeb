@@ -14,11 +14,12 @@
  * 2. Which candles (rangeMode):
  *    - 'poi' (default, lesson 2 "where to use"): only at a point of interest; at least minLoc of the enabled locations:
  *      (a) supply / demand: a base (1–baseMax candles, body ≤ baseBody × range) before a displacement candle
- *          ≥ dispAtr × ATR (context TF, default 4H) — an area that pushed price away at least minReact times (the
+ *          ≥ dispAtr × ATR (context TF, default = the CRT timeframe: the lesson marks them on the 1H chart) — an area that pushed price away at least minReact times (the
  *          displacement + later rejections: a candle trading into it and closing back out); the sweep wick trades in it;
  *          invalid after a close through;
- *      (b) end of a pullback: in a trend, the impulse leg (swing low 100 % → high 0 %), the range's CRL (CRH for sells)
- *          inside the fibMin–fibMax band (50–78.6 %); the deepest of 50 / 61.8 / 78.6 the sweep reached is shown;
+ *      (b) end of a pullback: in a trend, the impulse leg (swing low 100 % → high 0 %); the CRT forms at one of its
+ *          levels — the range and its sweep (near end → sweep extreme) reach into the fibMin–fibMax band (50–78.6 %)
+ *          without taking the impulse's start; the range must be a pullback (counter-trend) candle; the deepest of 50 / 61.8 / 78.6 the sweep reached is shown;
  *      (c) major level: pivots of the context TF (lvlPivot) clustered within lvlTol × ATR; touches ≥ lvlTouches
  *          ("rejected multiple times"), both support and resistance (lvlFlip), touched within lvlRecent candles
  *          ("recently respected"); the sweep trades through it and closes back;
@@ -44,10 +45,12 @@
  *      FVG and a candle rejects it with a long wick (≥ wickMin of its range) → at market on that close;
  *    - needShift: first a chart-TF close below the last confirmed swing low (ltfPivot); stack: every new FVG adds an
  *      order (up to stackMax) without cancelling the first;
- *    - skipHalf: once price has covered half the range before the entry, it is too late (pending limits cancelled);
+ *    - skipHalf (lesson 2): once price has covered half the range since the sweep, it is too late to enter at market —
+ *      wait for a pullback into an FVG (a limit there still counts; 'market' entries are skipped as late);
  *      a limit not filled before the target = missed; entryWindow bars to place the order, entryBars for it to fill;
  *      a close beyond the sweep extreme = invalid.
- * 6. Stop and targets: stop beyond the sweep extreme (slMode 'sweep'), the FVG ('fvg') or the zone / level ('zone') +
+ * 6. Stop and targets: stop beyond the FVG (slMode 'fvg', lesson 2: "stop loss above the zone, but not too close" /
+ *    "below the gap"), the sweep extreme ('sweep', lesson 1) or the S/D zone / level ('zone') +
  *    slBufPips ("not too close"). Target: the opposite end of the range (tpMode 'range': CRL / CRH) or the next liquidity
  *    beyond it ('liq': the last confirmed CRT-TF swing low / high beyond the CRL / CRH); minRR. partial: close
  *    partialPct % at partialR R (1:1) and move the stop to break-even (beAfter) — the trade is risk-free.
@@ -183,7 +186,7 @@ export const CRTLOC_DEFAULTS: CrtLocParams = {
   skipHalf: true,
   entryWindow: 24,
   entryBars: 24,
-  slMode: 'sweep',
+  slMode: 'fvg',
   slBufPips: 2,
   pip: 0,
   tpMode: 'range',
@@ -472,7 +475,7 @@ export const isNyRangeCandle = (t: number, tf: number, nyStart: number): boolean
 };
 
 export interface CrtLocRunOpts {
-  /** CRT timeframe (default 1H) and the context timeframe for zones / levels (default 4H). */
+  /** CRT timeframe (default 1H) and the context timeframe for zones / levels (default: the CRT timeframe). */
   tf?: number;
   ctxTf?: number;
   /** Real history of the CRT TF, the context TF and the daily candles (reaches further back than the chart). */
@@ -488,7 +491,7 @@ const DAY = 86_400_000;
 export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocParams> = {}, o: CrtLocRunOpts = {}): CrtLocResult {
   const p: CrtLocParams = { ...CRTLOC_DEFAULTS, ...params };
   const tf = o.tf ?? 3_600_000;
-  const ctxTf = o.ctxTf ?? 4 * 3_600_000;
+  const ctxTf = o.ctxTf ?? tf;
   const n = bars.length;
   const H = crtLocCandles(bars, tf, o.ext);
   const Z = crtLocCandles(bars, ctxTf, o.extCtx);
@@ -560,6 +563,8 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
     i0: number;
     orders: number;
     lastFvgI: number;
+    /** Price has covered half the range since the sweep extreme (no market entries any more when skipHalf). */
+    half: boolean;
   }
   const watches: Watch[] = [];
 
@@ -763,9 +768,12 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
         const span = Math.abs(ex - s0.price);
         if (!(span > 0)) break;
         const depth = (v: number) => (d === 1 ? (ex - v) / span : (v - ex) / span);
-        const dRange = depth(d === 1 ? crl : crh);
+        // The lesson: "wait for price to pull back to one of these levels" and the CRT forms there — the range + sweep
+        // (from the range's near end to the sweep extreme) reaches into the fibMin–fibMax band, without taking the
+        // impulse's start (100 %: the trend would be broken).
+        const dNear = depth(d === 1 ? crh : crl);
         const dSweep = depth(d === 1 ? sw.l : sw.h);
-        if (dRange >= p.fibMin - 1e-9 && dRange <= p.fibMax + 1e-9) {
+        if (dSweep >= p.fibMin - 1e-9 && dNear <= p.fibMax + 1e-9 && dSweep < 1) {
           const lv = [0.5, 0.618, 0.786].filter((v) => dSweep >= v - 1e-9);
           S.fib = { hi: d === 1 ? ex : s0.price, lo: d === 1 ? s0.price : ex, tHi: H[d === 1 ? exJ : s0.j].t, tLo: H[d === 1 ? s0.j : exJ].t, reached: lv.length ? lv[lv.length - 1] : dSweep };
           S.locs.push('pullback');
@@ -853,17 +861,17 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
       cancelPending(w.S, S.tKnown, 'newer CRT');
       endWatch(w, w.S.trades.length ? 'traded' : 'replaced', S.tKnown, 'newer CRT');
     }
-    const w: Watch = { S, si, i0: S.iArm - 1, orders: 0, lastFvgI: -1 };
+    const w: Watch = { S, si, i0: S.iArm - 1, orders: 0, lastFvgI: -1, half: false };
     watches.push(w);
     // Catch up: FVGs formed between the sweep extreme and now (inside the sweep candle), then the entry at this close.
     for (let x = Math.max(0, S.extI); x <= w.i0; x++) scan(w, x);
-    // Too late already: since the sweep extreme price has covered half the range (or reached the target).
-    if (S.extI >= 0 && p.entryMode !== 'market') {
+    // Since the sweep extreme: the target already reached (missed), or half the range covered (no market entry).
+    if (S.extI >= 0) {
       const mid = (S.crh + S.crl) / 2;
       for (let x = S.extI + 1; x <= w.i0; x++) {
         const b = bars[x];
-        if (S.dir === -1 ? b.l <= S.crl : b.h >= S.crh) return endWatch(w, 'missed', bars[w.i0].t, 'target reached before the entry');
-        if (p.skipHalf && (S.dir === -1 ? b.l <= mid : b.h >= mid)) return endWatch(w, 'late', bars[w.i0].t, 'half the range filled before the entry');
+        if (p.entryMode !== 'market' && (S.dir === -1 ? b.l <= S.crl : b.h >= S.crh)) return endWatch(w, 'missed', bars[w.i0].t, 'target reached before the entry');
+        if (S.dir === -1 ? b.l <= mid : b.h >= mid) w.half = true;
       }
     }
     tryEnter(w, w.i0);
@@ -939,14 +947,18 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
     const b = bars[i];
     if (!inCrtLocSession(b.t, p, S.ny ? 'ny' : p.session) || inNews(b.t)) return;
     if (p.needShift && !S.shift) return;
+    const late = p.skipHalf && w.half;
     if (p.entryMode === 'market') {
       if (w.orders === 0) {
+        if (late) return endWatch(w, 'late', b.t, 'half the range already filled — too late to enter at market');
         mkTrade(w, i, b.c, undefined, 'market', true);
         endWatch(w, 'traded', b.t);
       }
       return;
     }
-    const valid = S.fvgs.filter((g) => g.failI === undefined && g.i <= i && g.i > w.lastFvgI);
+    /** Price already beyond the FVG's near edge: the limit would fill at market — not once half the range is filled. */
+    const beyond = (g: { top: number; bot: number }) => late && ((d === -1 ? g.bot : g.top) - b.c) * d >= 0;
+    const valid = S.fvgs.filter((g) => g.failI === undefined && g.i <= i && g.i > w.lastFvgI && (p.entryMode === 'wick' || !beyond(g)));
     if (!valid.length) return;
     const edge = (g: { top: number; bot: number }) => (d === -1 ? g.bot : g.top);
     const zoneOf = (g: CrtLocFvg) => ({ top: g.top, bot: g.bot, i: g.i, i0: g.i0 });
@@ -1067,17 +1079,12 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
       const d = T.dir;
       const S = setups[T.si];
       if (T.status === 'pending') {
-        const mid = (S.crh + S.crl) / 2;
         if (d === -1 ? b.h >= T.entry : b.l <= T.entry) {
           T.status = 'open';
           T.iFill = i;
           if (d === -1 ? b.h >= T.sl : b.l <= T.sl) closeT(T, i, 'sl', -1);
         } else if (d === -1 ? b.l <= T.tp : b.h >= T.tp) {
           T.status = 'missed';
-          T.tExit = b.t;
-        } else if (p.skipHalf && (d === -1 ? b.l <= mid : b.h >= mid)) {
-          T.status = 'cancelled';
-          T.skip = 'half the range already filled — too late';
           T.tExit = b.t;
         } else if (i - T.iArm >= p.entryBars) {
           T.status = 'expired';
@@ -1116,10 +1123,7 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
           endWatch(w, 'missed', b.t, 'target reached before the entry');
           continue;
         }
-        if (p.skipHalf && p.entryMode !== 'market' && (d === -1 ? b.l <= (S.crh + S.crl) / 2 : b.h >= (S.crh + S.crl) / 2)) {
-          endWatch(w, 'late', b.t, 'half the range filled before the entry');
-          continue;
-        }
+        if (d === -1 ? b.l <= (S.crh + S.crl) / 2 : b.h >= (S.crh + S.crl) / 2) w.half = true;
       }
       tryEnter(w, i);
       if (watches.includes(w) && i - w.i0 >= p.entryWindow) endWatch(w, S.trades.length ? 'traded' : 'no-entry', b.t, S.trades.length ? undefined : `no entry within ${p.entryWindow} bars`);

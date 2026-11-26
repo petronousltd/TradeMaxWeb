@@ -644,7 +644,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
 /** The CRT·Loc window's saved settings (src/ui/crtLocMount.ts, key trademax.crtLoc.v1) as the Report reads them. */
 function crtLocStore(): { tf: number; ctxTf: number; p: CrtLocParams } {
   const s = store<{ tf: number; ctxTf: number; p: Partial<CrtLocParams> }>('trademax.crtLoc.v1');
-  return { tf: Number(s.tf) > 0 ? Number(s.tf) : H, ctxTf: Number(s.ctxTf) > 0 ? Number(s.ctxTf) : 4 * H, p: { ...CRTLOC_DEFAULTS, ...(s.p ?? {}) } };
+  return { tf: Number(s.tf) > 0 ? Number(s.tf) : H, ctxTf: Number(s.ctxTf) > 0 ? Number(s.ctxTf) : H, p: { ...CRTLOC_DEFAULTS, ...(s.p ?? {}) } };
 }
 
 /** The BOE window's saved settings (src/ui/boeMount.ts, key trademax.boe.v1) as the Report reads them. */

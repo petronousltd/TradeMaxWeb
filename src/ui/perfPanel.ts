@@ -182,6 +182,22 @@ function installListeners(): void {
 
 /** Width already taken in each corner during the current frame (cleared right after the synchronous paint). */
 const corners = new Map<unknown, Map<PerfPos, { w: number }>>();
+/**
+ * The top-right checklist panels (POI·CISD, BOE, CRT·Loc …) stack downwards instead of drawing over each other: call with
+ * the panel's height before drawing it; returns its top y. Reset every frame.
+ */
+const checkUse = new Map<unknown, { h: number }>();
+export function checklistTop(canvas: unknown, top: number, h: number): number {
+  let u = checkUse.get(canvas);
+  if (!u) {
+    checkUse.set(canvas, (u = { h: 0 }));
+    queueMicrotask(() => checkUse.delete(canvas));
+  }
+  const y = top + 36 + u.h;
+  u.h += h + 6;
+  return y;
+}
+
 function cornerUse(canvas: unknown, pos: PerfPos): { w: number } {
   let m = corners.get(canvas);
   if (!m) {

@@ -16,7 +16,7 @@ import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { tfShort } from './poiCisdMount';
 import { onSettingsChanged } from './settingsBus';
 
@@ -229,6 +229,41 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (!S.on || tr.priceBased) return;
     const c = result();
     if (c) draw(g, tr, c);
+    else drawIdle(g, tr);
+  };
+  /** Why BOE is not running on this chart (wrong timeframe, too few bars): the checklist says so and the performance
+   *  panel stays visible, so the user is never left with nothing on the chart. */
+  const idleReason = (): string => {
+    const fp = (app.fp?.bars ?? []) as FootprintBar[];
+    const barMs = fp.length > 2 ? fp[fp.length - 2].start - fp[fp.length - 3].start : 0;
+    if (!(S.ofTf < S.biasTf)) return `The order-flow timeframe must be below the bias timeframe (settings).`;
+    if (barMs > 0 && barMs >= S.ofTf) return `This chart is ${tfShort(barMs)}: BOE enters on a chart below ${tfShort(S.ofTf)}.\nSwitch the chart to 1m (the model's entry timeframe).`;
+    return `Waiting for at least 60 closed bars on this chart.`;
+  };
+  const drawIdle = (g: CanvasRenderingContext2D, tr: ChartTransform) => {
+    const top = tr.priceTop ?? 0;
+    const reason = idleReason();
+    if (S.showPanel) {
+      g.save();
+      const head = `BOE · ${tfShort(S.biasTf)} → ${tfShort(S.ofTf)} → 1m · NOT RUNNING`;
+      const lines = reason.split('\n').map((s, k) => `${k ? '   ' : '○ '}${s}`);
+      g.font = '600 11px Inter, system-ui, sans-serif';
+      const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
+      const h = (lines.length + 1) * 14 + 10;
+      const x = Math.max(4, tr.plotRight - w - 8);
+      const y = checklistTop(g.canvas, top, h);
+      g.fillStyle = 'rgba(19,23,34,.86)';
+      g.beginPath();
+      g.roundRect?.(x, y, w, h, 6);
+      g.fill();
+      g.fillStyle = '#ffb74d';
+      g.fillText(head, x + 8, y + 16);
+      g.font = '11px Inter, system-ui, sans-serif';
+      g.fillStyle = '#d1d4dc';
+      lines.forEach((s, k) => g.fillText(s, x + 8, y + 30 + k * 14, w - 14));
+      g.restore();
+    }
+    drawPerfPanel(g, tr, 'boe', 'BOE', perfStats([]), { visible: () => S.on, empty: reason.includes('\n') ? 'Not running on this timeframe (use 1m)' : reason });
   };
   const hline = (g: CanvasRenderingContext2D, x0: number, x1: number, y: number, col: string, dash: number[] = [], w = 1) => {
     g.strokeStyle = col;
@@ -429,7 +464,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
-      const y = top + 36;
+      const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);
@@ -635,7 +670,7 @@ ${
     });
     btn?.classList.toggle('boe-on', S.on);
   }
-  registerPerfPanel('boe', { label: 'BOE', defPos: 'Top Left', redraw: () => (app.dirty = true) });
+  registerPerfPanel('boe', { label: 'BOE', defPos: 'Bottom Left', redraw: () => (app.dirty = true) });
   registerChartLayer('boe', {
     label: 'BOE scalping model',
     isOn: () => S.on,
