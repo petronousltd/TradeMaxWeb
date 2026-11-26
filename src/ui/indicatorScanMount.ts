@@ -21,6 +21,11 @@ import { amdFractalScanBars } from '../indicators/amdFractalScan';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from './amdFractalMount';
 import { loadCrtIrlUi } from './crtIrlMount';
 import { loadPoiCisdUi, tfShort } from './poiCisdMount';
+import { boeScanBars } from '../indicators/boeScan';
+import { sniperPipFor } from '../indicators/sniperDemand';
+import { loadBoeUi } from './boeMount';
+import { crtLocScanBars } from '../indicators/crtLocScan';
+import { loadCrtLocUi } from './crtLocMount';
 
 const M = 60_000;
 type Filter = 'live' | 'all';
@@ -61,7 +66,9 @@ export interface IndicatorScanCfg {
   alertName: string;
   /** Chart timeframes that make sense (smaller than the indicator's own timeframes). */
   tfOk: (tf: number) => boolean;
-  run: (bars: CrtBar[], symbol: string, tf: number) => ScanHit;
+  run: (bars: CrtBar[], symbol: string, tf: number, ext?: Record<number, CrtBar[]>) => ScanHit;
+  /** Higher-timeframe history fetched per asset too (closed candles), passed to run as `ext` by timeframe. */
+  htf?: () => Array<{ tf: number; count: number }>;
   /** Optional extra dropdown in the toolbar (e.g. the AMD Fractal pairing); onChange may return the timeframe to scan. */
   option?: {
     label: string;
@@ -234,7 +241,13 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
             const fp = await fetchHistoryBars(feed, tf, grid, cfg.bars, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 30) throw new Error('not enough history');
-            r.hit = cfg.run(bars, info.symbol, tf);
+            let ext: Record<number, CrtBar[]> | undefined;
+            for (const h of cfg.htf?.() ?? []) {
+              const now = Date.now();
+              const hb = await fetchHistoryBars(feed, h.tf, grid, h.count, ac.signal).catch(() => [] as FootprintBar[]);
+              (ext ??= {})[h.tf] = toBars(hb.filter((b) => b.start + h.tf <= now));
+            }
+            r.hit = cfg.run(bars, info.symbol, tf, ext);
             const live = fp[fp.length - 1]?.close;
             if (live !== undefined && Number.isFinite(live)) r.hit.price = live;
             found.push({ symbol: info.symbol, hit: r.hit });
@@ -539,6 +552,74 @@ export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
     run: (bars) => {
       const ui = loadPoiCisdUi();
       return poiCisdScanBars(bars, ui.htf, ui.mtf, ui.p);
+    },
+  });
+}
+
+export function mountBoeScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'boe-scan',
+    storeKey: 'trademax.boeScan.v1',
+    title: '🔎 BOE scan — Bias · Orderflow · Entry',
+    anchorBtnId: 'boeBtn',
+    btnId: 'boeScanBtn',
+    btnLabel: 'BOE scan',
+    btnTitle: 'BOE scalping model on many assets: each asset’s 4H bias (candle sweep in a 4H IRL), 15m order flow (sweep + shift → 15m IRL), whether price is back in the 15m IRL, the 1m entry and its record; auto refresh and alerts',
+    onClass: 'boe-on',
+    defaultTf: M,
+    bars: 3000,
+    alertName: 'BOE scan',
+    tfOk: (tf) => tf < loadBoeUi().ofTf && tf <= 5 * M,
+    htf: () => {
+      const ui = loadBoeUi();
+      return [
+        { tf: ui.biasTf, count: 200 },
+        { tf: ui.ofTf, count: 600 },
+      ];
+    },
+    note: () => {
+      const ui = loadBoeUi();
+      return `Your BOE settings apply (${tfShort(ui.biasTf)} bias → ${tfShort(ui.ofTf)} order flow → this timeframe; right-click the BOE button). Each asset's real ${tfShort(ui.biasTf)} and ${tfShort(ui.ofTf)} history is loaded with its ${tfShort(M)} bars. Sorted by how far the current bias has progressed: in trade, limit waiting, price in the ${tfShort(ui.ofTf)} IRL (waiting for the 1m BPR / sweep → MSS → FVG), waiting for the retrace, bias set. “Neutral” = the ERL was taken. Closed bars only; nothing is traded.`;
+    },
+    run: (bars, symbol, _tf, ext) => {
+      const ui = loadBoeUi();
+      const pip = ui.p.pip > 0 ? ui.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
+      return boeScanBars(bars, { ...ui.p, pip }, { biasTf: ui.biasTf, ofTf: ui.ofTf, extBias: ext?.[ui.biasTf], extOf: ext?.[ui.ofTf], tfName: tfShort });
+    },
+  });
+}
+
+export function mountCrtLocScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'crt-loc-scan',
+    storeKey: 'trademax.crtLocScan.v1',
+    title: '🔎 CRT·Loc scan — range · sweep · FVG (CRT lessons)',
+    anchorBtnId: 'crtLocBtn',
+    btnId: 'crtLocScanBtn',
+    btnLabel: 'CRT·Loc scan',
+    btnTitle: 'CRT Model + Location on many assets: each asset’s latest CRT-TF sweep that closed back inside, where it formed (supply / demand, end of a pullback, major level), the trend, the FVG entry and its record; auto refresh and alerts',
+    onClass: 'crtl-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'CRT·Loc scan',
+    tfOk: (tf) => tf < loadCrtLocUi().tf,
+    htf: () => {
+      const ui = loadCrtLocUi();
+      const out = [{ tf: ui.tf, count: 400 }];
+      if (ui.ctxTf !== ui.tf) out.push({ tf: ui.ctxTf, count: 300 });
+      if (ui.tf !== 24 * HOUR && ui.ctxTf !== 24 * HOUR) out.push({ tf: 24 * HOUR, count: 60 });
+      return out;
+    },
+    note: () => {
+      const ui = loadCrtLocUi();
+      return `Your CRT·Loc settings apply (${tfShort(ui.tf)} CRT candle → this timeframe; zones and levels on ${tfShort(ui.ctxTf)}; right-click the CRT·Loc button). Each asset's real ${tfShort(ui.tf)}, ${tfShort(ui.ctxTf)} and daily history is loaded with its bars. Sorted by how far the latest setup has progressed: in trade, limit waiting, FVG formed, swept and waiting for the FVG; “filtered” = a valid sweep the location / trend / mistake rules rejected. The news filter is not applied in the scan. Closed bars only; nothing is traded.`;
+    },
+    run: (bars, symbol, _tf, ext) => {
+      const ui = loadCrtLocUi();
+      const pip = ui.p.pip > 0 ? ui.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
+      return crtLocScanBars(bars, { ...ui.p, pip }, { tf: ui.tf, ctxTf: ui.ctxTf, ext: ext?.[ui.tf], extCtx: ext?.[ui.ctxTf], extDaily: ext?.[24 * HOUR], tfName: tfShort });
     },
   });
 }

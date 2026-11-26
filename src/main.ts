@@ -1018,12 +1018,18 @@ import { mountCrtIrl } from './ui/crtIrlMount';
 mountCrtIrl({ app, chart });
 import { mountPoiCisd } from './ui/poiCisdMount';
 mountPoiCisd({ app, chart });
+import { mountBoe } from './ui/boeMount';
+mountBoe({ app, chart });
+import { mountCrtLoc } from './ui/crtLocMount';
+mountCrtLoc({ app, chart });
 import { mountAmdFractal } from './ui/amdFractalMount';
 mountAmdFractal({ app, chart });
 lazyMounts.push(
   import('./ui/indicatorScanMount').then((m) => {
     m.mountCrtIrlScan({ app });
     m.mountPoiCisdScan({ app });
+    m.mountBoeScan({ app });
+    m.mountCrtLocScan({ app });
     m.mountAmdFractalScan({ app });
   }),
 );

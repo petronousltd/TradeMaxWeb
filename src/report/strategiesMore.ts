@@ -35,6 +35,9 @@ import type { EiAdapter } from '../ui/erlIrl/types';
 import { DcBar, DcUnit, runDayCycle } from '../indicators/dayCycle';
 import { loadDayCycleUi } from '../ui/dayCycleMount';
 import { runSpikeSniper, spikeGroup, spikeParamsFor } from '../indicators/spikeSniper';
+import { BOE_DEFAULTS, BoeParams, runBoe } from '../indicators/boe';
+import { CRTLOC_DEFAULTS, crtLocLocName, CrtLocParams, runCrtLoc } from '../indicators/crtLoc';
+import { sniperPipFor } from '../indicators/sniperDemand';
 
 /**
  * Key Levels reject / retest events in one engine pass (the chart adapter re-runs it per event bar for exact stops: too
@@ -553,7 +556,102 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       );
     },
   },
+  {
+    id: 'boe',
+    name: 'BOE scalping (4H · 15m · 1m)',
+    group: 'Liquidity & SMC',
+    warmDays: 20,
+    about: () => {
+      const S = boeStore();
+      return `Bias ${tfName(S.biasTf)}: candle sweep in a ${tfName(S.biasTf)} IRL, targets the previous ${tfName(S.biasTf)} low / high and the ERL (neutral once taken) · orderflow ${tfName(S.ofTf)}: sweep + structure shift → ${tfName(S.ofTf)} IRL · entry on the chart: balanced price range or sweep → MSS → FVG, stop beyond the swing, 1:${S.p.rr}. Your BOE settings.`;
+    },
+    defaultTf: M,
+    tfProblem: (tf) => {
+      const S = boeStore();
+      return tf < S.ofTf && S.ofTf % tf === 0 ? '' : `needs a timeframe below its ${tfName(S.ofTf)} order flow (1m is the model's)`;
+    },
+    run: (bars, symbol, venue) => {
+      const S = boeStore();
+      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
+      const r = runBoe(ohlc(bars), { ...S.p, pip }, { biasTf: S.biasTf, ofTf: S.ofTf });
+      const out: Array<BtTrade | undefined> = [];
+      for (const B of r.biases)
+        for (const T of B.trades) {
+          if (T.status !== 'closed' || T.iFill === undefined || T.iExit === undefined) continue;
+          const tx = tAt(bars, T.iExit);
+          const tFill = tAt(bars, T.iFill);
+          const d = B.dir;
+          const draw: SetupDraw[] = [
+            { k: 'zone', t0: B.irl.t, t1: tx, p0: B.irl.top, p1: B.irl.bot, tone: 'key', label: `${tfName(S.biasTf)} IRL` },
+            { k: 'mark', t: B.tSweep, p: B.sweepPrice, label: B.kind === 'irl-erl' ? `${tfName(S.biasTf)} sweep` : 'ERL swept', tone: toneOf(d), below: d === 1 },
+            { k: 'line', t0: B.tSweep, t1: tx, p0: B.target, tone: toneOf(d), dash: true, label: B.kind === 'irl-erl' ? 'ERL' : `${tfName(S.biasTf)} IRL` },
+            { k: 'zone', t0: T.of.t, t1: tx, p0: T.of.top, p1: T.of.bot, tone: toneOf(d), label: `${tfName(S.ofTf)} IRL` },
+            { k: 'zone', t0: tAt(bars, Math.max(0, T.zone.i - 2)), t1: tFill, p0: T.zone.top, p1: T.zone.bot, tone: toneOf(d), label: T.model === 'bpr' ? 'BPR' : 'FVG' },
+          ];
+          if (B.shift) draw.push({ k: 'line', t0: B.ofSweep?.t ?? B.shift.t, t1: B.shift.t, p0: B.shift.level, tone: 'info', label: `${tfName(S.ofTf)} shift` });
+          if (T.mss) draw.push({ k: 'line', t0: tAt(bars, Math.max(0, T.mss.i - 10)), t1: tAt(bars, T.mss.i), p0: T.mss.level, tone: 'info', dash: true, label: 'MSS' });
+          out.push(trade(bars, symbol, venue, { dir: d, entry: T.entry, stop: T.sl, target: T.tp, iFill: T.iFill, iExit: T.iExit, r: T.r, how: `${T.model} · ${T.how}`, draw }));
+        }
+      return collect(out);
+    },
+  },
+  {
+    id: 'crt-loc',
+    name: 'CRT Model + Location (CRT lessons)',
+    group: 'Liquidity & SMC',
+    warmDays: 30,
+    about: () => {
+      const S = crtLocStore();
+      const p = S.p;
+      return `CRT on ${tfName(S.tf)} candles: the next candle sweeps the range's high / low and closes back inside${p.rangeMode === 'poi' ? ` — at a ${[p.useSD && 'supply / demand zone', p.usePB && 'pullback (Fib 50–78.6)', p.useML && 'major level'].filter(Boolean).join(' / ')}` : p.rangeMode === 'ny' ? ' — the candle before the NY open' : ''}${p.trendMode === 'with' ? ', with the trend' : ''} · entry: ${p.entryMode === 'market' ? 'market on the sweep close' : p.entryMode === 'wick' ? 'wick rejection from the FVG' : p.entryMode === 'deepest' ? 'deepest FVG' : 'first FVG after the sweep'}, stop beyond the ${p.slMode}, target ${p.tpMode === 'range' ? 'the opposite end' : 'the next liquidity'}${p.partial ? `, ${p.partialPct}% at 1:${p.partialR}` : ''}. Your CRT·Loc settings (no news filter here).`;
+    },
+    defaultTf: 5 * M,
+    tfProblem: (tf) => {
+      const S = crtLocStore();
+      return tf < S.tf && S.tf % tf === 0 ? '' : `needs a timeframe below its ${tfName(S.tf)} CRT candle (5m for 1H)`;
+    },
+    run: (bars, symbol, venue) => {
+      const S = crtLocStore();
+      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
+      const r = runCrtLoc(ohlc(bars), { ...S.p, pip }, { tf: S.tf, ctxTf: S.ctxTf });
+      const out: Array<BtTrade | undefined> = [];
+      for (const T of r.trades) {
+        if (T.status !== 'closed' || T.iFill === undefined || T.iExit === undefined) continue;
+        const X = r.setups[T.si];
+        const tx = tAt(bars, T.iExit);
+        const tFill = tAt(bars, T.iFill);
+        const d = X.dir;
+        const draw: SetupDraw[] = [
+          { k: 'line', t0: X.tRange, t1: tx, p0: X.crh, tone: 'key', label: 'CRH' },
+          { k: 'line', t0: X.tRange, t1: tx, p0: X.crl, tone: 'key', label: 'CRL' },
+          { k: 'mark', t: X.tRange, p: d === -1 ? X.crl : X.crh, label: 'Range', tone: 'info', below: d === -1 },
+          { k: 'mark', t: X.tSweep, p: X.sweepPrice, label: `Sweep${X.ct ? ' (CT)' : ''}`, tone: toneOf(d), below: d === 1 },
+        ];
+        if (T.zone) draw.push({ k: 'zone', t0: tAt(bars, T.zone.i0), t1: tFill, p0: T.zone.top, p1: T.zone.bot, tone: toneOf(d), label: 'FVG' });
+        if (X.sd) draw.push({ k: 'zone', t0: X.sd.t, t1: tx, p0: X.sd.top, p1: X.sd.bot, tone: 'info', label: d === -1 ? 'Supply' : 'Demand' });
+        if (X.level) draw.push({ k: 'line', t0: X.tRange, t1: tx, p0: X.level.price, tone: 'info', dash: true, label: `Major level ×${X.level.touches}` });
+        if (X.fib)
+          for (const v of [0.5, 0.618, 0.786]) draw.push({ k: 'line', t0: Math.min(X.fib.tHi, X.fib.tLo), t1: tx, p0: d === 1 ? X.fib.hi - v * (X.fib.hi - X.fib.lo) : X.fib.lo + v * (X.fib.hi - X.fib.lo), tone: 'key', dash: true, label: `${(v * 100).toFixed(1)}%` });
+        if (S.p.partial) draw.push({ k: 'line', t0: tFill, t1: tx, p0: T.oneR, tone: 'info', dash: true, label: `Close ${S.p.partialPct}% at 1:${S.p.partialR}` });
+        const where = X.locs.map((l) => crtLocLocName(l, d)).join(' + ') || 'any candle';
+        out.push(trade(bars, symbol, venue, { dir: d, entry: T.entry, stop: T.sl, target: T.tp, iFill: T.iFill, iExit: T.iExit, r: T.r, how: `${where} · ${T.how}`, draw }));
+      }
+      return collect(out);
+    },
+  },
 ];
+
+/** The CRT·Loc window's saved settings (src/ui/crtLocMount.ts, key trademax.crtLoc.v1) as the Report reads them. */
+function crtLocStore(): { tf: number; ctxTf: number; p: CrtLocParams } {
+  const s = store<{ tf: number; ctxTf: number; p: Partial<CrtLocParams> }>('trademax.crtLoc.v1');
+  return { tf: Number(s.tf) > 0 ? Number(s.tf) : H, ctxTf: Number(s.ctxTf) > 0 ? Number(s.ctxTf) : 4 * H, p: { ...CRTLOC_DEFAULTS, ...(s.p ?? {}) } };
+}
+
+/** The BOE window's saved settings (src/ui/boeMount.ts, key trademax.boe.v1) as the Report reads them. */
+function boeStore(): { biasTf: number; ofTf: number; p: BoeParams } {
+  const s = store<{ biasTf: number; ofTf: number; p: Partial<BoeParams> }>('trademax.boe.v1');
+  return { biasTf: Number(s.biasTf) > 0 ? Number(s.biasTf) : 4 * H, ofTf: Number(s.ofTf) > 0 ? Number(s.ofTf) : 15 * M, p: { ...BOE_DEFAULTS, ...(s.p ?? {}) } };
+}
 
 // ── Setup drawings for bs-trading … pressure-flip: what each tool's chart overlay draws for that setup, from the
 // engine's own result objects. Display only: never changes a trade's values or which trades are produced. ──
