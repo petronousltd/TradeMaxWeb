@@ -34,9 +34,14 @@ import { amdCycleAdapter } from '../ui/erlIrl/adapters/amdCycle';
 import type { EiAdapter } from '../ui/erlIrl/types';
 import { DcBar, DcUnit, runDayCycle } from '../indicators/dayCycle';
 import { loadDayCycleUi } from '../ui/dayCycleMount';
-import { runSpikeSniper, spikeGroup, spikeParamsFor } from '../indicators/spikeSniper';
+import { barMsOf, htfSwingLevels, htfTfsFor, runSpikeSniper, spikeGroup, spikeParamsFor, spikePrep } from '../indicators/spikeSniper';
+import { blackoutWindows } from '../analysis/calendar';
+import { resampleCrt, runCrtTf } from '../indicators/crt';
+import { barAfter } from '../core/timeframes';
+import { CRT_UI_DEFAULTS, crtParamsOf, type CrtSettings } from '../ui/crtMount';
+import { crtLocCcys, loadCrtLocUi } from '../ui/crtLocMount';
 import { BOE_DEFAULTS, BoeParams, runBoe } from '../indicators/boe';
-import { CRTLOC_DEFAULTS, crtLocLocName, CrtLocParams, runCrtLoc } from '../indicators/crtLoc';
+import { crtLocLocName, CrtLocParams, runCrtLoc } from '../indicators/crtLoc';
 import { sniperPipFor } from '../indicators/sniperDemand';
 
 /**
@@ -410,11 +415,18 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
   ...(['reversal', 'continuation'] as const).map(
     (profile): ReportStrategy => ({
       id: profile === 'reversal' ? 'drt' : 'drt-cont',
-      name: profile === 'reversal' ? 'DRT reversal' : 'DRT continuation',
+      name: profile === 'reversal' ? 'DRT on chart · reversal' : 'DRT on chart · continuation',
       group: 'DRT',
-      about: () => (profile === 'reversal' ? 'Dealing range raid → close through the 25DRT, limit entries, DRL / DRH stop.' : 'Type 1 continuation: limit at the 25 / 50 / 75DRT retrace.') + ' Your DRT settings.',
-      defaultTf: 60 * M,
-      tfProblem: any,
+      about: () => (profile === 'reversal' ? 'Dealing range raid → close through the 25DRT, limit entries, DRL / DRH stop.' : 'Type 1 continuation: limit at the 25 / 50 / 75DRT retrace.') + ' Your DRT settings (runs only when it is the profile your DRT window uses, as on the chart).',
+      // The DRT window's own timeframe (default 4H, the best tested one).
+      get defaultTf() {
+        return Number(store<DrtSettings>('trademax.drt.v1').tf) > 0 ? Number(store<DrtSettings>('trademax.drt.v1').tf) : DRT_UI_DEFAULTS.tf;
+      },
+      // The chart runs only the saved profile: the other one is not what the chart shows, so it is skipped.
+      tfProblem: () => {
+        const saved = store<DrtSettings>('trademax.drt.v1').profile ?? DRT_UI_DEFAULTS.profile;
+        return saved === profile ? '' : `your DRT window uses the ${saved} profile (switch it there to test ${profile})`;
+      },
       run: (bars, symbol, venue) => {
         const S: DrtSettings = { ...DRT_UI_DEFAULTS, ...store<DrtSettings>('trademax.drt.v1'), profile };
         const res = drtRun(ohlc(bars) as DrtBar[], S);
@@ -424,10 +436,13 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
   ),
   {
     id: 'drt-hhll',
-    name: 'DRT HH / LL',
+    name: 'DRT HH/LL',
     group: 'DRT',
     about: () => 'Higher-high / lower-low dealing ranges with the higher-timeframe filter. Your DRT HH/LL settings.',
-    defaultTf: 15 * M,
+    // The DRT HH/LL window's own timeframe (default 1H).
+    get defaultTf() {
+      return Number(store<DrtHhLlSettings>('trademax.drtHhLl.v1').tf) > 0 ? Number(store<DrtHhLlSettings>('trademax.drtHhLl.v1').tf) : DRT_HHLL_DEFAULTS.tf;
+    },
     tfProblem: any,
     run: (bars, symbol, venue, tf) => {
       const S: DrtHhLlSettings = { ...DRT_HHLL_DEFAULTS, ...store<DrtHhLlSettings>('trademax.drtHhLl.v1') };
@@ -441,7 +456,10 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     name: 'DRT Predictor',
     group: 'DRT',
     about: () => 'Order-block entries toward the 50 / 25 / 75 DRT. Your DRT Predictor settings.',
-    defaultTf: 15 * M,
+    // The DRT Predictor window's own timeframe (default 4H, the best tested one).
+    get defaultTf() {
+      return Number(store<DrtPredSettings>('trademax.drtPredictor.v1').tf) > 0 ? Number(store<DrtPredSettings>('trademax.drtPredictor.v1').tf) : DRT_PRED_DEFAULTS.tf;
+    },
     tfProblem: any,
     run: (bars, symbol, venue) => {
       const S: DrtPredSettings = { ...DRT_PRED_DEFAULTS, ...store<DrtPredSettings>('trademax.drtPredictor.v1') };
@@ -455,7 +473,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
   },
   {
     id: 'ny-orb',
-    name: 'NY 9 AM ORB FVG scalp',
+    name: '9:00 scalp (NY 9 AM ORB FVG)',
     group: 'Sessions',
     about: () => 'New York 9:00 opening range, the FVG outside it, entry with its stop and target. Your 9:00 scalp settings.',
     defaultTf: M,
@@ -501,7 +519,7 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     about: () => 'Pressure-flip reversals at the signal close, ATR / wick stop, one R target (auto best as on the chart). Your Pressure flip settings.',
     defaultTf: 5 * M,
     tfProblem: any,
-    run: (bars, symbol, venue) => {
+    run: (bars, symbol, venue, _tf, ctx) => {
       const S = store<{ mode: PfParams['mode']; slMode: PfParams['slMode']; rr: number; atrMult: number; autoBest: boolean; useVolume: boolean; useRsi: boolean; oneTrade: boolean; cooldown: number }>('trademax.pressureFlip.v1');
       const autoBest = S.autoBest ?? true;
       const r = runPressureFlip(
@@ -517,7 +535,8 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
           useRsi: S.useRsi ?? true,
           oneTrade: S.oneTrade ?? true,
           cooldown: S.cooldown ?? DEFAULT_PF.cooldown,
-          tick: DEFAULT_PF.tick,
+          // The chart's tick (its row size): the symbol's price increment, as the venue lists it.
+          tick: ctx?.tick && ctx.tick > 0 ? ctx.tick : DEFAULT_PF.tick,
         },
       );
       // No R field: a win pays its planned R:R, a loss −1R.
@@ -532,11 +551,23 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       'Synthetic markets only (Deriv Boom / Crash / Jump / Step / Volatility, Weltrade SyntX): a return to a level where spikes started or ended repeatedly → trade the next spike, entry at the next open, stop beyond the level. Your Spike Sniper settings, or the walk-forward tuned ones per family (tuned on older history: a backtest over that history is partly in-sample).',
     defaultTf: M,
     tfProblem: (tf, symbol) => (symbol !== undefined && !spikeGroup(symbol) ? 'synthetic markets only (Deriv synthetics, Weltrade SyntX)' : tf > 15 * M ? 'built for 1m–15m charts' : ''),
-    run: (bars, symbol, venue) => {
+    needs: (tf, symbol) => {
+      const g = spikeGroup(symbol);
+      const p = g ? spikeParamsFor(g.key, store('trademax.spikeSniper.v1')) : undefined;
+      if (!p || (p.htfEntry === 'off' && p.htfExit === 'off')) return {};
+      // As the chart loads it (spikeSniperMount HTF_COUNT): 1H 300, 4H 200, 1D 150 candles.
+      const n: Record<number, number> = { [H]: 300, [4 * H]: 200, [24 * H]: 150 };
+      return { htf: htfTfsFor(tf).map((x) => ({ tf: x, count: n[x] ?? 200 })) };
+    },
+    run: (bars, symbol, venue, _tf, ctx) => {
       const g = spikeGroup(symbol);
       if (!g) return [];
       const p = spikeParamsFor(g.key, store('trademax.spikeSniper.v1'));
-      const r = runSpikeSniper(ohlc(bars), p, g.family);
+      const ob = ohlc(bars);
+      // The chart's HTF swing levels: real higher-timeframe history merged with the chart's own completed candles.
+      const prep = spikePrep(ob, p.win);
+      if (p.htfEntry !== 'off' || p.htfExit !== 'off') prep.htf = htfSwingLevels(ob, htfTfsFor(barMsOf(ob)), 3, ctx?.ext);
+      const r = runSpikeSniper(ob, p, g.family, prep);
       return collect(
         r.trades
           .filter((t) => t.status === 'win' || t.status === 'loss' || t.status === 'timeout')
@@ -557,8 +588,61 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     },
   },
   {
+    id: 'crt-pro',
+    name: 'CRT on chart (CRT Pro)',
+    group: 'Liquidity & SMC',
+    about: () => {
+      const S = crtProStore();
+      return `Candle range theory on your CRT on chart timeframes (${crtProTfs(S, 0).map(tfName).join(' / ')}): C2 sweeps C1's high / low and closes back inside; entries from the CRT Fibo / iFVG / demand / golden-zone models you have on, TP1 → TP2 with the partial. Your CRT settings, with real higher-timeframe candles as on the chart. Note: the engine counts the stop when an entry's fill candle also reaches its targets, so results are understated (≈ −0.1R a trade on random prices).`;
+    },
+    defaultTf: 5 * M,
+    // Its engine (indicators/crt.ts manage) counts the stop when the fill candle also reaches TP1, and fills a late
+    // limit at the limit price: on random prices it loses ≈0.1R a trade — results here (and on the chart) are understated.
+    knownBias: 'conservative',
+    tfProblem: (tf) => (crtProTfs(crtProStore(), tf).length ? '' : 'needs a timeframe below your CRT on chart timeframes'),
+    // As the chart's CRT window loads it: 400 candles of each CRT timeframe.
+    needs: (tf) => ({ htf: crtProTfs(crtProStore(), tf).map((x) => ({ tf: x, count: 400 })) }),
+    run: (bars, symbol, venue, tf, ctx) => {
+      const S = crtProStore();
+      const p = crtParamsOf(S);
+      const ob = ohlc(bars);
+      const end = ob.length ? ob[ob.length - 1].t + tf : 0;
+      const idx = (t: number) => {
+        let lo = 0;
+        let hi = ob.length - 1;
+        while (lo < hi) {
+          const m = (lo + hi + 1) >> 1;
+          if (ob[m].t <= t) lo = m;
+          else hi = m - 1;
+        }
+        return lo;
+      };
+      const out: Array<BtTrade | undefined> = [];
+      for (const ctf of crtProTfs(S, tf)) {
+        // The chart's source: the venue's real candles of that timeframe, else the chart's own bars resampled.
+        const src = ctx?.ext?.[ctf]?.length ? ctx.ext[ctf] : resampleCrt(ob, ctf);
+        const closedTf = src.filter((b) => barAfter(b.t, ctf) <= end);
+        const res = runCrtTf(ctf, closedTf, ob, p);
+        for (const s of res.setups)
+          for (const e of s.entries) {
+            if (e.r === undefined || e.tFill === undefined || e.tEnd === undefined) continue;
+            const draw: SetupDraw[] = [
+              { k: 'line', t0: s.t1, t1: e.tEnd, p0: s.crh, tone: 'key', label: `CRH ${tfName(ctf)}` },
+              { k: 'line', t0: s.t1, t1: e.tEnd, p0: s.crl, tone: 'key', label: `CRL ${tfName(ctf)}` },
+              { k: 'mark', t: s.t2, p: s.sweep, label: 'Sweep', tone: toneOf(s.dir), below: s.dir === 1 },
+              { k: 'zone', t0: e.tShown, t1: e.tFill, p0: e.top, p1: e.bot, tone: toneOf(s.dir), label: e.model },
+              { k: 'line', t0: e.tFill, t1: e.tEnd, p0: s.tp1, tone: 'bull', dash: true, label: 'TP1' },
+              { k: 'line', t0: e.tFill, t1: e.tEnd, p0: s.tp2, tone: 'bull', dash: true, label: 'TP2' },
+            ];
+            out.push(trade(bars, symbol, venue, { dir: s.dir, entry: e.limit, stop: s.sl, target: s.tp2, iFill: idx(e.tFill), iExit: idx(e.tEnd), r: e.r, how: `${tfName(ctf)} ${e.model} · ${e.how ?? ''}`, draw }));
+          }
+      }
+      return collect(out);
+    },
+  },
+  {
     id: 'boe',
-    name: 'BOE scalping (4H · 15m · 1m)',
+    name: 'BOE (scalping 4H · 15m · 1m)',
     group: 'Liquidity & SMC',
     warmDays: 20,
     about: () => {
@@ -570,10 +654,15 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       const S = boeStore();
       return tf < S.ofTf && S.ofTf % tf === 0 ? '' : `needs a timeframe below its ${tfName(S.ofTf)} order flow (1m is the model's)`;
     },
-    run: (bars, symbol, venue) => {
+    // As the chart's BOE window loads it: 200 bias-TF and 600 orderflow-TF candles of real history.
+    needs: () => {
       const S = boeStore();
-      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
-      const r = runBoe(ohlc(bars), { ...S.p, pip }, { biasTf: S.biasTf, ofTf: S.ofTf });
+      return { htf: [{ tf: S.biasTf, count: 200 }, { tf: S.ofTf, count: 600 }] };
+    },
+    run: (bars, symbol, venue, _tf, ctx) => {
+      const S = boeStore();
+      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[0]?.c ?? 1);
+      const r = runBoe(ohlc(bars), { ...S.p, pip }, { biasTf: S.biasTf, ofTf: S.ofTf, extBias: ctx?.ext?.[S.biasTf], extOf: ctx?.ext?.[S.ofTf] });
       const out: Array<BtTrade | undefined> = [];
       for (const B of r.biases)
         for (const T of B.trades) {
@@ -597,23 +686,31 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
   },
   {
     id: 'crt-loc',
-    name: 'CRT Model + Location (CRT lessons)',
+    name: 'CRT·Loc (CRT model + location)',
     group: 'Liquidity & SMC',
     warmDays: 30,
     about: () => {
       const S = crtLocStore();
       const p = S.p;
-      return `CRT on ${tfName(S.tf)} candles: the next candle sweeps the range's high / low and closes back inside${p.rangeMode === 'poi' ? ` — at a ${[p.useSD && 'supply / demand zone', p.usePB && 'pullback (Fib 50–78.6)', p.useML && 'major level'].filter(Boolean).join(' / ')}` : p.rangeMode === 'ny' ? ' — the candle before the NY open' : ''}${p.trendMode === 'with' ? ', with the trend' : ''} · entry: ${p.entryMode === 'market' ? 'market on the sweep close' : p.entryMode === 'wick' ? 'wick rejection from the FVG' : p.entryMode === 'deepest' ? 'deepest FVG' : 'first FVG after the sweep'}, stop beyond the ${p.slMode}, target ${p.tpMode === 'range' ? 'the opposite end' : 'the next liquidity'}${p.partial ? `, ${p.partialPct}% at 1:${p.partialR}` : ''}. Your CRT·Loc settings (no news filter here).`;
+      return `CRT on ${tfName(S.tf)} candles: the next candle sweeps the range's high / low and closes back inside${p.rangeMode === 'poi' ? ` — at a ${[p.useSD && 'supply / demand zone', p.usePB && 'pullback (Fib 50–78.6)', p.useML && 'major level'].filter(Boolean).join(' / ')}` : p.rangeMode === 'ny' ? ' — the candle before the NY open' : ''}${p.trendMode === 'with' ? ', with the trend' : ''} · entry: ${p.entryMode === 'market' ? 'market on the sweep close' : p.entryMode === 'wick' ? 'wick rejection from the FVG' : p.entryMode === 'deepest' ? 'deepest FVG' : 'first FVG after the sweep'}, stop beyond the ${p.slMode}, target ${p.tpMode === 'range' ? 'the opposite end' : 'the next liquidity'}${p.partial ? `, ${p.partialPct}% at 1:${p.partialR}` : ''}. Your CRT·Loc settings, with the chart’s real higher-timeframe history and news blackout (the calendar holds the current week only).`;
     },
     defaultTf: 5 * M,
     tfProblem: (tf) => {
       const S = crtLocStore();
       return tf < S.tf && S.tf % tf === 0 ? '' : `needs a timeframe below its ${tfName(S.tf)} CRT candle (5m for 1H)`;
     },
-    run: (bars, symbol, venue) => {
+    // As the chart's CRT·Loc window loads it: 400 CRT-TF, 300 context-TF and 60 daily candles; its news blackout.
+    needs: () => {
       const S = crtLocStore();
-      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[bars.length - 1]?.c ?? 1);
-      const r = runCrtLoc(ohlc(bars), { ...S.p, pip }, { tf: S.tf, ctxTf: S.ctxTf });
+      return { htf: [{ tf: S.tf, count: 400 }, ...(S.ctxTf !== S.tf ? [{ tf: S.ctxTf, count: 300 }] : []), { tf: 24 * H, count: 60 }], news: S.p.news };
+    },
+    run: (bars, symbol, venue, _tf, ctx) => {
+      const S = crtLocStore();
+      const pip = S.p.pip > 0 ? S.p.pip : sniperPipFor(symbol, bars[0]?.c ?? 1);
+      // The chart's news blackout: high-impact events of the symbol's currencies ± newsMin.
+      const cc = crtLocCcys(symbol);
+      const blackouts = S.p.news ? blackoutWindows((ctx?.news ?? []).filter((e) => cc.includes(e.currency)), S.newsMin, S.newsMin).map((w) => ({ from: w.from, to: w.to })) : [];
+      const r = runCrtLoc(ohlc(bars), { ...S.p, pip }, { tf: S.tf, ctxTf: S.ctxTf, ext: ctx?.ext?.[S.tf], extCtx: ctx?.ext?.[S.ctxTf], extDaily: ctx?.ext?.[24 * H], blackouts });
       const out: Array<BtTrade | undefined> = [];
       for (const T of r.trades) {
         if (T.status !== 'closed' || T.iFill === undefined || T.iExit === undefined) continue;
@@ -642,9 +739,21 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
 ];
 
 /** The CRT·Loc window's saved settings (src/ui/crtLocMount.ts, key trademax.crtLoc.v1) as the Report reads them. */
-function crtLocStore(): { tf: number; ctxTf: number; p: CrtLocParams } {
-  const s = store<{ tf: number; ctxTf: number; p: Partial<CrtLocParams> }>('trademax.crtLoc.v1');
-  return { tf: Number(s.tf) > 0 ? Number(s.tf) : H, ctxTf: Number(s.ctxTf) > 0 ? Number(s.ctxTf) : H, p: { ...CRTLOC_DEFAULTS, ...(s.p ?? {}) } };
+function crtLocStore(): { tf: number; ctxTf: number; newsMin: number; p: CrtLocParams } {
+  // The window's own loader (with its migration of older saves), so the Report reads exactly what the chart uses.
+  const u = loadCrtLocUi();
+  return { tf: u.tf, ctxTf: u.ctxTf, newsMin: u.newsMin, p: u.p };
+}
+
+/** The CRT on chart (CRT Pro) window's saved settings (src/ui/crtMount.ts, key trademax.crt.v1), merged as it does. */
+function crtProStore(): CrtSettings {
+  return { ...CRT_UI_DEFAULTS, ...store<CrtSettings>('trademax.crt.v1') };
+}
+/** Its enabled CRT timeframes above the chart's (as crtMount's enabledTfs). */
+function crtProTfs(S: CrtSettings, chartTf: number): number[] {
+  const out: number[] = [];
+  for (const [t, on] of [[S.tf1, S.show1], [S.tf2, S.show2], [S.tf3, S.show3]] as Array<[number, boolean]>) if (on && t > chartTf && !out.includes(t)) out.push(t);
+  return out.sort((a, b) => a - b);
 }
 
 /** The BOE window's saved settings (src/ui/boeMount.ts, key trademax.boe.v1) as the Report reads them. */

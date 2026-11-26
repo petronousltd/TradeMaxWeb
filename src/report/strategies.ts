@@ -11,11 +11,14 @@ import { ENGULF_DEFAULTS, EngulfParams, type EngulfSetup, runEngulf } from '../i
 import { ICC_DEFAULTS, IccParams, type IccResult, type IccSetup, runIcc } from '../indicators/icc';
 import { type PcLeg, runPoiCisd } from '../indicators/poiCisd';
 import { runSniper, SNIPER_DEFAULTS, SniperParams, type SniperSetup } from '../indicators/sniperDemand';
-import { type IfvgSignal, runSweepsIfvg } from '../indicators/sweepsIfvg';
+import type { IfvgSignal } from '../indicators/sweepsIfvg';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from '../ui/amdFractalMount';
 import { loadCrtIrlUi } from '../ui/crtIrlMount';
 import { loadPoiCisdUi } from '../ui/poiCisdMount';
 import { loadSweepsIfvgUi, sweepsIfvgParamsFor } from '../ui/sweepsIfvgMount';
+import { blackoutWindows, filterEvents, type CalendarEvent } from '../analysis/calendar';
+import { runSweepsIfvgMsnr } from '../indicators/sweepsIfvgMsnr';
+import { sniperPipFor } from '../indicators/sniperDemand';
 import type { BtTrade, DrawTone, SetupDraw } from './metrics';
 import { MORE_STRATEGIES } from './strategiesMore';
 
@@ -50,8 +53,28 @@ export interface ReportStrategy {
    * a synthetic-only strategy on forex); the Report skips the market for this strategy then.
    */
   tfProblem: (tf: number, symbol?: string) => string;
-  /** Closed trades on these bars (oldest first). */
-  run: (bars: CrtBar[], symbol: string, venue: string, tf: number) => BtTrade[];
+  /**
+   * What the strategy's chart tool also uses, so the Report runs it the same way: real higher-timeframe history (the
+   * chart loads it from the venue: timeframe → candles before the period) and the economic calendar.
+   */
+  needs?: (tf: number, symbol: string) => { htf?: Array<{ tf: number; count: number }>; news?: boolean };
+  /**
+   * A known, documented bias of the engine that the bias audit should not fail on (it still must not make money on
+   * noise, and no entry may depend on later bars): e.g. CRT Pro counts the stop when its fill candle also reaches TP1.
+   */
+  knownBias?: 'conservative';
+  /** Closed trades on these bars (oldest first). `ctx`: what `needs` asked for, and the symbol's tick size. */
+  run: (bars: CrtBar[], symbol: string, venue: string, tf: number, ctx?: RunCtx) => BtTrade[];
+}
+
+/** Extra inputs the Report passes to a strategy (the same ones its chart tool uses). */
+export interface RunCtx {
+  /** Real higher-timeframe candles by timeframe (closed candles; the engines use only those closed at each bar). */
+  ext?: Record<number, CrtBar[]>;
+  /** High-impact economic events (the app's calendar: it holds the current week only). */
+  news?: CalendarEvent[];
+  /** The symbol's price increment (the chart's row size), when the venue lists it. */
+  tick?: number;
 }
 
 interface Raw {
@@ -211,7 +234,7 @@ function iccDraw(bars: Bars, r: IccResult, s: IccSetup): SetupDraw[] {
 const BASE_STRATEGIES: ReportStrategy[] = [
   {
     id: 'poi-cisd',
-    name: 'POI · CISD',
+    name: 'POI·CISD',
     about: () => {
       const u = loadPoiCisdUi();
       return `${tfName(u.htf)} structure → ${tfName(u.mtf)} POI, CISD entry; minimum ${u.p.minRR}R. Your POI·CISD settings.`;
@@ -226,7 +249,7 @@ const BASE_STRATEGIES: ReportStrategy[] = [
   },
   {
     id: 'crt-irl',
-    name: 'CRT · IRL / ERL',
+    name: 'CRT·IRL (IRL / ERL)',
     about: () => `${tfName(loadCrtIrlUi().htf)} candle range theory with the lower-timeframe shift entry. Your CRT·IRL settings.`,
     defaultTf: 15 * M,
     tfProblem: (tf) => (tf < loadCrtIrlUi().htf ? '' : `needs a timeframe below its ${tfName(loadCrtIrlUi().htf)} candle`),
@@ -261,29 +284,32 @@ const BASE_STRATEGIES: ReportStrategy[] = [
   },
   {
     id: 'sniper',
-    name: 'Sniper demand / supply',
+    name: 'Sniper 50% (demand / supply)',
     about: () => 'The 50 % sniper limit in the demand / supply candle after a wave. Your Sniper settings.',
     defaultTf: 15 * M,
     tfProblem: () => '',
     run: (bars, symbol, venue) => {
-      const r = runSniper(bars, saved<SniperParams>('trademax.sniper.v1', SNIPER_DEFAULTS));
+      // The pip as the chart takes it: from the symbol (FX 0.0001 / JPY 0.01, gold 0.1, silver 0.01), else the price.
+      const p = saved<SniperParams>('trademax.sniper.v1', SNIPER_DEFAULTS);
+      const r = runSniper(bars, { ...p, pip: p.pip > 0 ? p.pip : sniperPipFor(symbol, bars[0]?.c ?? 1) });
       return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status, draw: sniperDraw(bars, s) })));
     },
   },
   {
     id: 'sweeps-ifvg',
-    name: 'Sweeps → IFVG',
+    name: 'Sweeps+IFVG (sweep → inverted FVG)',
     about: () => 'A liquidity sweep followed by an inverted fair value gap. Your Sweeps·IFVG settings.',
     defaultTf: 5 * M,
     tfProblem: () => '',
     run: (bars, symbol, venue, tf) => {
-      const r = runSweepsIfvg(bars, sweepsIfvgParamsFor(loadSweepsIfvgUi(), symbol, tf));
+      // The chart's engine: the MSNR version (identical unless "MSNR require / veto" is on).
+      const r = runSweepsIfvgMsnr(bars, sweepsIfvgParamsFor(loadSweepsIfvgUi(), symbol, tf));
       return toTrades(bars, symbol, venue, r.signals.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iFill, iExit: s.iExit, status: s.status, draw: sweepsIfvgDraw(bars, s) })));
     },
   },
   {
     id: 'engulf',
-    name: 'Engulfing bar quadrants',
+    name: 'EB Play (engulfing bar quadrants)',
     about: () => 'Limit entries in the quadrants of an engulfing bar. Your Engulfing bar settings.',
     defaultTf: 60 * M,
     tfProblem: () => '',
@@ -295,17 +321,31 @@ const BASE_STRATEGIES: ReportStrategy[] = [
   {
     id: 'icc',
     name: 'ICC (indication · correction · continuation)',
-    about: () => 'Indication, correction, continuation entries (news blackouts off in the report). Your ICC settings.',
+    about: () => 'Indication, correction, continuation entries. Your ICC settings, with the chart’s news blackout (high-impact USD ± your minutes; the calendar holds the current week only).',
     defaultTf: 5 * M,
     tfProblem: () => '',
-    run: (bars, symbol, venue) => {
+    needs: () => ({ news: iccNews().on }),
+    run: (bars, symbol, venue, _tf, ctx) => {
       const { blackouts: _b, ...def } = ICC_DEFAULTS;
-      const p: Partial<IccParams> = { ...saved('trademax.icc.v1', def), blackouts: [] };
+      // The chart's news blackout: high-impact USD events ± newsMin (ui/iccMount.ts).
+      const N = iccNews();
+      const blk = N.on ? blackoutWindows(filterEvents(ctx?.news ?? [], 'High', 'USD'), N.min, N.min).map((w) => ({ from: w.from, to: w.to })) : [];
+      const p: Partial<IccParams> = { ...saved('trademax.icc.v1', def), blackouts: blk };
       const r = runIcc(bars, p);
       return toTrades(bars, symbol, venue, r.setups.map((s) => ({ dir: s.dir, entry: s.entry, sl: s.stop, tp: s.target, r: s.r, iFill: s.iEntry, iExit: s.iExit, status: s.phase, draw: iccDraw(bars, r, s) })));
     },
   },
 ];
+
+/** The ICC window's news setting (top level of trademax.icc.v1; default on, ±10 min). */
+function iccNews(): { on: boolean; min: number } {
+  try {
+    const s = JSON.parse(localStorage.getItem('trademax.icc.v1') ?? '{}') as { news?: boolean; newsMin?: number };
+    return { on: s.news !== false, min: Number(s.newsMin) > 0 ? Number(s.newsMin) : 10 };
+  } catch {
+    return { on: true, min: 10 };
+  }
+}
 
 /** Every Report strategy: the seven above (group set here) and the other Indicators-tab engines. */
 

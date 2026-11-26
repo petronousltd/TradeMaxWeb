@@ -645,6 +645,22 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.80 — The Report runs every strategy exactly as its chart tool; CRT Pro in the Report
+
+- Report strategies can ask for what their chart tool uses (src/report/runCtx.ts): real higher-timeframe history from
+  the venue, the economic calendar and the symbol's tick size. The Report and the auto-trade engine load them per
+  market.
+- Matched to the chart: ICC news blackout (high-impact USD ± your minutes); CRT·Loc news blackout, real CRT / context /
+  daily history and the window's own settings loader; BOE real 4H / 15m history; Spike Sniper real 1H / 4H / 1D
+  history; DRT runs only the profile your DRT window uses; Sweeps+IFVG uses the chart's MSNR engine; Sniper 50% takes
+  its pip from the symbol; Pressure flip uses the symbol's tick.
+- Every Report strategy is named after its chart button; the DRT tools default to their windows' timeframes (DRT 4H,
+  DRT Predictor 4H, DRT HH/LL 1H).
+- CRT on chart (CRT Pro) joins the Report on its enabled timeframes with their real candles. Its engine counts the stop
+  when a fill candle also reaches TP1 and fills late limits at the limit price: on random prices it loses ≈0.1R a
+  trade, so its results (Report and chart) are understated — documented, never fake profit.
+- tests/reportChartParity.test.ts: the Report and the chart engines give the same trades.
+
 ## v1.42.79 — BOE panels on every timeframe, stacked checklists, CRT·Loc follows lesson 2
 
 - BOE: the checklist and the performance panel always show while BOE is on. On a chart at or above the order-flow

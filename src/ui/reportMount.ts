@@ -12,6 +12,7 @@
  *  - Account, cost and period changes inside the downloaded range recompute at once; feed / market / strategy /
  *    timeframe changes need Run (cached data makes a re-run quick). Maths: src/report/metrics.ts. Signals only.
  */
+import { strategyCtx } from '../report/runCtx';
 import { addStopAlts, applyStop, ruleOfKey, StopRule, STOP_GRID, stopKey, stopLabel } from '../report/stopMgmt';
 import { inputChanged, inputsOf, inputValue, isSection, resetInputGroup, resetSettingsSection, setInputValue, setSettingsValue, settingsSection, type InputField, type StoreGroup } from '../report/strategyInputs';
 import type { OrderflowApp } from '../app';
@@ -859,7 +860,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
               }
               let all: BtTrade[];
               try {
-                all = st.run(rb.bars, k.info.symbol, venue, k.tf);
+                // What the chart tool also uses: real higher-timeframe history, the calendar, the symbol's tick size.
+                const ctx = await strategyCtx(st, k.kind, k.info.symbol, k.tf, from - warm, to, signal, k.info.pip);
+                all = st.run(rb.bars, k.info.symbol, venue, k.tf, ctx);
               } catch (e) {
                 // One engine failing must not lose the market's other strategies.
                 const msg = `${st.name} failed on ${k.info.symbol}: ${String((e as Error).message ?? e).slice(0, 60)}`;

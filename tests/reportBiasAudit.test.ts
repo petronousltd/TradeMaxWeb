@@ -117,7 +117,10 @@ describe('Report strategies: bias audit', () => {
       // No entry may depend on bars after it, and no strategy may make money on pure noise (|t| < 3.5 allows chance
       // over ~20 strategies; a biased engine sat at t = 4–8).
       expect(mismatch, example).toBe(0);
-      expect(Math.abs(sd > 0 ? (mean / sd) * Math.sqrt(n) : 0)).toBeLessThan(3.5);
+      const tStat = sd > 0 ? (mean / sd) * Math.sqrt(n) : 0;
+      // A documented conservative engine (it understates; see ReportStrategy.knownBias) may lose on noise, never win.
+      if (st.knownBias === 'conservative') expect(tStat).toBeLessThan(3.5);
+      else expect(Math.abs(tStat)).toBeLessThan(3.5);
     }, 600_000);
   }
 

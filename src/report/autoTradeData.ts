@@ -3,6 +3,7 @@
  * same strategy engines (REPORT_STRATEGIES) the Report and its Optimizer use, over the engine's own snapshot of the
  * feeds / markets / timeframe. Polls ask for fresh candles (the bar that just closed), never the Report's cache.
  */
+import { strategyCtx } from './runCtx';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AtCollected, AtSettings } from './autoTrade';
 import { loadRange } from './data';
@@ -77,7 +78,7 @@ export function makeCollector(d: CollectorDeps) {
             }
             let all: BtTrade[];
             try {
-              all = st.run(rb.bars, info.symbol, venue, s.tf);
+              all = st.run(rb.bars, info.symbol, venue, s.tf, await strategyCtx(st, kind, info.symbol, s.tf, from - warm, to, signal, info.pip));
             } catch (e) {
               if (out.notes.length < 12) out.notes.push(`${st.name} failed on ${info.symbol}: ${String((e as Error)?.message ?? e).slice(0, 60)}`);
               continue;
