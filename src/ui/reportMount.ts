@@ -1990,9 +1990,12 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     firm: string;
     strategy: string;
     minPass: number;
+    /** Account size (0 = every size) and whether programs no longer sold are included. */
+    size: number;
+    legacy: boolean;
   }
   const PLAN_KEY = 'tm.prop.plan';
-  const PLAN0: PropPlan = { within: null, maxTrades: null, dayStop: null, dayLock: null, compound: false, kind: 'all', firm: '', strategy: '', minPass: 0 };
+  const PLAN0: PropPlan = { within: null, maxTrades: null, dayStop: null, dayLock: null, compound: false, kind: 'all', firm: '', strategy: '', minPass: 0, size: 0, legacy: false };
   const prPlan: PropPlan = (() => {
     try {
       return { ...PLAN0, ...(JSON.parse(localStorage.getItem(PLAN_KEY) ?? '{}') as Partial<PropPlan>) };
@@ -2009,7 +2012,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   const planOpts = (): Omit<PropSimOpts, 'riskPct'> => ({ costR: prCost, passWithinDays: prPlan.within, maxTradesDay: prPlan.maxTrades, dayStopPct: prPlan.dayStop, dayLockPct: prPlan.dayLock, compound: prPlan.compound });
   const kindOf = (p: ProgramMeta) => (p.instant ? 'instant' : String(Math.min(3, p.phases.length)));
-  const planProgs = () => propPrograms().filter((p) => inMarket(p.market) && (prPlan.kind === 'all' || kindOf(p) === prPlan.kind) && (!prPlan.firm || p.firmId === prPlan.firm));
+  const planProgs = () => propPrograms().filter((p) => inMarket(p.market) && (prPlan.kind === 'all' || kindOf(p) === prPlan.kind) && (!prPlan.firm || p.firmId === prPlan.firm) && (!prPlan.size || p.size === prPlan.size) && (prPlan.legacy || !p.legacy));
   let prCost = 0;
   let prMarket: 'all' | 'forex' | 'futures' = 'all';
   let prBusy = false;
@@ -2065,6 +2068,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const progs = planProgs();
     const base = planOpts();
     const rows: PropRow[] = [];
+    // Many sizes share the same % rules: simulate each rule set once per strategy and reuse it.
+    const memo = new Map<string, Omit<PropRow, 'key'>>();
     try {
       if (!strats.length) throw new Error('no strategy in this run has 10 or more closed trades');
       const days = new Map(strats.map((x) => [x.id, tradingDays(x.ts, R.from, R.to)]));
@@ -2074,6 +2079,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       for (const p of progs)
         for (const st of strats) {
           if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+          const mk = `${st.id}|${JSON.stringify(p.phases)}`;
+          const hit = memo.get(mk);
+          if (hit) {
+            rows.push({ ...hit, key: p.key });
+            done++;
+            continue;
+          }
           const d = days.get(st.id)!;
           let risk = typeof prRisk === 'number' ? prRisk : 1;
           let mc: ChallengeStats;
@@ -2083,7 +2095,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
             mc = b.stats;
           } else mc = monteCarloPass(d, p, { ...base, riskPct: risk }, 300);
           const hist = historicalPass(st.ts, p, R.from, R.to, { ...base, riskPct: risk }, 120);
-          rows.push({ key: p.key, strategy: st.id, hist, mc, risk, trades: st.ts.length, meanR: st.ts.reduce((a, t) => a + t.r, 0) / st.ts.length });
+          const row: PropRow = { key: p.key, strategy: st.id, hist, mc, risk, trades: st.ts.length, meanR: st.ts.reduce((a, t) => a + t.r, 0) / st.ts.length };
+          memo.set(mk, row);
+          rows.push(row);
           done++;
           if (performance.now() - t0 > 40) {
             prStep = `Simulating ${p.firmName} ${p.program} (${done} of ${total})`;
@@ -2165,6 +2179,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ${lab('Challenge type', sel('pr-kind', prPlan.kind, [['all', 'all'], ['1', '1-step'], ['2', '2-step'], ['3', '3-step'], ['instant', 'instant accounts']]))}
       ${lab('Firm', sel('pr-firm', prPlan.firm, [['', 'all firms'], ...propFirms().filter((f) => inMarket(f.market)).map((f) => [f.id, f.name] as [unknown, string])]))}
       ${lab('Strategy', sel('pr-strat', prPlan.strategy, [['', 'all in this run'], ...runStrats.map((id) => [id, stratName(id)] as [unknown, string])]))}
+      ${lab('Account size', sel('pr-size', prPlan.size, [[0, 'every size'], ...[...new Set(propPrograms().map((p) => p.size))].sort((a, b) => a - b).map((z) => [z, z >= 1000 ? `${z / 1000}K` : String(z)] as [unknown, string])]))}
+      <label class="rp-ax" style="font-size:12px" title="Programs the firm no longer sells (existing accounts may still be on them)"><input type="checkbox" data-act="pr-legacy" ${prPlan.legacy ? 'checked' : ''}> Include legacy</label>
       ${lab('Show', sel('pr-minpass', prPlan.minPass, [[0, 'all results'], [0.25, 'pass chance ≥ 25 %'], [0.5, '≥ 50 %'], [0.75, '≥ 75 %']]))}
       <button type="button" class="rp-x" data-act="pr-planreset">Reset plan</button>
     </div><div class="rp-legend">Your plan is applied on top of each firm’s rules in every simulated challenge. ${planProgs().length} challenges match.</div></div>`;
@@ -2181,7 +2197,25 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (!R) out += '<div class="rp-empty">Press ▶ Run on the Report tab first: the check uses its strategies’ trades.</div>';
     if (prRows && !prBusy) {
       const pk = new Map(progs.map((p) => [p.key, p]));
-      const keys = [...new Set(prRows.map((r) => r.key))].filter((k) => pk.has(k));
+      // One row per firm × program × rule set: the sizes that share the same % rules collapse into one.
+      const baseName = (q: ProgramMeta) => (q.program.includes('·') ? q.program.replace(/\s*·\s*[^·]*$/, '') : q.program);
+      const groups = new Map<string, { key: string; sizes: number[] }>();
+      for (const k of new Set(prRows.map((r) => r.key))) {
+        const q = pk.get(k);
+        if (!q) continue;
+        const g = `${q.firmId}|${baseName(q)}|${JSON.stringify(q.phases)}`;
+        const e = groups.get(g);
+        if (e) e.sizes.push(q.size);
+        else groups.set(g, { key: k, sizes: [q.size] });
+      }
+      const keys = [...groups.values()].map((g) => g.key);
+      const sizesOf = new Map([...groups.values()].map((g) => [g.key, [...new Set(g.sizes)].sort((a, b) => a - b)]));
+      const kfmt = (z: number) => (z >= 1000 ? `${+(z / 1000).toFixed(1)}K` : String(z));
+      const progLabel = (k: string) => {
+        const q = pk.get(k)!;
+        const zs = sizesOf.get(k) ?? [q.size];
+        return `${baseName(q)} · ${zs.length > 4 ? `${kfmt(zs[0])}–${kfmt(zs[zs.length - 1])} (${zs.length} sizes)` : zs.map(kfmt).join(', ')}`;
+      };
       const best = keys
         .map((k) => prRows!.filter((r) => r.key === k).sort((a, b) => (b.mc.passRate || 0) - (a.mc.passRate || 0) || (b.hist.passRate || 0) - (a.hist.passRate || 0))[0])
         .filter(Boolean)
@@ -2194,17 +2228,17 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       const verdict = !top
         ? 'No result.'
         : (top.mc.passRate || 0) >= 0.5
-          ? `<b class="rp-pos">Best fit: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(pk.get(top.key)!.program)} — passed ${Math.round(top.mc.passRate * 100)} % of the simulated challenges at ${top.risk} % risk a trade.</b> Past results; a challenge fee buys one attempt.${caveat}`
-          : `<b class="rp-warn">No strategy passed half of any firm’s simulated challenges</b> (best: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(pk.get(top.key)!.program)}, ${Math.round((top.mc.passRate || 0) * 100)} %). Run the Report on a longer period or try other strategies first.`;
+          ? `<b class="rp-pos">Best fit: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(progLabel(top.key))} — passed ${Math.round(top.mc.passRate * 100)} % of the simulated challenges at ${top.risk} % risk a trade.</b> Past results; a challenge fee buys one attempt.${caveat}`
+          : `<b class="rp-warn">No strategy passed half of any firm’s simulated challenges</b> (best: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(progLabel(top.key))}, ${Math.round((top.mc.passRate || 0) * 100)} %). Run the Report on a longer period or try other strategies first.`;
       const body = shown
         .map((r) => {
           const p = pk.get(r.key)!;
-          return `<tr><td>${firmName({ domain: p.domain, name: p.firmName })}</td><td>${esc(p.program)}${p.instant ? ' <small class="rp-ax">instant · first payout</small>' : ''}${p.edited ? ' <small class="rp-ax">(edited)</small>' : ''}</td><td><b>${esc(stratName(r.strategy))}</b><br><small class="rp-ax">${r.trades} trades · ${fR(r.meanR)} a trade</small></td>${pctCell(r.mc.passRate)}<td>${Number.isFinite(r.hist.passRate) ? `${Math.round(r.hist.passRate * 100)} % of ${r.hist.attempts}` : '–'}</td><td>${Number.isFinite(r.mc.medianDays) ? `${Math.round(r.mc.medianDays)} d` : '–'}</td><td>${r.risk} %</td><td>${mainFail(r.mc)}</td></tr>`;
+          return `<tr><td>${firmName({ domain: p.domain, name: p.firmName })}</td><td>${esc(progLabel(r.key))}${p.legacy ? ' <small class="rp-warn">legacy</small>' : ''}${p.instant ? ' <small class="rp-ax">instant · first payout</small>' : ''}${p.edited ? ' <small class="rp-ax">(edited)</small>' : ''}</td><td><b>${esc(stratName(r.strategy))}</b><br><small class="rp-ax">${r.trades} trades · ${fR(r.meanR)} a trade</small></td>${pctCell(r.mc.passRate)}<td>${Number.isFinite(r.hist.passRate) ? `${Math.round(r.hist.passRate * 100)} % of ${r.hist.attempts}` : '–'}</td><td>${Number.isFinite(r.mc.medianDays) ? `${Math.round(r.mc.medianDays)} d` : '–'}</td><td>${r.risk} %</td><td>${mainFail(r.mc)}</td></tr>`;
         })
         .join('');
       const strats = [...new Set(prRows.map((r) => r.strategy))];
       const cell = new Map(prRows.map((r) => [`${r.key}|${r.strategy}`, r]));
-      const matrix = `<div class="rp-tw"><table class="rp-t"><tr><th>Strategy</th>${keys.map((k) => `<th title="${esc(pk.get(k)!.firmName)} ${esc(pk.get(k)!.program)}">${firmLogo(pk.get(k)!.domain, pk.get(k)!.firmName)}<br><small>${esc(pk.get(k)!.firmName.slice(0, 14))}<br>${esc(pk.get(k)!.program.slice(0, 16))}</small></th>`).join('')}</tr>${strats
+      const matrix = `<div class="rp-tw"><table class="rp-t"><tr><th>Strategy</th>${keys.map((k) => `<th title="${esc(pk.get(k)!.firmName)} ${esc(progLabel(k))}">${firmLogo(pk.get(k)!.domain, pk.get(k)!.firmName)}<br><small>${esc(pk.get(k)!.firmName.slice(0, 14))}<br>${esc(baseName(pk.get(k)!).slice(0, 16))}</small></th>`).join('')}</tr>${strats
         .map((s) => `<tr><td><b>${esc(stratName(s))}</b></td>${keys.map((k) => pctCell(cell.get(`${k}|${s}`)?.mc.passRate ?? NaN)).join('')}</tr>`)
         .join('')}</table></div>`;
       out += `<div class="rp-card"><h3>Which strategy passes which firm</h3><div class="rp-verdict">${verdict}</div><div class="rp-tw"><table class="rp-t"><tr><th>Firm</th><th>Program</th><th>Best strategy</th><th title="Share of the Monte Carlo challenges passed">Pass chance</th><th title="Challenges started on each day of the Report period">Past start days passed</th><th>Median days to pass</th><th>Risk a trade</th><th>Most common failure</th></tr>${body}</table></div></div>`;
@@ -2262,7 +2296,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
                 : `<span class="rp-ax">could not check: ${esc(w.error ?? '')}</span>`;
         const ps = progs
           .filter((p) => p.firmId === f.id)
-          .map((p) => `<li>${p.instant ? '<b>Instant</b> · ' : ''}${esc(p.program)} · ${esc(p.currency)} ${p.size.toLocaleString('en-US')}${p.edited ? ' <small class="rp-warn">(edited)</small>' : ''}: <small>${esc(rulesShort(p))}</small> <button type="button" class="rp-x" data-predit="${esc(p.key)}">Edit</button></li>`)
+          .map((p) => `<li>${p.legacy ? '<small class="rp-warn">legacy</small> · ' : ''}${p.instant ? '<b>Instant</b> · ' : ''}${esc(p.program)} · ${esc(p.currency)} ${p.size.toLocaleString('en-US')}${p.edited ? ' <small class="rp-warn">(edited)</small>' : ''}: <small>${esc(rulesShort(p))}</small> <button type="button" class="rp-x" data-predit="${esc(p.key)}">Edit</button></li>`)
           .join('');
         const other = f.other.length ? `<details><summary class="rp-ax">Other rules</summary><small>${f.other.map(([k, v]) => `<div><b>${esc(k)}</b>: ${esc(v)}</div>`).join('')}</small></details>` : '';
         const src = [f.rulesUrl, ...f.sources.filter((u) => u !== f.rulesUrl)].slice(0, 4).map((u, i) => `<a href="#" data-prlink="${esc(u)}">${i ? `source ${i}` : 'rules page'}</a>`).join(' · ');
@@ -3670,6 +3704,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (t.dataset.act === 'pr-firm') prPlan.firm = t.value;
     if (t.dataset.act === 'pr-strat') prPlan.strategy = t.value;
     if (t.dataset.act === 'pr-minpass') prPlan.minPass = Number(t.value) || 0;
+    if (t.dataset.act === 'pr-size') prPlan.size = Number(t.value) || 0;
+    if (t.dataset.act === 'pr-legacy') prPlan.legacy = (t as unknown as HTMLInputElement).checked;
     if (t.dataset.act?.startsWith('pr-')) savePlan();
     if (t.dataset.act?.startsWith('pr-') && t.dataset.act !== 'pr-minpass') prRows = undefined;
     if (t.dataset.act === 'par-st') {

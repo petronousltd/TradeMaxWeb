@@ -33,6 +33,8 @@ export interface ProgramMeta extends ProgramRules {
   edited: boolean;
   /** Instant / direct-funded account: no challenge; "passing" = reaching the first payout without a breach. */
   instant: boolean;
+  /** No longer sold (existing accounts may still be on it). */
+  legacy: boolean;
 }
 
 type J = Record<string, unknown>;
@@ -147,6 +149,9 @@ function parseDataset(data: unknown) {
       }
       if (!phases.length) continue;
       const program = str(first(p, 'program', 'name', 'programName')) || 'Evaluation';
+      // Not a trading challenge a strategy can be tested on: prediction-market products, and "challenges" whose
+      // account is the target itself (Topstep Challenges: start at $0, target 100 % of the listed amount).
+      if (/prediction market/i.test(program) || phases.some((ph) => (ph.target ?? 0) > 0.5)) continue;
       const pOther: string[] = [];
       for (const k of ['funded', 'fundedStage', 'profitSplit', 'payoutFrequency', 'notes', 'otherRules']) {
         const v = flat(p[k]);
@@ -162,7 +167,8 @@ function parseDataset(data: unknown) {
         firmId: id,
         firmName: name,
         domain,
-        market: str(p.market) || market,
+        // Futures programs of a forex firm (E8 Signature, Blue Guardian futures …) are futures.
+        market: str(p.market) || (/futures/i.test(program) || (str(p.rulesType) === 'fixed-usd' && !/futures/i.test(market)) ? 'futures' : market),
         program,
         size,
         currency: str(first(p, 'currency')) || str(f.currency) || 'USD',
@@ -170,6 +176,7 @@ function parseDataset(data: unknown) {
         original: phases,
         edited: false,
         instant,
+        legacy: /legacy|discontinued/i.test(str(first(p, 'availability', 'status'))),
         notes: instant ? [`Instant account: counted as passed at the first payout (+${Math.round((phases[0].target ?? 0) * 1000) / 10} % without a breach); edit to match the firm's payout rule.`, ...pOther] : pOther,
       });
     }
@@ -204,6 +211,8 @@ try {
 } catch {
   /* no cached copy */
 }
+/** Whether a rules file (parsed JSON) would be accepted as an online update. */
+export const datasetValid = (json: unknown): boolean => datasetOk(parseDataset(json));
 export const datasetInfo = () => ({ date: parsed.updatedOn, source, fetchedAt, firms: parsed.firms.length, programs: parsed.programs.length });
 /**
  * Fetch the published rules (at most once a day unless forced). A newer, valid dataset replaces the rules at once;

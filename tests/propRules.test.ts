@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { compareRules, datasetInfo, pageFigures, programFigures, propFirms, propPrograms } from '../src/report/propRules';
+import data from '../src/report/propFirms.json';
+import { compareRules, datasetInfo, datasetValid, pageFigures, programFigures, propFirms, propPrograms } from '../src/report/propRules';
 
 describe('prop-firm rules dataset and rule watch', () => {
   it('every researched firm has a domain, a rules page and verified programs with sane rules', () => {
@@ -34,6 +35,17 @@ describe('prop-firm rules dataset and rule watch', () => {
     expect(ftmo.phases[0]).toMatchObject({ daily: 0.03, maxLoss: 0.1, maxType: 'trailing', consistency: 0.3 });
     expect(ftmo.phases[0].target).toBeGreaterThan(0);
     expect(datasetInfo()).toMatchObject({ source: 'built-in' });
+  });
+
+  it('every program size and legacy program; the file passes the online-update checks', () => {
+    const progs = propPrograms();
+    expect(progs.length).toBeGreaterThan(400);
+    expect(new Set(progs.map((p) => p.key)).size).toBe(progs.length);
+    expect(progs.some((p) => p.legacy)).toBe(true);
+    expect(progs.some((p) => /prediction market/i.test(p.program))).toBe(false);
+    expect(progs.filter((p) => /signature/i.test(p.program) && p.firmId === 'e8-markets').every((p) => p.market === 'futures')).toBe(true);
+    expect(datasetValid(data)).toBe(true);
+    expect(datasetValid({ updatedOn: '2026-11-27', firms: [] })).toBe(false);
   });
 
   it('page figures and change detection', () => {

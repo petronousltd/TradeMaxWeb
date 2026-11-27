@@ -645,6 +645,19 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.83 — Prop firms: every challenge in every account size, legacy programs, size filter
+
+- The prop-firm rules (src/report/propFirms.json) now list every program each of the 18 firms sells, in every account
+  size (one entry per program and size, futures with their own $ figures per size), plus legacy programs whose rules
+  are documented, each marked current / legacy, with sources, confidence and the fields that could not be verified.
+- The checker uses 513 current challenges and instant accounts; prediction-market products and Topstep "Challenges"
+  (where the account is the target itself) are left out. Sizes with the same rules are simulated once and shown as one
+  row ("· 5K–200K (6 sizes)"); futures programs of forex firms count as futures.
+- Your plan: Account size filter and Include legacy (off by default); legacy programs are tagged.
+- Corrections from the research: Topstep daily limit pauses the day, FTMO Instant split 90 %, Breakout 2-Step max loss
+  static, Maven 1-Step / Instant trailing intraday, Take Profit Trader EOD daily limit a hard breach, and others.
+- A challenge's saved edits are keyed by firm, program and size; the online rules update validates the full file.
+
 ## v1.42.82 — Report parameter optimizer, prop-firm checker with your plan and trade opportunities, seamless Weltrade charts
 
 - Report → Optimizer → 🎛 Parameters: varies one strategy's own inputs (its ⚙ Inputs and Indicator settings) on the
