@@ -19,6 +19,7 @@ import { DrtCdxAgreement, drtCdxAgree, drtCdxPerformance, DrtCdxStats, readCdx, 
 import { DEFAULT_PRED, PredParams, runDrtPredictor } from '../indicators/drtPredictor';
 import { CDX_UI_DEFAULTS, cdxParamsOf, CdxSettings } from './cdxMount';
 import { TIMEFRAMES } from '../core/timeframes';
+import { DC_SCAN_SHOW, dcScanShows, DcScanShow, dcShowOfTier, showKey } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.drtCdxScan.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -27,13 +28,13 @@ interface ScanSettings {
   tf: number;
   /** Fresh window (bars) for signals / programs. */
   recent: number;
-  /** Lowest agreement listed: 3 both firing, 2 setup + bias, 1 bias only. */
-  minTier: 1 | 2 | 3;
+  /** The "Show" field (display only): every asset, the lowest agreement listed (★ / ★★ / ★★★), what is firing, the side. */
+  show: DcScanShow;
   /** Performance: count CDX trades when DRT was firing (3) or at least agreeing by zone (2) at the entry. */
   perfTier: 2 | 3;
   max: number;
 }
-const DEFAULTS: ScanSettings = { tf: 900_000, recent: 3, minTier: 2, perfTier: 2, max: 80 };
+const DEFAULTS: ScanSettings = { tf: 900_000, recent: 3, show: 'every', perfTier: 2, max: 80 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmtP = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
@@ -70,7 +71,11 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
   const S: ScanSettings = (() => {
     try {
-      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>) };
+      const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings> & { minTier?: number };
+      // The old "show ★… and up" level is a Show choice now; an unknown choice → Every asset.
+      const show = v.show !== undefined ? showKey(DC_SCAN_SHOW, v.show, 'every') : dcShowOfTier(v.minTier);
+      delete v.minTier;
+      return { ...DEFAULTS, ...v, show };
     } catch {
       return { ...DEFAULTS };
     }
@@ -136,7 +141,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
 
   const render = () => {
     const done = rows.filter((r) => r.ag);
-    const shown = done.filter((r) => r.ag!.tier >= S.minTier).sort((a, b) => a.ag!.rank - b.ag!.rank);
+    const shown = done.filter((r) => dcScanShows(r.ag!, S.show)).sort((a, b) => a.ag!.rank - b.ag!.rank);
     const n = [0, 0, 0, 0];
     for (const r of done) n[r.ag!.tier]++;
     const agreed = sumStats(rows.filter((r) => r.perf).map((r) => r.perf!.stats));
@@ -147,7 +152,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
         <b>${esc(scanKind || kindNow())}</b>
         <select data-dc="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select data-dc="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
-        <select data-dc="minTier">${[3, 2, 1].map((v) => `<option value="${v}"${v === S.minTier ? ' selected' : ''}>show ${STARS[v]}${v < 3 ? ' and up' : ''} (${TIER_TXT[v]})</option>`).join('')}</select>
+        <label>Show <select data-dc="show">${DC_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === S.show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <select data-dc="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-dc="stop">■ Stop</button>' : '<button data-dc="scan" class="dc-go">Scan</button>'}
       </div>
@@ -161,17 +166,17 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
           Summed over the scanned assets (the newest 80 CDX trades each, ${esc(tfLabel(S.tf))}); the DRT read at each entry uses only the bars up to it. CDX's rules: R = best move ÷ risk, win = best R ≥ ${cdxS.targetR}R even if stopped later, so win rates are generous. Compare the two panels to see whether the agreement filter helps on this market.
         </div>
       </div>
-      <div class="dc-note">Listed only where both point the same way. DRT: a program, price at a live OB in the extreme zone, or the range half (discount = buy side, premium = sell side). CDX (entry mode <b>${esc(cdxS.mode)}</b>): a fresh signal, the open trade, an OTE limit within 1 ATR, or the engine trend. Plan = CDX entry / stop with DRT grades as targets. Closed bars only; nothing is traded.</div>
+      <div class="dc-note">Agree = both point the same way (“Show” picks which assets are listed; display only, no rescan). DRT: a program, price at a live OB in the extreme zone, or the range half (discount = buy side, premium = sell side). CDX (entry mode <b>${esc(cdxS.mode)}</b>): a fresh signal, the open trade, an OTE limit within 1 ATR, or the engine trend. Plan = CDX entry / stop with DRT grades as targets. Closed bars only; nothing is traded.</div>
       <table class="dc-table"><thead><tr><th>Asset</th><th>Price</th><th>Agree</th><th>DRT Predictor</th><th>CDX</th><th>Plan</th><th title="CDX trades taken while the DRT Predictor agreed (this asset)">Agreed trades</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
               .map((r) => {
                 const a = r.ag!;
-                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dc-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${side(a.dir)} <span class="dc-stars">${STARS[a.tier]}</span><div class="dc-muted">${TIER_TXT[a.tier]}</div></td><td>${drtCell(a)}</td><td>${cdxCell(a)}</td><td>${planCell(a)}</td><td>${recCell(r)}</td><td><button data-dc="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CDX and the DRT Predictor on">📈</button></td></tr>`;
+                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dc-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${a.tier ? `${side(a.dir)} <span class="dc-stars">${STARS[a.tier]}</span><div class="dc-muted">${TIER_TXT[a.tier]}</div>` : '<span class="dc-muted">disagree</span>'}</td><td>${drtCell(a)}</td><td>${cdxCell(a)}</td><td>${planCell(a)}</td><td>${recCell(r)}</td><td><button data-dc="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CDX and the DRT Predictor on">📈</button></td></tr>`;
               })
               .join('')
-          : `<tr><td colspan="8" class="dc-muted">${rows.length ? (running ? 'Scanning…' : 'No asset where both agree at this level — lower the level or change the timeframe.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="8" class="dc-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice or change the timeframe.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -271,10 +276,15 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     const t = e.target as HTMLElement;
     const act = t.closest<HTMLElement>('[data-dc]')?.dataset.dc;
     if (e.type === 'change') {
+      if (act === 'show') {
+        S.show = showKey(DC_SCAN_SHOW, (t as HTMLSelectElement).value, 'every'); // display only: no rescan
+        save();
+        render();
+        return;
+      }
       const v = Number((t as HTMLSelectElement).value);
       if (act === 'tf') S.tf = v;
       else if (act === 'recent') S.recent = v || 3;
-      else if (act === 'minTier') S.minTier = (v === 3 || v === 1 ? v : 2) as ScanSettings['minTier'];
       else if (act === 'perfTier') S.perfTier = v === 3 ? 3 : 2;
       else if (act === 'max') S.max = v;
       else return;

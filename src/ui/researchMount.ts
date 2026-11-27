@@ -19,6 +19,7 @@ import { FACTOR_NOTES, FactorRow, factors151, FactorSeries, run151, S151Bars, S1
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { TIMEFRAMES } from '../core/timeframes';
+import { FACTOR_SCAN_SHOW, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const KEY = 'trademax.research.v1';
 
@@ -374,6 +375,8 @@ ${body}
   let facMsg = 'Press Scan to rank the current venue’s symbols.';
   let facRun: AbortController | undefined;
   let facKind = '';
+  // "Show" display filter (decile / side; remembered).
+  let facShow = validShow(FACTOR_SCAN_SHOW, loadShow('factors'));
   const runFac = async () => {
     facRun?.abort();
     const ac = new AbortController();
@@ -409,11 +412,13 @@ ${body}
     const html = `<div class="rsr-win rsr-wide">
 <div class="rsr-row">Timeframe<select data-fc="tf">${TFS.map(([v, l]) => opt(v, S.facTf, l)).join('')}</select>
 Max symbols<input type="number" data-fc="max" value="${S.facMax}" min="5" max="150">
+${showSelectHtml('fc', FACTOR_SCAN_SHOW, facShow, 'Every symbol')}
 <button data-fc="run">${facRun ? 'Stop' : 'Scan'}</button></div>
 <div class="rsr-note">${esc(facMsg)}</div>
 ${
   facRows.length
     ? `<table class="rsr-t"><tr><th>Symbol</th><th title="Composite of demeaned ranks, −1 … +1">Score</th><th>Decile</th><th title="${esc(FACTOR_NOTES.mom)}">Mom</th><th title="${esc(FACTOR_NOTES.riskAdjMom)}">Risk-adj</th><th title="${esc(FACTOR_NOTES.vol)}">Vol</th><th title="${esc(FACTOR_NOTES.ibs)}">IBS</th><th title="${esc(FACTOR_NOTES.gap)}">Gap</th><th title="${esc(FACTOR_NOTES.maDist)}">vs MA200</th><th title="${esc(FACTOR_NOTES.clusterMR)}">Mean rev</th></tr>${facRows
+        .filter((r) => showsRow(FACTOR_SCAN_SHOW, facShow, r))
         .map(
           (r) =>
             `<tr class="rsr-click" data-fc-sym="${esc(r.symbol)}"><td><b>${esc(r.symbol)}</b></td>${cell(r.score, 2)}<td>${r.decile || '–'}</td>${cell(r.mom, 1, true)}${cell(r.riskAdjMom, 2)}<td>${fx(r.vol, 2)}</td><td>${fx(r.ibs, 2)}</td>${cell(r.gap, 2, true)}${cell(r.maDist, 1, true)}${cell(r.clusterMR, 2, true)}</tr>`,
@@ -451,6 +456,12 @@ ${
         facMsg = 'Stopped.';
         renderFac();
       } else void runFac();
+      return;
+    }
+    if (k === 'show') {
+      facShow = validShow(FACTOR_SCAN_SHOW, t.value);
+      saveShow('factors', facShow);
+      renderFac();
       return;
     }
     const v = Number(t.value);

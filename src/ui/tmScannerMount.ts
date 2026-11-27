@@ -26,6 +26,7 @@ import { categoryOf } from '../setups/quantStudy';
 import { structureScan, structureTestedNote } from './tmStructureScan';
 import { vpScanAsset, vpScannerAvailable, vpTestedNote } from './tmVpScan';
 import { TIMEFRAMES } from '../core/timeframes';
+import { loadShow, saveShow, showSelectHtml, showsRow, tmScanShows, validShow } from './scanShowSets';
 
 const KEY = 'trademax.tmscan.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -354,6 +355,10 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
     let max = saved.max ?? 40;
     let nBars = saved.bars ?? 1000;
     let showAll = false;
+    // "Show" display filter (how far down the rules; remembered per scanner).
+    const shows = tmScanShows(which);
+    const showKey = `tm-${which}`;
+    let show = validShow(shows, loadShow(showKey));
     let rows: Row[] = [];
     let kind = '';
     let running: AbortController | undefined;
@@ -399,7 +404,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
 
     const render = () => {
       const sorted = [...rows].sort((x, y) => RANK[x.idea?.state ?? 'none'] - RANK[y.idea?.state ?? 'none'] || (y.idea?.own?.avgR ?? -9) - (x.idea?.own?.avgR ?? -9));
-      const shown = showAll ? sorted : sorted.filter((r) => r.idea && r.idea.state !== 'none');
+      const shown = show !== 'all' ? sorted.filter((r) => r.idea && showsRow(shows, show, r.idea)) : showAll ? sorted : sorted.filter((r) => r.idea && r.idea.state !== 'none');
       const c = { setup: 0, active: 0, watch: 0 };
       for (const r of rows) if (r.idea && r.idea.state !== 'none') c[r.idea.state]++;
       const avail = which === 'vp' ? vpScannerAvailable(kind || kindNow()) : undefined;
@@ -413,6 +418,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
             <select data-tm="max">${[20, 40, 80, 150].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>Top ${n}</option>`).join('')}</select>
             ${which !== 'vp' ? `<select data-tm="bars" title="Candles of history per asset">${[600, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select>` : ''}
             ${running ? '<button data-tm="stop">■ Stop</button>' : '<button data-tm="scan" class="tm-go">Scan</button>'}
+            ${showSelectHtml('tm', shows, show)}
             <label class="tm-chk"><input type="checkbox" data-tm="all"${showAll ? ' checked' : ''}> Show assets with nothing</label>
           </div>
           ${avail ? `<div class="tm-muted" style="color:#ffb74d">${esc(avail)}</div>` : ''}
@@ -426,7 +432,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
                       `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tm-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.idea?.price)}</td><td>${stateCell(r)}</td><td>${detailCell(r)}</td><td>${gradeCell(r)}</td><td><button data-tm="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                   )
                   .join('')
-              : `<tr><td colspan="6" class="tm-muted">${rows.length ? (running ? 'Scanning…' : 'No SETUP, ACTIVE or WATCH right now — tick “Show assets with nothing” to see every asset.') : 'Press Scan.'}</td></tr>`
+              : `<tr><td colspan="6" class="tm-muted">${rows.length ? (running ? 'Scanning…' : show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'No SETUP, ACTIVE or WATCH right now — tick “Show assets with nothing” to see every asset.') : 'Press Scan.'}</td></tr>`
           }
           </tbody></table>
           <p class="tm-muted tm-note"><b>Tested out of sample:</b> ${esc(tested)}. The grade is that test: <b>A+</b> = positive after costs with t ≥ 2 on ≥ 30 unseen trades and both halves positive; <b>A</b> = positive, t ≥ 1; <b>B</b> = positive but weak; <b>UNPROVEN</b> = not positive after costs. A high win rate alone is not an edge — check R:R and the grade. Paper trade first; not financial advice.</p>
@@ -536,7 +542,12 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         else if (act === 'max') max = Number((t as HTMLSelectElement).value);
         else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
         else if (act === 'all') showAll = (t as HTMLInputElement).checked;
-        else return;
+        else if (act === 'show') {
+          show = validShow(shows, (t as HTMLSelectElement).value);
+          saveShow(showKey, show);
+          render();
+          return;
+        } else return;
         save();
         render();
         return;

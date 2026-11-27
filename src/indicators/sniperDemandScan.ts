@@ -71,3 +71,30 @@ export function sniperStageAlerts(seen: Map<string, string>, hits: ReadonlyArray
   }
   return out;
 }
+
+/**
+ * Sniper 50% scan "Show" filter (display only): how far the asset's latest setup has got — 1 the wave and its demand
+ * (supply) zone found, the 50 % sniper limit published and waiting · 2 filled, in trade — cumulative, or which side a
+ * live setup is on (demand = long, supply = short).
+ */
+export type SniperScanShow = 'all' | 'live' | 'open' | 'long' | 'short';
+export const SNIPER_SCAN_SHOW: Array<[SniperScanShow, string]> = [
+  ['all', 'Every asset'],
+  ['live', 'Wave + zone found, 50 % limit waiting + in trade'],
+  ['open', 'Filled · in trade only'],
+  ['long', 'Long setups (demand, live)'],
+  ['short', 'Short setups (supply, live)'],
+];
+/** A stored choice, or 'all' when it is unknown. */
+export function sniperScanShowOf(v: unknown): SniperScanShow {
+  return SNIPER_SCAN_SHOW.some(([k]) => k === v) ? (v as SniperScanShow) : 'all';
+}
+/** Whether a row (its hit; undefined = not scanned / failed) is listed under `show`. */
+export function sniperScanShows(h: SniperScanHit | undefined, show: SniperScanShow): boolean {
+  if (show === 'all') return true;
+  if (!h) return false;
+  const live = h.stage === 'open' || h.stage === 'pending';
+  if (show === 'open') return h.stage === 'open';
+  if (show === 'live') return live;
+  return live && h.setup?.dir === (show === 'long' ? 1 : -1);
+}

@@ -19,20 +19,16 @@ import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AlcBar } from '../indicators/alchemist';
 import { ICC_DEFAULTS, IccParams } from '../indicators/icc';
-import { IccAlertLevel, iccAlertText, IccScanHit, iccScanBars, iccStageAlerts, ICC_STAGE_RANK, ICC_STAGE_TEXT, parseWatchlist } from '../indicators/iccScan';
+import { IccAlertLevel, iccAlertText, IccScanHit, iccScanBars, iccStageAlerts, ICC_STAGE_RANK, ICC_STAGE_TEXT, parseWatchlist, ICC_SCAN_SHOW, iccScanShows, iccScanShowOf, IccScanShow } from '../indicators/iccScan';
 import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.iccScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
-type Filter = 'live' | 'actionable' | 'open' | 'all';
-const FILTERS: Array<[Filter, string]> = [
-  ['live', 'All live setups'],
-  ['actionable', 'Ready + in trade'],
-  ['open', 'In trade only'],
-  ['all', 'Every asset'],
-];
+/** The "Show" display filter (pure, in ../indicators/iccScan.ts): rules passed so far, side. */
+type Filter = IccScanShow;
+const FILTERS = ICC_SCAN_SHOW;
 const AUTOS: Array<[number, string]> = [
   [0, 'Off'],
   [1, '1 min'],
@@ -90,6 +86,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       return { ...DEFAULTS };
     }
   })();
+  S.filter = iccScanShowOf(S.filter); // a stored choice this version does not know → Every asset
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -130,14 +127,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
     return blackouts;
   };
 
-  const pass = (r: Row): boolean => {
-    const st = r.hit?.stage;
-    if (S.filter === 'all') return true;
-    if (!st) return false;
-    if (S.filter === 'open') return st === 'open';
-    if (S.filter === 'actionable') return st === 'open' || st === 'ready';
-    return ICC_STAGE_RANK[st] <= ICC_STAGE_RANK.indication;
-  };
+  const pass = (r: Row): boolean => iccScanShows(r.hit, S.filter);
 
   const stageCell = (r: Row): string => {
     if (r.err) return `<span class="ics-muted">${esc(r.err)}</span>`;
@@ -335,7 +325,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
       } else if (act === 'max') S.max = Number(val);
-      else if (act === 'filter') S.filter = val as Filter;
+      else if (act === 'filter') S.filter = iccScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
       else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
       else if (act === 'alertLevel') S.alertLevel = val as IccAlertLevel;

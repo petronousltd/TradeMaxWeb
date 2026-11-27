@@ -17,23 +17,13 @@ import { CeBar, CeLeg, ceLegPos, CeOB, runConfEntry } from '../indicators/confEn
 import { ApaAol, ApaLe, runApa } from '../indicators/apa';
 import { apaBiasTf, apaParamsOf, ceParamsOf, loadConfEntrySettings } from './confEntryMount';
 import { TIMEFRAMES } from '../core/timeframes';
+import { CE_SCAN_SHOW, ceScanShows, CeScanShow, ceShowIsLe, showKey } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.confEntryScan.v1';
 const M = 60_000;
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
-type Filter = 'any' | 'waiting' | 'near' | 'touched' | 'zone' | 'aol' | 'le' | 'leNear' | 'leNew' | 'leIn';
-const FILTERS: Array<[Filter, string]> = [
-  ['any', 'Anything in play (an APA setup waiting or in trade)'],
-  ['waiting', 'APA setup waiting for the touch'],
-  ['near', 'Price near an APA setup entry'],
-  ['aol', 'Price near a fresh area of liquidity (with the HTF)'],
-  ['le', 'LE (liquidity engineering): waiting for the return to the level'],
-  ['leNear', 'LE: price near the level (entry)'],
-  ['leNew', 'LE: new — CHoCH in the fresh window'],
-  ['leIn', 'LE: touched → in trade (stop beyond the FMD)'],
-  ['touched', 'Touched (entry) in the fresh window'],
-  ['zone', 'Price in the premium (bearish) / discount (bullish)'],
-];
+/** The "Show" field (display only): src/indicators/scanShowFilters.ts CE_SCAN_SHOW. */
+type Filter = CeScanShow;
 
 interface ScanSettings {
   tf: number;
@@ -43,9 +33,8 @@ interface ScanSettings {
   recent: number;
   filter: Filter;
   max: number;
-  showAll: boolean;
 }
-const DEFAULTS: ScanSettings = { tf: 15 * M, near: 1, recent: 3, filter: 'any', max: 80, showAll: false };
+const DEFAULTS: ScanSettings = { tf: 15 * M, near: 1, recent: 3, filter: 'every', max: 80 };
 
 interface Row {
   info: SymbolInfo;
@@ -84,7 +73,11 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
   const S: ScanSettings = (() => {
     try {
-      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>) };
+      const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings> & { showAll?: boolean };
+      // The old "All" tick is the "Every asset" Show choice now; an unknown choice → Every asset.
+      const filter = v.showAll ? 'every' : showKey(CE_SCAN_SHOW, v.filter, 'every');
+      delete v.showAll;
+      return { ...DEFAULTS, ...v, filter };
     } catch {
       return { ...DEFAULTS };
     }
@@ -105,25 +98,15 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
   const toBars = (bs: readonly FootprintBar[]): CeBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
 
   /** LE filters show the row's LE setup; the others its newest APA setup. */
-  const leMode = () => S.filter.startsWith('le');
+  const leMode = () => ceShowIsLe(S.filter);
   const sel = (r: Row) => (leMode() ? r.le : r.ob);
   const distOf = (r: Row) => (leMode() ? r.leDist : r.dist);
   const touchedOf = (r: Row) => (leMode() ? r.leTouchedAgo : r.touchedAgo);
   const inTrade = (r: Row) => { const o = sel(r); return !!o && o.state === 'entered' && !o.outcome; };
   const waiting = (r: Row) => sel(r)?.state === 'waiting';
   const inZone = (r: Row) => r.pos !== undefined && !!r.leg && (r.leg.dir === -1 ? r.pos >= 0.5 : r.pos <= 0.5);
-  const pass = (r: Row): boolean => {
-    if (S.filter === 'waiting') return waiting(r);
-    if (S.filter === 'near') return waiting(r) && (r.dist ?? 99) <= S.near;
-    if (S.filter === 'touched') return r.touchedAgo !== undefined && r.touchedAgo <= S.recent;
-    if (S.filter === 'zone') return inZone(r);
-    if (S.filter === 'aol') return !!r.aol && (r.aolDist ?? 99) <= S.near && (!r.htf || r.htf === r.aol.dir);
-    if (S.filter === 'le') return waiting(r);
-    if (S.filter === 'leNear') return waiting(r) && (r.leDist ?? 99) <= S.near;
-    if (S.filter === 'leNew') return r.leAgo !== undefined && r.leAgo <= S.recent;
-    if (S.filter === 'leIn') return inTrade(r);
-    return waiting(r) || inTrade(r);
-  };
+  /** The Show field: display only (rows are hidden, never rescanned). */
+  const pass = (r: Row): boolean => ceScanShows(r, S.filter, { near: S.near, recent: S.recent });
 
   const trendCell = (r: Row) => {
     if (r.err) return `<span class="ces-muted">${esc(r.err)}</span>`;
@@ -175,19 +158,18 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     const done = rows.filter((r) => r.price !== undefined);
     const leRank = (r: Row) => (inTrade(r) ? (r.leTouchedAgo ?? 0) : waiting(r) ? 100 + (r.leDist ?? 50) : r.leAgo !== undefined ? 1000 + r.leAgo : 1e9);
     const rk = (r: Row) => (leMode() ? leRank(r) : (r.rank ?? 1e9));
-    const shown = (S.showAll ? [...done] : done.filter(pass)).sort((a, b) => rk(a) - rk(b));
-    if (S.showAll) shown.push(...rows.filter((r) => r.err));
+    const shown = done.filter(pass).sort((a, b) => rk(a) - rk(b));
+    if (S.filter === 'every') shown.push(...rows.filter((r) => r.err));
     const nW = done.filter(waiting).length, nT = done.filter(inTrade).length, nN = done.filter((r) => waiting(r) && (distOf(r) ?? 99) <= S.near).length;
     const html = `<div class="ces-win">
       <div class="ces-bar">
         <b>${esc(scanKind || kindNow())}</b>
         <select data-ces="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
-        <label>Show <select data-ces="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Show <select data-ces="filter">${CE_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <select data-ces="near">${[0.5, 1, 2].map((v) => `<option value="${v}"${v === S.near ? ' selected' : ''}>near = ≤ ${v} ATR</option>`).join('')}</select>
         <select data-ces="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>touched in the last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
         <select data-ces="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-ces="stop">■ Stop</button>' : '<button data-ces="scan" class="ces-go">Scan</button>'}
-        <label class="ces-chk"><input type="checkbox" data-ces="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
       <div class="ces-sum">${esc(progress)}${done.length && !running ? ` · ${nW} ${leMode() ? 'LE setups' : 'setups'} waiting (${nN} near the entry) · ${nT} in trade · ${shown.length} shown` : ''}</div>
       <div class="ces-note">Your APA settings: the modules you ticked (OB shift entry in the premium / discount, areas of liquidity types 1–3, liquidity engineering), gated by the higher timeframe when coordination is on; entry on the return, stop beyond the zone / FMD, target Fib 0. "Last 20" = the asset's own past setups on this timeframe (before costs). Closed candles only; nothing is traded.</div>
@@ -197,7 +179,7 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ces-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${trendCell(r)}</td><td>${fibCell(r)}</td><td>${obCell(r)}</td><td>${planCell(r)}</td><td>${statCell(r)}</td><td><button data-ces="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with APA on">📈</button></td></tr>`)
               .join('')
-          : `<tr><td colspan="8" class="ces-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="8" class="ces-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — pick another “Show” choice.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -338,11 +320,10 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     if (e.type === 'change') {
       const v = (t as HTMLSelectElement).value;
       if (act === 'tf') S.tf = Number(v);
-      else if (act === 'filter') S.filter = v as Filter;
+      else if (act === 'filter') S.filter = showKey(CE_SCAN_SHOW, v, 'every');
       else if (act === 'near') S.near = Number(v) || 1;
       else if (act === 'recent') S.recent = Number(v) || 3;
       else if (act === 'max') S.max = Number(v);
-      else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
       if (act === 'tf') {
         rows = [];

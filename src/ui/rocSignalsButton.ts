@@ -17,6 +17,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { RocScanStatus, rocScanStatus, rocSignals } from '../indicators/library';
 import type { IndicatorManager } from '../indicators/manager';
 import { TIMEFRAMES } from '../core/timeframes';
+import { loadShow, rocScanShows, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const ID = 'rocSignals';
 const KEY = 'trademax.rocScan.v1';
@@ -72,6 +73,8 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
+  // "Show" display filter (which signal; remembered).
+  let show = validShow(rocScanShows(S.recent), loadShow('roc'));
   /** Sort: fresh crosses / divergences first (newest first), then overbought / oversold, then the rest by |ROC|. */
   const score = (s?: RocScanStatus) => {
     if (!s) return 1e9;
@@ -96,7 +99,8 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
 
   const render = () => {
     const sorted = [...rows].sort((a, b) => score(a.st) - score(b.st));
-    const shown = S.showAll ? sorted : sorted.filter((r) => r.st?.hot);
+    const shows = rocScanShows(S.recent);
+    const shown = show !== 'all' ? sorted.filter((r) => r.st && showsRow(shows, show, r.st)) : S.showAll ? sorted : sorted.filter((r) => r.st?.hot);
     const n = { buy: 0, sell: 0, div: 0, zone: 0 };
     for (const r of rows) {
       const s = r.st;
@@ -114,6 +118,7 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
           <select data-rs="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
           <select data-rs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
           ${running ? '<button data-rs="stop">■ Stop</button>' : '<button data-rs="scan" class="rs-go">Scan</button>'}
+          ${showSelectHtml('rs', shows, show)}
           <label class="rs-chk"><input type="checkbox" data-rs="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${n.buy} buy crosses · ${n.sell} sell crosses · ${n.div} divergences · ${n.zone} overbought / oversold` : ''}</div>
@@ -124,7 +129,7 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
             ? shown
                 .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-rs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with the ROC Signals pane">📈</button></td></tr>`)
                 .join('')
-            : `<tr><td colspan="4" class="rs-muted">${rows.length ? 'No fresh ROC signals.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="rs-muted">${rows.length ? (show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'No fresh ROC signals.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -218,7 +223,12 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
       else if (act === 'recent') S.recent = Number(v) || 3;
       else if (act === 'max') S.max = Number(v);
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
-      else return;
+      else if (act === 'show') {
+        show = validShow(rocScanShows(S.recent), v);
+        saveShow('roc', show);
+        render();
+        return;
+      } else return;
       if (act === 'tf' || act === 'length') rows = [];
       save();
       render();

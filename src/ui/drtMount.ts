@@ -27,6 +27,7 @@ import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfP
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
+import { drtScanShows, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const KEY = 'trademax.drt.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -220,6 +221,8 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
+  // "Show" display filter (rules passed so far; remembered; unknown for the profile → Every asset).
+  let show = loadShow('drt');
 
   const cell = (r: Row): string => {
     if (r.err) return `<span class="drt-muted">${esc(r.err)}</span>`;
@@ -240,7 +243,9 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
 
   const render = () => {
     const sorted = [...rows].sort((a, b) => RANK[a.st?.kind ?? 'none'] - RANK[b.st?.kind ?? 'none'] || (a.st?.barsAgo ?? 1e9) - (b.st?.barsAgo ?? 1e9));
-    const shown = S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
+    const shows = drtScanShows(S.profile);
+    show = validShow(shows, show);
+    const shown = show !== 'all' ? sorted.filter((r) => r.st && showsRow(shows, show, r.st)) : S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
     const counts = { trade: 0, setup: 0, recent: 0 };
     for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
     const tested = drtTested(S.tf, label(S));
@@ -256,6 +261,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
           <select data-drt="htf">${[0, 4, 6].map((h) => `<option value="${h}"${h === S.htf ? ' selected' : ''}>${h ? `HTF bias ×${h}` : 'No HTF bias'}</option>`).join('')}</select>
           <select data-drt="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === S.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
           ${running ? '<button data-drt="stop">■ Stop</button>' : '<button data-drt="scan" class="drt-go">Scan</button>'}
+          ${showSelectHtml('drt', shows, show)}
           <label class="drt-chk"><input type="checkbox" data-drt="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="drt-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
@@ -267,7 +273,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
             ? shown
                 .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="drt-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-drt="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with DRT drawn">📈</button></td></tr>`)
                 .join('')
-            : `<tr><td colspan="4" class="drt-muted">${rows.length ? 'No DRT setups.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="drt-muted">${rows.length ? (show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'No DRT setups.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -358,7 +364,12 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       else if (act === 'contLevel') S.contLevel = v === '50' ? '50' : v === '25' ? '25' : '75';
       else if (act === 'model') S.model = v === '50' ? '50' : v === 'cid' ? 'cid' : '25';
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
-      else return;
+      else if (act === 'show') {
+        show = validShow(drtScanShows(S.profile), v);
+        saveShow('drt', show);
+        render();
+        return;
+      } else return;
       // Settings that change the setups invalidate the old results.
       if (act !== 'max' && act !== 'all' && act !== 'tf') rows = [];
       save();

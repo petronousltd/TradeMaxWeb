@@ -25,6 +25,7 @@ import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfP
 import { drawDrtOnHiLo, drtAnchorOn, mountDrtAnchorButton } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
+import { DRT_PRED_SCAN_SHOW, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const KEY = 'trademax.drtPredictor.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -343,6 +344,8 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
+  // "Show" display filter (rules passed so far; remembered).
+  let show = validShow(DRT_PRED_SCAN_SHOW, loadShow('drt-pred'));
 
   const cell = (r: Row): string => {
     if (r.err) return `<span class="dp-muted">${esc(r.err)}</span>`;
@@ -370,7 +373,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
   const render = () => {
     const rank = (r: Row) => RANK[r.st?.kind ?? 'none'];
     const sorted = [...rows].sort((a, b) => rank(a) - rank(b) || (a.st?.barsAgo ?? 1e9) - (b.st?.barsAgo ?? 1e9));
-    const shown = S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
+    const shown = show !== 'all' ? sorted.filter((r) => r.st && r.res && showsRow(DRT_PRED_SCAN_SHOW, show, { res: r.res, st: r.st })) : S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
     const counts = { trade: 0, signal: 0, watch: 0 };
     for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
     for (const body of bodies) {
@@ -383,6 +386,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
           <label class="dp-chk"><input type="checkbox" data-dp="nine"${S.require9am ? ' checked' : ''}> 9 AM only</label>
           <select data-dp="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === S.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
           ${running ? '<button data-dp="stop">■ Stop</button>' : '<button data-dp="scan" class="dp-go">Scan</button>'}
+          ${showSelectHtml('dp', DRT_PRED_SCAN_SHOW, show)}
           <label class="dp-chk"><input type="checkbox" data-dp="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="dp-bar dp-layers">Chart: ${LAYERS.map(([k, l]) => `<label class="dp-chk"><input type="checkbox" data-dp="layer" data-layer="${k}"${S.layers[k] ? ' checked' : ''}> ${l}</label>`).join('')}</div>
@@ -395,7 +399,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
             ? shown
                 .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dp-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-dp="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with the DRT Predictor drawn">📈</button></td></tr>`)
                 .join('')
-            : `<tr><td colspan="4" class="dp-muted">${rows.length ? 'Nothing in play.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="dp-muted">${rows.length ? (show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'Nothing in play.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -486,7 +490,12 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
       else if (act === 'target') S.target = v === '25' ? '25' : v === 'range' ? 'range' : '50';
       else if (act === 'nine') S.require9am = chk;
       else if (act === 'all') S.showAll = chk;
-      else if (act === 'layer') {
+      else if (act === 'show') {
+        show = validShow(DRT_PRED_SCAN_SHOW, v);
+        saveShow('drt-pred', show);
+        render();
+        return;
+      } else if (act === 'layer') {
         const k = (t as HTMLInputElement).dataset.layer as Layer;
         S.layers[k] = chk;
       } else return;

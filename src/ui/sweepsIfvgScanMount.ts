@@ -18,19 +18,16 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { tickDecimals } from '../indicators/sweepsIfvg';
-import { SWEEPS_STAGE_RANK, SWEEPS_STAGE_TEXT, SweepsScanHit, sweepsScanBars, sweepsStageAlerts } from '../indicators/sweepsIfvgScan';
+import { SWEEPS_STAGE_RANK, SWEEPS_STAGE_TEXT, SweepsScanHit, sweepsScanBars, sweepsStageAlerts, SWEEPS_SCAN_SHOW, sweepsScanShows, sweepsScanShowOf, SweepsScanShow } from '../indicators/sweepsIfvgScan';
 import { loadSweepsIfvgUi, sweepsIfvgParamsFor } from './sweepsIfvgMount';
 
 const KEY = 'trademax.sweepsIfvgScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const TFS = TIMEFRAMES;
-type Filter = 'live' | 'open' | 'all';
-const FILTERS: Array<[Filter, string]> = [
-  ['live', 'Armed sweeps + signals + in trade'],
-  ['open', 'In trade only'],
-  ['all', 'Every asset'],
-];
+/** The "Show" display filter (pure, in ../indicators/sweepsIfvgScan.ts): rules passed so far, sweep type / side. */
+type Filter = SweepsScanShow;
+const FILTERS = SWEEPS_SCAN_SHOW;
 const AUTOS: Array<[number, string]> = [
   [0, 'Off'],
   [1, '1 min'],
@@ -73,6 +70,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       return { ...DEFAULTS };
     }
   })();
+  S.filter = sweepsScanShowOf(S.filter); // a stored choice this version does not know → Every asset
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -94,12 +92,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
     seen = new Map();
     progress = why;
   };
-  const pass = (r: Row) => {
-    const st = r.hit?.stage;
-    if (S.filter === 'all') return true;
-    if (!st) return false;
-    return S.filter === 'open' ? st === 'open' : st === 'open' || st === 'pending' || st === 'armed';
-  };
+  const pass = (r: Row): boolean => sweepsScanShows(r.hit, S.filter);
   const stageCell = (r: Row) => {
     if (r.err) return `<span class="sis-muted">${esc(r.err)}</span>`;
     const h = r.hit;
@@ -304,7 +297,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
       } else if (act === 'max') S.max = Number(val);
-      else if (act === 'filter') S.filter = val as Filter;
+      else if (act === 'filter') S.filter = sweepsScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
       else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
       else if (act === 'entriesOnly') S.entriesOnly = (t as HTMLInputElement).checked;

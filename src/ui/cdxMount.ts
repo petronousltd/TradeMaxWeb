@@ -23,6 +23,7 @@ import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, CdxResult
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
+import { cdxScanShows, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 /** v2 = the CDX Channel rebuild: v1 settings carry over except the engine (its default changed to CDX Channel). */
 const KEY = 'trademax.cdx.v2';
@@ -1057,6 +1058,8 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const tfLabel = (ms: number) => TF_OPTS.find(([v]) => v === ms)?.[1] ?? SCAN_TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
   const ago = (k: number) => (k === 0 ? 'on the last bar' : `${k} bar${k === 1 ? '' : 's'} ago`);
+  // "Show" display filter (rules passed so far; remembered; the labels follow the fresh window and entry mode).
+  let scanShow = validShow(cdxScanShows(SC.recent, false), loadShow('cdx'));
   const side = (d: number) => (d === 1 ? '<b class="cs-buy">LONG</b>' : '<b class="cs-sell">SHORT</b>');
   const cell = (r: Row): string => {
     if (r.err) return `<span class="cs-muted">${esc(r.err)}</span>`;
@@ -1075,7 +1078,8 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
   const renderScan = () => {
     const sorted = [...rows].sort((a, b) => (a.st?.rank ?? 1e9) - (b.st?.rank ?? 1e9));
-    const shown = SC.showAll ? sorted : sorted.filter((r) => r.st?.hot);
+    const shows = cdxScanShows(SC.recent, S.mode === 'Signals only');
+    const shown = scanShow !== 'all' ? sorted.filter((r) => r.st && showsRow(shows, scanShow, r.st)) : SC.showAll ? sorted : sorted.filter((r) => r.st?.hot);
     const n = { sig: 0, trade: 0, ote: 0 };
     for (const r of rows) {
       const s = r.st;
@@ -1092,6 +1096,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
           <select data-cs="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === SC.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
           <select data-cs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === SC.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
           ${running ? '<button data-cs="stop">■ Stop</button>' : '<button data-cs="scan" class="cs-go">Scan</button>'}
+          ${showSelectHtml('cs', shows, scanShow)}
           <label class="cs-chk"><input type="checkbox" data-cs="all"${SC.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="cs-sum">${esc(progress)}${rows.length && !running ? ` · ${n.sig} fresh ${S.mode === 'Signals only' ? 'signals' : 'entries'} · ${n.ote} OTE within 1 ATR · ${n.trade} open trades` : ''}</div>
@@ -1102,7 +1107,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
             ? shown
                 .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="cs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price ?? NaN)}</td><td>${cell(r)}</td><td><button data-cs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CDX on">📈</button></td></tr>`)
                 .join('')
-            : `<tr><td colspan="4" class="cs-muted">${rows.length ? 'Nothing fresh — tick All to see every asset.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="cs-muted">${rows.length ? (scanShow !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'Nothing fresh — tick All to see every asset.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -1194,7 +1199,12 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       else if (act === 'recent') SC.recent = Number(v) || 3;
       else if (act === 'max') SC.max = Number(v);
       else if (act === 'all') SC.showAll = (t as HTMLInputElement).checked;
-      else return;
+      else if (act === 'show') {
+        scanShow = validShow(cdxScanShows(SC.recent, false), v);
+        saveShow('cdx', scanShow);
+        renderScan();
+        return;
+      } else return;
       if (act === 'tf') rows = [];
       saveScan();
       renderScan();

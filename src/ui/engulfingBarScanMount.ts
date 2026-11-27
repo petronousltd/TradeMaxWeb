@@ -17,7 +17,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { ENGULF_DEFAULTS, EngulfParams } from '../indicators/engulfingBar';
-import { EngulfScanHit, engulfScanBars, engulfStageAlerts, ENGULF_STAGE_RANK, ENGULF_STAGE_TEXT } from '../indicators/engulfingBarScan';
+import { EngulfScanHit, engulfScanBars, engulfStageAlerts, ENGULF_STAGE_RANK, ENGULF_STAGE_TEXT, ENGULF_SCAN_SHOW, engulfScanShows, engulfScanShowOf, EngulfScanShow } from '../indicators/engulfingBarScan';
 import { priceDecimals } from '../indicators/sniperDemand';
 import { TIMEFRAMES } from '../core/timeframes';
 
@@ -25,12 +25,9 @@ const KEY = 'trademax.engulfScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const TFS = TIMEFRAMES;
-type Filter = 'live' | 'open' | 'all';
-const FILTERS: Array<[Filter, string]> = [
-  ['live', 'Fresh EBs + in trade'],
-  ['open', 'In trade only'],
-  ['all', 'Every asset'],
-];
+/** The "Show" display filter (pure, in ../indicators/engulfingBarScan.ts): rules passed so far, side. */
+type Filter = EngulfScanShow;
+const FILTERS = ENGULF_SCAN_SHOW;
 const AUTOS: Array<[number, string]> = [
   [0, 'Off'],
   [1, '1 min'],
@@ -81,6 +78,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
       return { ...DEFAULTS };
     }
   })();
+  S.filter = engulfScanShowOf(S.filter); // a stored choice this version does not know → Every asset
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -102,12 +100,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
     seen = new Map();
     progress = why;
   };
-  const pass = (r: Row) => {
-    const st = r.hit?.stage;
-    if (S.filter === 'all') return true;
-    if (!st) return false;
-    return S.filter === 'open' ? st === 'open' : st === 'open' || st === 'pending';
-  };
+  const pass = (r: Row): boolean => engulfScanShows(r.hit, S.filter);
   const stageCell = (r: Row) => {
     if (r.err) return `<span class="ebs-muted">${esc(r.err)}</span>`;
     const h = r.hit;
@@ -306,7 +299,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
       } else if (act === 'max') S.max = Number(val);
-      else if (act === 'filter') S.filter = val as Filter;
+      else if (act === 'filter') S.filter = engulfScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
       else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
       else if (act === 'entriesOnly') S.entriesOnly = (t as HTMLInputElement).checked;

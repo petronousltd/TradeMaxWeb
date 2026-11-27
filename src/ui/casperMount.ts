@@ -21,6 +21,7 @@ import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { loadShow, orbScanShows, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const KEY = 'trademax.nyOrb.v1';
 interface S {
@@ -180,6 +181,8 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'binance';
   const RANK: Record<OrbDay['status'], number> = { trade: 0, fvg: 1, done: 2, waiting: 3, 'no-trade': 4 };
+  // "Show" display filter (rules passed so far today; remembered).
+  let show = validShow(orbScanShows(true), loadShow('ny-orb'));
   const cell = (r: Row) => {
     if (r.err) return `<span class="no-m">${esc(r.err)}</span>`;
     const d = r.d;
@@ -191,16 +194,18 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
   };
   const render = () => {
     const sorted = [...rows].sort((a, b) => RANK[a.d?.status ?? 'no-trade'] - RANK[b.d?.status ?? 'no-trade']);
-    const shown = s.showAll ? sorted : sorted.filter((r) => r.d && r.d.status !== 'no-trade' && r.d.status !== 'waiting');
+    const shows = orbScanShows(s.bounce);
+    const shown = show !== 'all' ? sorted.filter((r) => r.d && showsRow(shows, show, r.d)) : s.showAll ? sorted : sorted.filter((r) => r.d && r.d.status !== 'no-trade' && r.d.status !== 'waiting');
     for (const b of bodies)
       b.innerHTML = `<div class="no-w"><div class="no-bar"><b>${esc(kind || kindNow())}</b>
         <select data-no="bounce"><option value="1"${s.bounce ? ' selected' : ''}>Bounce rule (tap + engulfing)</option><option value="0"${s.bounce ? '' : ' selected'}>Basic (FVG close)</option></select>
         <select data-no="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === s.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
         ${running ? '<button data-no="stop">■ Stop</button>' : '<button data-no="scan" class="no-go">Scan</button>'}
+        ${showSelectHtml('no', shows, show)}
         <label><input type="checkbox" data-no="all"${s.showAll ? ' checked' : ''}> All</label></div>
         <div class="no-m">${esc(progress)} · 1-minute bars · today's New York session</div><div class="no-m">${esc(NOTE)}</div>${perfPanelSettingsHtml('ny-orb-fvg')}
         <table class="no-t"><tr><th>Asset</th><th>Price</th><th>9:00 FVG scalp</th><th></th></tr>${
-          shown.length ? shown.map((r) => `<tr><td><b>${esc(r.info.symbol)}</b></td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-no="view" data-sym="${esc(r.info.symbol)}">📈</button></td></tr>`).join('') : `<tr><td colspan="4" class="no-m">${!rows.length ? 'Press Scan.' : rows.some((r) => r.d) ? 'Nothing in play today.' : esc(`No 9:00 session in the 1-minute history yet — ${nextRange()}.`)}</td></tr>`
+          shown.length ? shown.map((r) => `<tr><td><b>${esc(r.info.symbol)}</b></td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-no="view" data-sym="${esc(r.info.symbol)}">📈</button></td></tr>`).join('') : `<tr><td colspan="4" class="no-m">${!rows.length ? 'Press Scan.' : rows.some((r) => r.d) ? (show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'Nothing in play today.') : esc(`No 9:00 session in the 1-minute history yet — ${nextRange()}.`)}</td></tr>`
         }</table></div>`;
   };
   const scan = async () => {
@@ -270,7 +275,12 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
         rows = [];
       } else if (act === 'max') s.max = Number(v);
       else if (act === 'all') s.showAll = (t as HTMLInputElement).checked;
-      else return;
+      else if (act === 'show') {
+        show = validShow(orbScanShows(s.bounce), v);
+        saveShow('ny-orb', show);
+        render();
+        return;
+      } else return;
       save();
       app.dirty = true;
       render();

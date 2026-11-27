@@ -15,6 +15,7 @@ import { ensureWeltradeSpecs } from '../feeds/weltrade';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import { runSpikeSniper, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, spikeParamsFor, SpikeStats, SpikeTrade, SpikeUiSaved } from '../indicators/spikeSniper';
+import { showKey, SPIKE_SCAN_SHOW, spikeScanShows, SpikeScanShow } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.spikeScan.v1';
 const M = 60_000;
@@ -29,7 +30,8 @@ const TFS: Array<[number, string]> = [
   [5 * M, '5m'],
   [15 * M, '15m'],
 ];
-type Filter = 'action' | 'all';
+/** The "Show" field (display only): src/indicators/scanShowFilters.ts SPIKE_SCAN_SHOW ('all' = every market). */
+type Filter = SpikeScanShow;
 interface ScanSettings {
   tf: number;
   deriv: boolean;
@@ -70,7 +72,8 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
   const S: ScanSettings = (() => {
     try {
-      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>) };
+      const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>;
+      return { ...DEFAULTS, ...v, filter: showKey(SPIKE_SCAN_SHOW, v.filter, 'all') };
     } catch {
       return { ...DEFAULTS };
     }
@@ -89,7 +92,12 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
   const alerted = new Set<string>();
   const bodies = new Set<HTMLElement>();
 
-  const pass = (r: Row) => S.filter === 'all' || !!r.hit?.signal || (r.hit?.fc ?? []).some((f) => Math.abs(f.away) <= S.near);
+  const verdictOf = (symbol: string) => {
+    const g = spikeGroup(symbol);
+    return g ? SPIKE_STUDY.groups?.[g.key]?.verdict : undefined;
+  };
+  /** The Show field: display only (rows are hidden, never rescanned). */
+  const pass = (r: Row) => spikeScanShows(r.hit, S.filter, { near: S.near, verdict: verdictOf(r.symbol) });
 
   const scan = async (auto = false) => {
     if (running) return;
@@ -168,13 +176,14 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
   };
   const render = () => {
     if (!bodies.size) return;
-    const shown = rows.filter((r) => !r.hit || pass(r) || r.err);
+    // Markets still loading / without data stay listed, except under the family filter (known before the scan).
+    const shown = rows.filter((r) => (S.filter === 'edge' ? pass(r) : !r.hit || pass(r) || r.err));
     const html = `<div class="sps-win">
 <div class="sps-row">
 <label>Timeframe <select data-sps="tf">${TFS.map(([v, l]) => `<option value="${v}" ${v === S.tf ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
 <label><input type="checkbox" data-sps="deriv" ${S.deriv ? 'checked' : ''}> Deriv synthetics</label>
 <label><input type="checkbox" data-sps="weltrade" ${S.weltrade ? 'checked' : ''}> Weltrade SyntX</label>
-<label>Show <select data-sps="filter"><option value="all" ${S.filter === 'all' ? 'selected' : ''}>Every market</option><option value="action" ${S.filter === 'action' ? 'selected' : ''}>Signal now or near a zone</option></select></label>
+<label>Show <select data-sps="filter">${SPIKE_SCAN_SHOW.map(([v, l]) => `<option value="${v}" ${S.filter === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
 <label>Near ≤ <input type="number" step="0.5" min="0" data-sps="near" value="${S.near}" style="width:56px"> ranges</label>
 <label>Auto <select data-sps="auto">${[0, 1, 5, 15].map((v) => `<option value="${v}" ${v === S.auto ? 'selected' : ''}>${v ? `${v} min` : 'Off'}</option>`).join('')}</select></label>
 <label><input type="checkbox" data-sps="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label>
@@ -239,7 +248,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
         rows = [];
         progress = 'Timeframe changed — press Scan.';
       }
-    } else if (act === 'filter') S.filter = inp.value as Filter;
+    } else if (act === 'filter') S.filter = showKey(SPIKE_SCAN_SHOW, inp.value, 'all');
     save();
     render();
   };

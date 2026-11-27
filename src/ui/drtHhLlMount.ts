@@ -24,6 +24,7 @@ import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfP
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
+import { DRT_HHLL_SCAN_SHOW, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
 const KEY = 'trademax.drtHhLl.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -238,6 +239,8 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
+  // "Show" display filter (rules passed so far; remembered).
+  let show = validShow(DRT_HHLL_SCAN_SHOW, loadShow('drt-hhll'));
 
   const cell = (r: Row): string => {
     if (r.err) return `<span class="dhl-muted">${esc(r.err)}</span>`;
@@ -264,7 +267,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     // In trade → aligned setups → HTF-blocked setups → recent; newest first within each.
     const rank = (r: Row) => RANK[r.st?.kind ?? 'none'] + (r.st?.kind === 'setup' && r.st.range && hhllHtfBlocked(r.st.range as HhLlRange) ? 0.5 : 0);
     const sorted = [...rows].sort((a, b) => rank(a) - rank(b) || (a.st?.barsAgo ?? 1e9) - (b.st?.barsAgo ?? 1e9));
-    const shown = S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
+    const shown = show !== 'all' ? sorted.filter((r) => r.st && showsRow(DRT_HHLL_SCAN_SHOW, show, r.st)) : S.showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
     const counts = { trade: 0, setup: 0, recent: 0 };
     for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
     for (const body of bodies) {
@@ -278,6 +281,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
           <select data-dhl="htf">${(Object.keys(HTF_LABEL) as HtfSel[]).map((h) => `<option value="${h}"${h === S.htf ? ' selected' : ''}>${HTF_LABEL[h]}</option>`).join('')}</select>
           <select data-dhl="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === S.max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select>
           ${running ? '<button data-dhl="stop">■ Stop</button>' : '<button data-dhl="scan" class="dhl-go">Scan</button>'}
+          ${showSelectHtml('dhl', DRT_HHLL_SCAN_SHOW, show)}
           <label class="dhl-chk"><input type="checkbox" data-dhl="all"${S.showAll ? ' checked' : ''}> All</label>
         </div>
         <div class="dhl-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.trade} in trade · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
@@ -289,7 +293,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
             ? shown
                 .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dhl-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${cell(r)}</td><td><button data-dhl="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with DRT HH/LL drawn">📈</button></td></tr>`)
                 .join('')
-            : `<tr><td colspan="4" class="dhl-muted">${rows.length ? 'No DRT HH/LL setups.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="dhl-muted">${rows.length ? (show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'No DRT HH/LL setups.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -383,7 +387,12 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
       else if (act === 'htf') S.htf = (['off', '4h', '1d', 'both'] as const).find((x) => x === v) ?? 'both';
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else if (act === 'flip') S.exitOnFlip = (t as HTMLInputElement).checked;
-      else return;
+      else if (act === 'show') {
+        show = validShow(DRT_HHLL_SCAN_SHOW, v);
+        saveShow('drt-hhll', show);
+        render();
+        return;
+      } else return;
       if (act !== 'max' && act !== 'all' && act !== 'tf') rows = [];
       save();
       app.dirty = true;

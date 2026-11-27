@@ -78,3 +78,37 @@ export function sweepsStageAlerts(seen: Map<string, string>, hits: ReadonlyArray
   }
   return out;
 }
+
+/**
+ * Sweeps + IFVG scan "Show" filter (display only): how far the asset's latest state has got — 1 a liquidity sweep
+ * (armed, waiting for an IFVG within the look-back) · 2 the IFVG inverted after it (signal, limit waiting) · 3 filled,
+ * in trade — cumulative; the type of sweep behind a live state (wick through the level / retest); or its side.
+ */
+export type SweepsScanShow = 'all' | 'live' | 'ifvg' | 'open' | 'wick' | 'retest' | 'long' | 'short';
+export const SWEEPS_SCAN_SHOW: Array<[SweepsScanShow, string]> = [
+  ['all', 'Every asset'],
+  ['live', 'Sweep (rule 1) · armed sweeps + signals + in trade'],
+  ['ifvg', 'IFVG after the sweep (rules 1–2) · limit waiting + in trade'],
+  ['open', 'Filled · in trade only'],
+  ['wick', 'Wick sweeps (live)'],
+  ['retest', 'Retest sweeps (live)'],
+  ['long', 'Long setups (live)'],
+  ['short', 'Short setups (live)'],
+];
+/** A stored choice, or 'all' when it is unknown. */
+export function sweepsScanShowOf(v: unknown): SweepsScanShow {
+  return SWEEPS_SCAN_SHOW.some(([k]) => k === v) ? (v as SweepsScanShow) : 'all';
+}
+/** Whether a row (its hit; undefined = not scanned / failed) is listed under `show`. */
+export function sweepsScanShows(h: SweepsScanHit | undefined, show: SweepsScanShow): boolean {
+  if (show === 'all') return true;
+  if (!h) return false;
+  const rank = SWEEPS_STAGE_RANK[h.stage];
+  if (show === 'live') return rank <= SWEEPS_STAGE_RANK.armed;
+  if (show === 'ifvg') return rank <= SWEEPS_STAGE_RANK.pending;
+  if (show === 'open') return h.stage === 'open';
+  if (rank > SWEEPS_STAGE_RANK.armed) return false;
+  const sw = h.signal?.sweep ?? h.sweep;
+  if (show === 'wick' || show === 'retest') return sw?.mode === show;
+  return (h.signal?.dir ?? h.sweep?.dir) === (show === 'long' ? 1 : -1);
+}

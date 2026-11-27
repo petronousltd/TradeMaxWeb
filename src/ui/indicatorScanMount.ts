@@ -24,11 +24,12 @@ import { loadPoiCisdUi, tfShort } from './poiCisdMount';
 import { boeScanBars } from '../indicators/boeScan';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import { loadBoeUi } from './boeMount';
-import { crtLocScanBars } from '../indicators/crtLocScan';
+import { CRTLOC_SCAN_SHOW, crtLocScanBars, crtLocScanShows } from '../indicators/crtLocScan';
 import { loadCrtLocUi } from './crtLocMount';
 
 const M = 60_000;
-type Filter = 'live' | 'all';
+/** 'all' · 'live' (rank ≥ 4) · or a key of the scanner's own `shows` (how many rules passed, where, which side). */
+type Filter = string;
 interface ScanSettings {
   tf: number;
   source: 'market' | 'list';
@@ -81,6 +82,11 @@ export interface IndicatorScanCfg {
   };
   /** Rows shown (with `option` as a display filter). */
   rowFilter?: (hit: ScanHit) => boolean;
+  /**
+   * Extra choices of the "Show" field after "Every asset" / "Live setups only": [key, label, test] — e.g. how far down
+   * the strategy's rules the asset's latest setup has got ("All rules · order placed"), where it formed, which side.
+   */
+  shows?: () => Array<[string, string, (hit: ScanHit) => boolean]>;
   /** Distance used to order rows of the same rank (default hit.distPct). */
   sortDist?: (hit: ScanHit) => number | undefined;
 }
@@ -147,7 +153,12 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
         const d = (r: Row) => (r.hit ? (cfg.sortDist ? cfg.sortDist(r.hit) : r.hit.distPct) : undefined) ?? 1e9;
         return rank(b) - rank(a) || d(a) - d(b);
       })
-      .filter((r) => S.filter === 'all' || (r.hit?.rank ?? 0) >= 4)
+      .filter((r) => {
+        if (S.filter === 'all') return true;
+        if (S.filter === 'live') return (r.hit?.rank ?? 0) >= 4;
+        const t = cfg.shows?.().find(([k]) => k === S.filter)?.[2];
+        return !t || (!!r.hit && t(r.hit));
+      })
       .filter((r) => !cfg.rowFilter || !r.hit || cfg.rowFilter(r.hit));
     const done = rows.filter((r) => r.hit);
     const liveN = done.filter((r) => r.hit!.rank >= 4).length;
@@ -172,7 +183,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
         <label>TF <select data-xs="tf">${tfOpts}</select></label>
         <label>Assets <select data-xs="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
         ${S.source === 'market' ? `<select data-xs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
-        <label>Show <select data-xs="filter"><option value="all"${S.filter === 'all' ? ' selected' : ''}>Every asset</option><option value="live"${S.filter === 'live' ? ' selected' : ''}>Live setups only</option></select></label>
+        <label>Show <select data-xs="filter"><option value="all"${S.filter === 'all' ? ' selected' : ''}>Every asset</option><option value="live"${S.filter === 'live' ? ' selected' : ''}>Live setups only</option>${(cfg.shows?.() ?? []).map(([k, l]) => `<option value="${esc(k)}"${S.filter === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         ${running ? '<button data-xs="stop">■ Stop</button>' : '<button data-xs="scan" class="xs-go">Scan</button>'}
       </div>
       ${S.source === 'list' ? `<textarea data-xs="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. XAUUSD, NQ, EURUSD">${esc(S.list)}</textarea>` : ''}
@@ -341,7 +352,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
       } else if (act === 'max') S.max = Number(val);
-      else if (act === 'filter') S.filter = val === 'live' ? 'live' : 'all';
+      else if (act === 'filter') S.filter = val === 'live' || (cfg.shows?.() ?? []).some(([k]) => k === val) ? val : 'all';
       else if (act === 'auto') S.auto = Number(val);
       else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
       else return;
@@ -415,9 +426,24 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   if (main) main.after(btn);
 }
 
+/** "Show" choices from a scanner's stage ranks: [key, label, minimum rank] (rules passed), then long / short live. */
+type ShowFn = (hit: ScanHit) => boolean;
+function rankShows(steps: Array<[string, string, number]>): () => Array<[string, string, ShowFn]> {
+  return () => [
+    ...steps.map(([k, l, r]): [string, string, ShowFn] => [k, l, (h) => h.rank >= r]),
+    ['long', 'Long setups (live)', (h) => h.dir === 1 && h.rank >= 4],
+    ['short', 'Short setups (live)', (h) => h.dir === -1 && h.rank >= 4],
+  ];
+}
+
 export function mountCrtIrlScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({
     app: ctx.app,
+    shows: rankShows([
+      ['ctx', 'CRT with context swept · waiting for the LTF shift or later', 5],
+      ['order', 'All rules · limit placed or in trade', 6],
+      ['trade', 'In trade', 7],
+    ]),
     key: 'crt-irl-scan',
     storeKey: 'trademax.crtIrlScan.v1',
     title: '🔎 CRT · IRL/ERL scan',
@@ -441,6 +467,11 @@ export function mountCrtIrlScan(ctx: { app: OrderflowApp }): void {
 export function mountAmdFractalScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({
     app: ctx.app,
+    shows: rankShows([
+      ['manip', 'Manipulation leg · waiting for the close back or later', 5],
+      ['order', 'All rules · limit at the open or in trade', 6],
+      ['trade', 'In trade', 7],
+    ]),
     key: 'amd-fractal-scan',
     storeKey: 'trademax.amdFractalScan.v1',
     title: '🔎 AMD Fractal scan',
@@ -559,6 +590,14 @@ export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
 export function mountBoeScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({
     app: ctx.app,
+    shows: rankShows([
+      ['bias', 'Bias set (B: 4H candle sweep in the IRL)', 2],
+      ['shift', 'Order-flow shift (B + O)', 3],
+      ['irl', '15m IRL to trade from (B + O)', 4],
+      ['tap', 'Price in the 15m IRL · waiting for the 1m entry', 5],
+      ['order', 'All rules · order placed or in trade', 6],
+      ['trade', 'In trade', 7],
+    ]),
     key: 'boe-scan',
     storeKey: 'trademax.boeScan.v1',
     title: '🔎 BOE scan — Bias · Orderflow · Entry',
@@ -592,6 +631,11 @@ export function mountBoeScan(ctx: { app: OrderflowApp }): void {
 
 export function mountCrtLocScan(ctx: { app: OrderflowApp }): void {
   mountIndicatorScan({
+    shows: () => [
+      ...CRTLOC_SCAN_SHOW.filter(([k]) => k !== 'any').map(([k, l]): [string, string, ShowFn] => [k, l, (h) => crtLocScanShows(h, k)]),
+      ['long', 'Long setups (live)', (h) => h.dir === 1 && h.rank >= 4],
+      ['short', 'Short setups (live)', (h) => h.dir === -1 && h.rank >= 4],
+    ],
     app: ctx.app,
     key: 'crt-loc-scan',
     storeKey: 'trademax.crtLocScan.v1',

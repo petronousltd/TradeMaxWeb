@@ -17,6 +17,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { SpPattern } from '../indicators/sevenPatterns';
 import { scanTools, TOOL_IDS, TOOL_NAMES, ToolId, ToolScanOpts, ToolSummary } from '../indicators/toolScan';
 import { TIMEFRAMES } from '../core/timeframes';
+import { TOOL_SCAN_STAGES, toolScanStageShows } from './scanShowSets';
 
 const KEY = 'trademax.toolScan.v1';
 const M = 60_000;
@@ -40,8 +41,10 @@ interface ScanSettings {
   dir: 'both' | 'long' | 'short';
   max: number;
   showAll: boolean;
+  /** Display filter: how far down its rules a listed tool's setup has got ('any' = every fresh setup). */
+  stage: string;
 }
-const DEFAULTS: ScanSettings = { tf: H, recent: 3, show: 'any', dir: 'both', max: 80, showAll: false };
+const DEFAULTS: ScanSettings = { tf: H, recent: 3, show: 'any', dir: 'both', max: 80, showAll: false, stage: 'any' };
 
 interface Row {
   info: SymbolInfo;
@@ -64,6 +67,8 @@ const readJson = (k: string): Record<string, unknown> => {
 export function mountToolScan(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
   const S: ScanSettings = { ...DEFAULTS, ...(readJson(KEY) as Partial<ScanSettings>) };
+  if (!TOOL_SCAN_STAGES.some(([k]) => k === S.stage)) S.stage = 'any';
+  if (!SHOWS.some(([k]) => k === S.show)) S.show = 'any';
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -122,14 +127,16 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
   const render = () => {
     const done = rows.filter((r) => r.res);
     const tools = toolsOf(S.show);
-    const shown = (S.showAll ? [...done] : done.filter((r) => freshTools(r).length > 0)).sort((a, b) => rankOf(a) - rankOf(b));
-    if (S.showAll) shown.push(...rows.filter((r) => r.err));
+    const staged = S.stage !== 'any';
+    const shown = (staged ? done.filter((r) => toolScanStageShows(freshTools(r).map((t) => r.res?.[t]), S.stage)) : S.showAll ? [...done] : done.filter((r) => freshTools(r).length > 0)).sort((a, b) => rankOf(a) - rankOf(b));
+    if (S.showAll && !staged) shown.push(...rows.filter((r) => r.err));
     const counts = tools.map((t) => `${TOOL_NAMES[t]} ${done.filter((r) => r.res?.[t]?.fresh && dirOk(r.res[t])).length}`).join(' · ');
     const html = `<div class="tsc-win">
       <div class="tsc-bar">
         <b>${esc(scanKind || kindNow())}</b>
         <select data-tsc="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <label>Show <select data-tsc="show">${SHOWS.map(([v, l]) => `<option value="${v}"${v === S.show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label title="Display filter: how far down its rules a listed tool's newest setup has got (no rescan)">Stage <select data-tsc="stage"><option value="any"${S.stage === 'any' ? ' selected' : ''}>Every fresh setup</option>${TOOL_SCAN_STAGES.map(([v, l]) => `<option value="${v}"${v === S.stage ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <select data-tsc="dir"><option value="both"${S.dir === 'both' ? ' selected' : ''}>Long + short</option><option value="long"${S.dir === 'long' ? ' selected' : ''}>Long / bullish only</option><option value="short"${S.dir === 'short' ? ' selected' : ''}>Short / bearish only</option></select>
         <select data-tsc="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
         <select data-tsc="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
@@ -148,7 +155,7 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
                 return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tsc-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td>${tools.map((t) => `<td>${cell(r, t)}</td>`).join('')}<td><button data-tsc="view" data-sym="${esc(r.info.symbol)}" data-tool="${tool}" title="Open the chart with ${esc(TOOL_NAMES[tool])} on">📈</button></td></tr>`;
               })
               .join('')
-          : `<tr><td colspan="${tools.length + 3}" class="tsc-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing fresh — change Show / the fresh window, or tick All.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="${tools.length + 3}" class="tsc-muted">${rows.length ? (running ? 'Scanning…' : S.stage !== 'any' ? 'No asset matches — pick another Stage / Show.' : 'Nothing fresh — change Show / the fresh window, or tick All.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -239,6 +246,7 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
         progress = 'Timeframe changed — press Scan.';
       } else if (act === 'show') S.show = v as Show;
       else if (act === 'dir') S.dir = v as ScanSettings['dir'];
+      else if (act === 'stage') S.stage = TOOL_SCAN_STAGES.some(([k]) => k === v) ? v : 'any';
       else if (act === 'recent') {
         S.recent = Number(v) || 3;
         rows = [];

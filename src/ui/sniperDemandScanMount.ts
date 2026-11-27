@@ -17,19 +17,16 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { priceDecimals, SNIPER_DEFAULTS, SniperParams } from '../indicators/sniperDemand';
-import { SniperScanHit, sniperScanBars, sniperStageAlerts, SNIPER_STAGE_RANK, SNIPER_STAGE_TEXT } from '../indicators/sniperDemandScan';
+import { SniperScanHit, sniperScanBars, sniperStageAlerts, SNIPER_STAGE_RANK, SNIPER_STAGE_TEXT, SNIPER_SCAN_SHOW, sniperScanShows, sniperScanShowOf, SniperScanShow } from '../indicators/sniperDemandScan';
 import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.sniperScan.v1';
 const M = 60_000;
 const H = 3_600_000;
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
-type Filter = 'live' | 'open' | 'all';
-const FILTERS: Array<[Filter, string]> = [
-  ['live', 'Limits waiting + in trade'],
-  ['open', 'In trade only'],
-  ['all', 'Every asset'],
-];
+/** The "Show" display filter (pure, in ../indicators/sniperDemandScan.ts): rules passed so far, side. */
+type Filter = SniperScanShow;
+const FILTERS = SNIPER_SCAN_SHOW;
 const AUTOS: Array<[number, string]> = [
   [0, 'Off'],
   [1, '1 min'],
@@ -79,6 +76,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       return { ...DEFAULTS };
     }
   })();
+  S.filter = sniperScanShowOf(S.filter); // a stored choice this version does not know → Every asset
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -100,12 +98,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     seen = new Map();
     progress = why;
   };
-  const pass = (r: Row) => {
-    const st = r.hit?.stage;
-    if (S.filter === 'all') return true;
-    if (!st) return false;
-    return S.filter === 'open' ? st === 'open' : st === 'open' || st === 'pending';
-  };
+  const pass = (r: Row): boolean => sniperScanShows(r.hit, S.filter);
   const stageCell = (r: Row) => {
     if (r.err) return `<span class="sns-muted">${esc(r.err)}</span>`;
     const h = r.hit;
@@ -302,7 +295,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
       } else if (act === 'max') S.max = Number(val);
-      else if (act === 'filter') S.filter = val as Filter;
+      else if (act === 'filter') S.filter = sniperScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
       else if (act === 'alerts') S.alerts = (t as HTMLInputElement).checked;
       else if (act === 'entriesOnly') S.entriesOnly = (t as HTMLInputElement).checked;

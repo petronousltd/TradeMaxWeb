@@ -46,3 +46,30 @@ export function crtLocScanBars(
     tags: [...S.locs, ...(S.ct ? ['ct'] : [])],
   };
 }
+
+/**
+ * CRT·Loc scan "Show" filter: how far down the checklist the asset's latest setup has got (the stage rank from
+ * crtLocStage: 7 in trade · 6 limit waiting · 5 FVG formed · 4 swept and every filter passed · 1 swept but filtered),
+ * or where it formed. Rules as the checklist numbers them: 1 trend · 2 range · 3 sweep closed back inside · 4 point of
+ * interest · 5 with the trend · 6 premium / discount · 7 no mistake · 8 FVG · 9 the order.
+ */
+export type CrtLocScanShow = 'any' | 'swept' | 'valid' | 'fvg' | 'order' | 'trade' | 'sd' | 'pullback' | 'level';
+export const CRTLOC_SCAN_SHOW: Array<[CrtLocScanShow, string]> = [
+  ['any', 'Every asset'],
+  ['swept', 'Sweep closed back inside (rules 1–3, incl. filtered)'],
+  ['valid', 'All filters passed (rules 1–7) · waiting for the FVG or later'],
+  ['fvg', 'FVG formed (rules 1–8) · order or trade'],
+  ['order', 'All rules · order placed (limit waiting or in trade)'],
+  ['trade', 'In trade'],
+  ['sd', 'At a supply / demand zone'],
+  ['pullback', 'At the end of a pullback'],
+  ['level', 'At a major level'],
+];
+const SHOW_RANK: Partial<Record<CrtLocScanShow, number>> = { swept: 1, valid: 4, fvg: 5, order: 6, trade: 7 };
+export function crtLocScanShows(h: ScanHit, show: CrtLocScanShow): boolean {
+  if (show === 'any') return true;
+  const min = SHOW_RANK[show];
+  if (min !== undefined) return h.rank >= min;
+  // A location: the latest setup formed there and it is still running (swept and not finished).
+  return h.rank >= 1 && (h.tags ?? []).includes(show);
+}

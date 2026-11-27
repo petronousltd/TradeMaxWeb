@@ -19,6 +19,7 @@ import type { DrawModel } from '../indicators/liquidityMap';
 import study from '../indicators/liquidityDraw.json';
 import { categoryOf } from '../setups/quantStudy';
 import { TIMEFRAMES } from '../core/timeframes';
+import { LIQ_SCAN_SHOW, liqScanShows, LiqScanShow, showKey } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.liqscan.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -50,7 +51,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
   const kindNow = () => app.feed?.feedKind ?? feedSel()?.value ?? 'deriv';
   const saved = (() => {
     try {
-      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; bars?: number; showAll?: boolean };
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; bars?: number; showAll?: boolean; show?: string };
     } catch {
       return {};
     }
@@ -58,7 +59,8 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
   let tfMs = saved.tf ?? (TFS.some(([v]) => v === app.cfg.timeframeMs) ? app.cfg.timeframeMs : 900_000);
   let max = saved.max ?? 80;
   let nBars = saved.bars ?? 1000;
-  let showAll = saved.showAll ?? false;
+  // Show (display only): the old "Show WAIT too" tick → Every asset / At liquidity or later; unknown → Every asset.
+  let show: LiqScanShow = saved.show !== undefined ? showKey(LIQ_SCAN_SHOW, saved.show, 'every') : saved.showAll === false ? 'watch' : 'every';
   let rows: Row[] = [];
   let kind = '';
   let running: AbortController | undefined;
@@ -66,7 +68,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
   const bodies = new Set<HTMLElement>();
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars, showAll }));
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars, show }));
     } catch {
       /* storage unavailable */
     }
@@ -103,7 +105,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
       if (kx !== ky) return kx - ky;
       return x.a && y.a && kx === 0 ? planZ(y.a) - planZ(x.a) : 0;
     });
-    const shown = showAll ? sorted : sorted.filter((r) => r.a && r.a.action.kind !== 'wait');
+    const shown = sorted.filter((r) => liqScanShows(r.a, show)); // display only: no rescan
     const counts = { plan: 0, armed: 0, watch: 0, wait: 0 };
     for (const r of rows) if (r.a) counts[r.a.action.stage === 'armed' ? 'armed' : r.a.action.kind]++;
     for (const body of bodies) {
@@ -114,7 +116,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
           <label><select data-ls="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All assets' : `Top ${n}`}</option>`).join('')}</select></label>
           <label title="Candles of history per asset (more = more sweeps / breaks to judge, slower)"><select data-ls="bars">${[500, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select></label>
           ${running ? '<button data-ls="stop">■ Stop</button>' : '<button data-ls="scan" class="rs-go">Scan</button>'}
-          <label class="rs-chk"><input type="checkbox" data-ls="all"${showAll ? ' checked' : ''}> Show WAIT too</label>
+          <label>Show <select data-ls="show">${LIQ_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         </div>
         <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.armed} ARMED · ${counts.watch} WATCH · ${counts.wait} WAIT` : ''}</div>
         <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Why</th><th></th></tr></thead><tbody>
@@ -126,7 +128,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
                     `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.a?.price)}</td><td>${kindCell(r)}</td><td>${detailCell(r)}</td><td><button data-ls="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                 )
                 .join('')
-            : `<tr><td colspan="5" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No PLAN or WATCH right now — tick “Show WAIT too” to see every asset.') : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="5" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice (Every asset lists them all).') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
         <p class="rs-muted rs-note">Same analysis as the Liquidity Map panel, on each asset's own history. A trade idea appears only when that asset's past behaviour after the sweep / break that just happened differs from chance (≥ 30 cases, ≥ 2 standard errors). It is first ARMED: the entry waits for the nearest pool on the stop side to be swept (wick through, close back), so the stop sits beyond liquidity that was already taken; it becomes a PLAN on that sweep and is cancelled if that pool breaks. Each row shows how this rule did out of sample after costs — confirm with order flow and paper trade first; not financial advice.</p>
@@ -214,7 +216,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
       if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
       else if (act === 'max') max = Number((t as HTMLSelectElement).value);
       else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
-      else if (act === 'all') showAll = (t as HTMLInputElement).checked;
+      else if (act === 'show') show = showKey(LIQ_SCAN_SHOW, (t as HTMLSelectElement).value, 'every');
       else return;
       save();
       render();

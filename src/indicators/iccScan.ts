@@ -132,3 +132,34 @@ export function iccAlertText(symbol: string, tfLabel: string, h: IccScanHit): st
   const lv = p ? ` · entry ${fp(p.entry)} · stop ${fp(p.stop)} · target ${fp(p.target)}` : '';
   return `ICC scan · ${symbol} ${tfLabel} · ${side} ${ICC_STAGE_TEXT[h.stage]} · LOI ${fp(s.loi)}${lv}`;
 }
+
+/**
+ * ICC scan "Show" filter (display only): how far the asset's latest setup has got through the ICC rules — 1 indication
+ * (the phase-TF break of structure, agreeing with the HTF) · 2 correction (the pullback toward the level of interest) ·
+ * 3 the small-TF shift (ready: the next break of the LOI is the entry) · 4 continuation (filled, in trade) — cumulative
+ * ("rules passed so far", still live), or which side a live setup is on.
+ */
+export type IccScanShow = 'all' | 'live' | 'corr' | 'actionable' | 'open' | 'long' | 'short';
+export const ICC_SCAN_SHOW: Array<[IccScanShow, string]> = [
+  ['all', 'Every asset'],
+  ['live', 'Indication (rule 1) · every live setup'],
+  ['corr', 'Correction (rules 1–2) · or later'],
+  ['actionable', 'Small-TF shift ✓ (rules 1–3) · ready + in trade'],
+  ['open', 'Continuation · in trade only (all rules)'],
+  ['long', 'Long setups (live)'],
+  ['short', 'Short setups (live)'],
+];
+const ICC_SHOW_MAX_RANK: Partial<Record<IccScanShow, number>> = { live: ICC_STAGE_RANK.indication, corr: ICC_STAGE_RANK.correction, actionable: ICC_STAGE_RANK.ready, open: ICC_STAGE_RANK.open };
+/** A stored choice, or 'all' when it is unknown. */
+export function iccScanShowOf(v: unknown): IccScanShow {
+  return ICC_SCAN_SHOW.some(([k]) => k === v) ? (v as IccScanShow) : 'all';
+}
+/** Whether a row (its hit; undefined = not scanned / failed) is listed under `show`. */
+export function iccScanShows(h: IccScanHit | undefined, show: IccScanShow): boolean {
+  if (show === 'all') return true;
+  if (!h) return false;
+  const rank = ICC_STAGE_RANK[h.stage];
+  const max = ICC_SHOW_MAX_RANK[show];
+  if (max !== undefined) return rank <= max;
+  return rank <= ICC_STAGE_RANK.indication && h.setup?.dir === (show === 'long' ? 1 : -1);
+}

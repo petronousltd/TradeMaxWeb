@@ -3,7 +3,8 @@
  * chart's market, on 15m / 1H / 4H / 1D candles, with the user's saved MSNR settings (trademax.msnr.v1). Per asset: the
  * newest signal in the fresh window (rejection ▲ / ▼, RBS / SBR retest, trendline 3rd touch, BREAK), the nearest active
  * level above and below price with its distance in ATR and state (fresh / tested), and confluence (2+ types at one
- * price) near price. Filters: what to list (anything / fresh signals / price at a fresh level / confluence near price)
+ * price) near price. Show (display only, remembered): every asset, or how far down the rules (fresh signal → A+ score → 6 / 6; QM box
+ * forming → new → trade waiting → open), price at a fresh level / confluence, long / short (scanShowFilters.ts)
  * and the level type. 📈 opens the chart with MSNR on. Nothing is traded.
  *
  * Usage (main.ts, after mountMsnr): mountMsnrScan({ app });
@@ -17,6 +18,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { MSNR_COLORS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrNearest, MsnrPlan, MsnrQmEarly, msnrQmEarly, MsnrQmEntry, msnrQmEntry, MsnrQmEntryMode, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import { loadMsnrSettings, MsnrDirSrc, msnrOnly, msnrParamsOf, msnrSignalPlan } from './msnrMount';
 import { TIMEFRAMES } from '../core/timeframes';
+import { MSNR_SCAN_SHOW, msnrScanShows, MsnrScanShow, showKey } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.msnrScan.v1';
 const M = 60_000;
@@ -24,19 +26,8 @@ const H = 3_600_000;
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** The guide's direction timeframe for each scan timeframe. */
 const HTF_OF: Record<number, number> = { [M]: 15 * M, [5 * M]: H, [15 * M]: H, [30 * M]: 4 * H, [H]: 4 * H, [4 * H]: 24 * H };
-type Filter = 'any' | 'signals' | 'aplus4' | 'aplus5' | 'near' | 'confluence' | 'qm' | 'qmForming' | 'qmNew' | 'qmEntry';
-const FILTERS: Array<[Filter, string]> = [
-  ['any', 'Anything in play'],
-  ['signals', 'Fresh signals only'],
-  ['aplus4', 'Fresh signals scoring ≥ 4 / 6 (tradeable)'],
-  ['aplus5', 'Fresh A+ signals (≥ 5 / 6)'],
-  ['near', 'Price at a fresh level'],
-  ['confluence', 'Confluence near price'],
-  ['qm', 'QM box early stage (forming + new)'],
-  ['qmForming', 'QM box forming (head in, MSS not yet)'],
-  ['qmNew', 'New QM box (price not back yet)'],
-  ['qmEntry', 'QM box trade (your entry mode): waiting or open'],
-];
+/** The "Show" field (display only): src/indicators/scanShowFilters.ts MSNR_SCAN_SHOW. */
+type Filter = MsnrScanShow;
 const ENTRY_MODES: Array<[MsnrQmEntryMode, string]> = [
   ['retest', 'QM entry: retest + rejection (tight stop, misses runaways)'],
   ['mss', 'QM entry: market at the MSS close (always in, wider stop)'],
@@ -56,11 +47,10 @@ interface ScanSettings {
   filter: Filter;
   type: MsnrType | 'all';
   max: number;
-  showAll: boolean;
   /** How a confirmed QM box is entered (scanner only). */
   entry: MsnrQmEntryMode;
 }
-const DEFAULTS: ScanSettings = { tf: H, recent: 3, near: 0.5, filter: 'any', type: 'all', max: 80, showAll: false, entry: 'retest' };
+const DEFAULTS: ScanSettings = { tf: H, recent: 3, near: 0.5, filter: 'every', type: 'all', max: 80, entry: 'retest' };
 
 interface Row {
   info: SymbolInfo;
@@ -90,7 +80,11 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
   const S: ScanSettings = (() => {
     try {
-      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>) };
+      const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings> & { showAll?: boolean };
+      // The old "All" tick is the "Every asset" Show choice now; an unknown choice → Every asset.
+      const filter = v.showAll ? 'every' : showKey(MSNR_SCAN_SHOW, v.filter, 'every');
+      delete v.showAll;
+      return { ...DEFAULTS, ...v, filter };
     } catch {
       return { ...DEFAULTS };
     }
@@ -110,26 +104,10 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): MsnrBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
-  const typeOk = (L?: MsnrLevel) => !!L && (S.type === 'all' || L.type === S.type);
   const chipOf = (L: MsnrLevel) => `<b style="color:${MSNR_COLORS[L.type]}">${esc(MSNR_NAMES[L.type])}</b>`;
 
-  const pass = (r: Row): boolean => {
-    const sig = !!r.sig && r.sig.ago <= S.recent && typeOk(r.sig.L);
-    const nearFresh = [r.above, r.below].some((x) => x && x.L.state === 'fresh' && x.dist <= S.near && typeOk(x.L));
-    const conf = !!r.conf && r.conf.dist <= 1 && (S.type === 'all' || r.conf.types.includes(S.type as MsnrType));
-    if (S.filter === 'signals') return sig;
-    if (S.filter === 'aplus4' || S.filter === 'aplus5') return sig && (r.sig?.plan?.score ?? 0) >= (S.filter === 'aplus5' ? 5 : 4);
-    if (S.filter === 'near') return nearFresh;
-    if (S.filter === 'confluence') return conf;
-    if (S.filter === 'qm') return !!r.qm?.length;
-    if (S.filter === 'qmForming') return !!r.qm?.some((q) => q.stage === 'forming');
-    if (S.filter === 'qmNew') return !!r.qm?.some((q) => q.stage === 'new');
-    if (S.filter === 'qmEntry') {
-      const t = tradeOf(r);
-      return !!t && (t.state === 'waiting' || t.state === 'open');
-    }
-    return sig || nearFresh || conf;
-  };
+  /** The Show field: display only (rows are hidden, never rescanned). */
+  const pass = (r: Row): boolean => msnrScanShows(r, S.filter, { recent: S.recent, near: S.near, type: S.type, trade: tradeOf(r) });
   /** The QM box played with the selected entry mode (computed once per mode). */
   function tradeOf(r: Row): MsnrQmEntry | undefined {
     const q = r.qmBox;
@@ -182,7 +160,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
     return q ? (q.stage === 'new' ? 0 : 100) + q.distAtr : 1e9;
   };
   const qmCell = (r: Row): string => {
-    if (S.filter === 'qmEntry') return tradeCell(r) || '<span class="mss-muted">—</span>';
+    if (S.filter === 'qmEntry' || S.filter === 'qmOpen') return tradeCell(r) || '<span class="mss-muted">—</span>';
     const q = qmShown(r);
     if (!q) return tradeCell(r) || '<span class="mss-muted">—</span>';
     const side = q.side === -1 ? '<b class="mss-sell">▼ sell QM</b>' : '<b class="mss-buy">▲ buy QM</b>';
@@ -225,7 +203,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
       const t = tradeOf(r);
       return !t ? 1e9 : (t.state === 'open' ? 0 : t.state === 'waiting' ? 100 : 1000) + r.qmBox!.ago;
     };
-    const shown = (S.showAll ? [...done] : done.filter(pass)).sort((a, b) => (S.filter === 'qmEntry' ? tRank(a) - tRank(b) : qmMode ? qmRank(a) - qmRank(b) : (a.rank ?? 1e9) - (b.rank ?? 1e9)));
+    const shown = done.filter(pass).sort((a, b) => (S.filter === 'qmEntry' || S.filter === 'qmOpen' ? tRank(a) - tRank(b) : qmMode ? qmRank(a) - qmRank(b) : (a.rank ?? 1e9) - (b.rank ?? 1e9)));
     const trs = done.map(tradeOf).filter((t): t is MsnrQmEntry => !!t);
     const closed = trs.filter((t) => t.r !== undefined && t.state !== 'open');
     const tSum = trs.length
@@ -233,7 +211,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
       : '';
     const nQf = done.filter((r) => r.qm?.some((q) => q.stage === 'forming')).length;
     const nQn = done.filter((r) => r.qm?.some((q) => q.stage === 'new')).length;
-    if (S.showAll) shown.push(...rows.filter((r) => r.err));
+    if (S.filter === 'every') shown.push(...rows.filter((r) => r.err));
     const nSig = done.filter((r) => r.sig && r.sig.ago <= S.recent).length;
     const nA = done.filter((r) => r.sig && r.sig.ago <= S.recent && (r.sig.plan?.score ?? 0) >= 5).length;
     const nNear = done.filter((r) => [r.above, r.below].some((x) => x && x.L.state === 'fresh' && x.dist <= S.near)).length;
@@ -243,13 +221,12 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
         <b>${esc(scanKind || kindNow())}</b>
         <select data-mss="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select data-mss="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
-        <label>Show <select data-mss="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Show <select data-mss="filter">${MSNR_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Level <select data-mss="type"><option value="all"${S.type === 'all' ? ' selected' : ''}>All 8 types</option>${MSNR_TYPES.map((t) => `<option value="${t}"${t === S.type ? ' selected' : ''}>${esc(MSNR_NAMES[t])}</option>`).join('')}</select></label>
         <select data-mss="near">${[0.25, 0.5, 1].map((v) => `<option value="${v}"${v === S.near ? ' selected' : ''}>at a level = ≤ ${v} ATR</option>`).join('')}</select>
         <select data-mss="entry" title="How a confirmed QM box is entered in this scan">${ENTRY_MODES.map(([v, l]) => `<option value="${v}"${v === S.entry ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select data-mss="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-mss="stop">■ Stop</button>' : '<button data-mss="scan" class="mss-go">Scan</button>'}
-        <label class="mss-chk"><input type="checkbox" data-mss="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
       <div class="mss-sum">${esc(progress)}${done.length && !running ? ` · ${nSig} fresh signals (${nA} A+) · ${nNear} at a fresh level · ${nConf} with confluence near price · QM boxes: ${nQf} forming, ${nQn} new${tSum} · ${shown.length} shown` : ''}</div>
       <div class="mss-note">Your MSNR settings: exact levels from candle opens / closes (A, V, QML, RBS, SBR, OCL, trendline, CE W 50 %). Signals = a touch and a close back on the level's side (rejection body per your settings), RBS / SBR retests, trendline 3rd touch and breaks — only the types with signals on. Each signal carries the guide's A+ score out of 6 (fresh · with the higher-timeframe direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6) and its plan: entry at the close, SL beyond the wick + 0.15 ATR, TP1 = next level or 2R, TP2 = the level after or 3.5R. Direction = the newest QML / RBS / SBR one timeframe up (15m→1H, 1H→4H, 4H→1D). Distances in ATR of the scanned timeframe; ★ = two or more level types at one price. QM box early stage: <b>forming</b> = high, low, higher high (or the mirror) with the head intact and no MSS yet — the box appears when a candle closes through the MSS line; <b>new</b> = the MSS came within ${QM_NEW_BARS} bars and price has not returned to the QML yet (the guide's entry is the return to the QML). QM entry mode (the newest confirmed box, MSS within ${QM_TRADE_BARS} bars): retest + rejection = a candle touches the QML and closes back with your rejection body; MSS close = market at the MSS candle's close; both = ½ at the MSS close + ½ limit at the QML. All modes: SL beyond the head + 0.15 ATR, TP1 / TP2 = 2R / 3.5R of the MSS-close entry (same prices, so the modes compare); results in R of the mode's own risk. Closed candles only; nothing is traded.</div>
@@ -259,7 +236,7 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="mss-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${sigCell(r)}</td><td>${dirCell(r)}</td><td>${planCell(r)}</td><td>${qmCell(r)}</td><td>${lvlCell(r.above, '▲')}</td><td>${lvlCell(r.below, '▼')}</td><td>${confCell(r)}</td><td><button data-mss="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with MSNR on">📈</button></td></tr>`)
               .join('')
-          : `<tr><td colspan="10" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — change the filter or tick All.') : 'Press Scan.'}</td></tr>`
+          : `<tr><td colspan="10" class="mss-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — pick another “Show” choice.') : 'Press Scan.'}</td></tr>`
       }
       </tbody></table>
     </div>`;
@@ -384,11 +361,10 @@ export function mountMsnrScan(ctx: { app: OrderflowApp }): void {
       if (act === 'tf') S.tf = Number(v);
       else if (act === 'recent') S.recent = Number(v) || 3;
       else if (act === 'near') S.near = Number(v) || 0.5;
-      else if (act === 'filter') S.filter = v as Filter;
+      else if (act === 'filter') S.filter = showKey(MSNR_SCAN_SHOW, v, 'every');
       else if (act === 'type') S.type = v as ScanSettings['type'];
       else if (act === 'max') S.max = Number(v);
       else if (act === 'entry') S.entry = v as MsnrQmEntryMode;
-      else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
       if (act === 'tf' || act === 'type') {
         rows = [];

@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.81 — Every scanner can show only setups that passed a chosen depth of its rules
+
+- Show filter on every scanner except POI·CISD: list only the assets whose latest setup has passed a chosen depth of
+  that strategy's own rules (e.g. CRT·Loc: sweep back inside → all filters passed → FVG formed → order placed → in
+  trade; BOE: bias → order-flow shift → 15m IRL → price in it → order → in trade), plus where / which type it formed
+  where the scanner knows it (CRT·Loc locations, CRT Pro entry models, Sweeps wick / retest, VP levels, BOS / CHoCH,
+  DRT triggers …) and long / short. Display only: no rescan, results, ranking and alerts unchanged; remembered per
+  scanner; it extends each scanner's existing Show control (the Tool scan gets a separate "Stage" field).
+- Covered: CRT·Loc, BOE, CRT·IRL, AMD Fractal, CRT Pro, ICC, EB Play, Sniper 50%, Sweeps+IFVG, MSNR, Liquidity,
+  APA / Conf. entry, Reversal, Spike Sniper, DRT × CDX, TM scanners, Tool scan, DRT, DRT HH/LL, DRT Predictor,
+  9:00 scalp, CDX, ROC and Factor scans. Tests: tests/scanShowA/B/C.test.ts.
+
 ## v1.42.80 — The Report runs every strategy exactly as its chart tool; CRT Pro in the Report
 
 - Report strategies can ask for what their chart tool uses (src/report/runCtx.ts): real higher-timeframe history from

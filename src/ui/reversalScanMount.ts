@@ -14,6 +14,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { toOhlcv } from '../indicators/library';
 import { reversalStatus, ReversalStatus } from '../indicators/reversalPack';
 import { TIMEFRAMES } from '../core/timeframes';
+import { REV_SCAN_SHOW, revScanShows, RevScanShow, showKey } from '../indicators/scanShowFilters';
 
 const KEY = 'trademax.revscan.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
@@ -36,14 +37,15 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
   const kindNow = () => app.feed?.feedKind ?? feedSel()?.value ?? 'deriv';
   const saved = (() => {
     try {
-      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; showAll?: boolean };
+      return JSON.parse(localStorage.getItem(KEY) ?? '{}') as { tf?: number; max?: number; showAll?: boolean; show?: string };
     } catch {
       return {};
     }
   })();
   let tfMs = saved.tf ?? (app.cfg.timeframeMs || 300_000);
   let max = saved.max ?? 80;
-  let showAll = saved.showAll ?? false;
+  // Show (display only): the old "All" tick → Every asset / Anything in play; unknown → Every asset.
+  let show: RevScanShow = saved.show !== undefined ? showKey(REV_SCAN_SHOW, saved.show, 'every') : saved.showAll === false ? 'signals' : 'every';
   let rows: Row[] = [];
   let kind = '';
   let running: AbortController | undefined;
@@ -51,7 +53,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
   const bodies = new Set<HTMLElement>();
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, showAll }));
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, show }));
     } catch {
       /* storage unavailable */
     }
@@ -74,7 +76,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
 
   const render = () => {
     const sorted = [...rows].sort((a, b) => RANK[a.st?.kind ?? 'none'] - RANK[b.st?.kind ?? 'none'] || (a.st?.barsAgo ?? 1e9) - (b.st?.barsAgo ?? 1e9));
-    const shown = showAll ? sorted : sorted.filter((r) => r.st && r.st.kind !== 'none');
+    const shown = sorted.filter((r) => revScanShows(r.st, show)); // display only: no rescan
     const counts = { active: 0, setup: 0, recent: 0 };
     for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
     for (const body of bodies) {
@@ -84,7 +86,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
           <label><select data-rs="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
           <label><select data-rs="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select></label>
           ${running ? '<button data-rs="stop">■ Stop</button>' : '<button data-rs="scan" class="rs-go">Scan</button>'}
-          <label class="rs-chk"><input type="checkbox" data-rs="all"${showAll ? ' checked' : ''}> All</label>
+          <label>Show <select data-rs="show">${REV_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         </div>
         <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.active} active · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
         <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal</th><th></th></tr></thead><tbody>
@@ -96,7 +98,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
                     `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.st?.price)}</td><td>${statusCell(r)}</td><td><button data-rs="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                 )
                 .join('')
-            : `<tr><td colspan="4" class="rs-muted">${rows.length ? 'No signals.' : 'Press Scan.'}</td></tr>`
+            : `<tr><td colspan="4" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice.') : 'Press Scan.'}</td></tr>`
         }
         </tbody></table>
       </div>`;
@@ -176,7 +178,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     if (e.type === 'change') {
       if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
       else if (act === 'max') max = Number((t as HTMLSelectElement).value);
-      else if (act === 'all') showAll = (t as HTMLInputElement).checked;
+      else if (act === 'show') show = showKey(REV_SCAN_SHOW, (t as HTMLSelectElement).value, 'every');
       else return;
       save();
       render();

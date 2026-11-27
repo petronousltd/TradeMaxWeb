@@ -17,6 +17,7 @@ import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { CrtBar, CrtEntry, CrtSetup, crtState, CrtState, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import { CRT_UI_DEFAULTS, crtParamsOf, CrtSettings } from './crtMount';
 import { TIMEFRAMES } from '../core/timeframes';
+import { CRT_SCAN_SHOW, CrtScanShow, crtScanShowOf, crtScanShows } from '../indicators/crtScanShow';
 
 const KEY = 'trademax.crtScan.v1';
 const M = 60_000;
@@ -28,15 +29,9 @@ const MODEL_TXT: Record<CrtEntry['model'], string> = { fibo: 'CRT Fibo', ifvg: '
 /** Lower = more actionable. */
 const RANK: Record<CrtState, number> = { Unconfirmed: 0, Confirmed: 1, 'Entry hit': 2, TP1: 3, TP2: 4, TP3: 6, SL: 7, Waiting: 9 };
 
-/** Confirmation filter: which live setups are listed. */
-type Filter = 'live' | 'confirmed' | 'fresh' | 'near' | 'unconfirmed';
-const FILTERS: Array<[Filter, string]> = [
-  ['live', 'All live setups'],
-  ['confirmed', 'Confirmed CRTs only'],
-  ['fresh', 'New confirmations only (last candle)'],
-  ['near', 'Confirmed, entry zone within 1 ATR'],
-  ['unconfirmed', 'Unconfirmed only'],
-];
+/** The "Signal" display filter (pure, in ../indicators/crtScanShow.ts): CRT rules passed so far, entry model of a waiting zone, side. */
+type Filter = CrtScanShow;
+const FILTERS = CRT_SCAN_SHOW;
 
 interface ScanSettings {
   tf: number;
@@ -92,6 +87,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       return { ...DEFAULTS };
     }
   })();
+  S.filter = crtScanShowOf(S.filter); // a stored choice this version does not know → Every asset
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -152,20 +148,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     const done = rows.filter((r) => r.state);
     const sorted = [...done].sort((a, b) => RANK[a.state!] - RANK[b.state!] || (a.zones?.[0]?.distAtr ?? 99) - (b.zones?.[0]?.distAtr ?? 99) || (a.barsAgo ?? 99) - (b.barsAgo ?? 99));
     const confirmed = (r: Row) => live(r) && r.state !== 'Unconfirmed';
-    const pass = (r: Row): boolean => {
-      switch (S.filter) {
-        case 'confirmed':
-          return confirmed(r);
-        case 'fresh':
-          return confirmed(r) && r.confAgo === 0;
-        case 'near':
-          return confirmed(r) && (r.zones?.[0]?.distAtr ?? Infinity) <= 1;
-        case 'unconfirmed':
-          return r.state === 'Unconfirmed';
-        default:
-          return live(r);
-      }
-    };
+    const pass = (r: Row): boolean => crtScanShows(r, S.filter);
     const shown = S.showAll ? [...sorted, ...rows.filter((r) => r.err)] : sorted.filter(pass);
     const n: Partial<Record<CrtState, number>> = {};
     for (const r of done) n[r.state!] = (n[r.state!] ?? 0) + 1;
@@ -305,7 +288,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       if (act === 'tf') S.tf = v;
       else if (act === 'entryTf') S.entryTf = v;
       else if (act === 'max') S.max = v;
-      else if (act === 'filter') S.filter = (t as HTMLSelectElement).value as Filter;
+      else if (act === 'filter') S.filter = crtScanShowOf((t as HTMLSelectElement).value);
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
       if (act === 'tf' || act === 'entryTf') {

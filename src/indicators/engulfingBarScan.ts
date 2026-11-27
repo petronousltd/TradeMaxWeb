@@ -73,3 +73,30 @@ export function engulfStageAlerts(seen: Map<string, string>, hits: ReadonlyArray
   }
   return out;
 }
+
+/**
+ * EB Play scan "Show" filter (display only): how far the asset's latest setup has got — 1 an engulfing bar that passed
+ * every rule (limit legs waiting in the 0.25–0.5 band on the next candle) · 2 filled, in trade — cumulative, or which
+ * side a live setup is on (bullish EB = long, bearish EB = short).
+ */
+export type EngulfScanShow = 'all' | 'live' | 'open' | 'long' | 'short';
+export const ENGULF_SCAN_SHOW: Array<[EngulfScanShow, string]> = [
+  ['all', 'Every asset'],
+  ['live', 'Fresh EB, all rules passed · limit waiting + in trade'],
+  ['open', 'Filled · in trade only'],
+  ['long', 'Long setups (bullish EB, live)'],
+  ['short', 'Short setups (bearish EB, live)'],
+];
+/** A stored choice, or 'all' when it is unknown. */
+export function engulfScanShowOf(v: unknown): EngulfScanShow {
+  return ENGULF_SCAN_SHOW.some(([k]) => k === v) ? (v as EngulfScanShow) : 'all';
+}
+/** Whether a row (its hit; undefined = not scanned / failed) is listed under `show`. */
+export function engulfScanShows(h: EngulfScanHit | undefined, show: EngulfScanShow): boolean {
+  if (show === 'all') return true;
+  if (!h) return false;
+  const live = h.stage === 'open' || h.stage === 'pending';
+  if (show === 'open') return h.stage === 'open';
+  if (show === 'live') return live;
+  return live && h.setup?.dir === (show === 'long' ? 1 : -1);
+}
