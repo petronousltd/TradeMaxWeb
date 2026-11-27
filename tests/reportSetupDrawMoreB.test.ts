@@ -13,6 +13,7 @@ import { DEFAULT_ORB, runOrb } from '../src/indicators/nyOrbFvg';
 import { ORB930_DEFAULTS, runOrb930 } from '../src/indicators/orb930';
 import { OTE_DEFAULTS, oteHtf, runFiveStepOte } from '../src/indicators/fiveStepOte';
 import { runSessionIfvg, SLI_DEFAULTS } from '../src/indicators/sessionIfvg';
+import { HD_DEFAULTS, runHaDoji } from '../src/indicators/haDoji';
 import { DEFAULT_SP, runStructurePro, SpParams } from '../src/indicators/tmStructurePro';
 import tmStudy from '../src/indicators/tmStructureStudy.json';
 import { DEFAULT_PF, runPressureFlip } from '../src/indicators/pressureFlip';
@@ -76,6 +77,7 @@ const EXPECTED: Record<string, { tf: number; n: number; seed?: number; dm?: numb
   'orb-930': { tf: M, n: 30000, seed: 5, dm: 4, run: (b) => col(runOrb930(ohlc(b), { ...ORB930_DEFAULTS }).map((d) => d.trade).filter((t): t is NonNullable<typeof t> => !!t && t.r !== undefined).map((t) => mk(b, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how }))) },
   'ote-5step': { tf: 5 * M, n: 12000, seed: 3, dm: 4, run: (b, tf) => col(runFiveStepOte(ohlc(b), { ...OTE_DEFAULTS, htf: oteHtf(tf, OTE_DEFAULTS.htf) }).setups.filter((s) => s.status === 'done' && s.fillI !== undefined && s.exitI !== undefined).map((s) => mk(b, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.fillI, iExit: s.exitI, r: s.r, how: s.how }))) },
   'session-ifvg': { tf: M, n: 30000, seed: 9, dm: 4, run: (b) => col(runSessionIfvg(ohlc(b), { ...SLI_DEFAULTS }).flatMap((d) => d.setups.filter((s) => s.status === 'done' && s.invI !== undefined && s.exitI !== undefined).map((s) => mk(b, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.invI, iExit: s.exitI, r: s.r, how: s.how })))) },
+  'ha-doji': { tf: M, n: 6000, seed: 4, dm: 2, run: (b) => col(runHaDoji(ohlc(b), { ...HD_DEFAULTS }).trades.filter((t) => t.exitI !== undefined && t.r !== undefined).map((t) => mk(b, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how }))) },
   'tm-structure': { tf: 15 * M, n: 3000, run: (b) => col(runStructurePro(ohlc(b), { ...DEFAULT_SP, ...TM_STUDY.timeframes['15m'].params }).signals.filter((s) => s.result && !s.result.open).map((s) => mk(b, { dir: s.dir, entry: s.entry, stop: s.sl, target: s.tp[2], iFill: s.i, iExit: s.result!.exitI, r: s.result!.r, how: s.result!.stopped ? 'sl' : `tp${s.result!.hits}` }))) },
   'pressure-flip': {
     tf: 5 * M,

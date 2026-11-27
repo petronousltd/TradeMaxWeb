@@ -119,6 +119,8 @@ describe('Report strategies: bias audit', () => {
       expect(mismatch, example).toBe(0);
       const tStat = sd > 0 ? (mean / sd) * Math.sqrt(n) : 0;
       // A documented conservative engine (it understates; see ReportStrategy.knownBias) may lose on noise, never win.
+      // Under 10 trades a t-statistic says nothing (two small winners give t ≈ 5): only the look-ahead check applies.
+      if (n < 10) return;
       if (st.knownBias === 'conservative') expect(tStat).toBeLessThan(3.5);
       else expect(Math.abs(tStat)).toBeLessThan(3.5);
     }, 600_000);

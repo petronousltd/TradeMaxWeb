@@ -19,6 +19,8 @@ import { oteHtf, oteLevel, type OteSetup, runFiveStepOte } from '../indicators/f
 import { loadOte5 } from '../ui/fiveStepOteMount';
 import { runSessionIfvg, type SliDay, type SliSetup } from '../indicators/sessionIfvg';
 import { loadSli } from '../ui/sessionIfvgMount';
+import { runHaDoji, type HdTrade } from '../indicators/haDoji';
+import { loadHd } from '../ui/haDojiMount';
 import { DEFAULT_PF, PfParams, runPressureFlip } from '../indicators/pressureFlip';
 import { runPristine } from '../indicators/pristineOptions';
 import { runSevenPatterns, SP_SHORT, SpPattern, SpSignal } from '../indicators/sevenPatterns';
@@ -558,6 +560,26 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       ),
   },
   {
+    id: 'ha-doji',
+    name: '1m Heikin-Ashi Doji Scalper (100 EMA · clean pullback · doji)',
+    group: 'Trend & momentum',
+    about: () => {
+      const p = loadHd().p;
+      return `Heikin-Ashi candles and the ${p.emaLen} EMA: above it buys only, below it sells only; ${p.minPull}+ clean pullback candles (no wick on the trend side), then a doji bigger than ${p.sizeRule === 'all' ? 'all' : 'one'} of the last ${p.sizeN} → entry at its close, stop beyond its wick, ${p.rr}:1 target. Your HA Doji settings.`;
+    },
+    defaultTf: M,
+    tfProblem: (tf) => (tf <= 5 * M ? '' : 'built for the 1-minute chart (1m–5m)'),
+    run: (bars, symbol, venue) => {
+      const b = ohlc(bars);
+      const res = runHaDoji(b, loadHd().p);
+      return collect(
+        res.trades
+          .filter((t) => t.exitI !== undefined && t.r !== undefined)
+          .map((t) => trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how, draw: hdDraw(bars, res.ha, t) })),
+      );
+    },
+  },
+  {
     id: 'tm-structure',
     name: 'TM Structure Pro',
     group: 'Trend & momentum',
@@ -1038,6 +1060,19 @@ function sliDraw(bars: readonly CrtBar[], d: SliDay, s: SliSetup): SetupDraw[] |
     { k: 'zone', t0: tAtB(bars, s.fvg.i1), t1: tAtB(bars, s.invI), p0: s.fvg.top, p1: s.fvg.bot, tone: sideB(s.dir), label: 'IFVG' },
     { k: 'line', t0: tAtB(bars, s.invI), t1: tx, p0: s.target!, tone: 'key', label: s.targetName },
   );
+  return okB(out);
+}
+
+/** HA Doji Scalper: the clean pullback, the doji (Heikin-Ashi range) and its wick stop. */
+function hdDraw(bars: readonly CrtBar[], ha: readonly { o: number; h: number; l: number; c: number }[], t: HdTrade): SetupDraw[] | undefined {
+  if (t.exitI === undefined) return undefined;
+  const d = ha[t.i];
+  const pull = ha.slice(t.pullFrom, t.i);
+  const out: SetupDraw[] = [
+    { k: 'zone', t0: tAtB(bars, t.pullFrom), t1: tAtB(bars, t.i - 1), p0: Math.max(...pull.map((x) => x.h)), p1: Math.min(...pull.map((x) => x.l)), tone: 'info', label: `Pullback ×${t.pullN}` },
+    { k: 'zone', t0: tAtB(bars, t.i), t1: tAtB(bars, t.i), p0: d.h, p1: d.l, tone: sideB(t.dir), label: 'Doji' },
+    { k: 'line', t0: tAtB(bars, t.i), t1: tAtB(bars, t.exitI), p0: t.stop, tone: 'key', label: 'Wick stop' },
+  ];
   return okB(out);
 }
 

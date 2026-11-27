@@ -645,6 +645,30 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.87 — TradMax tab (30 original strategies tested on real data) + 1m Heikin-Ashi Doji Scalper
+
+- New TradMax ribbon tab: TradeMax's own strategies, at least one for every trading style (scalping, day, swing,
+  position, trend, range, news, algorithmic) — 30 in all, including quantitative ones (Kalman filter, Hurst exponent,
+  permutation entropy, spectral cycles, Bayesian breakout learning). Each has a chart overlay (its lines, trades with
+  stop / target, setup drawings), a rules checker whose steps are exactly what the engine trades on, a performance
+  panel, settings, a scanner over the feed's markets with a Show filter by step, and a Report strategy with ⚙ Inputs
+  (src/indicators/tradmaxCore.ts, tradmaxStrategies*.ts, src/ui/tradmaxMount.ts, src/report/strategiesTradmax.ts).
+- The Lab window: every strategy by style with its idea, rules, verdict badge and per-market results on real history,
+  its performance on the chart's history (equity curve, trade list), and the calendar's next high-impact releases for
+  the news strategies.
+- A guard on every strategy (its last checker step): trade only with the long trend, skip stops too tight for the
+  costs, skip panic-volatility regimes, break-even and ATR trail — each strategy's defaults chosen on development data.
+- Tested on real history after costs (forex, gold, BTC / ETH; 5m–daily) and finally on a fresh exam of markets never
+  used for any choice (AUDJPY, EURAUD, AUDNZD, USDCHF, GBPAUD, ADA, DOT, ETC): 7 strategies keep an edge — Breakout
+  Retest, Narrow-Range Trend Break, Calm Breakout Rider, Kalman Trend Filter, ADX Trend Pulse, Market Structure Swing,
+  Triple-Horizon Momentum; 15 weak / mixed; 8 with no edge. Deriv synthetic indices (random-generated): no edge, as
+  expected. Results in src/indicators/tradmaxResearch.ts. Tests: tests/tradmax.test.ts (no look-ahead, checker = engine,
+  simulator, guard); the Report bias audit skips its noise t-test below 10 trades.
+- 1m Heikin-Ashi Doji Scalper (Pack 24): Heikin-Ashi + 100 EMA side, ≥ 2 clean pullback candles, high-volume doji →
+  entry at its close, stop beyond its wick, 1:1 from the drawn entry (the video's rules exactly; optional min R:R on the
+  real fill). Chart with the six-step checker, scanner, settings, Report strategy (src/indicators/haDoji.ts,
+  src/ui/haDojiMount.ts; tests/haDoji.test.ts).
+
 ## v1.42.86 — Session Liquidity + IFVG (Asia / London sweep → inversion FVG → London high): chart, rules checker, scanner, Report
 
 - New model from Pack 23 ("Use sessions liquidity to become a 6 figure trader", transcript + frames;

@@ -2,6 +2,7 @@ import type { StoreGroup, StrategyInputs } from './strategyInputs';
 import { ORB930_DEFAULTS } from '../indicators/orb930';
 import { OTE_DEFAULTS } from '../indicators/fiveStepOte';
 import { SLI_DEFAULTS } from '../indicators/sessionIfvg';
+import { HD_DEFAULTS } from '../indicators/haDoji';
 import { DEFAULT_PF } from '../indicators/pressureFlip';
 import { DEFAULT_SP } from '../indicators/tmStructurePro';
 import { DRT_UI_DEFAULTS } from '../ui/drtMount';
@@ -186,6 +187,36 @@ export const MORE_INPUTS_B: StrategyInputs[] = [
           { k: 'stopMode', label: 'Stop', type: 'select', opts: [['fvg', 'Just beyond the FVG (the video)'], ['candle', 'Beyond the inversion candle'], ['sweep', 'Beyond the sweep extreme']] },
           { k: 'stopBuf', label: 'Stop buffer (× FVG height)', type: 'num', min: 0, max: 2, step: 0.01 },
           { k: 'minRR', label: 'Min reward : risk', type: 'num', min: 0, max: 50, step: 0.1 },
+          { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'ha-doji',
+    groups: [
+      {
+        title: '1m Heikin-Ashi Doji Scalper (the six steps)',
+        key: 'trademax.hadoji.v1',
+        path: 'p',
+        defaults: () => obj(HD_DEFAULTS),
+        fields: [
+          { k: 'emaLen', label: '1 · EMA length', type: 'num', min: 2, max: 500, step: 1 },
+          { k: 'emaSrc', label: 'EMA of', type: 'select', opts: [['ha', 'Heikin-Ashi close (the video)'], ['real', 'Real close']] },
+          { k: 'minPull', label: '3 · Clean pullback candles at least', type: 'num', min: 1, max: 20, step: 1 },
+          { k: 'maxPull', label: 'Clean pullback candles at most (0 = any)', type: 'num', min: 0, max: 50, step: 1 },
+          { k: 'wickTol', label: '"No wick" tolerance (× candle)', type: 'num', min: 0, max: 0.5, step: 0.01 },
+          { k: 'dojiBody', label: '4 · Doji body at most (× range)', type: 'num', min: 0.05, max: 0.8, step: 0.05 },
+          { k: 'dojiWick', label: 'Doji wicks each at least (× range)', type: 'num', min: 0, max: 0.45, step: 0.05 },
+          { k: 'sizeRule', label: 'High volume: bigger than', type: 'select', opts: [['any', 'One of the last candles (the video)'], ['all', 'All of the last candles']] },
+          { k: 'sizeN', label: '… of the last (candles)', type: 'num', min: 1, max: 5, step: 1 },
+          { k: 'slSrc', label: '5 · Stop beyond', type: 'select', opts: [['ha', 'The Heikin-Ashi wick (the video)'], ['real', 'The real wick']] },
+          { k: 'slBuf', label: 'Stop buffer (× doji range)', type: 'num', min: 0, max: 2, step: 0.05 },
+          { k: 'rr', label: '6 · Reward : risk', type: 'num', min: 0.5, max: 10, step: 0.25 },
+          { k: 'tpBase', label: 'Target measured from', type: 'select', opts: [['drawn', 'The drawn entry (the video)'], ['real', 'The real fill']] },
+          { k: 'minRR', label: 'Min reward : risk on the real fill (0 = the video)', type: 'num', min: 0, max: 5, step: 0.1 },
+          { k: 'maxHold', label: 'Close a trade after (bars)', type: 'num', min: 1, max: 1000, step: 1 },
+          { k: 'session', label: 'Session', type: 'select', opts: [['any', 'Any time (the video)'], ['nyam', 'NY AM 09:30–11:30'], ['london', 'London 03:00–05:00 NY']] },
           { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
         ],
       },

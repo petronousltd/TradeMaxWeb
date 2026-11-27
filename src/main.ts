@@ -999,6 +999,8 @@ import { mountFiveStepOte } from './ui/fiveStepOteMount';
 mountFiveStepOte({ app, chart });
 import { mountSessionIfvg } from './ui/sessionIfvgMount';
 mountSessionIfvg({ app, chart });
+import { mountHaDoji } from './ui/haDojiMount';
+mountHaDoji({ app, chart });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
@@ -1043,6 +1045,7 @@ lazyMounts.push(
 lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, chart })));
 // Report ribbon tab: multi-market backtests with an account, KPIs, comparisons and drill-down.
 lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
+lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

@@ -21,6 +21,7 @@ import { runSweepsIfvgMsnr } from '../indicators/sweepsIfvgMsnr';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { BtTrade, DrawTone, SetupDraw } from './metrics';
 import { MORE_STRATEGIES } from './strategiesMore';
+import { TRADMAX_STRATEGIES } from './strategiesTradmax';
 
 const M = 60_000;
 const H = 60 * M;
@@ -350,4 +351,4 @@ function iccNews(): { on: boolean; min: number } {
 /** Every Report strategy: the seven above (group set here) and the other Indicators-tab engines. */
 
 const BASE_GROUP: Record<string, string> = { 'poi-cisd': 'Liquidity & SMC', 'crt-irl': 'Liquidity & SMC', 'amd-fractal': 'Sessions', sniper: 'Liquidity & SMC', 'sweeps-ifvg': 'Liquidity & SMC', engulf: 'Patterns', icc: 'Trend & momentum' };
-export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES];
+export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES, ...TRADMAX_STRATEGIES];
