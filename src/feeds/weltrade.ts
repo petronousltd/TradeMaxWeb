@@ -250,7 +250,7 @@ export function parseWeltradeHistory(json: unknown): WeltradeBar[] {
 }
 
 /** Up to `limit` (≤ 2000) bars of `resolutionMs` opening before `beforeMs`, through the paced queue. */
-export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: number, limit: number, signal?: AbortSignal, fetchFn: (url: string, init?: RequestInit) => Promise<Response> = publicFetch, gapMs = WELTRADE_GAP_MS): Promise<WeltradeBar[]> {
+export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: number, limit: number, signal?: AbortSignal, fetchFn: (url: string, init?: RequestInit) => Promise<Response> = publicFetch, gapMs = WELTRADE_GAP_MS, pri?: number): Promise<WeltradeBar[]> {
   const res = WELTRADE_RES[resolutionMs];
   if (!res) return Promise.reject(new Error(`Weltrade has no ${resolutionMs / 60_000}-minute candles`));
   const url = `${WELTRADE_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&to=${Math.floor(beforeMs / 1000)}&resolution=${res}&limit=${Math.max(1, Math.min(2000, Math.floor(limit)))}`;
@@ -280,9 +280,87 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
     throw new Error('Weltrade rate limit: try again in a few minutes');
   };
   return new Promise<WeltradeBar[]>((res, rej) => {
-    jobs.push({ pri: symbol === focusSymbol ? 1 : 0, seq: jobSeq++, go: () => run().then(res, rej) });
+    jobs.push({ pri: pri ?? (symbol === focusSymbol ? 1 : 0), seq: jobSeq++, go: () => run().then(res, rej) });
     void pump();
   });
+}
+
+// ── History cache: seamless timeframe switches, scroll-back and reconnects ─────────────────────────────────
+//
+// Deriv sends history and live ticks over one socket, so its chart fills at once. Weltrade's history is a rate-limited
+// REST API behind the paced queue above, so every timeframe switch, reconnect or scroll used to wait in that queue
+// (and a burst ended in a ~5 min 429 pause). The cache keeps each symbol × timeframe's candles as one contiguous run:
+// a repeat request is answered from memory and only the candles since the newest cached one are fetched; paging back
+// extends the run. After the chart's first load the other common timeframes are prefetched at low priority.
+
+interface CacheRun {
+  bars: WeltradeBar[];
+  /** When the newest end was last refreshed (ms). */
+  at: number;
+}
+const cache = new Map<string, CacheRun>();
+const ckey = (symbol: string, ms: number) => `${symbol}|${ms}`;
+/** Tests: clear the cache. */
+export function resetWeltradeCache(): void {
+  cache.clear();
+}
+/** Merge bars into a run (sorted, one bar per time; a newer copy of a bar replaces the older one). */
+export function mergeBars(a: readonly WeltradeBar[], b: readonly WeltradeBar[]): WeltradeBar[] {
+  const m = new Map<number, WeltradeBar>();
+  for (const x of a) m.set(x.t, x);
+  for (const x of b) m.set(x.t, x);
+  return [...m.values()].sort((x, y) => x.t - y.t);
+}
+type Fetch = typeof weltradeHistory;
+/**
+ * The newest `n` candles. From the cache when it is fresh (refreshed within the last candle), else only the missing
+ * window is requested and merged. `now` and `fetchHist` are injectable for tests.
+ */
+export async function weltradeLatest(symbol: string, ms: number, n: number, signal?: AbortSignal, fetchHist: Fetch = weltradeHistory, now = Date.now(), pri?: number): Promise<WeltradeBar[]> {
+  const k = ckey(symbol, ms);
+  const run = cache.get(k);
+  if (run && run.bars.length >= Math.min(n, 1) && now - run.at < Math.min(ms, 60_000)) return run.bars.slice(-n);
+  let bars: WeltradeBar[];
+  if (run && run.bars.length) {
+    const last = run.bars[run.bars.length - 1].t;
+    // Only the candles since the newest cached one (+2 to redraw the forming candle); a long gap → a full request.
+    const need = Math.ceil((now - last) / ms) + 2;
+    const fresh = need <= 2000 ? await fetchHist(symbol, ms, now + ms, need, signal, undefined, undefined, pri) : await fetchHist(symbol, ms, now + ms, n, signal, undefined, undefined, pri);
+    bars = need <= 2000 ? mergeBars(run.bars, fresh) : fresh;
+  } else bars = await fetchHist(symbol, ms, now + ms, n, signal, undefined, undefined, pri);
+  if (bars.length) cache.set(k, { bars, at: now });
+  return bars.slice(-n);
+}
+/** `n` candles before `before`: from the cache when it holds them, else the run is extended back with one request. */
+export async function weltradeOlder(symbol: string, ms: number, n: number, before: number, signal?: AbortSignal, fetchHist: Fetch = weltradeHistory): Promise<WeltradeBar[]> {
+  const k = ckey(symbol, ms);
+  const run = cache.get(k);
+  const have = run ? run.bars.filter((b) => b.t < before) : [];
+  if (have.length >= n) return have.slice(-n);
+  // Ask from the oldest cached candle when the request starts inside the run (keeps the run contiguous).
+  const to = run && run.bars.length && before >= run.bars[0].t && before <= run.bars[run.bars.length - 1].t + ms ? run.bars[0].t : before;
+  const got = await fetchHist(symbol, ms, to, n, signal);
+  if (run && to === run.bars[0]?.t) run.bars = mergeBars(got, run.bars);
+  return mergeBars(got, have)
+    .filter((b) => b.t < before)
+    .slice(-n);
+}
+/** Timeframes prefetched for the chart's symbol after its first load (low priority, never during a rate-limit pause). */
+export const WELTRADE_PREFETCH = [300_000, 900_000, 3_600_000, 60_000, 14_400_000];
+const prefetched = new Set<string>();
+export function prefetchWeltrade(symbol: string, exceptMs: number, n = 1000, fetchHist: Fetch = weltradeHistory): void {
+  for (const ms of WELTRADE_PREFETCH.filter((x) => x !== exceptMs).slice(0, 3)) {
+    const k = ckey(symbol, ms);
+    if (prefetched.has(k) || cache.has(k)) continue;
+    prefetched.add(k);
+    setTimeout(() => {
+      if (Date.now() < pausedUntil || focusSymbol !== symbol) {
+        prefetched.delete(k);
+        return;
+      }
+      weltradeLatest(symbol, ms, n, undefined, fetchHist, Date.now(), -1).catch(() => prefetched.delete(k));
+    }, 3000);
+  }
 }
 
 // ── Live ticks ────────────────────────────────────────────────────────────────

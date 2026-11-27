@@ -645,6 +645,32 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.82 — Report parameter optimizer, prop-firm checker with your plan and trade opportunities, seamless Weltrade charts
+
+- Report → Optimizer → 🎛 Parameters: varies one strategy's own inputs (its ⚙ Inputs and Indicator settings) on the
+  Report's markets and period. Ranges are set automatically around the current values; a second pass searches finer
+  around the best. Ranked on the first 70 % only, with the unseen 30 %, a 4-fold walk-forward re-pick and an honest
+  verdict on how many combinations were tried; Apply saves a row as the strategy's settings. Values are applied and
+  restored in one synchronous step, so the chart and scanners never see them (src/report/paramOpt.ts).
+- Report → Optimizer → 🏆 Prop firms: 18 firms (FTMO, FundedNext, The5ers, FundingPips, E8, Alpha Capital, Goat,
+  Blue Guardian, Maven, FXIFY, Funded Trading Plus, Topstep, Apex, Take Profit Trader, MyFundedFutures, Vest Markets,
+  Breakout, Lucid), 46 challenges and instant accounts, researched from the firms' own pages with sources, date and
+  confidence (src/report/propFirms.json), each firm shown with its logo. Every strategy's trades are replayed through
+  each challenge — target, daily loss (hard or pause-only), static / trailing / end-of-day trailing max loss locking
+  at the start balance, minimum days, time limit, consistency — on every start day and in a Monte Carlo of its own
+  days; the risk per trade can be chosen automatically. Instant accounts count as passed at the first payout.
+- Your plan: pass within N days, trades a day, your own daily stop, day lock, compounding, challenge type, firm,
+  strategy and minimum pass chance (remembered). Trade opportunities: the waiting / just-triggered long and short
+  setups of the strategies that pass your chosen challenges, sized for the firm account, with 📈 to the setup on the
+  chart and the R needed a day. A weak or short record is called out. Signals only, nothing is sent to a broker.
+- Rules stay current: newer published rules are fetched once a day (validated before use); each firm's official
+  rules page is re-read daily through the desktop app (electron/propRules.cjs, firm domains only) and the firm is
+  flagged when its figures change; every challenge's rules can be edited in the app.
+- Weltrade: no longer marked "blocked on this network" (the check probed the socket host on 443; it listens on 9443),
+  and its candle history is cached per symbol and timeframe — timeframe switches, reconnects and scroll-back come from
+  memory and fetch only new candles, and the chart symbol's other timeframes are prefetched at low priority.
+- Tests: tests/paramOpt, propSim, propRules and weltradeCache.
+
 ## v1.42.81 — Every scanner can show only setups that passed a chosen depth of its rules
 
 - Show filter on every scanner except POI·CISD: list only the assets whose latest setup has passed a chosen depth of

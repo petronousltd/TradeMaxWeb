@@ -94,7 +94,8 @@ export const FEED_CATALOG: FeedCatalogEntry[] = [
     group: 'deriv',
     depth: false,
     notes: 'Broker bid/ask quote ticks (weltradecharts.com): size = 1 tick, side = tick rule; candles are bid candles. History is rate-limited (paced queue).',
-    hosts: ['ws.weltradecharts.com', 'weltradecharts.com', 'calc.sharewt.com'],
+    // The socket listens on 9443 only: probing the host on 443 times out and wrongly marked Weltrade "blocked".
+    hosts: ['wss://ws.weltradecharts.com:9443/', 'weltradecharts.com', 'calc.sharewt.com'],
     checkable: true,
   },
   { kind: 'finnhub', label: 'Finnhub — US stocks / forex (free key)', group: 'stocks', needsKey: 'finnhub', depth: false, notes: 'Trades with volume; side = tick rule (estimate). No depth.', hosts: ['ws.finnhub.io'], checkable: true },

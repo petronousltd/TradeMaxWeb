@@ -122,6 +122,20 @@ export function setSettingsValue(id: string, k: string, v: number | boolean): bo
   settingsChanged(KEY);
   return true;
 }
+/**
+ * Set one value of a tool section for a moment WITHOUT saving it (the Report's parameter optimizer tries values this
+ * way inside one synchronous step); returns the function that puts the previous value back, or undefined if refused.
+ */
+export function overrideSection(id: string, k: string, v: number | boolean): (() => void) | undefined {
+  const s = SECTIONS.find((x) => x.id === id);
+  if (!s) return undefined;
+  const prev = s.obj[k];
+  if (!setParam(s, k, v)) return undefined;
+  return () => {
+    s.obj[k] = prev;
+  };
+}
+
 /** Back to the factory values for one tool section. */
 export function resetSettingsSection(id: string): void {
   const s = SECTIONS.find((x) => x.id === id);

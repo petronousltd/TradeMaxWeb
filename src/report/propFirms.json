@@ -1,0 +1,2325 @@
+{
+  "updatedOn": "2026-11-27",
+  "schemaNotes": "Percentages are of initial account balance unless a note says otherwise. maxDays null = unlimited (verified) unless the field is listed in the program's unverifiedFields array, in which case null = not verified. dailyLossHardBreach: true = breach fails the account, false = soft (trading paused for the session), null = not verified. Futures programs also carry USD fields; their % fields are USD / accountSize * 100.",
+  "firms": [
+    {
+      "id": "ftmo",
+      "name": "FTMO",
+      "website": "ftmo.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "ftmo-2-step",
+          "program": "FTMO Challenge 2-Step (Challenge + Verification)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "FTMO Challenge",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 4,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily limit = previous midnight (CE(S)T) balance minus 5% of initial capital; checked against equity in real time. Max loss floor fixed at 90% of initial. Trading Period unlimited. A trading day = a day with at least one position opened."
+            },
+            {
+              "name": "Verification",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 4,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Same rules as Challenge with lower target."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "minTradingDays": 0,
+            "profitSplit": "80% default; 90% when Scaling Plan conditions are met",
+            "payoutFrequency": "First reward request on the 14th day after the first trade on the account (all positions closed)."
+          },
+          "otherRules": {
+            "newsTrading": "Unrestricted in Challenge/Verification. On standard FTMO Account: no order execution (incl. SL/TP) on affected instruments 2 min before to 2 min after selected news. Swing accounts exempt.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Allowed in Challenge/Verification. Standard FTMO Account: positions must be closed before market breaks longer than 2 hours (incl. weekends). Swing account: allowed.",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": null
+          },
+          "unverifiedFields": ["otherRules.eaBots", "otherRules.maxRiskPerTrade", "otherRules.stopLossRequired", "otherRules.leverage", "funded.payoutFrequency (subsequent cycle)"],
+          "confidence": "high"
+        },
+        {
+          "id": "ftmo-1-step",
+          "program": "FTMO Challenge 1-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "FTMO Challenge 1-Step",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 10,
+              "maxLossType": "trailing-eod",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "Daily limit = previous midnight balance minus 3% of initial, checked against equity. Max loss starts at 90% of initial and rises with highest end-of-day balance, never decreases. Best Day must be <= 50% of total profit (accounts ordered on/after 12 Oct 2026; older accounts: 50% of positive days' profit); exceeding it is not a breach, trading must continue until met. No minimum trading days listed on objectives page. Trading Period unlimited."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 10,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "notesOnMaxLoss": "Trailing max loss resets fully when a reward is withdrawn and a new account issued.",
+            "profitSplit": "90%",
+            "payoutFrequency": "First reward request on the 14th day after first trade."
+          },
+          "otherRules": {
+            "newsTrading": "Same FTMO news policy: restricted 2 min before/after selected news on FTMO Account, not during evaluation.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Allowed in evaluation; standard FTMO Account must be flat before breaks > 2 hours.",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": null
+          },
+          "unverifiedFields": ["phases[0].minTradingDays", "otherRules.eaBots", "otherRules.maxRiskPerTrade", "otherRules.stopLossRequired", "otherRules.leverage"],
+          "confidence": "high"
+        },
+        {
+          "id": "ftmo-instant",
+          "program": "FTMO Instant Account (direct funded)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": 3,
+            "dailyLossBasis": "balance",
+            "maxLossPct": 10,
+            "maxLossType": "trailing-intraday",
+            "consistencyRulePct": 30,
+            "notes": "Max loss starts at 90% of initial, updates when a closed trade sets a new balance high, never decreases and does not reset on reward withdrawal. Best Day <= 30% of total profit to be reward-eligible (measured from zero after each reward). Balance above 110% of initial can make a reward withdrawal breach max loss.",
+            "profitSplit": null,
+            "payoutFrequency": null
+          },
+          "otherRules": {
+            "newsTrading": null,
+            "newsWindowMinutes": null,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Up to 1:100 (FTMO promo page for Instant accounts)"
+          },
+          "unverifiedFields": ["funded.profitSplit", "funded.payoutFrequency", "otherRules.newsTrading", "otherRules.weekendHolding", "otherRules.eaBots"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://ftmo.com/en/trading-objectives/",
+      "sources": [
+        "https://ftmo.com/en/trading-objectives/",
+        "https://ftmo.com/en/faq/can-i-trade-news/",
+        "https://ftmo.com/en/faq/can-i-hold-positions-overnight-or-over-the-weekend/",
+        "https://ftmo.com/en/faq/how-do-i-withdraw-my-profits/",
+        "https://ftmo.com/en/2-step-challenge/",
+        "https://ftmo.com/en/1-step-challenge/",
+        "https://promo.ftmo.com/instant-account/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "fundednext",
+      "name": "FundedNext",
+      "website": "fundednext.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "fundednext-stellar-2-step",
+          "program": "Stellar 2-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 5,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss = 5% of initial balance, includes realized + unrealized P&L, swap, commission; resets 00:00 server time. Day-start reference (balance vs equity) not stated. Profit target counts closed trades only. Trading day = at least one trade with non-zero P&L. Account deactivated after 60 days without a trade."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 5,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "As Phase 1."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% standard; up to 90% with Scale-Up; 95% with paid add-on. Plus 15% Challenge Phase Reward paid after first scale-up.",
+            "payoutFrequency": "First reward after 21 days, then every 14 days; fee refunded with first reward."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed in challenge and funded account (per product page).",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed in challenge and funded.",
+            "eaBots": "EAs allowed (FAQ); EA/VPS listed as add-ons.",
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Forex 1:100, indices 1:25, commodities 1:25, crypto 1:1, stocks 1:2"
+          },
+          "unverifiedFields": ["phases[*].dailyLossBasis", "otherRules.maxRiskPerTrade", "otherRules.stopLossRequired"],
+          "confidence": "high"
+        },
+        {
+          "id": "fundednext-stellar-1-step",
+          "program": "Stellar 1-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 6,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss = 3% of initial balance incl. floating P&L, swap, commission; resets 00:00 server time. Product page lists consistency as N/A."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 6,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% standard; up to 95% with add-on; 15% Challenge Phase Reward after first scale-up.",
+            "payoutFrequency": "Every 5 business days."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed in challenge and funded per product page; page also shows an unexplained '40% news trading profit' item in funded rules.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed.",
+            "eaBots": "EA/VPS available as add-ons.",
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Forex 1:30, indices 1:10, commodities 1:15, crypto 1:1, stocks 1:2"
+          },
+          "unverifiedFields": ["phases[0].dailyLossBasis", "otherRules.newsTrading (funded 40% item unclear)"],
+          "confidence": "high"
+        },
+        {
+          "id": "fundednext-stellar-lite",
+          "program": "Stellar Lite (2-step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss = 4% of initial balance."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 4,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": ""
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 8,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% standard, up to 90%/95% (no 15% Challenge Phase Reward).",
+            "payoutFrequency": null
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": null },
+          "unverifiedFields": ["phases[*].dailyLossBasis", "funded.payoutFrequency", "otherRules.*", "accountSize (100k availability for Lite not confirmed)"],
+          "confidence": "high"
+        },
+        {
+          "id": "fundednext-stellar-instant",
+          "program": "Stellar Instant (direct funded)",
+          "accountSize": null,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": null,
+            "dailyLossBasis": "n/a",
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "notes": "No daily loss limit. Trailing 6% rises with profits, never decreases, stops once it reaches the initial balance. Intraday vs EOD trailing not specified.",
+            "profitSplit": "80% standard, up to 90%/95% (no Challenge Phase Reward).",
+            "payoutFrequency": "Reward on demand (per How It Works page)."
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": null },
+          "unverifiedFields": ["accountSize", "funded.maxLossType (EOD vs intraday)", "otherRules.*"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://fundednext.com/general-rules/cfds/trading-objectives",
+      "sources": [
+        "https://fundednext.com/general-rules/cfds/trading-objectives",
+        "https://fundednext.com/cfds/stellar-2-step",
+        "https://fundednext.com/cfds/stellar-1-step",
+        "https://fundednext.com/how-it-works"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "the5ers",
+      "name": "The5ers",
+      "website": "the5ers.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "the5ers-high-stakes",
+          "program": "High Stakes (2-Step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Step 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "minTradingDays = 3 profitable days; profitable day = closed profit >= 0.5% of initial balance. Daily limit recalculated 00:00 server time from higher of previous day closing balance or equity; 5% of that value. Max loss is absolute from initial balance. Unlimited period; accounts inactive > 30 consecutive days expire."
+            },
+            {
+              "name": "Step 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "3 profitable days as in Step 1."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% at start; 85%, 90%, then 100% at higher scaling levels (scales after each 10% gain).",
+            "payoutFrequency": "Bi-weekly, $150 minimum (from The5ers article; not explicitly tied to High Stakes)."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed except no trades opened/closed within 2 min before or after high-impact news.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Allowed (indices carry high weekend swap).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "1:100"
+          },
+          "unverifiedFields": ["otherRules.eaBots", "otherRules.maxRiskPerTrade", "otherRules.stopLossRequired"],
+          "confidence": "high"
+        },
+        {
+          "id": "the5ers-hyper-growth",
+          "program": "Hyper Growth (1-Step)",
+          "accountSize": null,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Level 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 6,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": false,
+              "minTradingDays": 0,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Account sizes offered: $5K, $10K, $20K, $50K (no 100K). 6% stop-out measured from initial balance per The5ers article. 3% is a daily pause: account suspended for rest of day, not terminated. No minimum days/trades. Inactive > 30 days expires."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 6,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": null,
+            "payoutFrequency": "Bi-weekly, $150 minimum (article; not program-specific)."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed except bracket strategies around news.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed (indices high swap).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "1:30"
+          },
+          "unverifiedFields": ["accountSize", "phases[0].dailyLossBasis", "funded.profitSplit (program page shows 75/25 up to $300K; article says starts at 50%)", "otherRules.eaBots"],
+          "confidence": "medium"
+        },
+        {
+          "id": "the5ers-bootcamp",
+          "program": "Bootcamp (3-Step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            { "name": "Step 1", "profitTargetPct": 6, "maxDailyLossPct": null, "maxLossPct": 5, "maxLossType": null, "dailyLossBasis": "n/a", "dailyLossHardBreach": null, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "No daily limit during evaluation steps. Stop-loss mandatory on every position. Evaluation-step account balance not stated; 100K is the funded starting tier." },
+            { "name": "Step 2", "profitTargetPct": 6, "maxDailyLossPct": null, "maxLossPct": 5, "maxLossType": null, "dailyLossBasis": "n/a", "dailyLossHardBreach": null, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "" },
+            { "name": "Step 3", "profitTargetPct": 6, "maxDailyLossPct": null, "maxLossPct": 5, "maxLossType": null, "dailyLossBasis": "n/a", "dailyLossHardBreach": null, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "" }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "dailyLossHardBreach": false,
+            "maxLossPct": 4,
+            "maxLossType": null,
+            "sameAsEvaluation": false,
+            "notes": "3% daily pause applies only after funding. Scaling target 5%.",
+            "profitSplit": "50% at $100K start; 75% from next scale-up; up to 100% at advanced levels.",
+            "payoutFrequency": "Bi-weekly, $150 minimum."
+          },
+          "otherRules": {
+            "newsTrading": null,
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed (indices may incur fees).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": true,
+            "leverage": "1:30"
+          },
+          "unverifiedFields": ["phases[*].maxLossType", "funded.maxLossType", "otherRules.newsTrading", "otherRules.eaBots", "evaluation account balance"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://the5ers.com/high-stakes/",
+      "sources": [
+        "https://the5ers.com/high-stakes/",
+        "https://the5ers.com/hyper-growth/",
+        "https://the5ers.com/bootcamp/",
+        "https://the5ers.com/faqs/what-is-the-drawdown-rule-for-high-stakes/",
+        "https://the5ers.com/challenge-programs-bootcamp-high-stakes-hyper-growth-explained/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "fundingpips",
+      "name": "FundingPips",
+      "website": "fundingpips.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "fundingpips-2-step-standard",
+          "program": "2 Step Standard",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss 5% (3% option at checkout). Floating and closed P&L count. Max loss: equity/balance may never be 10% below starting size. Min days: Terms say 3 days with 5% daily config, none with 3% config; help center says 3 days required in Phase 2 - conflicting. 10% Phase-1 target variant discontinued 24 Jul 2026."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "See Phase 1 note on min-days conflict."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": 35,
+            "notes": "35% consistency score and 7 profitable days (>= 0.5%) apply only to the On Demand reward cycle. On Demand also uses a Striking System when loss on one trade idea reaches 1% of account (warnings, split reductions, 4th = breach).",
+            "profitSplit": "Weekly 60%, bi-weekly 80%, or on demand 100% (chosen cycle).",
+            "payoutFrequency": "Weekly (7 days after first trade), every 14 days, or on demand; minimum reward 1% of account."
+          },
+          "otherRules": {
+            "newsTrading": "No restriction in evaluation. Master (funded): profit from trades opened/closed within 5 min either side of high-impact news is deducted (window from FundingPips blog; help center text did not state minutes).",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Allowed in evaluation. Master: conflicting help-center text (allowed with Swing add-on vs. temporarily not allowed, auto-closed).",
+            "eaBots": null,
+            "maxRiskPerTrade": "On Demand cycle only: 1% per trade idea triggers strikes.",
+            "stopLossRequired": null,
+            "leverage": null
+          },
+          "unverifiedFields": ["phases[*].minTradingDays (conflict)", "otherRules.weekendHolding (conflict)", "otherRules.eaBots", "otherRules.leverage", "maxDays (believed unlimited, not confirmed)"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://help.fundingpips.com/hc/en-us/articles/34501809112081-2-Step-Standard",
+      "notes": "Official pages (fundingpips.com, help.fundingpips.com) returned HTTP 403/429 to automated fetches; figures taken from official-domain search excerpts. FundingPips also sells 2 Step Pro, 2 Step Flex, 1 Step Flex (12% target/12% static), 1 Step Labs (from 19 Nov 2026: 5% target, 1% daily, 3% trailing EOD) and Zero; not captured in detail.",
+      "sources": [
+        "https://help.fundingpips.com/hc/en-us/articles/34501809112081-2-Step-Standard",
+        "https://fundingpips.com/2-step-standard",
+        "https://fundingpips.com/terms-and-conditions",
+        "https://fundingpips.com/blog/fundingpips-2-step-vs-alpha-pro",
+        "https://help.fundingpips.com/hc/en-us/articles/53187088949777-1-Step-Labs",
+        "https://fundingpips.com/blog/fundingpips-1-step-flex-vs-breakout-classic-1-step"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "medium"
+    },
+    {
+      "id": "e8-markets",
+      "name": "E8 Markets",
+      "website": "e8markets.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "e8-one",
+          "program": "E8 One (1-Step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "SimFi Challenge",
+              "profitTargetPct": 6,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 4,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 0,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily: fixed $ = % of initial balance, level = day-start balance minus that amount, resets 00:00 server time; touching it is a permanent violation. Daily % is customizable at checkout; E8 One article says 3%, the Daily Drawdown article says 4% default - conflicting. Max: 4% dynamic drawdown trailing the highest closed balance, locks at initial balance. Must place and close a trade every 60 days. Profit target on closed profit."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 4,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": 40,
+            "notes": "Best day rule: no single day > 40% of total profits. Payout requires net profit > 50% of daily drawdown amount.",
+            "profitSplit": "Up to 100%",
+            "payoutFrequency": null
+          },
+          "otherRules": {
+            "newsTrading": "Funded (Performance) stage: prohibited 5 min before to 5 min after high-impact news; profits may be removed.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": null
+          },
+          "unverifiedFields": ["phases[0].maxDailyLossPct (3% vs 4% default conflict)", "accountSize (100K only appears as example)", "funded.payoutFrequency", "otherRules.weekendHolding", "otherRules.eaBots", "otherRules.leverage"],
+          "confidence": "high"
+        },
+        {
+          "id": "e8-classic-v2",
+          "program": "E8 Classic v.2 (1-Step)",
+          "accountSize": 50000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "SimFi Challenge",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 2,
+              "maxLossPct": 4,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 0,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Largest size offered is $50K (100K not offered). 2% daily is optional ('No daily drawdown' option at checkout). Max 4% static from initial balance. Trade required every 60 days. No consistency rules."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 2,
+            "maxLossPct": 4,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% or 90%",
+            "payoutFrequency": "Request any day (multiple per day), minimum $100 net profit."
+          },
+          "otherRules": {
+            "newsTrading": "No restriction in challenge; in Performance stage, profits from news windows count at 40% eligibility.",
+            "newsWindowMinutes": null,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Forex 1:25, indices 1:30, metals 1:20, energy 1:10, stocks 1:5, BTC/ETH 1:15, other crypto 1:3"
+          },
+          "unverifiedFields": ["otherRules.newsWindowMinutes", "otherRules.weekendHolding", "otherRules.eaBots"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://intercom.help/e8/en/articles/11775980-e8-one",
+      "sources": [
+        "https://intercom.help/e8/en/articles/11775980-e8-one",
+        "https://intercom.help/e8/en/articles/18310577-e8-classic-v-2",
+        "https://intercom.help/e8/en/articles/11769446-daily-drawdown"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "alpha-capital-group",
+      "name": "Alpha Capital Group",
+      "website": "alphacapitalgroup.uk",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "alpha-pro-10",
+          "program": "Alpha Pro 10% (2-Step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily limit applied to day-start balance, resets 00:00 GMT+2; breach measured on equity incl. open trades; floating loss carried overnight reduces remaining daily room. Max lots at 100K: 40 (per position). Unlimited trading days. Variant Alpha Pro 8%: targets 8%/5%, 4% daily, 8% static."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 5,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": ""
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": 40,
+            "notes": "Best Day Rule (On-Demand payouts): no single day > 40% of total profit.",
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "Bi-weekly (every 14 days from first trade, min $100 gross) or on demand (with best-day rule)."
+          },
+          "otherRules": {
+            "newsTrading": "No opening/closing on targeted instrument from 5 min before to 5 min after release.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Allowed in Phase 1/2; not allowed on Qualified (funded) account.",
+            "eaBots": null,
+            "maxRiskPerTrade": "Max lot exposure per position (40 lots at 100K).",
+            "stopLossRequired": null,
+            "leverage": "FX 1:100, metals 1:30, indices 1:20, oil 1:10"
+          },
+          "unverifiedFields": ["otherRules.eaBots", "otherRules.stopLossRequired"],
+          "confidence": "high"
+        },
+        {
+          "id": "alpha-one-10",
+          "program": "Alpha One 10% (1-Step)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 6,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 1,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Max drawdown trails the high-water mark (floor $94,000 at start) and locks at initial balance once balance reaches $106,000. Variants: One 6% (6% target, 4% trailing, 3% daily) and One 12% (12% target, 8% trailing, 5% daily, max $100K)."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": null,
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": null,
+            "consistencyRulePct": 40,
+            "notes": "Qualified-stage daily drawdown for One 10% not stated (One 6% lists 4% on Qualified).",
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "Bi-weekly or on demand."
+          },
+          "otherRules": {
+            "newsTrading": "No opening/closing on targeted instrument 5 min before to 5 min after release.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Allowed in Phase 1 and on Qualified account.",
+            "eaBots": null,
+            "maxRiskPerTrade": "Max 40 lots per position at 100K.",
+            "stopLossRequired": null,
+            "leverage": "FX 1:30, metals 1:9, indices 1:10, oil 1:10"
+          },
+          "unverifiedFields": ["funded.maxDailyLossPct", "otherRules.eaBots"],
+          "confidence": "high"
+        },
+        {
+          "id": "alpha-direct",
+          "program": "Alpha Direct (instant funded)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": 3,
+            "dailyLossBasis": "higher of balance/equity at day start",
+            "maxLossPct": 5,
+            "maxLossType": "trailing",
+            "consistencyRulePct": 15,
+            "notes": "Daily 3% over the highest end-of-day balance or equity. Max 5% trails high-water mark of balance; locks at initial balance once balance reaches +5%. Best Day <= 15% of total profits. 3% profit buffer required before first payout. Max Risk Rule: open drawdown on any single asset may not exceed 1% (hard breach; same-direction trades within 10 min combined).",
+            "profitSplit": "90%",
+            "payoutFrequency": "On demand; each withdrawal >= 1% of gross profit."
+          },
+          "otherRules": {
+            "newsTrading": "No opening/closing on targeted instrument 5 min before to 5 min after release.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Not allowed.",
+            "eaBots": null,
+            "maxRiskPerTrade": "1% max open loss per asset (hard breach).",
+            "stopLossRequired": null,
+            "leverage": null
+          },
+          "unverifiedFields": ["otherRules.eaBots", "otherRules.leverage"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://help.alphacapitalgroup.uk/en/collections/11007442-alpha-plans",
+      "sources": [
+        "https://help.alphacapitalgroup.uk/en/articles/8420429-alpha-pro-8-10",
+        "https://help.alphacapitalgroup.uk/en/articles/10097421-alpha-one-6-10-12",
+        "https://help.alphacapitalgroup.uk/en/articles/16003693-alpha-direct",
+        "https://help.alphacapitalgroup.uk/en/articles/6934210-what-are-the-daily-risk-limits-and-how-do-they-work",
+        "https://help.alphacapitalgroup.uk/en/articles/10102634-performance-fee-on-demand",
+        "https://help.alphacapitalgroup.uk/en/articles/10570531-performance-fee-bi-weekly",
+        "https://help.alphacapitalgroup.uk/en/articles/7060937-what-do-qualified-analysts-earn-from-account-profits"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "goat-funded-trader",
+      "name": "Goat Funded Trader",
+      "website": "goatfundedtrader.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "gft-2-step-goat",
+          "program": "2 Step GOAT",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Step 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily floor set at 5:00 PM EST: higher of balance or equity minus 4% of that value. minTradingDays = 3 profitable days (a closed position with profit >= 0.5% of initial, net of fees). Optional 1% floating-loss limit (checkout) applies in all phases and breaches on first hit."
+            },
+            {
+              "name": "Step 2",
+              "profitTargetPct": 6,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 10,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": ""
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 10,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "notes": "Goat Guard (funded only): combined floating loss reaching 2% of initial size - 1st hit cuts split to 50%, 2nd hit closes account. $3,000 max daily profit (excess deducted, not a breach). 3 profitable days per payout (4 for accounts bought from 25 Jul 2026). First two payouts capped at lower of 6% of initial or $10,000.",
+            "profitSplit": "80% (100% add-on; optional on-demand first reward at 40%)",
+            "payoutFrequency": "Every 14 days"
+          },
+          "otherRules": {
+            "newsTrading": null,
+            "newsWindowMinutes": null,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": "Goat Guard 2% combined floating loss (funded).",
+            "stopLossRequired": null,
+            "leverage": "Evaluation: FX 1:100, indices/commodities 1:20, crypto 1:2. Funded: FX 1:50, indices/commodities 1:10, crypto 1:2."
+          },
+          "unverifiedFields": ["maxDays (not stated)", "otherRules.newsTrading", "otherRules.weekendHolding", "otherRules.eaBots", "otherRules.stopLossRequired"],
+          "confidence": "high"
+        },
+        {
+          "id": "gft-1-step",
+          "program": "1 Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 6,
+              "maxLossType": "static",
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily 3% (2% option at checkout). 3 profitable days."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 6,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "notes": "4 profitable days per payout; $3,000 max daily profit.",
+            "profitSplit": null,
+            "payoutFrequency": null
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": null },
+          "unverifiedFields": ["phases[0].dailyLossBasis", "maxDays", "funded.profitSplit", "funded.payoutFrequency", "otherRules.*"],
+          "confidence": "high"
+        },
+        {
+          "id": "gft-instant-goat",
+          "program": "Instant GOAT (instant funded)",
+          "accountSize": null,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": 3,
+            "dailyLossBasis": null,
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "consistencyRulePct": 15,
+            "notes": "Daily 3% resets daily. Combined floating loss of all open trades reaching 2% of initial balance permanently closes the account. 5 profitable days required for payout.",
+            "profitSplit": "80%",
+            "payoutFrequency": "Every 14 days"
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": "2% combined floating loss = hard breach", "stopLossRequired": null, "leverage": null },
+          "unverifiedFields": ["accountSize", "funded.dailyLossBasis", "funded.maxLossType (intraday vs EOD)", "otherRules.*"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://help.goatfundedtrader.com/compare-models.html",
+      "notes": "2-Step Standard (10%/5%, 5% daily, 10% static) is closed to new purchases; 2 Step PRO reported discontinued. Help center lists many other models (2-Step Premium, Blitz, Pay Later, Stride, Instant Premium/HERO/Daily).",
+      "sources": [
+        "https://help.goatfundedtrader.com/compare-models.html",
+        "https://help.goatfundedtrader.com/2-step-goat.html",
+        "https://help.goatfundedtrader.com/2-step-standard.html",
+        "https://help.goatfundedtrader.com/en/articles/10742107-what-is-goat-guard"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "blue-guardian",
+      "name": "Blue Guardian",
+      "website": "blueguardian.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "blue-guardian-2-step-standard",
+          "program": "2 Step Standard",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily = 4% of starting balance, reset 5:00 PM New York, measured from higher of balance or equity. minTradingDays = 3 days with >= 0.5% profit (non-consecutive)."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 4,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Final review after Phase 2."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 8,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "notes": "Guardian Shield: open trades closed at 2% combined floating loss; 1st trigger cuts split to 50% permanently, 2nd breaches. Minimum 2-minute hold (funded). 3 days >= 0.5% profit per payout cycle.",
+            "profitSplit": "85% (90% with add-on)",
+            "payoutFrequency": "Every 14 days (7 with add-on); first payout 14 days after first trade."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed in evaluation. Funded: no opening/closing 5 min before to 5 min after high-impact news on affected instruments.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Allowed.",
+            "eaBots": "Allowed if own setup.",
+            "maxRiskPerTrade": "No % cap; > 80% margin usage treated as gambling.",
+            "stopLossRequired": false,
+            "leverage": "FX 1:50, indices/commodities 1:10, crypto 1:2"
+          },
+          "unverifiedFields": ["maxDays (not stated)"],
+          "confidence": "high"
+        },
+        {
+          "id": "blue-guardian-1-step-standard",
+          "program": "1 Step Standard",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetPct": 9,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 6,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "9% target for purchases from 20 Aug 2026 (10% before). Max loss trails 6% below highest closed balance (closed P&L, swaps, commissions); locks at starting balance once account reaches +6%. 3 days >= 0.5% profit."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "notes": "Guardian Shield 2% floating loss as 2-Step; 2-min minimum hold; 1% withdrawal buffer after drawdown locks.",
+            "profitSplit": "85% (90% with add-on)",
+            "payoutFrequency": "Every 14 days (7 with add-on)."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed in evaluation; funded: no trades 5 min before/after high-impact news on affected instruments.",
+            "newsWindowMinutes": 5,
+            "weekendHolding": "Allowed.",
+            "eaBots": "Allowed if own setup.",
+            "maxRiskPerTrade": "No % cap; > 80% margin usage treated as gambling.",
+            "stopLossRequired": false,
+            "leverage": "Evaluation FX 1:50, indices/commodities 1:20, crypto 1:2; funded FX 1:50, indices/commodities 1:10, crypto 1:2"
+          },
+          "unverifiedFields": ["maxDays (not stated)"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://blueguardian.com/faq/articles/18426783-2-step-standard-rules",
+      "sources": [
+        "https://blueguardian.com/faq/articles/18426783-2-step-standard-rules",
+        "https://blueguardian.com/faq/articles/18426782-1-step-standard-rules"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "maven-trading",
+      "name": "Maven Trading",
+      "website": "maventrading.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "maven-2-step",
+          "program": "Standard 2-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily floor = higher of balance/equity at 00:00 UTC x (1 - 4%). minTradingDays = 3 qualifying days (>= 0.5% of initial balance). 10% max drawdown add-on available. One trade required every 30 days."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": ""
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 8,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "notes": "3 new qualifying days per payout cycle; 60-second holding rule (50% of trades over 60s). $10,000 trader-wide payout cap per rolling 30 days.",
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "First request 10 business days after first funded trade, then every 10 business days; $20 minimum."
+          },
+          "otherRules": {
+            "newsTrading": "No trade execution 2 min before to 2 min after Red Folder news: evaluation = account terminated; funded = profit removed.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Permitted.",
+            "eaBots": "Prohibited.",
+            "maxRiskPerTrade": "Firm may impose a 1% risk rule at its discretion; all-in trades prohibited.",
+            "stopLossRequired": null,
+            "leverage": "Forex 1:75, indices 1:20, commodities 1:20"
+          },
+          "unverifiedFields": ["otherRules.stopLossRequired"],
+          "confidence": "high"
+        },
+        {
+          "id": "maven-1-step",
+          "program": "Standard 1-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 8,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 5,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "higher of balance/equity at day start",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 0,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Trailing type (EOD vs intraday) not specified. A separate 'Static 1-Step' exists: 10% target, 3% daily, 5% static."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 5,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "Every 10 business days."
+          },
+          "otherRules": {
+            "newsTrading": "2 min before/after Red Folder news restricted (as 2-Step).",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Permitted.",
+            "eaBots": "Prohibited.",
+            "maxRiskPerTrade": "Discretionary 1% risk rule possible.",
+            "stopLossRequired": null,
+            "leverage": "Forex 1:75, indices 1:20, commodities 1:20"
+          },
+          "unverifiedFields": ["phases[0].maxLossType (EOD vs intraday)"],
+          "confidence": "high"
+        },
+        {
+          "id": "maven-3-step",
+          "program": "Standard 3-Step",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            { "name": "Phase 1", "profitTargetPct": 3, "maxDailyLossPct": 2, "maxLossPct": 3, "maxLossType": "static", "dailyLossBasis": "higher of balance/equity at day start", "dailyLossHardBreach": true, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "Max 3% fixed from initial balance." },
+            { "name": "Phase 2", "profitTargetPct": 3, "maxDailyLossPct": 2, "maxLossPct": 3, "maxLossType": "static", "dailyLossBasis": "higher of balance/equity at day start", "dailyLossHardBreach": true, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "" },
+            { "name": "Phase 3", "profitTargetPct": 3, "maxDailyLossPct": 2, "maxLossPct": 3, "maxLossType": "static", "dailyLossBasis": "higher of balance/equity at day start", "dailyLossHardBreach": true, "minTradingDays": 0, "maxDays": null, "consistencyRulePct": null, "notes": "" }
+          ],
+          "funded": {
+            "maxDailyLossPct": 2,
+            "maxLossPct": 3,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "Every 10 business days."
+          },
+          "otherRules": {
+            "newsTrading": "2 min before/after Red Folder news restricted.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": "Permitted.",
+            "eaBots": "Prohibited.",
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Forex 1:75, indices 1:20, commodities 1:20"
+          },
+          "unverifiedFields": [],
+          "confidence": "high"
+        },
+        {
+          "id": "maven-instant",
+          "program": "Instant Funding",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": 2,
+            "dailyLossBasis": "higher of balance/equity at day start",
+            "maxLossPct": 3,
+            "maxLossType": "trailing",
+            "consistencyRulePct": 20,
+            "notes": "Account-wide floating loss limit 1% of current balance. Consistency 20% (30% with add-on). Payout requires >= 3% of initial balance gross profit.",
+            "profitSplit": "80% (90% with add-on)",
+            "payoutFrequency": "Every 10 business days."
+          },
+          "otherRules": { "newsTrading": "Permitted.", "newsWindowMinutes": null, "weekendHolding": "Permitted.", "eaBots": "Prohibited.", "maxRiskPerTrade": "1% floating loss limit", "stopLossRequired": null, "leverage": "Forex 1:75, indices 1:20, commodities 1:20" },
+          "unverifiedFields": ["funded.maxLossType (EOD vs intraday)"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://maventrading.com/terms-and-conditions",
+      "sources": [
+        "https://maventrading.com/terms-and-conditions",
+        "https://maventrading.com/pricing",
+        "https://maventrading.com/faqs"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "fxify",
+      "name": "FXIFY",
+      "website": "fxify.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "fxify-one-phase",
+          "program": "One Phase",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 6,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 5,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily based on previous day's balance (snapshot 5 PM EST); breach on real-time equity. Max 6% trailing high-water mark (EOD vs intraday not stated). Trade required every 60 days."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "profitSplit": "Up to 90% (90% with +15% split add-on; base not stated explicitly).",
+            "payoutFrequency": "First payout on demand after first funded trade closes ($50 min, 5 minimum trading days), then monthly (bi-weekly with add-on)."
+          },
+          "otherRules": {
+            "newsTrading": "Not listed as restricted for this program (restricted only on Lightning and Instant programs).",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Permitted.",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "FX/gold 30:1 (50:1 add-on), indices 10:1, oil 5:1, stocks 2:1, crypto 2:1"
+          },
+          "unverifiedFields": ["funded.profitSplit base", "otherRules.eaBots", "otherRules.newsWindowMinutes"],
+          "confidence": "medium"
+        },
+        {
+          "id": "fxify-two-phase-standard",
+          "program": "Two Phase (Standard, trailing)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Phase 1",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 10,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 5,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily based on previous day's balance. Variants not captured: Two Phase Classic (static, 25% consistency on funded) and Two Phase Pro (static, 8% max, 4% daily; $4K daily payout cap)."
+            },
+            {
+              "name": "Phase 2",
+              "profitTargetPct": 5,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 10,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": 5,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": ""
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 10,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "profitSplit": "Up to 90% with add-on.",
+            "payoutFrequency": "First payout on demand, then every 30 days (14 with add-on)."
+          },
+          "otherRules": {
+            "newsTrading": "Not listed as restricted for this program.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Permitted.",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "FX/gold 30:1 (50:1 add-on), indices 10:1, stocks 2:1, crypto 2:1"
+          },
+          "unverifiedFields": ["funded.profitSplit base", "otherRules.eaBots"],
+          "confidence": "medium"
+        },
+        {
+          "id": "fxify-three-phase",
+          "program": "Three Phase",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            { "name": "Phase 1", "profitTargetPct": 5, "maxDailyLossPct": 5, "maxLossPct": 5, "maxLossType": "static", "dailyLossBasis": "balance", "dailyLossHardBreach": true, "minTradingDays": 5, "maxDays": null, "consistencyRulePct": null, "notes": "Daily based on previous day's balance; max static from initial balance." },
+            { "name": "Phase 2", "profitTargetPct": 5, "maxDailyLossPct": 5, "maxLossPct": 5, "maxLossType": "static", "dailyLossBasis": "balance", "dailyLossHardBreach": true, "minTradingDays": 5, "maxDays": null, "consistencyRulePct": null, "notes": "" },
+            { "name": "Phase 3", "profitTargetPct": 5, "maxDailyLossPct": 5, "maxLossPct": 5, "maxLossType": "static", "dailyLossBasis": "balance", "dailyLossHardBreach": true, "minTradingDays": 5, "maxDays": null, "consistencyRulePct": null, "notes": "" }
+          ],
+          "funded": {
+            "maxDailyLossPct": 5,
+            "maxLossPct": 5,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "Up to 90% with add-on.",
+            "payoutFrequency": "First payout on demand, then every 30 days (14 with add-on)."
+          },
+          "otherRules": { "newsTrading": "Not listed as restricted.", "newsWindowMinutes": null, "weekendHolding": "Permitted.", "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": "FX/gold 30:1 (50:1 add-on), indices 10:1, stocks 2:1, crypto 2:1" },
+          "unverifiedFields": ["funded.profitSplit base", "otherRules.eaBots"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://fxify.com/faqs/all-faqs/what-are-the-rules-for-the-assessment-account/",
+      "notes": "Rules FAQ shows no last-updated date and some FXIFY FAQ pages are over a year old; a Sept 2026 FXIFY blog post confirms the daily/max drawdown figures and drawdown types. Funded-stage rules stated identical to assessment. Other programs: Lightning (5% target, 3% daily, 4% trailing, 30% consistency, SL required, EAs not permitted), Instant Funding (8%/8% trailing, max $50K), Instant Funding Lite.",
+      "sources": [
+        "https://fxify.com/faqs/all-faqs/what-are-the-rules-for-the-assessment-account/",
+        "https://fxify.com/faqs/all-faqs/what-are-the-rules-for-the-funded-account/",
+        "https://fxify.com/blog/why-most-traders-never-get-a-payout/",
+        "https://fxify.com/programs/one-phase/",
+        "https://fxify.com/programs/two-phase/",
+        "https://fxify.com/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "medium"
+    },
+    {
+      "id": "funded-trading-plus",
+      "name": "Funded Trading Plus",
+      "website": "fundedtradingplus.com",
+      "market": "forex/CFD",
+      "status": "active",
+      "programs": [
+        {
+          "id": "ftp-1-step-express",
+          "program": "1-Step Express",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 6,
+              "maxLossType": "trailing",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily from prior trading day's closed balance, reset 23:59 server time. Max 6% relative trailing, balance-based from high watermark; stops trailing at initial balance. No time limit; one trade (open and close) required every 30 days."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 6,
+            "maxLossType": "trailing",
+            "sameAsEvaluation": true,
+            "profitSplit": "80%",
+            "payoutFrequency": "From day 1 when in profit ($50 min), then every 7 days."
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": "Allowed (overnight and weekend).", "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": false, "leverage": null },
+          "unverifiedFields": ["phases[0].minTradingDays", "accountSize (100K used as example; up to 2 accounts totalling $200K)", "otherRules.newsTrading", "otherRules.eaBots", "otherRules.leverage"],
+          "confidence": "high"
+        },
+        {
+          "id": "ftp-2-step-classic",
+          "program": "2-Step Classic",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Step 1",
+              "profitTargetPct": 7,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": 35,
+              "notes": "Best day (closed net profit) <= 35% of total net profit to pass (not a breach). Symbol loss limit: one instrument may not lose > 3% of prior-day balance (16:59 EST snapshot) - hard breach. Daily from prior day's closed balance, reset 23:59 server time. No minimum days stated."
+            },
+            {
+              "name": "Step 2",
+              "profitTargetPct": 7,
+              "maxDailyLossPct": 4,
+              "maxLossPct": 8,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": 35,
+              "notes": "As Step 1."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 4,
+            "maxLossPct": 8,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": 50,
+            "notes": "50% consistency per payout period (resets after withdrawal). 3% symbol loss limit applies. Min withdrawal 1% of starting balance.",
+            "profitSplit": "80%",
+            "payoutFrequency": "First withdrawal 10 days after account creation, then every 10 days."
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": "Allowed.", "eaBots": null, "maxRiskPerTrade": "3% loss per symbol (hard breach).", "stopLossRequired": false, "leverage": null },
+          "unverifiedFields": ["phases[*].minTradingDays", "otherRules.newsTrading", "otherRules.eaBots", "otherRules.leverage"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://help.fundedtradingplus.com/2-step-classic-program-information/",
+      "notes": "1-Step Express and 2-Step Classic launched 7 Feb 2026. Experienced, Advanced, Premium and Prestige programs are marked legacy (no longer sold). Main site returned HTTP 403 to automated fetch.",
+      "sources": [
+        "https://help.fundedtradingplus.com/1-step-express-program-information/",
+        "https://help.fundedtradingplus.com/2-step-classic-program-information/",
+        "https://help.fundedtradingplus.com/consistency-rule/",
+        "https://help.fundedtradingplus.com/if-i-pass-an-evaluation-will-you-refund-my-fee/",
+        "https://help.fundedtradingplus.com/advanced-trader-program-information/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "topstep",
+      "name": "Topstep",
+      "website": "topstep.com",
+      "market": "futures",
+      "status": "active",
+      "programs": [
+        {
+          "id": "topstep-trading-combine",
+          "program": "Trading Combine",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Trading Combine",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": 2000,
+              "maxDailyLossPct": 2,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": 55,
+              "notes": "MLL trails end-of-day balance upward, never down; locks permanently once it reaches the starting balance. Daily Loss Limit is OPTIONAL (selected at checkout, fixed, carries into XFA). Consistency: best single day must stay below 55% of the PROFIT TARGET ($3,300 at 100K); exceeding it raises the target (not a breach); best day locks at 3:10 PM CT. Max position 10 minis / 100 micros; may tighten around Tier 1 news. 50K: $3,000 / $2,000 MLL / $1,000 DLL; 150K: $9,000 / $4,500 / $3,000."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "notes": "Express Funded Account: MLL trails highest EOD balance; DLL applies only on non-TopstepX platforms. All positions closed by 3:10 PM CT. Consistency XFA option: 40% consistency target, 3 trading days.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Standard: after 5 winning days of $150+, up to 50% of balance capped at $5,000. Consistency XFA: 3 days + 40% target, up to 50% capped at $6,000."
+          },
+          "otherRules": {
+            "newsTrading": "Not prohibited on rules pages read; position limits can tighten temporarily around Tier 1 news.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "No overnight holding on XFA (flat by 3:10 PM CT).",
+            "eaBots": null,
+            "maxRiskPerTrade": "Contract limit 10 minis / 100 micros at 100K.",
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": ["phases[0].dailyLossHardBreach", "otherRules.eaBots", "Combine overnight holding"],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://intercom.help/topstep-llc/en/articles/8284197-trading-combine-parameters",
+      "notes": "Topstep also sells a newer 'Challenges' product (e.g. $6K target challenge: fails at -$2,000, no daily loss limit, no consistency target, 1 mini / 10 micros, 100% payout on hitting target again); not modeled here. Third-party sources cite a 50% consistency figure; the official parameters page says 55%.",
+      "sources": [
+        "https://intercom.help/topstep-llc/en/articles/8284197-trading-combine-parameters",
+        "https://topstep.com/express-funded-account-rules",
+        "https://topstep.com/challenges",
+        "https://www.topstep.com/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "apex-trader-funding",
+      "name": "Apex Trader Funding",
+      "website": "apextraderfunding.com",
+      "market": "futures",
+      "status": "active",
+      "programs": [
+        {
+          "id": "apex-eod-evaluation",
+          "program": "EOD Trailing Drawdown Evaluation",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "EOD Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": 1500,
+              "maxDailyLossPct": 1.5,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": false,
+              "minTradingDays": null,
+              "maxDays": 30,
+              "consistencyRulePct": null,
+              "notes": "EOD threshold recalculated at 4:59:59 PM ET from closing balance, never moves down, enforced intraday. DLL fixed by size, does not grow; hitting it pauses trading for the session (not a failure). 30 calendar days from purchase. Max 8 contracts. No consistency rule in evaluations. Other sizes: 25K $1,500 target/$500 DLL; 50K $3,000/$1,000; 150K $9,000/$2,000."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": false,
+            "consistencyRulePct": 50,
+            "notes": "EOD Performance Account: DLL scales with profit (L1 $0-1,999 profit: 3 contracts, $1,750 DLL ... L4 $5,000-9,999: 6 contracts, $2,500 DLL; L5 $10,000+: $3,500 DLL); DLL hit pauses session. Payout: 5 qualifying days with >= $300 profit, $500 minimum, no day >= 50% of profit since last payout, max 6 payouts per PA.",
+            "profitSplit": "100%",
+            "payoutFrequency": "Weekly"
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": "n/a (futures; contract limits)" },
+          "unverifiedFields": ["phases[0].minTradingDays (third-party sources conflict: none vs 1)", "phases[0].maxLossUsd (official snippet for EOD less explicit than intraday table)", "otherRules.*"],
+          "confidence": "medium"
+        },
+        {
+          "id": "apex-intraday-evaluation",
+          "program": "Intraday Trailing Drawdown Evaluation",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Intraday Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-intraday",
+              "dailyLossLimitUsd": null,
+              "maxDailyLossPct": null,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": 0,
+              "maxDays": 30,
+              "consistencyRulePct": null,
+              "notes": "Threshold trails peak balance in real time incl. unrealized gains, never down. Stop level conflicting across official pages (profit-target balance + $2,000 vs + max drawdown on Rithmic/Wealthcharts; Tradovate trails indefinitely). No daily loss limit. 30 calendar days, no extensions. Max 8 contracts."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-intraday",
+            "sameAsEvaluation": false,
+            "notes": "Intraday PA: trailing stops at max trailing drawdown + $100; DLL enforced intraday (amount not captured).",
+            "profitSplit": "100%",
+            "payoutFrequency": null
+          },
+          "otherRules": { "newsTrading": null, "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": "n/a (futures; contract limits)" },
+          "unverifiedFields": ["trailing stop level (conflict)", "funded DLL amount", "funded.payoutFrequency", "otherRules.*"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://apextraderfunding.com/help-center/eod-trailing-drawdown-accounts/eod-evaluations/",
+      "notes": "Apex site and help center returned HTTP 403 to automated fetch; values come from official-domain search excerpts (apextraderfunding.com/help-center, support.apextraderfunding.com). Rules overhauled 1 Mar 2026 (one-time fees).",
+      "sources": [
+        "https://apextraderfunding.com/help-center/eod-trailing-drawdown-accounts/eod-evaluations/",
+        "https://apextraderfunding.com/help-center/additional-helpful-items/daily-loss-limit-explained/",
+        "https://apextraderfunding.com/help-center/eod-trailing-drawdown-accounts/eod-performance-accounts-pa/",
+        "https://apextraderfunding.com/help-center/eod-trailing-drawdown-accounts/eod-payouts/",
+        "https://support.apextraderfunding.com/hc/en-us/articles/45631563363483-EOD-Drawdown-Explained",
+        "https://apextraderfunding.com/help-center/evaluation-accounts-ea/intraday-trailing-drawdown-evaluations/",
+        "https://support.apextraderfunding.com/hc/en-us/articles/47206242141979-Intraday-Trailing-Drawdown-Performance-Accounts-PA"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "medium"
+    },
+    {
+      "id": "take-profit-trader",
+      "name": "Take Profit Trader",
+      "website": "takeprofittrader.com",
+      "market": "futures",
+      "status": "active",
+      "programs": [
+        {
+          "id": "tpt-classic",
+          "program": "Classic plan Test",
+          "accountSize": 50000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Test",
+              "profitTargetUsd": 3000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 2000,
+              "maxLossPct": 4,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": null,
+              "maxDailyLossPct": null,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "No 100K size offered (sizes $25K, $50K, $150K). No daily loss limit on Classic/Intraday. Best day must be < 50% of total net profit, else target rises to best day x 2 (test only). Min 3 trading days for new tests (older/reset tests: 5). Max 6 contracts / 60 micros at 50K."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 2000,
+            "maxLossType": "trailing-intraday",
+            "sameAsEvaluation": false,
+            "notes": "Classic: EOD drawdown in Test and PRO+, intraday drawdown in PRO. Withdrawals at 80% once balance exceeds the buffer ($52,000 at 50K). No consistency rule in PRO/PRO+.",
+            "profitSplit": "PRO 80%; PRO+ 90%",
+            "payoutFrequency": "Daily, from day one (above buffer)."
+          },
+          "otherRules": {
+            "newsTrading": "No restriction in Test; PRO/PRO+ restrict trading around specific major news events.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "PRO: must be flat before 5 PM EST close (per FAQ).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": ["maxDays (not stated)", "otherRules.newsWindowMinutes", "otherRules.eaBots"],
+          "confidence": "medium"
+        },
+        {
+          "id": "tpt-eod",
+          "program": "EOD plan Test",
+          "accountSize": 150000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Test",
+              "profitTargetUsd": 9000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 4500,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": 2500,
+              "maxDailyLossPct": 1.6667,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": false,
+              "minTradingDays": 3,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "EOD plan adds a daily loss limit ($1,000 at 50K, $2,500 at 150K), described as a soft breach. Three-plan structure (Classic/EOD/Intraday) announced 23 Nov 2026."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 4500,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "profitSplit": "PRO 80%; PRO+ 90%",
+            "payoutFrequency": "Daily"
+          },
+          "otherRules": { "newsTrading": "PRO/PRO+ restrict trading around specific major news events.", "newsWindowMinutes": null, "weekendHolding": null, "eaBots": null, "maxRiskPerTrade": null, "stopLossRequired": null, "leverage": "n/a (futures; contract limits)" },
+          "unverifiedFields": ["maxDays", "funded DLL", "otherRules.*"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://takeprofittraderhelp.zendesk.com/hc/en-us/articles/40866438043037-EOD-Plan-Overview-Specifications",
+      "notes": "Most help-center/blog pages returned HTTP 403 to automated fetch; values from the homepage plus official-domain search excerpts.",
+      "sources": [
+        "https://takeprofittrader.com/",
+        "https://takeprofittraderhelp.zendesk.com/hc/en-us/articles/40866438043037-EOD-Plan-Overview-Specifications",
+        "https://takeprofittraderhelp.zendesk.com/hc/en-us/articles/15170316538013-Rule-5-Be-Consistent",
+        "https://takeprofittraderhelp.zendesk.com/hc/en-us/articles/15170265979165-Rule-3-Stay-Within-Your-Drawdown-and-Daily-Loss-Limit",
+        "https://takeprofittraderhelp.zendesk.com/hc/en-us/articles/15172219527581-PRO-Account-Profit-Split-Withdrawal-Rules",
+        "https://takeprofittrader.com/blog/plans",
+        "https://takeprofittrader.com/blog/3-day-evals"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "medium"
+    },
+    {
+      "id": "myfundedfutures",
+      "name": "MyFundedFutures",
+      "website": "myfundedfutures.com",
+      "market": "futures",
+      "status": "active",
+      "programs": [
+        {
+          "id": "mff-pro",
+          "program": "Pro",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": null,
+              "maxDailyLossPct": null,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "Max loss trails end-of-day equity highs. No daily loss limit. No single day > 50% of total eval profit. Max 6 minis / 60 micros. Tier 1 news allowed in evaluation. 50K: $3,000/$2,000; 150K: $9,000/$4,500."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "notes": "Max loss locks at starting balance + $100 after first approved payout. No hard consistency rule (Consistent Trading Policy applies). Required buffer $3,100. Trade at least every 7 days. Max 6 minis / 6 micros (as listed).",
+            "profitSplit": "80%",
+            "payoutFrequency": "Unlocks at later of 14 calendar days from first trade or buffer cleared; min $1,000; bi-weekly cycle."
+          },
+          "otherRules": {
+            "newsTrading": "Tier 1 news allowed in evaluation, not allowed when funded.",
+            "newsWindowMinutes": null,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": ["maxDays (not stated)", "otherRules.newsWindowMinutes", "otherRules.weekendHolding", "otherRules.eaBots"],
+          "confidence": "high"
+        },
+        {
+          "id": "mff-rapid",
+          "program": "Rapid",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": null,
+              "dailyLossLimitUsd": null,
+              "maxDailyLossPct": null,
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": 2,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "Plan page lists the evaluation drawdown as both EOD and intraday trailing (conflict). Contract limits conflict (8/80 vs 6/60). No daily loss limit."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-intraday",
+            "sameAsEvaluation": false,
+            "notes": "Intraday trailing, locks at starting balance + $100 (once buffer reached). No consistency rule. Required buffer $3,100; min payout $500.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Daily"
+          },
+          "otherRules": {
+            "newsTrading": "Conflicting on page; FAQ says Tier 1 events restricted 2 min before and after release.",
+            "newsWindowMinutes": 2,
+            "weekendHolding": null,
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": ["phases[0].maxLossType (conflict)", "contract limits (conflict)", "otherRules.newsTrading (conflict)", "maxDays"],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://myfundedfutures.com/plans/pro",
+      "notes": "Current lineup on homepage: Builder, Rapid, Rapid EOD, Pro (50K/100K) and Signature (5K-20K). Older Core/Scale plans not listed.",
+      "sources": [
+        "https://myfundedfutures.com/",
+        "https://myfundedfutures.com/plans/pro",
+        "https://myfundedfutures.com/plans/rapid"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "vest-markets",
+      "name": "Vest Markets",
+      "website": "vestmarkets.com",
+      "market": "crypto",
+      "status": "active",
+      "programs": [
+        {
+          "id": "vest-capital-1-step",
+          "program": "Vest Capital Evaluation (1-Step, Customizer)",
+          "accountSize": 50000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Evaluation Phase",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": null,
+              "maxLossPct": 6,
+              "maxLossType": "static",
+              "dailyLossBasis": "n/a",
+              "dailyLossHardBreach": null,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Configurable at purchase: profit target 5/10/15/20%, static max drawdown 6/7/8%, split 70/80/90/95% (modeled: 10% target, 6% drawdown = $3,000, floor $47,000). Largest size offered is $50,000. Drawdown floor fixed from starting capital, checked against equity (incl. unrealized PnL) in real time; breach closes the account permanently. No hard-breach daily loss limit on Customizer accounts (hard DLL of 3%/4% only on accounts bought before 23 Nov 2026 and some Vest Experimental accounts); optional user-set soft daily limit closes positions, resets 6:00 PM ET. No time limits. Minimum trading days not stated in official docs (third-party listings state none)."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": null,
+            "maxLossPct": 6,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "notes": "Official docs: whatever applies during the Evaluation Phase carries through unchanged once Live (same static floor).",
+            "profitSplit": "Chosen at purchase: 70%, 80%, 90% or 95%; fixed through Live",
+            "payoutFrequency": "On demand (Claim Profit credits the Primary Account within 24 hours; USDC withdrawal separately). Minimum not stated."
+          },
+          "otherRules": {
+            "newsTrading": null,
+            "newsWindowMinutes": null,
+            "weekendHolding": "Crypto trades 24/7; non-crypto positions follow the standard weekend market schedule.",
+            "eaBots": "API trading not available on Funded Accounts (Evaluation or Live).",
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Up to 100x, market-dependent (cross margin)"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].consistencyRulePct",
+            "otherRules.newsTrading",
+            "otherRules.maxRiskPerTrade",
+            "otherRules.stopLossRequired",
+            "funded minimum payout"
+          ],
+          "confidence": "medium"
+        },
+        {
+          "id": "vest-capital-instant",
+          "program": "Vest Capital Instant Account (direct funded)",
+          "accountSize": 50000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [],
+          "funded": {
+            "profitTargetPct": null,
+            "maxDailyLossPct": null,
+            "dailyLossBasis": "n/a",
+            "maxLossPct": 4,
+            "maxLossType": "static",
+            "consistencyRulePct": null,
+            "notes": "Live from purchase; no profit target. Max drawdown equals the one-time payment ($2,000 at $50K = 4%; 2% on the $500 size), static floor checked against equity in real time. No hard daily loss limit; optional soft personal limit.",
+            "profitSplit": "95%",
+            "payoutFrequency": "On demand (Claim Profit, credited within 24 hours)"
+          },
+          "otherRules": {
+            "newsTrading": null,
+            "newsWindowMinutes": null,
+            "weekendHolding": "Non-crypto positions follow the standard weekend market schedule.",
+            "eaBots": "API trading not available on Funded Accounts.",
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Up to 100x, market-dependent (cross margin)"
+          },
+          "unverifiedFields": [
+            "funded.consistencyRulePct",
+            "otherRules.newsTrading",
+            "otherRules.maxRiskPerTrade",
+            "otherRules.stopLossRequired"
+          ],
+          "confidence": "medium"
+        }
+      ],
+      "rulesUrl": "https://docs.vestmarkets.com/vest-capital/loss-limits",
+      "notes": "Operated by Vest Labs Inc.; prop program 'Vest Capital' runs on the Vest Markets perpetuals exchange (equities, indices, crypto, commodities, FX perps; USDC settlement). Classified as crypto because it is a perpetuals venue rather than a forex/CFD broker. 2-Step evaluation not currently sold (limited quantities via 'Vest Experimental'; 6% drawdown); not modeled. Firm established late 2025 per third-party listings; limited track record. Accounts are simulated per official disclosures.",
+      "sources": [
+        "https://vestmarkets.com/",
+        "https://docs.vestmarkets.com/vest-capital/overview",
+        "https://docs.vestmarkets.com/vest-capital/account-tiers",
+        "https://docs.vestmarkets.com/vest-capital/loss-limits",
+        "https://docs.vestmarkets.com/vest-capital/claiming-profit",
+        "https://propfirmmatch.com/prop-firms/vest-markets"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "medium"
+    },
+    {
+      "id": "breakout",
+      "name": "Breakout",
+      "website": "breakoutprop.com",
+      "market": "crypto",
+      "status": "active",
+      "programs": [
+        {
+          "id": "breakout-1-step-classic",
+          "program": "1-Step Classic",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Breakout Evaluation (1-Step)",
+              "profitTargetPct": 10,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 6,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss floor = balance (open positions excluded) at 00:30 UTC minus 3%, valid for the next 24 hours. Max drawdown static at 6% of initial balance. Reaching either limit is a breach: evaluation terminated, positions closed, no reset. No minimum or maximum time limit. 100K: $10,000 target, $6,000 drawdown (floor $94,000)."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 6,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% default; 90% with paid add-on (third-party sources)",
+            "payoutFrequency": "On demand, any day incl. weekends; no open positions; minimum $50 after split; processed in 12-24 hours."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed during evaluation (official FAQ).",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed (crypto trades 24/7).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Instrument-based: BTC 10x; ETH, SOL, XRP and other majors 5x; smaller alts 2-3x; non-crypto (indices, gold, oil) 3-10x"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].consistencyRulePct",
+            "funded.profitSplit",
+            "otherRules.eaBots",
+            "otherRules.maxRiskPerTrade"
+          ],
+          "confidence": "high"
+        },
+        {
+          "id": "breakout-1-step-pro",
+          "program": "1-Step Pro",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Breakout Evaluation (1-Step)",
+              "profitTargetPct": 12,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 5,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss floor = balance (open positions excluded) at 00:30 UTC minus 3%, valid for the next 24 hours. Max drawdown static at 5% of initial balance. Reaching either limit is a breach: evaluation terminated, positions closed, no reset. No minimum or maximum time limit. 100K: $12,000 target, $5,000 drawdown (floor $95,000). Pro also offered at $200K."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 5,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% default; 90% with paid add-on (third-party sources)",
+            "payoutFrequency": "On demand, any day incl. weekends; no open positions; minimum $50 after split; processed in 12-24 hours."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed during evaluation (official FAQ).",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed (crypto trades 24/7).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Instrument-based: BTC 10x; ETH, SOL, XRP and other majors 5x; smaller alts 2-3x; non-crypto (indices, gold, oil) 3-10x"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].consistencyRulePct",
+            "funded.profitSplit",
+            "otherRules.eaBots",
+            "otherRules.maxRiskPerTrade"
+          ],
+          "confidence": "high"
+        },
+        {
+          "id": "breakout-1-step-turbo",
+          "program": "1-Step Turbo",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "percent",
+          "phases": [
+            {
+              "name": "Breakout Evaluation (1-Step)",
+              "profitTargetPct": 9,
+              "maxDailyLossPct": 3,
+              "maxLossPct": 3,
+              "maxLossType": "static",
+              "dailyLossBasis": "balance",
+              "dailyLossHardBreach": true,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "Daily loss floor = balance (open positions excluded) at 00:30 UTC minus 3%, valid for the next 24 hours. Max drawdown static at 3% of initial balance. Reaching either limit is a breach: evaluation terminated, positions closed, no reset. No minimum or maximum time limit. 100K: $9,000 target, $3,000 drawdown (floor $97,000). Turbo also offered at $200K."
+            }
+          ],
+          "funded": {
+            "maxDailyLossPct": 3,
+            "maxLossPct": 3,
+            "maxLossType": "static",
+            "sameAsEvaluation": true,
+            "profitSplit": "80% default; 90% with paid add-on (third-party sources)",
+            "payoutFrequency": "On demand, any day incl. weekends; no open positions; minimum $50 after split; processed in 12-24 hours."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed during evaluation (official FAQ).",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Allowed (crypto trades 24/7).",
+            "eaBots": null,
+            "maxRiskPerTrade": null,
+            "stopLossRequired": null,
+            "leverage": "Instrument-based: BTC 10x; ETH, SOL, XRP and other majors 5x; smaller alts 2-3x; non-crypto (indices, gold, oil) 3-10x"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].consistencyRulePct",
+            "funded.profitSplit",
+            "otherRules.eaBots",
+            "otherRules.maxRiskPerTrade"
+          ],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://intercom.help/breakoutprop/en/articles/11643732-what-types-of-breakout-evaluations-can-i-purchase",
+      "notes": "Crypto prop firm owned by Kraken (funded accounts via Payward Oceanic, Ltd). Purchasable evaluations: 1-Step Classic, Pro, Turbo (3% daily loss on all). 2-Step evaluations are grandfathered only (4% daily loss, trailing drawdown) and not modeled. Spark001/Spark002 are limited-release products with trailing drawdown and no daily loss limit; not modeled. An older help-center table lists 4%/5% daily loss and a 17:00 ET reset; the current articles state 3% and 00:30 UTC. Max total allocation $200,000 per trader.",
+      "sources": [
+        "https://intercom.help/breakoutprop/en/articles/11643732-what-types-of-breakout-evaluations-can-i-purchase",
+        "https://intercom.help/breakoutprop/en/articles/11644066-what-is-the-maximum-daily-loss-limit-in-the-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/11644076-what-is-the-maximum-drawdown-limit-in-a-1-step-classic-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/12587813-what-is-the-maximum-drawdown-limit-in-a-1-step-pro-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/12587824-what-is-the-maximum-drawdown-limit-in-a-1-step-turbo-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/11644085-what-constitutes-a-breach-in-the-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/11643842-how-much-time-do-i-have-to-pass-the-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/11647189-what-is-the-maximum-daily-loss-in-a-funded-account",
+        "https://intercom.help/breakoutprop/en/articles/11647224-when-can-i-request-a-payout-from-my-funded-account",
+        "https://intercom.help/breakoutprop/en/articles/11644138-what-is-the-available-leverage",
+        "https://intercom.help/breakoutprop/en/articles/11644117-can-i-trade-during-news-events-on-a-breakout-evaluation",
+        "https://intercom.help/breakoutprop/en/articles/11644093-can-i-hold-positions-over-the-weekend-during-the-breakout-evaluation",
+        "https://cryptoslate.com/prop-firms/breakout-review/"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    },
+    {
+      "id": "lucid-trading",
+      "name": "Lucid Trading",
+      "website": "lucidtrading.com",
+      "market": "futures",
+      "status": "active",
+      "programs": [
+        {
+          "id": "lucid-pro",
+          "program": "LucidPro",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": 1800,
+              "maxDailyLossPct": 1.8,
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": false,
+              "minTradingDays": 1,
+              "maxDays": null,
+              "consistencyRulePct": null,
+              "notes": "MLL trails highest end-of-day closing balance; locks at $100,100 once balance exceeds $103,100. DLL is optional (DLL On/Off chosen at checkout, applies to evaluation and funded); all Lucid DLLs are soft (trading restricted until next session). No consistency rule in evaluation. Can pass in one trading day; no time limit. 50K: $3,000 / $2,000 MLL / $1,200 DLL; 150K: $9,000 / $4,500 / $2,700."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": 40,
+            "notes": "Same EOD MLL, locks at $100,100. Fixed $1,800 DLL until balance closes above $103,100, then LucidScale DLL = 60% of highest EOD profit (if DLL On). Payout eligibility: largest day <= 40% of cycle profit (35% for accounts bought before 28 Nov 2025), >= $750 profit per cycle, buffer $103,100.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Any day once eligible; min $500; max $2,500 (payout 1), $3,000 (payout 2+)."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed on LucidPro, LucidFlex and LucidDirect.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Not allowed: all positions must be closed by 4:45 PM ET Mon-Fri (auto-closed; not a failure).",
+            "eaBots": "Automated systems and trade copiers permitted; HFT, microscalping and hedging prohibited.",
+            "maxRiskPerTrade": "Max size 6 minis / 60 micros at 100K.",
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": [
+            "phases[0].dailyLossBasis",
+            "otherRules.stopLossRequired",
+            "otherRules.newsWindowMinutes"
+          ],
+          "confidence": "high"
+        },
+        {
+          "id": "lucid-flex",
+          "program": "LucidFlex",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": null,
+              "maxDailyLossPct": null,
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": false,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": 40,
+              "notes": "MLL trails highest EOD closing balance; locks at $100,100 once balance exceeds $103,100. Consistency: largest day / total profit must be <= 40% to pass (50% with paid add-on); exceeding it means continuing to trade (not a breach). No formal minimum days stated; official page says passable in as few as 3 days (2 with 50% add-on). DLL optional at checkout (soft); dollar amount not stated in LucidFlex articles. No time limit."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-eod",
+            "sameAsEvaluation": true,
+            "consistencyRulePct": null,
+            "notes": "No consistency rule and no payout buffer when funded. MLL resets to the locked level ($100,100) after a payout. Payout requires 5 trading days with >= $200 profit in the cycle and positive net cycle profit.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Per cycle (5 qualifying days); min $500; max 50% of profit up to $2,500 per request. On-demand payouts only with DLL On."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed on LucidPro, LucidFlex and LucidDirect.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Not allowed: all positions must be closed by 4:45 PM ET Mon-Fri (auto-closed; not a failure).",
+            "eaBots": "Automated systems and trade copiers permitted; HFT, microscalping and hedging prohibited.",
+            "maxRiskPerTrade": "Max size 6 minis / 60 micros at 100K.",
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].dailyLossLimitUsd (optional DLL amount not stated)",
+            "phases[0].dailyLossBasis",
+            "otherRules.stopLossRequired"
+          ],
+          "confidence": "high"
+        },
+        {
+          "id": "lucid-daily",
+          "program": "LucidDaily",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [
+            {
+              "name": "Evaluation",
+              "profitTargetUsd": 6000,
+              "profitTargetPct": 6,
+              "maxLossUsd": 3000,
+              "maxLossPct": 3,
+              "maxLossType": "trailing-eod",
+              "dailyLossLimitUsd": 1800,
+              "maxDailyLossPct": 1.8,
+              "dailyLossBasis": null,
+              "dailyLossHardBreach": false,
+              "minTradingDays": null,
+              "maxDays": null,
+              "consistencyRulePct": 50,
+              "notes": "Drawdown type chosen at checkout: EOD (modeled) or intraday trailing; MLL locks at $100,100 once balance exceeds $103,100. DLL optional (On/Off at checkout), fixed $1,800, soft. Consistency: largest day <= 50% of profit to upgrade. Trading red-folder news is a hard breach on LucidDaily. Minimum days not stated. No time limit."
+            }
+          ],
+          "funded": {
+            "maxLossUsd": 3000,
+            "maxLossType": "trailing-intraday",
+            "sameAsEvaluation": false,
+            "consistencyRulePct": null,
+            "notes": "Funded drawdown defaults to intraday trailing unless EOD was selected at purchase. No consistency rule when funded. Fixed $1,800 DLL if DLL On.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Daily when eligible"
+          },
+          "otherRules": {
+            "newsTrading": "Trading red-folder news is a hard breach on LucidDaily.",
+            "newsWindowMinutes": null,
+            "weekendHolding": null,
+            "eaBots": "Automated systems and trade copiers permitted; HFT, microscalping and hedging prohibited.",
+            "maxRiskPerTrade": "Max size 6 minis / 60 micros at 100K.",
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": [
+            "phases[0].minTradingDays",
+            "phases[0].dailyLossBasis",
+            "otherRules.newsWindowMinutes",
+            "otherRules.weekendHolding",
+            "funded payout eligibility details"
+          ],
+          "confidence": "medium"
+        },
+        {
+          "id": "lucid-direct",
+          "program": "LucidDirect (direct funded)",
+          "accountSize": 100000,
+          "currency": "USD",
+          "rulesType": "fixed-usd",
+          "phases": [],
+          "funded": {
+            "profitTargetUsd": 6000,
+            "profitTargetPct": 6,
+            "maxLossUsd": 3500,
+            "maxLossPct": 3.5,
+            "maxLossType": "trailing-eod",
+            "dailyLossLimitUsd": 2100,
+            "maxDailyLossPct": 2.1,
+            "dailyLossBasis": null,
+            "dailyLossHardBreach": false,
+            "consistencyRulePct": 20,
+            "notes": "No evaluation. MLL $3,500 trails highest EOD close; locks at $100,100 once balance exceeds $103,600. Fixed $2,100 DLL (soft) until above initial trail balance, then LucidScale DLL = 60% of highest EOD profit. Payout profit goal $6,000 for payout 1, $3,500 for payout 2+; largest day <= 20% of cycle profit.",
+            "profitSplit": "90%",
+            "payoutFrequency": "Any day once eligible; min $500; max $2,500 (payouts 1-3), $3,000 (payouts 4-5)."
+          },
+          "otherRules": {
+            "newsTrading": "Allowed on LucidPro, LucidFlex and LucidDirect.",
+            "newsWindowMinutes": null,
+            "weekendHolding": "Not allowed: all positions must be closed by 4:45 PM ET Mon-Fri (auto-closed; not a failure).",
+            "eaBots": "Automated systems and trade copiers permitted; HFT, microscalping and hedging prohibited.",
+            "maxRiskPerTrade": "Max size 6 minis / 60 micros at 100K.",
+            "stopLossRequired": null,
+            "leverage": "n/a (futures; contract limits)"
+          },
+          "unverifiedFields": [
+            "funded.dailyLossBasis",
+            "otherRules.stopLossRequired"
+          ],
+          "confidence": "high"
+        }
+      ],
+      "rulesUrl": "https://support.lucidtrading.com/en/collections/16780433-lucidpro",
+      "notes": "Help center at support.lucidtrading.com (also served via intercom.help/lucid-trading). LucidBlack is legacy (no new sales); LucidMaxx is an exclusive straight-to-live program; neither modeled. Sizes 25K/50K/100K/150K.",
+      "sources": [
+        "https://support.lucidtrading.com/en/articles/12890029-lucidpro-evaluation-account",
+        "https://support.lucidtrading.com/en/articles/12890069-lucidpro-funded-account",
+        "https://support.lucidtrading.com/en/articles/12890092-lucidpro-payouts",
+        "https://support.lucidtrading.com/en/articles/12890109-lucidpro-consistency-percentage",
+        "https://support.lucidtrading.com/en/articles/12890122-lucidpro-daily-loss-limit",
+        "https://support.lucidtrading.com/en/articles/12890136-lucidpro-drawdown",
+        "https://support.lucidtrading.com/en/articles/16226068-lucidpro-customization",
+        "https://support.lucidtrading.com/en/articles/12945790-lucidflex-evaluation-account",
+        "https://support.lucidtrading.com/en/articles/12945795-lucidflex-funded-account",
+        "https://support.lucidtrading.com/en/articles/12945796-lucidflex-payouts",
+        "https://support.lucidtrading.com/en/articles/12945805-lucidflex-consistency-percentage",
+        "https://support.lucidtrading.com/en/articles/12945815-lucidflex-drawdown",
+        "https://support.lucidtrading.com/en/articles/16226050-lucidflex-customization",
+        "https://support.lucidtrading.com/en/articles/15996664-luciddaily-evaluation",
+        "https://support.lucidtrading.com/en/articles/15997244-luciddaily-funded-account",
+        "https://support.lucidtrading.com/en/articles/15998336-luciddaily-consistency",
+        "https://support.lucidtrading.com/en/articles/15998425-luciddaily-drawdown",
+        "https://support.lucidtrading.com/en/articles/16085900-luciddaily-daily-loss-limit",
+        "https://support.lucidtrading.com/en/articles/12890148-luciddirect-funded-account",
+        "https://support.lucidtrading.com/en/articles/12890164-luciddirect-payout-objectives",
+        "https://support.lucidtrading.com/en/articles/12890178-luciddirect-consistency-percentage",
+        "https://support.lucidtrading.com/en/articles/12890185-luciddirect-daily-loss-limit",
+        "https://support.lucidtrading.com/en/articles/12890192-luciddirect-drawdown",
+        "https://support.lucidtrading.com/en/articles/11404729-allowed-trading-times",
+        "https://support.lucidtrading.com/en/articles/11404728-other-trading-activities"
+      ],
+      "verifiedOn": "2026-11-27",
+      "confidence": "high"
+    }
+  ],
+  "excludedFirms": []
+}

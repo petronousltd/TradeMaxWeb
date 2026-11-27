@@ -182,6 +182,10 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
   publicGet(url) {
     return ipcRenderer.invoke('public-get', String(url));
   },
+  /** A prop firm's official rules page as plain text (firm domains only; see electron/propRules.cjs). */
+  propRulesGet(url) {
+    return ipcRenderer.invoke('prop-rules-get', String(url));
+  },
 });
 
 /** Kumo AI (NVIDIA-hosted model). The API key goes in and never comes back out: status only says whether one is set. */

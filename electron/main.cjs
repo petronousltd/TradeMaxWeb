@@ -61,13 +61,16 @@ function externalAllowed(url) {
   return (
     typeof url === 'string' &&
     (/^https:\/\/(www\.)?tradingview\.com\/chart\/\?symbol=[A-Za-z0-9%._!:\-]{1,80}$/.test(url) ||
-      /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com|atas\.net|finnhub\.io|alpaca\.markets|deriv\.com|oanda\.com|lmax\.com|cboe\.com|cmegroup\.com|mempool\.space|icons8\.com|github\.com\/petronousltd)(\/[A-Za-z0-9\-._~%\/?=&#]{0,200})?$/.test(url))
+      /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com|atas\.net|finnhub\.io|alpaca\.markets|deriv\.com|oanda\.com|lmax\.com|cboe\.com|cmegroup\.com|mempool\.space|icons8\.com|github\.com\/petronousltd)(\/[A-Za-z0-9\-._~%\/?=&#]{0,200})?$/.test(url) ||
+      // Prop firms' own rule pages and sources (Report → Optimizer → Prop firms): their domains only, https.
+      (url.length <= 400 && require('./propRules.cjs').allowed(url)))
   );
 }
 const { createDtcServer } = require('./dtcServer.cjs');
 const { createRecorderStore } = require('./recorderStore.cjs');
 const { registerSecureDns } = require('./secureDns.cjs');
 const { registerPublicRest } = require('./publicRest.cjs');
+const { registerPropRules } = require('./propRules.cjs');
 const { createTvWebhookServer, postTestAlert } = require('./tvWebhook.cjs');
 const fs = require('node:fs');
 const bridgeSetup = require('./bridgeSetup.cjs');
@@ -663,6 +666,7 @@ app.whenReady().then(() => {
   // Finnhub / Alpaca API keys: encrypted with the OS keychain (they used to be plain text in localStorage).
   require('./secretVault.cjs').registerSecretVault({ ipcMain, safeStorage, userData: app.getPath('userData') });
   registerPublicRest(ipcMain);
+  registerPropRules(ipcMain);
   // Weltrade live ticks (src/feeds/weltrade.ts): the socket server checks the Origin, so requests to that one host carry
   // the chart site's Origin. Nothing else is touched.
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['wss://ws.weltradecharts.com/*'] }, (d, cb) => {

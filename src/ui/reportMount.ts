@@ -12,6 +12,9 @@
  *  - Account, cost and period changes inside the downloaded range recompute at once; feed / market / strategy /
  *    timeframe changes need Run (cached data makes a re-run quick). Maths: src/report/metrics.ts. Signals only.
  */
+import { bestRisk, closedTrades, historicalPass, monteCarloPass, riskLadder, tradingDays, type SimOpts as PropSimOpts, type ChallengeStats, type FailReason, type PhaseRules, type SimTradeR } from '../report/propSim';
+import { checkFirm, confirmFirm, datasetInfo, dueFirms, refreshDataset, propFirms, propPrograms, setProgramPhases, watchAvailable, watchState, type FirmMeta, type ProgramMeta } from '../report/propRules';
+import { autoValues, PARAM_RANK, paramSearchSteps, paramWalkForward, rankParamRows, refineAxes, type ParamAxis, type ParamInput, type ParamMarket, type ParamRank, type ParamResult, type ParamRow } from '../report/paramOpt';
 import { strategyCtx } from '../report/runCtx';
 import { addStopAlts, applyStop, ruleOfKey, StopRule, STOP_GRID, stopKey, stopLabel } from '../report/stopMgmt';
 import { inputChanged, inputsOf, inputValue, isSection, resetInputGroup, resetSettingsSection, setInputValue, setSettingsValue, settingsSection, type InputField, type StoreGroup } from '../report/strategyInputs';
@@ -344,6 +347,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 .rp-pick{min-width:120px;max-width:200px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
 .rp-pop{position:fixed;z-index:10050;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:60vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:240px;max-width:380px}
 .rp-pop label{display:flex;gap:6px;align-items:flex-start;cursor:pointer}.rp-pop small{color:var(--muted);display:block}
+.rp-logo{position:relative;display:inline-grid;place-items:center;width:18px;height:18px;flex:0 0 18px;border-radius:4px;background:var(--panel2,#333);color:var(--text);font-size:8px;font-weight:700;vertical-align:middle;overflow:hidden}.rp-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff}
+.rp-firm{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}.rp-firmrow{padding:8px 0;border-top:1px solid var(--border)}.rp-plist2{margin:4px 0;padding-left:18px;font-size:12px}.rp-plist2 li{margin:2px 0}
+.rp-plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:4px 14px}.rp-pchk{display:flex;gap:6px;align-items:flex-start;font-size:12px;cursor:pointer}.rp-pchk small{display:block}
 .rp-inpop{min-width:340px;max-width:440px;max-height:72vh}.rp-inhead small{margin-top:2px}.rp-instrat{border-top:1px solid var(--border);padding-top:6px}.rp-instrat summary{cursor:pointer;margin-bottom:4px}.rp-instrat summary small{display:inline}
 .rp-ingrp{margin:4px 0 8px}.rp-ingt{display:flex;justify-content:space-between;align-items:center;font-weight:600;color:var(--muted);margin-bottom:3px}.rp-inrow{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:2px 0}.rp-inrow span{flex:1}
 .rp-runbtn.rp-busy span{animation:rpSpin 1s linear infinite;display:inline-block}
@@ -1780,7 +1786,492 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   /** Robustness: in-sample vs out-of-sample, cost stress, rolling edge. */
   // ── Optimizer ──
-  type OptSub = 'rank' | 'robust' | 'portfolio' | 'winner' | 'assets' | 'pilot' | 'trade' | 'saved';
+  type OptSub = 'rank' | 'robust' | 'portfolio' | 'winner' | 'assets' | 'pilot' | 'params' | 'prop' | 'trade' | 'saved';
+
+  // ── Parameter optimizer (Optimizer → 🎛 Parameters): one strategy's inputs, auto ranges, coarse → fine, honest ──
+  let parSt = '';
+  const parVary: Record<string, boolean> = {};
+  let parBy: ParamRank = 'score';
+  let parMin = 20;
+  let parMax = 300;
+  let parBusy = '';
+  let parStep = '';
+  let parPct = 0;
+  let parAc: AbortController | undefined;
+  let parRes: ParamResult | undefined;
+  let parErr = '';
+  let parShown: ParamRow[] = [];
+  /** The strategy's inputs as the optimizer varies them (its ⚙ Inputs: store fields and Indicator-settings fields). */
+  const parInputs = (id: string): ParamInput[] => {
+    const out: ParamInput[] = [];
+    for (const g of inputsOf(id)?.groups ?? []) {
+      if (isSection(g)) {
+        const sec = settingsSection(g.section);
+        if (!sec) continue;
+        for (const [k, label, min, max, step] of sec.fields) {
+          const fv = sec.factory(k);
+          if (typeof fv !== 'number' && typeof fv !== 'boolean') continue;
+          out.push({ label: `${sec.tool}: ${label}`, target: { kind: 'section', section: g.section, k }, type: typeof fv === 'boolean' ? 'bool' : 'num', cur: sec.value(k), min, max, step });
+        }
+        continue;
+      }
+      for (const f of g.fields)
+        out.push({
+          label: f.label,
+          target: { kind: 'store', key: g.key, path: g.path, k: f.k },
+          type: f.type,
+          cur: inputValue(g, f.k),
+          ...(f.type === 'num' ? { min: f.min, max: f.max, step: f.step } : {}),
+          ...(f.type === 'select' ? { opts: f.opts.map((o) => o[0]) } : {}),
+        });
+    }
+    return out;
+  };
+  const parKey = (i: ParamInput) => (i.target.kind === 'section' ? `s:${i.target.section}:${i.target.k}` : `k:${i.target.key}:${i.target.path}:${i.target.k}`);
+  const parStrats = () => REPORT_STRATEGIES.filter((x) => !x.secondaryOnly && !x.state && inputsOf(x.id)?.groups.length);
+  /** The finished Report (or optimizer) run whose markets and period the search uses. */
+  const parRun = (): Run | undefined => (run && !run.running ? run : optRun && !optRun.running ? optRun : undefined);
+  const stepsAsync = async <T,>(g: Generator<{ done: number; total: number }, T>, label: string, signal: AbortSignal): Promise<T> => {
+    let t0 = performance.now();
+    for (;;) {
+      if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+      const x = g.next();
+      if (x.done) return x.value;
+      if (performance.now() - t0 > 40) {
+        parStep = `${label}: ${x.value.done} of ${x.value.total} combinations`;
+        parPct = x.value.done / Math.max(1, x.value.total);
+        render(false);
+        await new Promise((r) => setTimeout(r, 0));
+        t0 = performance.now();
+      }
+    }
+  };
+  const runParams = async () => {
+    const R = parRun();
+    const st = REPORT_STRATEGIES.find((x) => x.id === parSt);
+    if (!R || !st || parBusy) return;
+    const inputs = parInputs(st.id).filter((i) => parVary[parKey(i)]);
+    if (!inputs.length) {
+      parErr = 'Tick at least one input to vary.';
+      render(false);
+      return;
+    }
+    parErr = '';
+    parRes = undefined;
+    parBusy = 'load';
+    parAc = new AbortController();
+    const signal = parAc.signal;
+    const tf = tfFor(st, S.tf).tf;
+    const mk = [...new Map(R.cov.filter((c) => c.bars > 0).map((c) => [`${c.kind}|${c.symbol}`, c])).values()].filter((c) => !st.tfProblem(tf, c.symbol));
+    const markets: ParamMarket[] = [];
+    try {
+      for (let i = 0; i < mk.length; i++) {
+        if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+        const c = mk[i];
+        parStep = `Loading ${c.symbol} (${i + 1} of ${mk.length})`;
+        parPct = i / Math.max(1, mk.length);
+        render(false);
+        const warm = Math.max(10 * DAY, 400 * tf, (st.warmDays ?? 0) * DAY);
+        const rb = await loadRange(c.kind, c.symbol, tf, R.from - warm, R.to, signal);
+        if (rb.bars.length < 60) continue;
+        const ctx = await strategyCtx(st, c.kind, c.symbol, tf, R.from - warm, R.to, signal);
+        markets.push({ bars: rb.bars, symbol: c.symbol, venue: c.venue, tf, ctx });
+      }
+      if (!markets.length) throw new Error('no market with enough history for this strategy');
+      parBusy = 'search';
+      const current = inputs.map((i) => i.cur);
+      const axes: ParamAxis[] = inputs.map((i) => ({ label: i.label, target: i.target, values: autoValues(i), step: i.step, min: i.min, max: i.max }));
+      // Pass 1: the auto ranges (sampled when there are more combinations than the limit).
+      const r1 = await stepsAsync(paramSearchSteps(st, axes, markets, { from: R.from, to: R.to, current, max: parMax }), 'Pass 1 (wide)', signal);
+      // Pass 2: finer values around the best in-sample combinations.
+      const ax2 = refineAxes(r1, parBy, parMin);
+      const r2 = await stepsAsync(paramSearchSteps(st, ax2, markets, { from: R.from, to: R.to, current, max: Math.max(50, Math.round(parMax / 2)) }), 'Pass 2 (fine)', signal);
+      const seen = new Set(r1.rows.map((r) => JSON.stringify(r.values)));
+      const extra = r2.rows.filter((r) => !seen.has(JSON.stringify(r.values)));
+      parRes = { ...r1, axes: r1.axes.map((a, i) => ({ ...a, values: [...new Set([...a.values, ...ax2[i].values])] })), rows: [...r1.rows, ...extra], tested: r1.rows.length + extra.length };
+    } catch (e) {
+      if (!signal.aborted) parErr = `The search failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`;
+      else parErr = 'Stopped.';
+    }
+    parBusy = '';
+    parStep = '';
+    render(false);
+  };
+  /** Write a row's values into the strategy's saved settings (the same as ⚙ Inputs: the chart uses them too). */
+  const applyParams = (row: ParamRow) => {
+    const res = parRes;
+    if (!res) return;
+    res.axes.forEach((ax, a) => {
+      const t = ax.target;
+      const v = row.values[a];
+      if (t.kind === 'section') {
+        if (typeof v === 'number' || typeof v === 'boolean') setSettingsValue(t.section, t.k, v);
+      } else setInputValue({ title: '', key: t.key, path: t.path, defaults: () => ({}), fields: [] }, t.k, v);
+    });
+    parErr = '';
+    parStep = 'Applied: these values are now the strategy’s settings (chart, scanners, Report). Press ▶ Run on the Report tab to see the full report with them.';
+    changed(true);
+  };
+  const paramsView = (): string => {
+    const R = parRun();
+    const strats = parStrats();
+    if (!strats.some((x) => x.id === parSt)) parSt = R?.strategies.find((id) => strats.some((x) => x.id === id)) ?? strats[0]?.id ?? '';
+    const st = strats.find((x) => x.id === parSt);
+    const inputs = st ? parInputs(st.id) : [];
+    // Start with the first few numeric inputs ticked (the rest are a click away).
+    if (st && !inputs.some((i) => parKey(i) in parVary)) inputs.filter((i) => i.type === 'num').slice(0, 3).forEach((i) => (parVary[parKey(i)] = true));
+    const varied = inputs.filter((i) => parVary[parKey(i)]);
+    const space = varied.reduce((n, i) => n * Math.max(1, autoValues(i).length), 1);
+    const intro = `<div class="rp-verdict">Tries combinations of <b>${st ? esc(st.name) : 'a strategy'}</b>’s inputs on the Report’s markets, timeframe and period, with the strategy’s own engine and settings. Ranges are set <b>automatically</b> around each current value; a second pass searches <b>finer</b> around the best. Ranked on the <b>first 70 %</b> of the period only; the <b>last 30 %</b> (never used to choose) and a <b>walk-forward</b> re-pick show whether choosing this way holds up.</div>`;
+    if (!R) return intro + '<div class="rp-empty">Press ▶ Run on the Report tab first: the parameter search uses its markets, timeframe and period.</div>';
+    const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+      <label class="rp-ax" style="font-size:12px">Strategy <select data-act="par-st">${strats.map((x) => `<option value="${esc(x.id)}" ${x.id === parSt ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px">Rank by <select data-act="par-by">${PARAM_RANK.map(([v, l]) => `<option value="${v}" ${parBy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="rp-ax" style="font-size:12px" title="Combinations with fewer in-sample trades are not ranked">Min trades <input type="number" data-act="par-min" min="3" max="500" step="1" value="${parMin}" style="width:56px"></label>
+      <label class="rp-ax" style="font-size:12px" title="More combinations = more chance the best one is luck">Max combinations <select data-act="par-max">${[100, 300, 1000].map((v) => `<option value="${v}" ${parMax === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      ${parBusy ? '<button type="button" class="rp-btn" data-act="par-stop">■ Stop</button>' : `<button type="button" class="rp-btn" data-act="par-run" ${varied.length ? '' : 'disabled'}>🎛 Optimise ${st ? esc(st.name) : ''}</button>`}
+    </div>`;
+    const list = inputs
+      .map((i) => `<label class="rp-pchk"><input type="checkbox" data-act="par-vary" data-pk="${esc(parKey(i))}" ${parVary[parKey(i)] ? 'checked' : ''}><span>${esc(i.label)}<small class="rp-ax"> now ${esc(String(i.cur))} → tries ${esc(autoValues(i).join(', '))}</small></span></label>`)
+      .join('');
+    const box = `<div class="rp-card"><h3>Inputs to vary · ${varied.length} ticked · ${space.toLocaleString('en-US')} combinations${space > parMax ? ` → ${parMax} sampled + a finer pass` : ' + a finer pass'}</h3><div class="rp-plist">${list || '<small>This strategy has no adjustable inputs.</small>'}</div></div>`;
+    const prog = parBusy ? `<div class="rp-verdict">${esc(parStep)}…</div><div class="rp-oprog"><i style="width:${Math.round(parPct * 100)}%"></i></div>` : parStep ? `<div class="rp-verdict">${esc(parStep)}</div>` : '';
+    const err = parErr ? `<div class="rp-verdict rp-warn">${esc(parErr)}</div>` : '';
+    let out = '';
+    const res = parRes;
+    if (res && !parBusy) {
+      const rows = rankParamRows(res, parBy, parMin);
+      const cur = res.rows.find((r) => r.current);
+      const ranked = rows.filter((r) => r.is.n >= parMin);
+      const best = ranked.find((r) => !r.current) ?? ranked[0];
+      const top = rows.slice(0, 15);
+      if (cur && !top.includes(cur)) top.push(cur);
+      parShown = top;
+      const wf = paramWalkForward(res, parBy, parMin, 4);
+      const short = (l: string) => (l.length > 22 ? `${l.slice(0, 21)}…` : l);
+      const cell = (r: ParamRow, a: number) => {
+        const v = r.values[a];
+        const changedV = cur && JSON.stringify(v) !== JSON.stringify(cur.values[a]);
+        return `<td>${changedV ? `<b>${esc(String(v))}</b>` : esc(String(v))}</td>`;
+      };
+      const held = best && cur && best !== cur && best.oos.n >= 3 && best.oos.meanR > 0 && best.oos.meanR > cur.oos.meanR;
+      const wfOk = wf.wfMean > wf.currentMean && wf.wfMean > 0;
+      const verdict = !best
+        ? `<b class="rp-warn">No combination had ${parMin} in-sample trades.</b> Lower Min trades, or run the Report on a longer period / more markets.`
+        : best === cur
+          ? `<b class="rp-pos">Your current settings ranked best in-sample</b> among ${res.tested} combinations. Keep them.`
+          : held && wfOk
+            ? `<b class="rp-pos">The best in-sample combination also beat your current settings on the unseen 30 % (${fR(best.oos.meanR)} vs ${fR(cur!.oos.meanR)} a trade) and re-picking this way won in the walk-forward (${wf.positive} of 4 folds positive).</b> Worth trying on demo — ${res.tested} combinations were tested, so part of any edge is still luck.`
+            : `<b class="rp-warn">The best in-sample combination did not hold up${best.oos.n < 3 ? ' (too few out-of-sample trades to tell)' : ` on the unseen 30 % (${fR(best.oos.meanR)} vs your current ${cur ? fR(cur.oos.meanR) : '–'} a trade)`}${wfOk ? '' : ', and re-picking in the walk-forward did not beat keeping your settings'}.</b> After ${res.tested} combinations the in-sample winner is mostly luck — keeping your current settings is the honest choice.`;
+      const head = `<tr><th>#</th>${res.axes.map((a) => `<th title="${esc(a.label)}">${esc(short(a.label))}</th>`).join('')}<th>In-sample trades</th><th>In-sample avg R</th><th>In-sample PF</th><th>Unseen 30 % trades</th><th>Unseen avg R</th><th>Total R</th><th>Max DD</th><th></th></tr>`;
+      const body = top
+        .map(
+          (r, i) =>
+            `<tr${r.current ? ' style="background:color-mix(in srgb,var(--accent) 12%,transparent)"' : ''}><td>${r.current ? 'now' : rows.indexOf(r) + 1}</td>${res.axes.map((_, a) => cell(r, a)).join('')}<td>${r.is.n}</td><td class="${tone(r.is.meanR)}">${fR(r.is.meanR)}</td><td>${fmt(r.is.pf)}</td><td>${r.oos.n}</td><td class="${tone(r.oos.meanR)}">${fR(r.oos.meanR)}</td><td class="${tone(r.all.sumR)}">${fR(r.all.sumR)}</td><td>${fmt(r.all.maxDdR, 1)}R</td><td>${r.current ? '' : `<button type="button" class="rp-x" data-parapply="${i}" title="Save these values as the strategy’s settings (as ⚙ Inputs does)">Apply</button>`}</td></tr>`,
+        )
+        .join('');
+      const wfTile = `<div class="rp-kv" style="margin:8px 0"><div title="Before each fold, the best combination on everything before it is chosen and traded on the fold"><span>Walk-forward re-pick (4 folds)</span><b class="${tone(wf.wfMean)}">${fR(wf.wfMean)} a fold</b></div><div><span>Keeping your settings</span><b class="${tone(wf.currentMean)}">${fR(wf.currentMean)} a fold</b></div><div><span>Folds positive</span><b>${wf.positive} of 4</b></div><div><span>Combinations tested</span><b>${res.tested}${res.space > res.tested ? ` of ${res.space.toLocaleString('en-US')}` : ''}</b></div><div><span>Markets</span><b>${res.markets}</b></div></div>`;
+      out = `<div class="rp-card"><h3>Results · ranked on the first 70 % (${esc(PARAM_RANK.find(([v]) => v === parBy)?.[1] ?? parBy)})</h3><div class="rp-verdict">${verdict}</div>${wfTile}<div class="rp-tw"><table class="rp-t">${head}${body}</table></div><div class="rp-legend">Bold = changed from your current settings. “now” = your current settings. Results are before costs, in R, on the Report’s markets.</div></div>`;
+    }
+    return intro + ctl + err + box + prog + out;
+  };
+
+  // ── Prop firms (Optimizer → 🏆 Prop firms): which strategy would have passed which firm's challenge ──
+  type PropRow = { key: string; strategy: string; hist: ChallengeStats; mc: ChallengeStats; risk: number; trades: number; meanR: number };
+  let prRisk: 'auto' | number = 'auto';
+  /** Your plan on the Prop firms tab (remembered): time goal, daily habits, what to check. */
+  interface PropPlan {
+    within: number | null;
+    maxTrades: number | null;
+    dayStop: number | null;
+    dayLock: number | null;
+    compound: boolean;
+    kind: 'all' | '1' | '2' | '3' | 'instant';
+    firm: string;
+    strategy: string;
+    minPass: number;
+  }
+  const PLAN_KEY = 'tm.prop.plan';
+  const PLAN0: PropPlan = { within: null, maxTrades: null, dayStop: null, dayLock: null, compound: false, kind: 'all', firm: '', strategy: '', minPass: 0 };
+  const prPlan: PropPlan = (() => {
+    try {
+      return { ...PLAN0, ...(JSON.parse(localStorage.getItem(PLAN_KEY) ?? '{}') as Partial<PropPlan>) };
+    } catch {
+      return { ...PLAN0 };
+    }
+  })();
+  const savePlan = () => {
+    try {
+      localStorage.setItem(PLAN_KEY, JSON.stringify(prPlan));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  const planOpts = (): Omit<PropSimOpts, 'riskPct'> => ({ costR: prCost, passWithinDays: prPlan.within, maxTradesDay: prPlan.maxTrades, dayStopPct: prPlan.dayStop, dayLockPct: prPlan.dayLock, compound: prPlan.compound });
+  const kindOf = (p: ProgramMeta) => (p.instant ? 'instant' : String(Math.min(3, p.phases.length)));
+  const planProgs = () => propPrograms().filter((p) => inMarket(p.market) && (prPlan.kind === 'all' || kindOf(p) === prPlan.kind) && (!prPlan.firm || p.firmId === prPlan.firm));
+  let prCost = 0;
+  let prMarket: 'all' | 'forex' | 'futures' = 'all';
+  let prBusy = false;
+  let prStep = '';
+  let prPct = 0;
+  let prAc: AbortController | undefined;
+  let prRows: PropRow[] | undefined;
+  let prErr = '';
+  let prEdit = '';
+  let prAuto = false;
+  const prChecking = new Set<string>();
+  const FAIL_LABEL: Record<FailReason, string> = { daily: 'daily loss', max: 'max loss', time: 'time limit', consistency: 'consistency', goal: 'not within your days' };
+  const inMarket = (m: string) => prMarket === 'all' || (prMarket === 'futures' ? /futures/i.test(m) : !/futures/i.test(m));
+  const initials = (n: string) =>
+    n
+      .replace(/[^A-Za-z0-9 ]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('');
+  /** The firm's own icon (its site's favicon; a public icon service if that fails; its initials if both fail). */
+  const firmLogo = (domain: string, name: string) =>
+    `<span class="rp-logo" aria-hidden="true">${esc(initials(name))}${domain ? `<img src="https://${esc(domain)}/favicon.ico" data-alt="https://icons.duckduckgo.com/ip3/${esc(domain)}.ico" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>`;
+  const firmName = (f: { domain: string; name: string }) => `<span class="rp-firm">${firmLogo(f.domain, f.name)}<b>${esc(f.name)}</b></span>`;
+  const pc = (x: number | null, d = 1) => (x === null ? '–' : `${fmt(x * 100, d).replace(/\.0+$/, '')} %`);
+  const rulesShort = (p: ProgramMeta) =>
+    p.phases
+      .map((ph, i) => `${p.phases.length > 1 ? `P${i + 1}: ` : ''}${ph.target === null ? 'no target' : p.instant ? `first payout at ${pc(ph.target)}` : `target ${pc(ph.target)}`} · daily ${pc(ph.daily)} · max ${pc(ph.maxLoss)}${ph.maxType === 'static' ? '' : ph.maxType === 'trailing-eod' ? ' trailing (EOD)' : ' trailing'}${ph.minDays ? ` · min ${ph.minDays} d` : ''}${ph.maxDays ? ` · ${ph.maxDays} d limit` : ''}${ph.consistency ? ` · consistency ${pc(ph.consistency, 0)}` : ''}${ph.dailyPause ? ' · daily limit pauses the day' : ''}`)
+      .join(' | ');
+  const pctCell = (x: number) => (Number.isFinite(x) ? `<td style="background:color-mix(in srgb,var(${x >= 0.5 ? '--pos, #16a34a' : x >= 0.2 ? '--accent' : '--neg, #dc2626'}) ${Math.round(8 + x * 30)}%,transparent)"><b>${Math.round(x * 100)} %</b></td>` : '<td>–</td>');
+  const openLink = (url: string) => {
+    const desk = (window as unknown as { trademaxDesktop?: { openExternal?: (u: string) => Promise<boolean> } }).trademaxDesktop;
+    if (desk?.openExternal) void desk.openExternal(url);
+    else window.open(url, '_blank', 'noopener');
+  };
+  const runProp = async () => {
+    const R = parRun();
+    if (!R || prBusy) return;
+    prBusy = true;
+    prErr = '';
+    prRows = undefined;
+    prAc = new AbortController();
+    const signal = prAc.signal;
+    const by = new Map<string, SimTradeR[]>();
+    for (const t of R.trades) {
+      if (!t.strategy) continue;
+      const a = by.get(t.strategy);
+      if (a) a.push(t);
+      else by.set(t.strategy, [t]);
+    }
+    const strats = [...by].map(([id, ts]) => ({ id, ts: closedTrades(ts) })).filter((x) => x.ts.length >= 10 && (!prPlan.strategy || x.id === prPlan.strategy));
+    const progs = planProgs();
+    const base = planOpts();
+    const rows: PropRow[] = [];
+    try {
+      if (!strats.length) throw new Error('no strategy in this run has 10 or more closed trades');
+      const days = new Map(strats.map((x) => [x.id, tradingDays(x.ts, R.from, R.to)]));
+      const total = strats.length * progs.length;
+      let done = 0;
+      let t0 = performance.now();
+      for (const p of progs)
+        for (const st of strats) {
+          if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+          const d = days.get(st.id)!;
+          let risk = typeof prRisk === 'number' ? prRisk : 1;
+          let mc: ChallengeStats;
+          if (prRisk === 'auto') {
+            const b = bestRisk(d, p, base, 150);
+            risk = b.riskPct;
+            mc = b.stats;
+          } else mc = monteCarloPass(d, p, { ...base, riskPct: risk }, 300);
+          const hist = historicalPass(st.ts, p, R.from, R.to, { ...base, riskPct: risk }, 120);
+          rows.push({ key: p.key, strategy: st.id, hist, mc, risk, trades: st.ts.length, meanR: st.ts.reduce((a, t) => a + t.r, 0) / st.ts.length });
+          done++;
+          if (performance.now() - t0 > 40) {
+            prStep = `Simulating ${p.firmName} ${p.program} (${done} of ${total})`;
+            prPct = done / total;
+            render(false);
+            await new Promise((r) => setTimeout(r, 0));
+            t0 = performance.now();
+          }
+        }
+      prRows = rows;
+    } catch (e) {
+      prErr = signal.aborted ? 'Stopped.' : `The check failed: ${String((e as Error)?.message ?? e).slice(0, 140)}`;
+    }
+    prBusy = false;
+    prStep = '';
+    render(false);
+  };
+  const checkFirms = async (fs: FirmMeta[]) => {
+    for (const f of fs) {
+      if (prChecking.has(f.id)) continue;
+      prChecking.add(f.id);
+      if (optSub === 'prop' && !prEdit) render(false);
+      await checkFirm(f);
+      prChecking.delete(f.id);
+      if (optSub === 'prop' && !prEdit) render(false);
+    }
+  };
+  const stratName = (id: string) => REPORT_STRATEGIES.find((x) => x.id === id)?.name ?? id;
+  const mainFail = (s: ChallengeStats) => {
+    const e = (Object.entries(s.fails) as Array<[FailReason, number]>).sort((a, b) => b[1] - a[1])[0];
+    return e && e[1] > 0 ? `${FAIL_LABEL[e[0]]} (${Math.round((e[1] / Math.max(1, s.attempts)) * 100)} %)` : '–';
+  };
+  const editForm = (p: ProgramMeta) => {
+    const f = (i: number, k: string, v: string, w = 54) => `<input data-pe="${i}:${k}" value="${esc(v)}" style="width:${w}px">`;
+    const num0 = (x: number | null) => (x === null ? '' : String(Math.round(x * 10000) / 100));
+    const rows = p.phases
+      .map(
+        (ph, i) =>
+          `<tr><td>Phase ${i + 1}</td><td>${f(i, 'target', num0(ph.target))}</td><td>${f(i, 'daily', num0(ph.daily))}</td><td>${f(i, 'maxLoss', num0(ph.maxLoss))}</td><td><select data-pe="${i}:maxType">${(['static', 'trailing', 'trailing-eod'] as const).map((t) => `<option value="${t}" ${ph.maxType === t ? 'selected' : ''}>${t}</option>`).join('')}</select></td><td>${f(i, 'minDays', String(ph.minDays), 44)}</td><td>${f(i, 'maxDays', ph.maxDays === null ? '' : String(ph.maxDays), 44)}</td><td>${f(i, 'consistency', num0(ph.consistency), 44)}</td></tr>`,
+      )
+      .join('');
+    return `<div class="rp-card" data-pe-form="${esc(p.key)}"><h3>Edit ${esc(p.firmName)} · ${esc(p.program)}</h3><div class="rp-tw"><table class="rp-t"><tr><th></th><th>Target %</th><th>Daily loss %</th><th>Max loss %</th><th>Max loss type</th><th>Min days</th><th>Day limit</th><th>Consistency %</th></tr>${rows}</table></div><div class="rp-legend">% of the account size. Empty = no such rule. Kept in this app; the simulation uses them at once.</div><div style="display:flex;gap:8px;margin-top:6px"><button type="button" class="rp-btn" data-prsave="${esc(p.key)}">Save</button><button type="button" class="rp-x" data-prreset="${esc(p.key)}">Back to the researched rules</button><button type="button" class="rp-x" data-predit="">Cancel</button></div></div>`;
+  };
+  const propView = (): string => {
+    const R = parRun();
+    const firms = propFirms();
+    const progs = propPrograms();
+    const watch = watchState();
+    // Automatic rule watch: once a session, re-read the rules pages not checked in the last day.
+    // Automatic updates, once a session: newer published rules first (once a day), then the rules-page watch.
+    if (!prAuto) {
+      prAuto = true;
+      setTimeout(() => {
+        void refreshDataset().then((r) => {
+          if (r.updated) {
+            prRows = undefined;
+            prErr = '';
+            prStep = `The prop-firm rules were updated online (dataset ${datasetInfo().date}). Press 🏆 Check again.`;
+          }
+          if (optSub === 'prop' && !prEdit) render(false);
+          const due = watchAvailable() ? dueFirms() : [];
+          if (due.length) void checkFirms(due);
+        });
+      }, 300);
+    }
+    const info = datasetInfo();
+    const intro = `<div class="rp-verdict">Replays each strategy’s Report trades through each firm’s challenge rules — profit target, daily loss, max loss (static or trailing), minimum days, time limit, consistency — on <b>every start day</b> of the period, and on <b>${prRisk === 'auto' ? 'thousands of' : 'hundreds of'} random orders</b> of its own trading days (Monte Carlo). ${prRisk === 'auto' ? 'The risk per trade is chosen <b>automatically</b> per firm (the one with the best pass chance). ' : ''}Rules: ${info.firms} firms, ${info.programs} challenges and instant accounts, researched from the firms’ own pages (dataset ${esc(info.date)}, ${info.source === 'online' ? 'updated online' : 'built in'}); newer published rules are fetched automatically once a day and each firm’s rules page is re-checked for changes.</div>${prStep && !prBusy ? `<div class="rp-verdict">${esc(prStep)}</div>` : ''}`;
+    const sel = (act: string, cur: unknown, opts: Array<[unknown, string]>) => `<select data-act="${act}">${opts.map(([v, l]) => `<option value="${esc(String(v ?? ''))}" ${String(v ?? '') === String(cur ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const lab = (t: string, inner: string, title = '') => `<label class="rp-ax" style="font-size:12px"${title ? ` title="${esc(title)}"` : ''}>${t} ${inner}</label>`;
+    const ladder = riskLadder({ passWithinDays: prPlan.within });
+    const runStrats = R ? [...new Set(R.trades.map((t) => t.strategy).filter((x): x is string => !!x))] : [];
+    const plan = `<div class="rp-card"><h3>Your plan</h3><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      ${lab('Pass within', sel('pr-within', prPlan.within, [[null, 'any time'], ...[1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90].map((d) => [d, `${d} day${d > 1 ? 's' : ''}`] as [unknown, string])]), 'The whole challenge must be passed within this many calendar days (day 1 = the start day). Each extra phase starts the next day, so a 2-step needs at least 2 days.')}
+      ${lab('Trades a day', sel('pr-maxtr', prPlan.maxTrades, [[null, 'all signals'], [1, 'max 1'], [2, 'max 2'], [3, 'max 3'], [5, 'max 5']]), 'Take at most this many of the strategy’s trades each day (the first ones)')}
+      ${lab('My daily stop', sel('pr-dstop', prPlan.dayStop, [[null, 'firm’s limit only'], [0.5, '−0.5 %'], [1, '−1 %'], [1.5, '−1.5 %'], [2, '−2 %'], [3, '−3 %']]), 'Stop trading for the day after losing this much: keeps you away from the firm’s daily limit')}
+      ${lab('Lock the day at', sel('pr-dlock', prPlan.dayLock, [[null, 'no lock'], [0.5, '+0.5 %'], [1, '+1 %'], [2, '+2 %'], [3, '+3 %'], [5, '+5 %']]), 'Stop trading for the day after making this much: spreads profit over days (consistency rules)')}
+      <label class="rp-ax" style="font-size:12px" title="Risk a % of the current balance instead of the starting balance"><input type="checkbox" data-act="pr-comp" ${prPlan.compound ? 'checked' : ''}> Compound</label>
+    </div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px">
+      ${lab('Challenge type', sel('pr-kind', prPlan.kind, [['all', 'all'], ['1', '1-step'], ['2', '2-step'], ['3', '3-step'], ['instant', 'instant accounts']]))}
+      ${lab('Firm', sel('pr-firm', prPlan.firm, [['', 'all firms'], ...propFirms().filter((f) => inMarket(f.market)).map((f) => [f.id, f.name] as [unknown, string])]))}
+      ${lab('Strategy', sel('pr-strat', prPlan.strategy, [['', 'all in this run'], ...runStrats.map((id) => [id, stratName(id)] as [unknown, string])]))}
+      ${lab('Show', sel('pr-minpass', prPlan.minPass, [[0, 'all results'], [0.25, 'pass chance ≥ 25 %'], [0.5, '≥ 50 %'], [0.75, '≥ 75 %']]))}
+      <button type="button" class="rp-x" data-act="pr-planreset">Reset plan</button>
+    </div><div class="rp-legend">Your plan is applied on top of each firm’s rules in every simulated challenge. ${planProgs().length} challenges match.</div></div>`;
+    const ctl = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+      <label class="rp-ax" style="font-size:12px">Risk per trade <select data-act="pr-risk"><option value="auto" ${prRisk === 'auto' ? 'selected' : ''}>Auto (best per firm)</option>${ladder.map((r) => `<option value="${r}" ${prRisk === r ? 'selected' : ''}>${r} %</option>`).join('')}${typeof prRisk === 'number' && !ladder.includes(prRisk) ? `<option value="${prRisk}" selected>${prRisk} %</option>` : ''}</select></label>
+      <label class="rp-ax" style="font-size:12px" title="Any exact risk per trade (% of the account per 1R)">or exact <input type="number" data-act="pr-riskn" min="0.05" max="10" step="0.05" value="" placeholder="%" style="width:56px">%</label>
+      <label class="rp-ax" style="font-size:12px" title="Spread / commission per trade, in R, taken off every trade">Cost per trade <input type="number" data-act="pr-cost" min="0" max="1" step="0.01" value="${prCost}" style="width:56px">R</label>
+      <label class="rp-ax" style="font-size:12px">Firms <select data-act="pr-market"><option value="all" ${prMarket === 'all' ? 'selected' : ''}>All</option><option value="forex" ${prMarket === 'forex' ? 'selected' : ''}>Forex / CFD</option><option value="futures" ${prMarket === 'futures' ? 'selected' : ''}>Futures</option></select></label>
+      ${prBusy ? '<button type="button" class="rp-btn" data-act="pr-stop">■ Stop</button>' : `<button type="button" class="rp-btn" data-act="pr-run" ${R ? '' : 'disabled'}>🏆 Check the prop firms</button>`}
+    </div>${plan}`;
+    const prog = prBusy ? `<div class="rp-verdict">${esc(prStep || 'Starting…')}</div><div class="rp-oprog"><i style="width:${Math.round(prPct * 100)}%"></i></div>` : '';
+    const err = prErr ? `<div class="rp-verdict rp-warn">${esc(prErr)}</div>` : '';
+    let out = '';
+    if (!R) out += '<div class="rp-empty">Press ▶ Run on the Report tab first: the check uses its strategies’ trades.</div>';
+    if (prRows && !prBusy) {
+      const pk = new Map(progs.map((p) => [p.key, p]));
+      const keys = [...new Set(prRows.map((r) => r.key))].filter((k) => pk.has(k));
+      const best = keys
+        .map((k) => prRows!.filter((r) => r.key === k).sort((a, b) => (b.mc.passRate || 0) - (a.mc.passRate || 0) || (b.hist.passRate || 0) - (a.hist.passRate || 0))[0])
+        .filter(Boolean)
+        .sort((a, b) => (b.mc.passRate || 0) - (a.mc.passRate || 0));
+      const shown = best.filter((r) => (r.mc.passRate || 0) >= prPlan.minPass);
+      const top = best[0];
+      // A pass chance built on a weak or short record is mostly variance: say so.
+      const weak = top && (top.meanR < 0.1 || top.trades < 100);
+      const caveat = top && weak ? ` <span class="rp-warn">Caution: its record is ${top.trades} trades at ${fR(top.meanR)} a trade${top.meanR < 0.1 ? ' — close to no edge, so this pass chance comes mostly from small risk and luck, not from the strategy' : ' — too few to trust'}. Run the Report on a longer period before paying for a challenge.</span>` : '';
+      const verdict = !top
+        ? 'No result.'
+        : (top.mc.passRate || 0) >= 0.5
+          ? `<b class="rp-pos">Best fit: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(pk.get(top.key)!.program)} — passed ${Math.round(top.mc.passRate * 100)} % of the simulated challenges at ${top.risk} % risk a trade.</b> Past results; a challenge fee buys one attempt.${caveat}`
+          : `<b class="rp-warn">No strategy passed half of any firm’s simulated challenges</b> (best: ${esc(stratName(top.strategy))} on ${esc(pk.get(top.key)!.firmName)} ${esc(pk.get(top.key)!.program)}, ${Math.round((top.mc.passRate || 0) * 100)} %). Run the Report on a longer period or try other strategies first.`;
+      const body = shown
+        .map((r) => {
+          const p = pk.get(r.key)!;
+          return `<tr><td>${firmName({ domain: p.domain, name: p.firmName })}</td><td>${esc(p.program)}${p.instant ? ' <small class="rp-ax">instant · first payout</small>' : ''}${p.edited ? ' <small class="rp-ax">(edited)</small>' : ''}</td><td><b>${esc(stratName(r.strategy))}</b><br><small class="rp-ax">${r.trades} trades · ${fR(r.meanR)} a trade</small></td>${pctCell(r.mc.passRate)}<td>${Number.isFinite(r.hist.passRate) ? `${Math.round(r.hist.passRate * 100)} % of ${r.hist.attempts}` : '–'}</td><td>${Number.isFinite(r.mc.medianDays) ? `${Math.round(r.mc.medianDays)} d` : '–'}</td><td>${r.risk} %</td><td>${mainFail(r.mc)}</td></tr>`;
+        })
+        .join('');
+      const strats = [...new Set(prRows.map((r) => r.strategy))];
+      const cell = new Map(prRows.map((r) => [`${r.key}|${r.strategy}`, r]));
+      const matrix = `<div class="rp-tw"><table class="rp-t"><tr><th>Strategy</th>${keys.map((k) => `<th title="${esc(pk.get(k)!.firmName)} ${esc(pk.get(k)!.program)}">${firmLogo(pk.get(k)!.domain, pk.get(k)!.firmName)}<br><small>${esc(pk.get(k)!.firmName.slice(0, 14))}<br>${esc(pk.get(k)!.program.slice(0, 16))}</small></th>`).join('')}</tr>${strats
+        .map((s) => `<tr><td><b>${esc(stratName(s))}</b></td>${keys.map((k) => pctCell(cell.get(`${k}|${s}`)?.mc.passRate ?? NaN)).join('')}</tr>`)
+        .join('')}</table></div>`;
+      out += `<div class="rp-card"><h3>Which strategy passes which firm</h3><div class="rp-verdict">${verdict}</div><div class="rp-tw"><table class="rp-t"><tr><th>Firm</th><th>Program</th><th>Best strategy</th><th title="Share of the Monte Carlo challenges passed">Pass chance</th><th title="Challenges started on each day of the Report period">Past start days passed</th><th>Median days to pass</th><th>Risk a trade</th><th>Most common failure</th></tr>${body}</table></div></div>`;
+      out += `<div class="rp-card"><h3>Pass chance · every strategy × every firm</h3>${matrix}<div class="rp-legend">Monte Carlo pass chance at each cell’s risk (${prRisk === 'auto' ? 'auto per cell' : `${prRisk} %`}). Closed trades only (no open-trade equity), day boundary UTC, before costs unless a cost per trade is set; news, weekend and lot rules are not simulated. Not financial advice.</div></div>`;
+      // Trade opportunities now: the waiting / just-triggered setups of the strategies that pass your chosen challenges.
+      const fit = new Map<string, PropRow>();
+      for (const r of prRows) {
+        if (!pk.has(r.key) || (r.mc.passRate || 0) < Math.max(prPlan.minPass, 0.01)) continue;
+        const b = fit.get(r.strategy);
+        if (!b || (r.mc.passRate || 0) > (b.mc.passRate || 0)) fit.set(r.strategy, r);
+      }
+      const recent = (R?.to ?? 0) - 2 * 86_400_000;
+      const live = (R?.open ?? [])
+        .filter((t) => t.strategy && fit.has(t.strategy) && (t.pending || t.tFill >= recent))
+        .sort((a, b) => (fit.get(b.strategy!)!.mc.passRate || 0) - (fit.get(a.strategy!)!.mc.passRate || 0) || b.tFill - a.tFill)
+        .slice(0, 30);
+      const pxo = (n: number | undefined) => (n === undefined ? '–' : Math.abs(n) >= 1000 ? fmt(n, 2) : Math.abs(n) >= 1 ? fmt(n, 4) : n.toPrecision(5));
+      const oppRows = live
+        .map((t) => {
+          const r = fit.get(t.strategy!)!;
+          const p = pk.get(r.key)!;
+          const riskUsd = (r.risk / 100) * p.size;
+          const dist = Math.abs(t.entry - t.sl);
+          const units = dist > 0 ? riskUsd / dist : NaN;
+          const fx = /^[A-Z]{6}$/.test(t.symbol.replace(/^(frx|cry|OTC_)/i, '').replace(/_r$/i, '').replace(/[^A-Z]/gi, '').toUpperCase()) && !/BTC|ETH|XAU|XAG/i.test(t.symbol);
+          const rr = t.tp !== undefined && dist > 0 ? Math.abs(t.tp - t.entry) / dist : NaN;
+          const ph = p.phases[0];
+          const needR = ph.target !== null ? (ph.target * 100) / r.risk : NaN;
+          const perDay = prPlan.within && Number.isFinite(needR) ? needR / prPlan.within : NaN;
+          return `<tr><td><button type="button" class="rp-x" data-show="${esc(`${t.venue}|${t.symbol}`)}" data-at="${t.tFill}" title="Open the Report chart on this setup (its own drawing)">📈 Chart</button></td><td class="l"><b>${esc(t.symbol)}</b><br><small class="rp-ax">${esc(t.venue)}</small></td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}"><b>${t.dir === 1 ? '▲ Long' : '▼ Short'}</b><br><small class="rp-ax">${t.pending ? 'waiting: place the order' : `triggered ${esc(when(t.tFill))}`}</small></td><td>${pxo(t.entry)}</td><td>${pxo(t.sl)}</td><td>${pxo(t.tp)}</td><td>${Number.isFinite(rr) ? `1 : ${fmt(rr, 1)}` : '–'}</td><td>${usd(riskUsd)}<br><small class="rp-ax">${r.risk} % of ${p.size.toLocaleString('en-US')}</small></td><td>${Number.isFinite(units) ? (fx ? `${fmt(units / 100_000, 2)} lots` : `${fmt(units, units >= 100 ? 0 : 3)} units`) : '–'}</td><td class="l"><b>${esc(stratName(t.strategy!))}</b><br>${firmName({ domain: p.domain, name: p.firmName })} <small>${esc(p.program)}</small></td>${pctCell(r.mc.passRate)}<td>${Number.isFinite(needR) ? `${fmt(needR, 1)}R${Number.isFinite(perDay) ? `<br><small class="rp-ax">≈ ${fmt(perDay, 1)}R a day</small>` : ''}` : '–'}</td></tr>`;
+        })
+        .join('');
+      const goal = `${prPlan.within ? `pass within ${prPlan.within} day${prPlan.within > 1 ? 's' : ''}` : 'no time goal'} · ${prPlan.kind === 'all' ? 'all challenge types' : prPlan.kind === 'instant' ? 'instant accounts' : `${prPlan.kind}-step`} · ${prPlan.firm ? esc(propFirms().find((f) => f.id === prPlan.firm)?.name ?? prPlan.firm) : 'all firms'}${prMarket === 'all' ? '' : ` · ${prMarket}`}`;
+      out += `<div class="rp-card"><h3>Trade opportunities for your plan · ${goal}</h3>${
+        live.length
+          ? `<div class="rp-tw"><table class="rp-t"><tr><th></th><th>Market</th><th>Direction</th><th>Entry</th><th>Stop</th><th>Target</th><th>Reward : risk</th><th>Risk</th><th title="Size so that the stop loses the risk amount (check your platform’s contract size)">Size</th><th>Strategy · fits</th><th>Pass chance</th><th title="Profit target of phase 1 in R at this risk; per day for your time goal">Needs</th></tr>${oppRows}</table></div>`
+          : '<div class="rp-empty">No waiting or just-triggered setup right now from the strategies that pass your chosen challenges. Run the Report again later (or on more markets) to look for new ones.</div>'
+      }<div class="rp-legend">Setups at the last candle of the Report run from the strategies that pass your chosen challenges (best fitting firm per strategy, sized at its risk). 📈 opens the chart with the setup’s own drawing. Signals only — nothing is sent to a broker; check the setup on the live chart before trading. Past results, not financial advice.</div></div>`;
+    }
+    // Firms and their rules (with the rule watch and your edits)
+    const editing = progs.find((p) => p.key === prEdit);
+    const list = firms
+      .filter((f) => inMarket(f.market))
+      .map((f) => {
+        const w = watch[f.id];
+        const busy = prChecking.has(f.id);
+        const chip = busy
+          ? '<span class="rp-ax">checking…</span>'
+          : !w
+            ? '<span class="rp-ax">not checked yet</span>'
+            : w.status === 'same'
+              ? `<span class="rp-pos">✓ rules page unchanged · ${new Date(w.checkedAt).toLocaleDateString()}</span>`
+              : w.status === 'changed'
+                ? `<span class="rp-warn">⚠ rules page changed${w.added?.length ? ` · new figures ${esc(w.added.slice(0, 8).join(', '))}` : ''}${w.removed?.length ? ` · gone ${esc(w.removed.slice(0, 8).join(', '))}` : ''}${Object.keys(w.missing ?? {}).length ? ` · not found: ${esc(Object.entries(w.missing!).map(([k, v]) => `${k} ${v.join('/')}`).join('; ').slice(0, 160))}` : ''}</span> <button type="button" class="rp-x" data-prconfirm="${esc(f.id)}" title="I looked at the page; the rules here are right (edit them first if not)">Confirm</button>`
+                : `<span class="rp-ax">could not check: ${esc(w.error ?? '')}</span>`;
+        const ps = progs
+          .filter((p) => p.firmId === f.id)
+          .map((p) => `<li>${p.instant ? '<b>Instant</b> · ' : ''}${esc(p.program)} · ${esc(p.currency)} ${p.size.toLocaleString('en-US')}${p.edited ? ' <small class="rp-warn">(edited)</small>' : ''}: <small>${esc(rulesShort(p))}</small> <button type="button" class="rp-x" data-predit="${esc(p.key)}">Edit</button></li>`)
+          .join('');
+        const other = f.other.length ? `<details><summary class="rp-ax">Other rules</summary><small>${f.other.map(([k, v]) => `<div><b>${esc(k)}</b>: ${esc(v)}</div>`).join('')}</small></details>` : '';
+        const src = [f.rulesUrl, ...f.sources.filter((u) => u !== f.rulesUrl)].slice(0, 4).map((u, i) => `<a href="#" data-prlink="${esc(u)}">${i ? `source ${i}` : 'rules page'}</a>`).join(' · ');
+        return `<div class="rp-firmrow"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${firmName(f)}<small class="rp-ax">${esc(f.market)} · verified ${esc(f.verifiedOn)} · ${esc(f.confidence)} confidence</small>${chip}<button type="button" class="rp-x" data-prcheck="${esc(f.id)}" ${busy || !watchAvailable() ? 'disabled' : ''}>Check now</button></div><ul class="rp-plist2">${ps}</ul>${other}<small>${src}</small></div>`;
+      })
+      .join('');
+    const firmsCard = `<div class="rp-card"><h3>Firms and their rules · ${firms.filter((f) => inMarket(f.market)).length} firms</h3><div class="rp-legend">The rules pages are re-read automatically once a day${watchAvailable() ? '' : ' (desktop app only)'}: when a page’s figures change, the firm is flagged here so you can look, edit the rules if they moved, and confirm. Rules are never changed silently from a web page.</div>${list}</div>`;
+    return intro + ctl + err + prog + out + (editing ? editForm(editing) : '') + firmsCard;
+  };
   // Auto-pilot simulation (daily re-optimisation): result, settings and its own stop handle.
   let ap: AutoPilot | undefined;
   let apBusy = '';
@@ -2175,11 +2666,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ['winner', '🔬 Winner'],
       ['assets', '📍 Per asset'],
       ['pilot', '🤖 Auto-pilot'],
+      ['params', '🎛 Parameters'],
+      ['prop', '🏆 Prop firms'],
       ['trade', `⚡ Auto-trade${atUi.engine.st.enabled ? (atUi.engine.armed ? ' · LIVE' : ' · paper') : ''}`],
       ['saved', `💾 Saved${optSaved().length ? ` (${optSaved().length})` : ''}`],
     ];
     const subNav = `<div class="rp-osub">${subs.map(([k, l]) => `<button type="button" data-optsub="${k}" class="${optSub === k ? 'rp-on' : ''}">${l}</button>`).join('')}</div>`;
     const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets. It then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries, and ranks them overall, per feed and per asset. Then it checks the winners for <b>over-fitting</b>: a deflated Sharpe ratio for the number of setups tried, the probability of backtest over-fitting (CSCV), and a walk-forward re-pick. It also builds a <b>portfolio</b> of low-correlated strategy × asset legs. ✓ robust means a setup still made money in the last 30 % of the period.</div>`;
+    if (optSub === 'params') return subNav + paramsView();
+    if (optSub === 'prop') return subNav + propView();
     if (optSub === 'trade') return ctl + subNav + atUi.view();
     if (optSub === 'saved') return ctl + subNav + savedOptView();
     if (optSub === 'pilot' && R && !R.running && optIn) return ctl + subNav + pilotView();
@@ -2777,6 +3272,19 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
 
+  view.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target as HTMLImageElement | null;
+      if (!img || img.tagName !== 'IMG' || !img.parentElement?.classList.contains('rp-logo')) return;
+      const alt = img.dataset.alt;
+      if (alt) {
+        delete img.dataset.alt;
+        img.src = alt;
+      } else img.remove();
+    },
+    true,
+  );
   view.addEventListener('click', (e) => {
     const el = e.target as HTMLElement;
     const show = el.closest<HTMLElement>('[data-show]');
@@ -2835,6 +3343,85 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       return;
     }
     if (atUi.click(el)) return;
+    if (el.closest('[data-act="pr-run"]')) {
+      void runProp();
+      return;
+    }
+    if (el.closest('[data-act="pr-planreset"]')) {
+      Object.assign(prPlan, PLAN0);
+      savePlan();
+      prRows = undefined;
+      render(false);
+      return;
+    }
+    if (el.closest('[data-act="pr-stop"]')) {
+      prAc?.abort();
+      return;
+    }
+    const prA = el.closest<HTMLElement>('[data-prlink],[data-prcheck],[data-prconfirm],[data-predit],[data-prsave],[data-prreset]');
+    if (prA) {
+      e.preventDefault();
+      const d = prA.dataset;
+      if (d.prlink) openLink(d.prlink);
+      else if (d.prcheck) {
+        const f = propFirms().find((x) => x.id === d.prcheck);
+        if (f) void checkFirms([f]);
+      } else if (d.prconfirm) {
+        confirmFirm(d.prconfirm);
+        render(false);
+      } else if (d.predit !== undefined) {
+        prEdit = d.predit;
+        render(false);
+      } else if (d.prreset) {
+        setProgramPhases(d.prreset, null);
+        prEdit = '';
+        render(false);
+      } else if (d.prsave) {
+        const form = view.querySelector<HTMLElement>(`[data-pe-form="${CSS.escape(d.prsave)}"]`);
+        const p = propPrograms().find((x) => x.key === d.prsave);
+        if (form && p) {
+          const phases: PhaseRules[] = p.phases.map((ph) => ({ ...ph }));
+          let bad = '';
+          form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-pe]').forEach((inp) => {
+            const [is, k] = (inp.dataset.pe ?? '').split(':');
+            const ph = phases[Number(is)] as unknown as Record<string, unknown>;
+            if (!ph) return;
+            const v = inp.value.trim();
+            if (k === 'maxType') ph.maxType = v;
+            else if (k === 'minDays') ph.minDays = Math.max(0, Math.round(Number(v) || 0));
+            else if (k === 'maxDays') ph.maxDays = v === '' ? null : Math.max(1, Math.round(Number(v) || 0));
+            else {
+              const n = v === '' ? null : Number(v);
+              if (n !== null && !(Number.isFinite(n) && n >= 0 && n <= 100)) bad = `${k}: ${v}`;
+              ph[k] = n === null ? null : n / 100;
+            }
+          });
+          if (bad) prErr = `Not a valid %: ${bad}`;
+          else {
+            setProgramPhases(p.key, phases);
+            prEdit = '';
+            prErr = '';
+            prRows = undefined;
+          }
+          render(false);
+        }
+      }
+      return;
+    }
+    if (el.closest('[data-act="par-run"]')) {
+      void runParams();
+      return;
+    }
+    if (el.closest('[data-act="par-stop"]')) {
+      parAc?.abort();
+      return;
+    }
+    const parA = el.closest<HTMLElement>('[data-parapply]')?.dataset.parapply;
+    if (parA !== undefined) {
+      const r = parShown[Number(parA)];
+      if (r) applyParams(r);
+      return;
+    }
     const osub = el.closest<HTMLElement>('[data-optsub]')?.dataset.optsub;
     if (osub) {
       optSub = osub as OptSub;
@@ -3066,6 +3653,35 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (/^ap-(share|rank|stick|recent|minnet|look|test|hold|gate|cons|topk)$/.test(t.dataset.act ?? '') && apPool && !apBusy) ap = apSimulate(apPool.pool, apRule());
     if (t.dataset.act === 'opt-anch') optAnchored = (t as unknown as HTMLInputElement).checked;
     if (t.dataset.act === 'opt-pareto') optParetoOnly = (t as unknown as HTMLInputElement).checked;
+    if (t.dataset.act === 'pr-risk') prRisk = t.value === 'auto' ? 'auto' : Number(t.value) || 1;
+    if (t.dataset.act === 'pr-cost') prCost = Math.max(0, Math.min(1, Number(t.value) || 0));
+    if (t.dataset.act === 'pr-market') prMarket = t.value === 'forex' || t.value === 'futures' ? t.value : 'all';
+    if (t.dataset.act === 'pr-riskn') {
+      const v = Number(t.value);
+      if (t.value.trim() && Number.isFinite(v) && v > 0) prRisk = Math.min(10, Math.round(v * 100) / 100);
+    }
+    const pv = (v: string) => (v === '' ? null : Number(v));
+    if (t.dataset.act === 'pr-within') prPlan.within = pv(t.value);
+    if (t.dataset.act === 'pr-maxtr') prPlan.maxTrades = pv(t.value);
+    if (t.dataset.act === 'pr-dstop') prPlan.dayStop = pv(t.value);
+    if (t.dataset.act === 'pr-dlock') prPlan.dayLock = pv(t.value);
+    if (t.dataset.act === 'pr-comp') prPlan.compound = (t as unknown as HTMLInputElement).checked;
+    if (t.dataset.act === 'pr-kind') prPlan.kind = (['all', '1', '2', '3', 'instant'].includes(t.value) ? t.value : 'all') as PropPlan['kind'];
+    if (t.dataset.act === 'pr-firm') prPlan.firm = t.value;
+    if (t.dataset.act === 'pr-strat') prPlan.strategy = t.value;
+    if (t.dataset.act === 'pr-minpass') prPlan.minPass = Number(t.value) || 0;
+    if (t.dataset.act?.startsWith('pr-')) savePlan();
+    if (t.dataset.act?.startsWith('pr-') && t.dataset.act !== 'pr-minpass') prRows = undefined;
+    if (t.dataset.act === 'par-st') {
+      parSt = t.value;
+      parRes = undefined;
+      parStep = '';
+      parErr = '';
+    }
+    if (t.dataset.act === 'par-by') parBy = (PARAM_RANK.find(([v]) => v === t.value)?.[0] ?? 'score') as ParamRank;
+    if (t.dataset.act === 'par-min') parMin = Math.max(3, Math.min(500, Math.round(Number(t.value)) || 20));
+    if (t.dataset.act === 'par-max') parMax = Number(t.value) || 300;
+    if (t.dataset.act === 'par-vary' && t.dataset.pk) parVary[t.dataset.pk] = (t as unknown as HTMLInputElement).checked;
     render(false);
   });
   view.addEventListener('input', (e) => {

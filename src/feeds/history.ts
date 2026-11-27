@@ -7,7 +7,7 @@ import { BitgetFeed, CoinbaseFeed, DeribitFeed, HyperliquidFeed, KrakenFuturesFe
 import { fetchVestKlines, fetchVestTrades, vestCandles, VestFeed, VEST_KLINE_INTERVALS } from './vest';
 import { BitstampFeed } from './bitstamp';
 import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
-import { WeltradeFeed, weltradeHistory, WELTRADE_RES } from './weltrade';
+import { prefetchWeltrade, WeltradeFeed, weltradeLatest, weltradeOlder, WELTRADE_RES } from './weltrade';
 import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, bitmexToBase, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { publicFetch } from './publicRest';
@@ -550,11 +550,18 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     const toC = (ms: number) => (b: { t: number; o: number; h: number; l: number; c: number }): Candle => ({ ...b, v: ms / 1000 });
     // `limit` is a time window (limit × interval), not a bar count: a window inside a weekend or holiday comes back
     // empty, so step further back — at most ~4 days (the longest market closure), then conclude there is no history.
-    const back = async (ms: number, n: number, before: number, s: AbortSignal): Promise<Candle[]> => {
+    // Through the history cache (weltrade.ts): repeat requests come from memory, only new candles are fetched.
+    const back = async (ms: number, n: number, before: number | undefined, s: AbortSignal): Promise<Candle[]> => {
+      if (before === undefined) {
+        const bars = await weltradeLatest(feed.symbol, ms, n, s);
+        prefetchWeltrade(feed.symbol, ms);
+        if (bars.length) return bars.map(toC(ms));
+        before = Date.now() + ms;
+      }
       let to = before;
       const steps = 1 + Math.min(4, Math.ceil((4 * 86_400_000) / (Math.min(2000, Math.max(1, n)) * ms)));
       for (let k = 0; k < steps; k++) {
-        const bars = await weltradeHistory(feed.symbol, ms, to, n, s);
+        const bars = await weltradeOlder(feed.symbol, ms, n, to, s);
         if (bars.length) return bars.map(toC(ms));
         to -= Math.min(2000, Math.max(1, n)) * ms;
       }
@@ -564,7 +571,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
       intervals: Object.keys(WELTRADE_RES).map(Number),
       max: 2000,
       olderMax: 2000,
-      fetch: (ms, n, s) => back(ms, n, Date.now() + ms, s),
+      fetch: (ms, n, s) => back(ms, n, undefined, s),
       older: (ms, n, before, s) => back(ms, n, before, s),
     };
   }
