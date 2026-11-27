@@ -645,6 +645,22 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.85 — 5-Step OTE (HTF imbalance → sweep → BOS → range → 71 % OTE): chart, rules checker, scanner, Report
+
+- New model from Pack 22 ("5 Steps For The Perfect Trading Set Up", transcript + frames; src/indicators/fiveStepOte.ts):
+  1 key level = a higher-timeframe imbalance (FVG; auto HTF 1m→15m, 5m→1H, 15m→4H); 2 liquidity sweep = a candle takes
+  the recent high (formed after the imbalance, at or under it) into the imbalance; 3 break of structure = a close
+  through the last higher low; 4 trading range = sweep high (100 %) → low after the break (0 %, fixed once half the
+  range is retraced); 5 OTE entry = limit at 71 %, stop above the high, target the range low (≈ 1 : 2.45). Cancelled on
+  a close beyond the high, the target reached first, or expiry; one setup per imbalance; bullish is the mirror.
+- Chart (Indicators & Strategies → 🎯 5-Step OTE on chart), drawn like the video: green "Imbalance", the recent high
+  and "Sweep", the red BOS arrow, the Fibonacci levels (100 … −61.8 %), the grey OTE box (71–88.6 %) and the position
+  boxes with "Stop / Target · Amount" and R:R; a rules checker (top right) with ✓ met / … waiting — naming the level
+  each rule waits for — / ✗ failed with the reason, and a performance panel.
+- Scanner + settings (🔎 5-Step OTE scan · settings) with the Show filter by step; every setting also in the Report's
+  ⚙ Inputs; Report strategy "5-Step OTE (HTF imbalance · sweep · BOS · 71 %)" with its setup drawing.
+- Tests: tests/fiveStepOte.test.ts (the video's sequence, levels, options, mirror, no look-ahead, the rules checker).
+
 ## v1.42.84 — 9:30 Opening Range (FVG break · dig · engulfing · 3R): chart, scanner, settings, Report
 
 - New model from Pack 21 ("ONLY strategy you need", transcript + frames; src/indicators/orb930.ts): the high and low

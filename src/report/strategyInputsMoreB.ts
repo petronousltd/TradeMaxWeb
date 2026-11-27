@@ -1,5 +1,6 @@
 import type { StoreGroup, StrategyInputs } from './strategyInputs';
 import { ORB930_DEFAULTS } from '../indicators/orb930';
+import { OTE_DEFAULTS } from '../indicators/fiveStepOte';
 import { DEFAULT_PF } from '../indicators/pressureFlip';
 import { DEFAULT_SP } from '../indicators/tmStructurePro';
 import { DRT_UI_DEFAULTS } from '../ui/drtMount';
@@ -129,6 +130,34 @@ export const MORE_INPUTS_B: StrategyInputs[] = [
           { k: 'strictEngulf', label: 'Strict engulfing (opens beyond the body too)', type: 'bool' },
           { k: 'closeBeyond', label: 'Engulfing closes back outside the FVG', type: 'bool' },
           { k: 'bothSides', label: 'Other side after a cancelled break', type: 'bool' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'ote-5step',
+    groups: [
+      {
+        title: '5-Step OTE',
+        key: 'trademax.ote5.v1',
+        path: 'p',
+        defaults: () => obj(OTE_DEFAULTS),
+        fields: [
+          { k: 'htf', label: '1 · Key level timeframe', type: 'select', opts: [[0, 'Auto (1m→15m, 5m→1H, 15m→4H)'], [900_000, '15m'], [3_600_000, '1H'], [14_400_000, '4H'], [86_400_000, '1D']] },
+          { k: 'fvgAtr', label: 'Imbalance min size (× HTF ATR)', type: 'num', min: 0, max: 5, step: 0.05 },
+          { k: 'maxAgeHtf', label: 'Imbalance max age (HTF candles)', type: 'num', min: 1, max: 500, step: 1 },
+          { k: 'sweepLen', label: '2 · Swept swing: bars each side', type: 'num', min: 1, max: 20, step: 1 },
+          { k: 'wickClose', label: 'Sweep candle must close back (wick only)', type: 'bool' },
+          { k: 'bosLen', label: '3 · Structure swing: bars each side', type: 'num', min: 1, max: 20, step: 1 },
+          { k: 'bosBars', label: 'BOS within (bars of the sweep)', type: 'num', min: 1, max: 500, step: 1 },
+          { k: 'entry', label: '5 · Entry level', type: 'select', opts: [[0.71, '71% (the video)'], [0.786, '78.6%'], [0.886, '88.6%'], [0.618, '61.8%']] },
+          { k: 'target', label: 'Target level', type: 'select', opts: [[0, 'Range low 0% (the video)'], [-0.146, '−14.6%'], [-0.272, '−27.2%'], [-0.414, '−41.4%']] },
+          { k: 'targetR', label: 'Fixed R target instead (0 = off)', type: 'num', min: 0, max: 20, step: 0.5 },
+          { k: 'stopBuf', label: 'Stop beyond the high (× range)', type: 'num', min: 0, max: 1, step: 0.01 },
+          { k: 'minRR', label: 'Min reward : risk', type: 'num', min: 0, max: 20, step: 0.1 },
+          { k: 'expiryBars', label: 'Order expires after (bars)', type: 'num', min: 1, max: 1000, step: 1 },
+          { k: 'maxHold', label: 'Close a trade after (bars)', type: 'num', min: 1, max: 5000, step: 1 },
+          { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
         ],
       },
     ],

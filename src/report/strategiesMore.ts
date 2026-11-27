@@ -15,6 +15,8 @@ import { INDICATOR_MAP } from '../indicators/library';
 import { DEFAULT_ORB, runOrb } from '../indicators/nyOrbFvg';
 import { hhmm, type Orb930Day, runOrb930 } from '../indicators/orb930';
 import { loadOrb930 } from '../ui/orb930Mount';
+import { oteHtf, oteLevel, type OteSetup, runFiveStepOte } from '../indicators/fiveStepOte';
+import { loadOte5 } from '../ui/fiveStepOteMount';
 import { DEFAULT_PF, PfParams, runPressureFlip } from '../indicators/pressureFlip';
 import { runPristine } from '../indicators/pristineOptions';
 import { runSevenPatterns, SP_SHORT, SpPattern, SpSignal } from '../indicators/sevenPatterns';
@@ -513,6 +515,27 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
       ),
   },
   {
+    id: 'ote-5step',
+    name: '5-Step OTE (HTF imbalance · sweep · BOS · 71 %)',
+    group: 'Liquidity & SMC',
+    warmDays: 3,
+    about: () => {
+      const p = loadOte5().p;
+      return `Key level = a higher-timeframe imbalance (${p.htf ? `${p.htf / 3_600_000}H` : 'auto HTF'}); a liquidity sweep into it, a break of structure, the range high → low, a limit at ${Math.round(p.entry * 1000) / 10} %, stop beyond the high, target ${p.targetR > 0 ? `${p.targetR}R` : p.target === 0 ? 'the range low' : `${p.target * 100} %`}. Your 5-Step OTE settings.`;
+    },
+    defaultTf: 5 * M,
+    tfProblem: (tf) => (tf <= 15 * M ? '' : 'built for 1m–15m charts (the key level is a higher timeframe)'),
+    run: (bars, symbol, venue, tf) => {
+      const p = loadOte5().p;
+      const res = runFiveStepOte(ohlc(bars), { ...p, htf: oteHtf(tf, p.htf) });
+      return collect(
+        res.setups
+          .filter((s) => s.status === 'done' && s.fillI !== undefined && s.exitI !== undefined)
+          .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.fillI, iExit: s.exitI, r: s.r, how: s.how, draw: ote5Draw(bars, s) })),
+      );
+    },
+  },
+  {
     id: 'tm-structure',
     name: 'TM Structure Pro',
     group: 'Trend & momentum',
@@ -962,6 +985,23 @@ function orb930Draw(bars: readonly CrtBar[], d: Orb930Day): SetupDraw[] | undefi
   if (d.fvg) out.push({ k: 'zone', t0: tAtB(bars, d.fvg.i1), t1: tAtB(bars, t.i), p0: d.fvg.top, p1: d.fvg.bot, tone: 'info', label: 'FVG' });
   if (d.dig !== undefined) out.push({ k: 'mark', t: tAtB(bars, d.dig), p: dir === -1 ? bars[d.dig].h : bars[d.dig].l, label: 'dig', tone: 'info', below: dir === 1 });
   if (d.engulf !== undefined) out.push({ k: 'mark', t: tAtB(bars, d.engulf), p: dir === -1 ? bars[d.engulf].l : bars[d.engulf].h, label: 'engulf', tone: sideB(dir), below: dir === -1 });
+  return okB(out);
+}
+
+/** 5-Step OTE: the imbalance, the swept high, the break of structure, the range and the OTE box (as the chart tool). */
+function ote5Draw(bars: readonly CrtBar[], s: OteSetup): SetupDraw[] | undefined {
+  if (!s.bos || s.r0 === undefined || s.exitI === undefined) return undefined;
+  const tx = tAtB(bars, s.exitI);
+  const tz0 = Math.max(bars[0].t, s.zone.t0);
+  const out: SetupDraw[] = [
+    { k: 'zone', t0: tz0, t1: tx, p0: s.zone.top, p1: s.zone.bot, tone: 'info', label: 'Imbalance' },
+    { k: 'line', t0: tAtB(bars, s.swept.i), t1: tAtB(bars, s.sweepI), p0: s.swept.p, tone: 'key', label: 'recent ' + (s.dir === -1 ? 'high' : 'low') },
+    { k: 'mark', t: tAtB(bars, s.r100I), p: s.r100, label: 'Sweep', tone: 'info', below: s.dir === 1 },
+    { k: 'line', t0: tAtB(bars, s.bos.from), t1: tAtB(bars, s.bos.i), p0: s.bos.p, tone: sideB(s.dir), label: 'BOS' },
+    { k: 'line', t0: tAtB(bars, s.r100I), t1: tx, p0: s.r100, tone: 'key', label: '100%' },
+    { k: 'line', t0: tAtB(bars, s.r100I), t1: tx, p0: s.r0, tone: 'key', label: '0%' },
+    { k: 'zone', t0: tAtB(bars, s.bos.i), t1: tAtB(bars, s.fillI ?? s.exitI), p0: oteLevel(s, s.r0, 0.886), p1: oteLevel(s, s.r0, 0.71), tone: 'key', label: 'OTE' },
+  ];
   return okB(out);
 }
 
