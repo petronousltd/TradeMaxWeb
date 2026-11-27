@@ -13,6 +13,8 @@ import { DEFAULT_PRED, PredParams, runDrtPredictor } from '../indicators/drtPred
 import { HbSignal, runHarmonics } from '../indicators/harmonicBook';
 import { INDICATOR_MAP } from '../indicators/library';
 import { DEFAULT_ORB, runOrb } from '../indicators/nyOrbFvg';
+import { hhmm, type Orb930Day, runOrb930 } from '../indicators/orb930';
+import { loadOrb930 } from '../ui/orb930Mount';
 import { DEFAULT_PF, PfParams, runPressureFlip } from '../indicators/pressureFlip';
 import { runPristine } from '../indicators/pristineOptions';
 import { runSevenPatterns, SP_SHORT, SpPattern, SpSignal } from '../indicators/sevenPatterns';
@@ -491,6 +493,26 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     },
   },
   {
+    id: 'orb-930',
+    name: '9:30 Opening Range (FVG break · engulf · 3R)',
+    group: 'Sessions',
+    about: () => {
+      const p = loadOrb930().p;
+      return `${hhmm(p.start)}–${hhmm(p.start + p.rangeMin)} ${p.tz === 'UTC' ? 'UTC' : p.tz} range; a break that leaves an FVG, price digs into it, the next candle engulfs that candle → entry, stop beyond them, ${p.rr}R target; entries until ${hhmm(p.lastEntry)}. Your 9:30 ORB settings.`;
+    },
+    defaultTf: M,
+    tfProblem: (tf) => (tf <= 5 * M ? '' : 'built for 1m–5m charts'),
+    run: (bars, symbol, venue) =>
+      collect(
+        runOrb930(ohlc(bars), loadOrb930().p)
+          .filter((d) => !!d.trade && d.trade.r !== undefined)
+          .map((d) => {
+            const t = d.trade!;
+            return trade(bars, symbol, venue, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how, draw: orb930Draw(bars, d) });
+          }),
+      ),
+  },
+  {
     id: 'tm-structure',
     name: 'TM Structure Pro',
     group: 'Trend & momentum',
@@ -922,6 +944,24 @@ function orbDraw(bars: readonly CrtBar[], d: OrbDayB): SetupDraw[] | undefined {
     { k: 'line', t0: r0, t1: tx, p0: d.lo, tone: 'key', dash: true, label: 'ORB L' },
   ];
   if (d.fvg) out.push({ k: 'zone', t0: tAtB(bars, d.fvg.i - 1), t1: tAtB(bars, t.i), p0: d.fvg.top, p1: d.fvg.bot, tone: sideB(d.fvg.dir), label: 'FVG' });
+  return okB(out);
+}
+
+/** 9:30 Opening Range: the range, the break's FVG, the dig and engulfing candles (as the chart tool draws them). */
+function orb930Draw(bars: readonly CrtBar[], d: Orb930Day): SetupDraw[] | undefined {
+  const t = d.trade;
+  if (!t || t.exitI === undefined) return undefined;
+  const r0 = tAtB(bars, d.r0);
+  const tx = tAtB(bars, t.exitI);
+  const dir = d.fvg?.dir ?? t.dir;
+  const out: SetupDraw[] = [
+    { k: 'zone', t0: r0, t1: tAtB(bars, d.r1), p0: d.hi, p1: d.lo, tone: 'key', label: '9:30' },
+    { k: 'line', t0: r0, t1: tx, p0: d.hi, tone: 'key', label: 'high' },
+    { k: 'line', t0: r0, t1: tx, p0: d.lo, tone: 'key', label: 'low' },
+  ];
+  if (d.fvg) out.push({ k: 'zone', t0: tAtB(bars, d.fvg.i1), t1: tAtB(bars, t.i), p0: d.fvg.top, p1: d.fvg.bot, tone: 'info', label: 'FVG' });
+  if (d.dig !== undefined) out.push({ k: 'mark', t: tAtB(bars, d.dig), p: dir === -1 ? bars[d.dig].h : bars[d.dig].l, label: 'dig', tone: 'info', below: dir === 1 });
+  if (d.engulf !== undefined) out.push({ k: 'mark', t: tAtB(bars, d.engulf), p: dir === -1 ? bars[d.engulf].l : bars[d.engulf].h, label: 'engulf', tone: sideB(dir), below: dir === -1 });
   return okB(out);
 }
 

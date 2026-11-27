@@ -1,4 +1,5 @@
 import type { StoreGroup, StrategyInputs } from './strategyInputs';
+import { ORB930_DEFAULTS } from '../indicators/orb930';
 import { DEFAULT_PF } from '../indicators/pressureFlip';
 import { DEFAULT_SP } from '../indicators/tmStructurePro';
 import { DRT_UI_DEFAULTS } from '../ui/drtMount';
@@ -103,6 +104,33 @@ export const MORE_INPUTS_B: StrategyInputs[] = [
         fields: [{ k: 'bounce', label: 'Bounce rule (tap + engulfing); off = Basic (FVG close)', type: 'bool' }],
       },
       { section: 'orb' },
+    ],
+  },
+  {
+    id: 'orb-930',
+    groups: [
+      {
+        title: '9:30 Opening Range (minutes after midnight in the timezone)',
+        key: 'trademax.orb930.v1',
+        path: 'p',
+        defaults: () => obj(ORB930_DEFAULTS),
+        fields: [
+          { k: 'tz', label: 'Timezone', type: 'select', opts: [['UTC', 'UTC'], ['America/New_York', 'New York'], ['Europe/London', 'London']] },
+          { k: 'start', label: 'Range start (570 = 9:30)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'rangeMin', label: 'Range length (minutes)', type: 'num', min: 1, max: 120, step: 1 },
+          { k: 'lastEntry', label: 'Last entry (660 = 11:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'flat', label: 'Flat at (960 = 16:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'rr', label: 'Reward : risk', type: 'num', min: 0.5, max: 10, step: 0.5 },
+          { k: 'stopMode', label: 'Stop', type: 'select', opts: [['dig', 'Beyond the dig / engulfing candle'], ['fvg', 'Beyond the far side of the FVG']] },
+          { k: 'stopBuf', label: 'Stop buffer (× range height)', type: 'num', min: 0, max: 1, step: 0.01 },
+          { k: 'retestBars', label: 'Bars to wait for the dig + engulfing', type: 'num', min: 1, max: 300, step: 1 },
+          { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
+          { k: 'overlap', label: 'FVG may start inside the range (as in the video)', type: 'bool' },
+          { k: 'strictEngulf', label: 'Strict engulfing (opens beyond the body too)', type: 'bool' },
+          { k: 'closeBeyond', label: 'Engulfing closes back outside the FVG', type: 'bool' },
+          { k: 'bothSides', label: 'Other side after a cancelled break', type: 'bool' },
+        ],
+      },
     ],
   },
   {

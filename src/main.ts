@@ -993,6 +993,8 @@ mountConfEntry({ app, chart });
 lazyMounts.push(import('./ui/confEntryScanMount').then((m) => m.mountConfEntryScan({ app })));
 import { mountNyOrbFvg } from './ui/casperMount';
 mountNyOrbFvg({ app, chart });
+import { mountOrb930 } from './ui/orb930Mount';
+mountOrb930({ app, chart });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';

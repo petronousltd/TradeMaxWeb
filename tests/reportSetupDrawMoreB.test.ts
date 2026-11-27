@@ -10,6 +10,7 @@ import { DRSI_DEFAULTS, runDoubleRsi } from '../src/indicators/doubleRsi';
 import type { DrtBar } from '../src/indicators/drt';
 import { DEFAULT_PRED, runDrtPredictor } from '../src/indicators/drtPredictor';
 import { DEFAULT_ORB, runOrb } from '../src/indicators/nyOrbFvg';
+import { ORB930_DEFAULTS, runOrb930 } from '../src/indicators/orb930';
 import { DEFAULT_SP, runStructurePro, SpParams } from '../src/indicators/tmStructurePro';
 import tmStudy from '../src/indicators/tmStructureStudy.json';
 import { DEFAULT_PF, runPressureFlip } from '../src/indicators/pressureFlip';
@@ -70,6 +71,7 @@ const EXPECTED: Record<string, { tf: number; n: number; seed?: number; dm?: numb
   'drt-hhll': { tf: 15 * M, n: 3000, run: (b, tf) => col(drtHhLlRun(ohlc(b) as DrtBar[], { ...DRT_HHLL_DEFAULTS }, tf).trades.filter((t) => t.how !== 'open').map((t) => mk(b, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how }))) },
   'drt-predictor': { tf: 15 * M, n: 3000, run: (b) => col(runDrtPredictor(ohlc(b) as DrtBar[], { ...DEFAULT_PRED, pivot: DRT_PRED_DEFAULTS.pivot, target: DRT_PRED_DEFAULTS.target, require9am: DRT_PRED_DEFAULTS.require9am }).signals.filter((s) => s.how !== 'open').map((s) => mk(b, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.i, iExit: s.exitI, r: s.r, how: s.how }))) },
   'ny-orb': { tf: 5 * M, n: 6000, seed: 7, dm: 4, run: (b) => col(runOrb(ohlc(b), { ...DEFAULT_ORB, bounce: true }).map((d) => d.trade).filter((t): t is NonNullable<typeof t> => !!t && t.r !== undefined).map((t) => mk(b, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how }))) },
+  'orb-930': { tf: M, n: 30000, seed: 5, dm: 4, run: (b) => col(runOrb930(ohlc(b), { ...ORB930_DEFAULTS }).map((d) => d.trade).filter((t): t is NonNullable<typeof t> => !!t && t.r !== undefined).map((t) => mk(b, { dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, iFill: t.i, iExit: t.exitI, r: t.r, how: t.how }))) },
   'tm-structure': { tf: 15 * M, n: 3000, run: (b) => col(runStructurePro(ohlc(b), { ...DEFAULT_SP, ...TM_STUDY.timeframes['15m'].params }).signals.filter((s) => s.result && !s.result.open).map((s) => mk(b, { dir: s.dir, entry: s.entry, stop: s.sl, target: s.tp[2], iFill: s.i, iExit: s.result!.exitI, r: s.result!.r, how: s.result!.stopped ? 'sl' : `tp${s.result!.hits}` }))) },
   'pressure-flip': {
     tf: 5 * M,

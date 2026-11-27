@@ -645,6 +645,23 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.84 — 9:30 Opening Range (FVG break · dig · engulfing · 3R): chart, scanner, settings, Report
+
+- New model from Pack 21 ("ONLY strategy you need", transcript + frames; src/indicators/orb930.ts): the high and low
+  of the 9:30–9:35 candle; the break counts only when the candle crossing the level leaves a fair value gap ("not a
+  close, not a wick"; the gap may start inside the range as in the video, or must be fully outside — option); price
+  digs into the gap; the next candle engulfs the candle that dug in → entry at its close; stop beyond the dig /
+  engulfing candles (or the far side of the gap); fixed 3R target; one trade a day, entries until 11:00, flat 16:00;
+  a close back through the gap cancels. Times are UTC by default (New York / London selectable).
+- Chart (Indicators & Strategies → ⏰ 9:30 ORB on chart): drawn like the video — range lines "9:30", "high 9:35",
+  "low", the grey FVG box, "dig" and "engulf ✓" marks, pink $ risk / green $ reward boxes (−1R / +3R), outcome — a
+  ①–⑤ rules checklist with ✓ / … / ✗ and the reason when there is no trade, and a performance panel.
+- Scanner + settings window (🔎 9:30 ORB scan · settings): today's setup on every asset with the Show filter by rule
+  depth; every rule and time setting, also in the Report's ⚙ Inputs.
+- Report: "9:30 Opening Range (FVG break · engulf · 3R)" with its setup drawing on the Report chart; works with the
+  optimizer and the prop-firm checker. Tests: tests/orb930.test.ts (the video's sequence, options, mirror, timezone,
+  no look-ahead) and the MoreB drawing / inputs registry.
+
 ## v1.42.83 — Prop firms: every challenge in every account size, legacy programs, size filter
 
 - The prop-firm rules (src/report/propFirms.json) now list every program each of the 18 firms sells, in every account
