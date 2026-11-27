@@ -1,6 +1,7 @@
 import type { StoreGroup, StrategyInputs } from './strategyInputs';
 import { ORB930_DEFAULTS } from '../indicators/orb930';
 import { OTE_DEFAULTS } from '../indicators/fiveStepOte';
+import { SLI_DEFAULTS } from '../indicators/sessionIfvg';
 import { DEFAULT_PF } from '../indicators/pressureFlip';
 import { DEFAULT_SP } from '../indicators/tmStructurePro';
 import { DRT_UI_DEFAULTS } from '../ui/drtMount';
@@ -157,6 +158,34 @@ export const MORE_INPUTS_B: StrategyInputs[] = [
           { k: 'minRR', label: 'Min reward : risk', type: 'num', min: 0, max: 20, step: 0.1 },
           { k: 'expiryBars', label: 'Order expires after (bars)', type: 'num', min: 1, max: 1000, step: 1 },
           { k: 'maxHold', label: 'Close a trade after (bars)', type: 'num', min: 1, max: 5000, step: 1 },
+          { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'session-ifvg',
+    groups: [
+      {
+        title: 'Session Liquidity + IFVG (minutes after midnight in the timezone)',
+        key: 'trademax.sli.v1',
+        path: 'p',
+        defaults: () => obj(SLI_DEFAULTS),
+        fields: [
+          { k: 'tz', label: 'Timezone', type: 'select', opts: [['America/New_York', 'New York (the video)'], ['UTC', 'UTC'], ['Europe/London', 'London']] },
+          { k: 'asiaStart', label: 'Asia start (1200 = 20:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'asiaEnd', label: 'Asia end (0 = 24:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'londonStart', label: 'London start (120 = 02:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'londonEnd', label: 'London end (300 = 05:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'lastEntry', label: 'Last sweep / entry (660 = 11:00)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'flat', label: 'Flat at (955 = 15:55)', type: 'num', min: 0, max: 1439, step: 5 },
+          { k: 'needOther', label: 'The other Asia extreme first (the video’s order)', type: 'bool' },
+          { k: 'wickClose', label: 'Sweep candle must close back inside Asia', type: 'bool' },
+          { k: 'fvgAtr', label: 'FVG min size (× ATR)', type: 'num', min: 0, max: 5, step: 0.05 },
+          { k: 'lookback', label: 'FVG formed up to (bars before the sweep extreme)', type: 'num', min: 1, max: 300, step: 1 },
+          { k: 'stopMode', label: 'Stop', type: 'select', opts: [['fvg', 'Just beyond the FVG (the video)'], ['candle', 'Beyond the inversion candle'], ['sweep', 'Beyond the sweep extreme']] },
+          { k: 'stopBuf', label: 'Stop buffer (× FVG height)', type: 'num', min: 0, max: 2, step: 0.01 },
+          { k: 'minRR', label: 'Min reward : risk', type: 'num', min: 0, max: 50, step: 0.1 },
           { k: 'dirs', label: 'Sides', type: 'select', opts: [['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']] },
         ],
       },

@@ -997,6 +997,8 @@ import { mountOrb930 } from './ui/orb930Mount';
 mountOrb930({ app, chart });
 import { mountFiveStepOte } from './ui/fiveStepOteMount';
 mountFiveStepOte({ app, chart });
+import { mountSessionIfvg } from './ui/sessionIfvgMount';
+mountSessionIfvg({ app, chart });
 import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';

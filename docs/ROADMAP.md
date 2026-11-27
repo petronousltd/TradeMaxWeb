@@ -645,6 +645,22 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.86 — Session Liquidity + IFVG (Asia / London sweep → inversion FVG → London high): chart, rules checker, scanner, Report
+
+- New model from Pack 23 ("Use sessions liquidity to become a 6 figure trader", transcript + frames;
+  src/indicators/sessionIfvg.ts): Asia (20:00–00:00 NY) and London (02:00–05:00 NY) highs / lows — London's include the
+  run from the Asia close, as in the video; the Asia high taken (making the London high), then the Asia low swept (the
+  first time it is taken); the bearish FVG of the leg into the sweep low; a candle closing above it (the inversion) →
+  long at that close; stop just below the FVG; target the London high (buy-side liquidity); min 2R, entries until
+  11:00, flat 15:55 NY; shorts mirrored. The video's trade reproduces (entry 23,390, target 23,434.50, ≈ 4.95R).
+- Chart (Indicators & Strategies → 🌏 Session IFVG on chart), drawn like the video: "Asia" / "London" boxes with
+  AS.H / AS.L / LO.H / LO.L and lines running until swept, the grey IFVG box with its dashed midline, teal / pink
+  position boxes with Target / Stop / Amount / Risk-Reward labels, a rules checker (✓ / … what each rule waits for /
+  ✗ why) and a performance panel.
+- Scanner + settings (🔎 Session IFVG scan · settings; 1m / 2m / 5m) with the Show filter by step; timezone and session
+  times, order rule, wick close, FVG size, stop mode, min R:R, sides — also in the Report's ⚙ Inputs; Report strategy
+  "Session Liquidity + IFVG" with its setup drawing. Tests: tests/sessionIfvg.test.ts.
+
 ## v1.42.85 — 5-Step OTE (HTF imbalance → sweep → BOS → range → 71 % OTE): chart, rules checker, scanner, Report
 
 - New model from Pack 22 ("5 Steps For The Perfect Trading Set Up", transcript + frames; src/indicators/fiveStepOte.ts):

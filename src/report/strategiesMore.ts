@@ -17,6 +17,8 @@ import { hhmm, type Orb930Day, runOrb930 } from '../indicators/orb930';
 import { loadOrb930 } from '../ui/orb930Mount';
 import { oteHtf, oteLevel, type OteSetup, runFiveStepOte } from '../indicators/fiveStepOte';
 import { loadOte5 } from '../ui/fiveStepOteMount';
+import { runSessionIfvg, type SliDay, type SliSetup } from '../indicators/sessionIfvg';
+import { loadSli } from '../ui/sessionIfvgMount';
 import { DEFAULT_PF, PfParams, runPressureFlip } from '../indicators/pressureFlip';
 import { runPristine } from '../indicators/pristineOptions';
 import { runSevenPatterns, SP_SHORT, SpPattern, SpSignal } from '../indicators/sevenPatterns';
@@ -536,6 +538,26 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     },
   },
   {
+    id: 'session-ifvg',
+    name: 'Session Liquidity + IFVG (Asia / London sweep → London high)',
+    group: 'Sessions',
+    warmDays: 2,
+    about: () => {
+      const p = loadSli().p;
+      return `Asia / London highs and lows (${p.tz === 'UTC' ? 'UTC' : p.tz}); ${p.needOther ? 'one Asia extreme taken, then the other' : 'an Asia extreme'} swept; the FVG of that leg inverted by a close → entry, stop just beyond the FVG, target the London high / low (min ${p.minRR}R). Your Session IFVG settings.`;
+    },
+    defaultTf: M,
+    tfProblem: (tf) => (tf <= 5 * M ? '' : 'built for 1m–5m charts'),
+    run: (bars, symbol, venue) =>
+      collect(
+        runSessionIfvg(ohlc(bars), loadSli().p).flatMap((d) =>
+          d.setups
+            .filter((s) => s.status === 'done' && s.invI !== undefined && s.exitI !== undefined)
+            .map((s) => trade(bars, symbol, venue, { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, iFill: s.invI, iExit: s.exitI, r: s.r, how: s.how, draw: sliDraw(bars, d, s) })),
+        ),
+      ),
+  },
+  {
     id: 'tm-structure',
     name: 'TM Structure Pro',
     group: 'Trend & momentum',
@@ -1002,6 +1024,20 @@ function ote5Draw(bars: readonly CrtBar[], s: OteSetup): SetupDraw[] | undefined
     { k: 'line', t0: tAtB(bars, s.r100I), t1: tx, p0: s.r0, tone: 'key', label: '0%' },
     { k: 'zone', t0: tAtB(bars, s.bos.i), t1: tAtB(bars, s.fillI ?? s.exitI), p0: oteLevel(s, s.r0, 0.886), p1: oteLevel(s, s.r0, 0.71), tone: 'key', label: 'OTE' },
   ];
+  return okB(out);
+}
+
+/** Session Liquidity + IFVG: the Asia / London boxes, the swept level, the IFVG and the London target. */
+function sliDraw(bars: readonly CrtBar[], d: SliDay, s: SliSetup): SetupDraw[] | undefined {
+  if (!s.fvg || s.invI === undefined || s.exitI === undefined) return undefined;
+  const tx = tAtB(bars, s.exitI);
+  const out: SetupDraw[] = [{ k: 'zone', t0: tAtB(bars, d.asia.i0), t1: tAtB(bars, d.asia.i1), p0: d.asia.hi, p1: d.asia.lo, tone: 'info', label: 'Asia' }];
+  if (d.london) out.push({ k: 'zone', t0: tAtB(bars, d.london.i0), t1: tAtB(bars, d.london.i1), p0: d.london.hi, p1: d.london.lo, tone: 'key', label: 'London' });
+  out.push(
+    { k: 'line', t0: tAtB(bars, s.dir === 1 ? d.asia.loI : d.asia.hiI), t1: tAtB(bars, s.sweepI), p0: s.level, tone: 'key', label: `${s.swept} swept` },
+    { k: 'zone', t0: tAtB(bars, s.fvg.i1), t1: tAtB(bars, s.invI), p0: s.fvg.top, p1: s.fvg.bot, tone: sideB(s.dir), label: 'IFVG' },
+    { k: 'line', t0: tAtB(bars, s.invI), t1: tx, p0: s.target!, tone: 'key', label: s.targetName },
+  );
   return okB(out);
 }
 
