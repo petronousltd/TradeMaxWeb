@@ -24,7 +24,7 @@ import { propAccountNow, propPosition, propPositionLines, propStake } from '../e
 import { stakeLines } from '../exec/stakeCalc';
 import { symbolLimits } from '../feeds/symbols';
 import type { TradePlan } from '../notify/message';
-import { getOutbox, notifyOut } from '../notify/outbox';
+import { CHANNEL_NAME, getOutbox, notifyOut } from '../notify/outbox';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -852,10 +852,10 @@ export class DrawingTools {
     const plan = d && this.boxPlan(d);
     if (!d || !plan) return;
     const ob = getOutbox();
-    if (!ob.desktop) return this.o.notify('Telegram / WhatsApp sending works in the TradeMax desktop app.');
+    if (!ob.desktop) return this.o.notify('Telegram / WhatsApp / email sending works in the TradeMax desktop app.');
     await ob.refreshStatus();
     const ch = ob.activeChannels();
-    if (!ch.length) return this.o.notify('Connect and switch on Telegram or WhatsApp first: Tools → Notifications.');
+    if (!ch.length) return this.o.notify('Connect and switch on Telegram, WhatsApp or email first: Tools → Notifications.');
     // Selected boxes draw their handles: deselect for a clean image, then redraw before the snapshot.
     const sel = this.selectedId;
     this.selectedId = undefined;
@@ -869,7 +869,7 @@ export class DrawingTools {
     this.selectedId = sel;
     this.dirty();
     const bad = res.filter((r) => r.status !== 'sent');
-    this.o.notify(bad.length ? `Not sent: ${bad.map((r) => `${r.channel} — ${r.error ?? r.status}`).join(' · ')}` : `📨 Sent to ${res.map((r) => (r.channel === 'telegram' ? 'Telegram' : 'WhatsApp')).join(' + ')}`);
+    this.o.notify(bad.length ? `Not sent: ${bad.map((r) => `${r.channel} — ${r.error ?? r.status}`).join(' · ')}` : `📨 Sent to ${res.map((r) => CHANNEL_NAME[r.channel]).join(' + ')}`);
   }
 
   createAlert(id: string, condition = defaultCondition(this.objs.find((d) => d.id === id)!)): DrawingAlertRule | undefined {
@@ -917,7 +917,7 @@ export class DrawingTools {
     if (def.alert === 'line' || def.alert === 'both') items.push(['alert-cross', '🔔 Alert: price crosses'], ['alert-up', '🔔 Alert: crosses up'], ['alert-down', '🔔 Alert: crosses down']);
     if (def.alert === 'zone' || def.alert === 'both') items.push(['alert-zone', '🔔 Alert: enters / exits zone']);
     if (hasAlert) items.push(['alert-rm', '🔕 Remove alerts']);
-    if ((d.kind === 'long' || d.kind === 'short') && d.pos) items.push('sep', ['send', '📨 Send to Telegram / WhatsApp']);
+    if ((d.kind === 'long' || d.kind === 'short') && d.pos) items.push('sep', ['send', '📨 Send to Telegram / WhatsApp / Email']);
     items.push('sep', ['del', '🗑 Delete  (Del)']);
     const m = document.createElement('div');
     m.className = 'dt-menu';

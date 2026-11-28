@@ -645,6 +645,20 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.93 — Email alerts, plan lines on the chart image, real-alert check, POI·CISD on the CISD only
+
+- Email as a third channel (Tools → Notifications → Connect): Gmail / Yahoo / iCloud / Zoho / Outlook presets or any
+  SMTP server, app password, TLS 465 or STARTTLS 587 with the certificate checked (electron/notifyEmail.cjs, no new
+  dependency). The email shows the chart inline and the full trade plan; the password is stored encrypted.
+- The chart image now carries the alert's entry / SL / TP lines with price labels and a red / green zone (setup and
+  strategy alerts; long / short boxes keep their own), and the Top-down MTF 1D / 4H / 1H swing levels — the ones off
+  screen as edge tags. With the MTF levels on, the message adds a 🧭 Top-down block (bias, alignment, levels,
+  invalidation, targets).
+- Log → "Check a real alert": a sample alert for the chosen strategy through the same rules as its real signals,
+  answering "sent" or naming the rule that held it back; the Log lists the alerts the rules held back and why.
+- POI·CISD alerts only when the CISD shows (default); its other stages (HTF break, mitigated, sweep, filled, TP / SL)
+  can be ticked per strategy in Monitor.
+
 ## v1.42.92 — Notifications: every chart strategy as a checkbox, with its rules checker in the message
 
 - Tools → Notifications → Monitor lists the chart strategies first (src/notify/rules.ts): DRT, Double RSI, Option

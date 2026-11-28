@@ -18,9 +18,11 @@ import type { OrderflowApp } from '../app';
 import type { SetupEngine } from '../setups/engine';
 import type { Notifier } from '../setups/notify';
 import { OTHER_VENUES, REACHABLE_VENUES, TF_CHOICES, Watchlist } from '../setups/watchlist';
-import { getOutbox, notifyOut, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
-import { planFromText, rulesFor, STRATEGIES, strategyOfText } from '../notify/rules';
-import { chartPng } from '../notify/snapshot';
+import { CHANNEL_NAME, getOutbox, notifyOut, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
+import { eventOfText, planFromText, rulesFor, STRATEGIES, STRATEGY_EVENTS, strategyOfText } from '../notify/rules';
+import { addSnapshotLayer, chartPng } from '../notify/snapshot';
+import type { TradePlan } from '../notify/message';
+import type { ChartTransform, ChartView } from './chart';
 
 interface NotifyApi {
   status(): Promise<NotifyStatus>;
@@ -36,7 +38,17 @@ export const INDICATOR_SOURCES = ['Flow pack', 'HVN Profile', 'Profile pack', 'P
 
 type Tab = 'connect' | 'monitor' | 'rules' | 'log';
 
-export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { engine: SetupEngine; notifier: Notifier; watchlist: Watchlist; open(section?: string): void } }): { open(tab?: Tab): void } {
+/** Mail providers: [name, SMTP host, port]. */
+export const EMAIL_PRESETS: Array<[string, string, number]> = [
+  ['Gmail', 'smtp.gmail.com', 465],
+  ['Yahoo', 'smtp.mail.yahoo.com', 465],
+  ['iCloud', 'smtp.mail.me.com', 587],
+  ['Zoho', 'smtp.zoho.com', 465],
+  ['Outlook / Hotmail', 'smtp-mail.outlook.com', 587],
+  ['Other (type the server)', '', 465],
+];
+
+export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?: ChartView; setups?: { engine: SetupEngine; notifier: Notifier; watchlist: Watchlist; open(section?: string): void } }): { open(tab?: Tab): void } {
   const ob = getOutbox();
   const feedSel = () => document.getElementById('feed') as HTMLSelectElement | null;
   const feeds = (): Array<[string, string]> => [...(feedSel()?.options ?? [])].map((o) => [o.value, o.text.trim()] as [string, string]).filter(([v]) => !!v);
@@ -46,7 +58,24 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     const f = feedSel()?.value;
     return { symbol: app.feed?.symbol, feed: f, feedLabel: f ? feedLabel(f) : undefined, tfMs: app.cfg?.timeframeMs };
   };
-  ob.snapshot = async () => chartPng(ob.context?.());
+  // The chart's last price ↔ pixel mapping, so the image can carry the alert's entry / SL / TP lines.
+  let lastTr: ChartTransform | undefined;
+  if (chart) {
+    const prevO = chart.overlay;
+    chart.overlay = (g, tr) => {
+      prevO?.(g, tr);
+      lastTr = tr;
+    };
+  }
+  ob.snapshot = async (e) => {
+    // Long / short boxes and drawings already show their own lines.
+    const draw = e?.plan && lastTr && e.kind !== 'manual' && e.kind !== 'drawing' && e.kind !== 'test' ? addSnapshotLayer(planLayer(e.plan, lastTr)) : undefined;
+    try {
+      return chartPng(ob.context?.());
+    } finally {
+      draw?.();
+    }
+  };
   ob.register(STRATEGIES.map((x) => x.name), 'Chart strategies');
   ob.register(INDICATOR_SOURCES, 'Indicators & strategies');
   // Chart strategies write their signals to the event list ("ICC · …", "CDX LONG on …"): each goes out under its own
@@ -56,7 +85,9 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     const name = strategyOfText(e.text);
     if (!name) return;
     const r = rulesFor(name);
-    notifyOut({ kind: 'strategy', source: name, title: name, status: 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.text}` });
+    const stage = eventOfText(name, e.text);
+    const label = stage ? STRATEGY_EVENTS[name]?.find((x) => x.id === stage)?.label : undefined;
+    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.text}` });
   });
   ob.register(['Drawing alerts'], 'Drawing alerts');
   if (setups) ob.register(setups.engine.detectors.map((d) => ({ name: d.name, group: 'Setup monitor' })));
@@ -66,12 +97,12 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
   const pane = document.querySelector<HTMLElement>('[data-rpane="toolsR"]');
   const group = document.createElement('div');
   group.className = 'rgroup';
-  group.innerHTML = `<div class="rrow"><button class="rbig" id="ntfBtn" title="Telegram and WhatsApp alerts with the chart image and the trade plan"><span>📨</span><b id="ntfLbl">Telegram / WhatsApp</b></button></div><div class="rcap">Notifications</div>`;
+  group.innerHTML = `<div class="rrow"><button class="rbig" id="ntfBtn" title="Telegram and WhatsApp alerts with the chart image and the trade plan"><span>📨</span><b id="ntfLbl">Telegram / WhatsApp / Email</b></button></div><div class="rcap">Notifications</div>`;
   pane?.append(group);
   const lbl = group.querySelector<HTMLElement>('#ntfLbl')!;
   const paintLabel = () => {
     const on = ob.activeChannels();
-    lbl.textContent = on.length ? `On: ${on.map((c) => (c === 'telegram' ? 'Telegram' : 'WhatsApp')).join(' + ')}` : 'Telegram / WhatsApp';
+    lbl.textContent = on.length ? `On: ${on.map((c) => CHANNEL_NAME[c]).join(' + ')}` : 'Telegram / WhatsApp / Email';
     group.querySelector('#ntfBtn')!.classList.toggle('active', on.length > 0);
   };
 
@@ -90,6 +121,10 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
   let stratQ = '';
   let feedQ = '';
   let busy = false;
+  let chkSrc = '';
+  let emPreset = 'Gmail';
+  let emHost = 'smtp.gmail.com';
+  let emPort = 465;
 
   const st = () => ob.settings;
   const save = () => {
@@ -139,7 +174,21 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
       <div class="ntf-row"><button class="primary" data-a="waSave">Save</button><button data-a="test" data-ch="whatsapp"${ob.status?.whatsapp.configured ? '' : ' disabled'}>Send test</button>${onOff('whatsapp')}<span style="flex:1"></span>${ob.status?.whatsapp.configured ? '<button data-a="forget" data-ch="whatsapp">Disconnect</button>' : ''}</div>
       ${note('whatsapp')}
     </section>
-    <p class="ntf-m">🔒 Tokens, chat ids and numbers are kept by the desktop app's main process, encrypted with your Windows account, and are never shown again here or written to logs. Messages go only to api.telegram.org, graph.facebook.com or api.callmebot.com.</p>`;
+    <section class="ntf-card"><h4>✉️ Email ${badge('email')}</h4>
+      <ol class="ntf-steps"><li>Pick your mail provider (it fills the server and port).</li>
+      <li>Create an <b>app password</b> for TradeMax — your normal password is refused by Gmail, Yahoo and iCloud. Gmail: turn on 2-Step Verification, then Google Account → Security → <i>App passwords</i>. Yahoo: Account security → <i>Generate app password</i>. iCloud: appleid.apple.com → <i>App-Specific Passwords</i>.</li>
+      <li>Type the account, paste the app password, the address to send alerts to (empty = the same account), <b>Save</b> and <b>Send test</b>. The chart arrives inside the email with the trade plan.</li></ol>
+      <div class="ntf-grid"><label>Provider<select data-k="emPreset">${EMAIL_PRESETS.map(([n]) => `<option value="${esc(n)}"${n === emPreset ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+      <label>SMTP server<input data-k="emHost" spellcheck="false" value="${esc(emHost)}" placeholder="smtp.example.com"></label>
+      <label>Port<select data-k="emPort"><option value="465"${emPort === 465 ? ' selected' : ''}>465 (TLS)</option><option value="587"${emPort === 587 ? ' selected' : ''}>587 (STARTTLS)</option></select></label>
+      <label>Account (email)<input data-k="emUser" spellcheck="false" autocomplete="off" placeholder="you@gmail.com"></label>
+      <label>App password<input type="password" data-k="emPass" autocomplete="off" spellcheck="false" placeholder="${ob.status?.email?.configured ? 'saved — paste a new one to replace it' : 'abcd efgh ijkl mnop'}"></label>
+      <label>Send alerts to<input data-k="emTo" spellcheck="false" placeholder="empty = the same account"></label></div>
+      ${emPreset === 'Outlook / Hotmail' ? '<p class="ntf-m">⚠ Microsoft is switching Outlook.com off password sign-in for SMTP; if it is refused, use Gmail, Yahoo, iCloud or Zoho for alerts.</p>' : ''}
+      <div class="ntf-row"><button class="primary" data-a="emSave">Save</button><button data-a="test" data-ch="email"${ob.status?.email?.configured ? '' : ' disabled'}>Send test</button>${onOff('email')}<span style="flex:1"></span>${ob.status?.email?.configured ? '<button data-a="forget" data-ch="email">Disconnect</button>' : ''}</div>
+      ${note('email')}
+    </section>
+    <p class="ntf-m">🔒 Tokens, chat ids and numbers are kept by the desktop app's main process, encrypted with your Windows account, and are never shown again here or written to logs. Messages go only to api.telegram.org, graph.facebook.com, api.callmebot.com or the mail server you set (encrypted connection, certificate checked).</p>`;
   };
 
   const groups = () => {
@@ -168,7 +217,10 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
             const d = detOf(n);
             const run = d && setups ? (setups.engine.enabled.has(d.id) ? '<span class="ntf-b ok">running</span>' : setups.engine.blocked.has(d.id) ? '<span class="ntf-b off">blocked</span>' : '<span class="ntf-b">off in Setup monitor</span>') : '';
             const killer = d?.risk === 'account-killer' ? '<span class="ntf-b warn">account killer</span>' : '';
-            return `<label class="ntf-ck"><input type="checkbox" data-strat="${esc(n)}"${s.strategies.all || sel.has(n) ? ' checked' : ''}${s.strategies.all ? ' disabled' : ''}> ${esc(n)} ${run}${killer}</label>`;
+            const evs = STRATEGY_EVENTS[n];
+            const only = s.strategyEvents[n];
+            const chips = evs ? `<span class="ntf-evs">alert on: ${evs.map((x) => `<label><input type="checkbox" data-sev="${esc(n)}|${x.id}"${!only || only.includes(x.id) ? ' checked' : ''}> ${esc(x.label)}</label>`).join('')}</span>` : '';
+            return `<label class="ntf-ck"><input type="checkbox" data-strat="${esc(n)}"${s.strategies.all || sel.has(n) ? ' checked' : ''}${s.strategies.all ? ' disabled' : ''}> ${esc(n)} ${run}${killer}</label>${chips}`;
           })
           .join('')}</div>`;
       })
@@ -227,21 +279,37 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     </section>`;
   };
 
+  const kindOf = (name: string): 'setup' | 'strategy' | 'drawing' | 'ide' => {
+    const g = ob.known.get(name);
+    return g === 'Setup monitor' ? 'setup' : g === 'Drawing alerts' ? 'drawing' : g === 'IDE scripts' ? 'ide' : 'strategy';
+  };
   const logHtml = () => {
     const rows = ob.log.slice(0, 100);
     const skip = ob.lastSkip;
-    return `<div class="ntf-row"><span class="ntf-m">${rows.length ? `${ob.log.filter((x) => x.status === 'sent').length} sent · ${ob.log.filter((x) => x.status === 'failed').length} failed · ${ob.log.filter((x) => x.status === 'held').length} held` : 'Nothing sent yet.'}${skip ? ` · last filtered: ${esc(skip.source)} (${esc(skip.reason)}, ${new Date(skip.ts).toLocaleTimeString()})` : ''}</span><span style="flex:1"></span><button data-a="clearLog"${rows.length ? '' : ' disabled'}>Clear log</button></div>
+    const s = st();
+    const names = [...groups()].sort((a, b) => rank(a[0]) - rank(b[0]));
+    if (!chkSrc || !ob.known.has(chkSrc)) chkSrc = (s.strategies.all ? undefined : s.strategies.list.find((n) => ob.known.has(n))) ?? names[0]?.[1][0] ?? '';
+    const check = `<section class="ntf-card"><h4>🔔 Check a real alert</h4>
+      <p class="ntf-m">“Send test” on the Connect tab skips your rules. This sends a sample alert for the strategy you pick through the same route as its real signals — channel on, alert type, strategy and feed ticks, symbols, quiet hours, the per-minute limit — and tells you whether it was sent or which rule held it back. It is marked “rules check (sample, not a real signal)” in Telegram / WhatsApp.</p>
+      <div class="ntf-row"><select data-k="chkSrc" style="max-width:320px">${names.map(([g, ns]) => `<optgroup label="${esc(g)}">${[...ns].sort((a, b) => a.localeCompare(b)).map((n) => `<option value="${esc(n)}"${n === chkSrc ? ' selected' : ''}>${esc(n)}${s.strategies.all || s.strategies.list.includes(n) ? '' : ' (not ticked)'}</option>`).join('')}</optgroup>`).join('')}</select><button class="primary" data-a="chkReal">Check a real alert</button><span class="ntf-m">on ${esc(ob.context?.().symbol ?? 'no chart')} · ${esc(ob.context?.().feedLabel ?? '')}</span></div>
+      ${note('check')}</section>`;
+    const filtered = ob.skipped.length
+      ? `<div class="ntf-sub">Held back by your rules (latest ${ob.skipped.length}, this session)</div><div class="ntf-tw"><table class="ntf-t"><tr><th>Time</th><th>Source</th><th>Alert</th><th>Why</th></tr>${ob.skipped
+          .map((x) => `<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${esc(x.source)}</td><td>${esc(x.line)}</td><td class="s-held">${esc(x.reason)}</td></tr>`)
+          .join('')}</table></div>`
+      : '<p class="ntf-m">No alert has been held back by your rules this session.</p>';
+    return `${check}<div class="ntf-row"><span class="ntf-m">${rows.length ? `${ob.log.filter((x) => x.status === 'sent').length} sent · ${ob.log.filter((x) => x.status === 'failed').length} failed · ${ob.log.filter((x) => x.status === 'held').length} held` : 'Nothing sent yet.'}${skip ? ` · last filtered: ${esc(skip.source)} (${esc(skip.reason)}, ${new Date(skip.ts).toLocaleTimeString()})` : ''}</span><span style="flex:1"></span><button data-a="clearLog"${rows.length ? '' : ' disabled'}>Clear log</button></div>
       <div class="ntf-tw"><table class="ntf-t"><tr><th>Time</th><th>To</th><th>Source</th><th>Message</th><th>Result</th><th></th></tr>${rows
         .map(
           (x) =>
-            `<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${x.channel === 'telegram' ? '✈️' : '🟢'}${x.image ? ' 🖼' : ''}</td><td>${esc(x.source)}</td><td>${esc(x.line)}</td><td class="s-${x.status}">${x.status}${x.attempts > 1 ? ` (×${x.attempts})` : ''}${x.error ? `<br><small>${esc(x.error)}</small>` : ''}</td><td>${ob.canRetry(x.id) ? `<button data-retry="${x.id}">Retry</button>` : ''}</td></tr>`,
+            `<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${x.channel === 'telegram' ? '✈️' : x.channel === 'email' ? '✉️' : '🟢'}${x.image ? ' 🖼' : ''}</td><td>${esc(x.source)}</td><td>${esc(x.line)}</td><td class="s-${x.status}">${x.status}${x.attempts > 1 ? ` (×${x.attempts})` : ''}${x.error ? `<br><small>${esc(x.error)}</small>` : ''}</td><td>${ob.canRetry(x.id) ? `<button data-retry="${x.id}">Retry</button>` : ''}</td></tr>`,
         )
-        .join('')}</table></div>`;
+        .join('')}</table></div>${filtered}`;
   };
 
   const render = () => {
     if (box.hidden) return;
-    const keep = [...box.querySelectorAll<HTMLInputElement>('input[data-k]')].filter((i) => /^(tg|wa|cmb|wSym)/.test(i.dataset.k!)).map((i) => [i.dataset.k!, i.value] as const);
+    const keep = [...box.querySelectorAll<HTMLInputElement>('input[data-k]')].filter((i) => /^(tg|wa|cmb|wSym|emUser|emPass|emTo)/.test(i.dataset.k!)).map((i) => [i.dataset.k!, i.value] as const);
     const scroll = box.querySelector('.ntf-body')?.scrollTop ?? 0;
     const focus = (document.activeElement as HTMLInputElement | null)?.dataset?.q;
     const body = !ob.desktop
@@ -253,7 +321,7 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
           : tab === 'rules'
             ? rulesHtml()
             : logHtml();
-    box.innerHTML = `<div class="ntf-head"><b>📨 Telegram &amp; WhatsApp notifications</b><span class="ntf-m">chart image + trade plan · notifications only, never orders</span><span style="flex:1"></span><button data-a="close" title="Close">✕</button></div>
+    box.innerHTML = `<div class="ntf-head"><b>📨 Telegram, WhatsApp &amp; email notifications</b><span class="ntf-m">chart image + trade plan · notifications only, never orders</span><span style="flex:1"></span><button data-a="close" title="Close">✕</button></div>
       <div class="ntf-tabs">${(['connect', 'monitor', 'rules', 'log'] as Tab[]).map((t) => `<button data-tab="${t}" class="${t === tab ? 'on' : ''}">${{ connect: 'Connect', monitor: 'Monitor', rules: 'Rules', log: `Log${ob.log.some((x) => x.status === 'failed') ? ' ⚠' : ''}` }[t]}</button>`).join('')}</div>
       <div class="ntf-body">${body}</div>`;
     for (const [k, v] of keep) {
@@ -278,19 +346,20 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     render();
   };
   const afterSet = (ch: NotifyChannel, r: NotifyStatus & { error?: string }) => {
-    ob.status = { desktop: true, telegram: r.telegram, whatsapp: r.whatsapp };
+    const cs = r[ch] ?? { configured: false };
+    ob.status = { desktop: true, telegram: r.telegram, whatsapp: r.whatsapp, email: r.email };
     if (r.error) return setMsg(ch, r.error, true);
-    if (r[ch].configured && !st().channels[ch]) st().channels[ch] = true;
-    if (!r[ch].configured) st().channels[ch] = false;
+    if (cs.configured && !st().channels[ch]) st().channels[ch] = true;
+    if (!cs.configured) st().channels[ch] = false;
     save();
     for (const i of box.querySelectorAll<HTMLInputElement>('input[type="password"]')) i.value = '';
-    setMsg(ch, r[ch].configured ? 'Saved (encrypted). Press “Send test” to check it reaches you.' : 'Disconnected.');
+    setMsg(ch, cs.configured ? 'Saved (encrypted). Press “Send test” to check it reaches you.' : 'Disconnected.');
   };
   const test = async (ch: NotifyChannel) => {
     const ctx = ob.context?.() ?? {};
-    const res = await ob.sendNow({ kind: 'test', source: 'Test', title: 'TradeMax test message', status: 'TEST', body: `If you can read this, ${ch === 'telegram' ? 'Telegram' : 'WhatsApp'} alerts work.${ctx.symbol ? ` The image is the chart as it is now (${ctx.symbol}).` : ''}`, ts: Date.now() }, ch);
+    const res = await ob.sendNow({ kind: 'test', source: 'Test', title: 'TradeMax test message', status: 'TEST', body: `If you can read this, ${CHANNEL_NAME[ch]} alerts work.${ctx.symbol ? ` The image is the chart as it is now (${ctx.symbol}).` : ''}`, ts: Date.now() }, ch);
     const r = res[0];
-    setMsg(ch, r?.status === 'sent' ? `✓ Test sent${r.image ? ' with the chart image' : ''}${r.error ? ` — ${r.error}` : ''}. Check ${ch === 'telegram' ? 'Telegram' : 'WhatsApp'}.` : `✗ ${r?.error ?? 'Not sent.'}`, r?.status !== 'sent');
+    setMsg(ch, r?.status === 'sent' ? `✓ Test sent${r.image ? ' with the chart image' : ''}${r.error ? ` — ${r.error}` : ''}. Check ${CHANNEL_NAME[ch]}.` : `✗ ${r?.error ?? 'Not sent.'}`, r?.status !== 'sent');
   };
 
   box.addEventListener('click', async (e) => {
@@ -361,6 +430,11 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
           afterSet('telegram', await n.set('telegram', { token, chatId }));
           break;
         }
+        case 'emSave': {
+          if (!n) break;
+          afterSet('email', await n.set('email', { host: val('emHost'), port: Number(box.querySelector<HTMLSelectElement>('[data-k="emPort"]')?.value) || emPort, user: val('emUser'), pass: val('emPass'), to: val('emTo') }));
+          break;
+        }
         case 'waSave': {
           if (!n) break;
           const v = waMode === 'cloud' ? { mode: 'cloud', token: val('waToken'), phoneId: val('waPhoneId'), to: val('waTo') } : { mode: 'callmebot', apiKey: val('cmbKey'), to: val('cmbTo') };
@@ -370,7 +444,7 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
         case 'forget': {
           if (!n) break;
           const ch = b.dataset.ch as NotifyChannel;
-          if (!confirm(`Disconnect ${ch === 'telegram' ? 'Telegram' : 'WhatsApp'}? The saved credentials are deleted from this PC.`)) break;
+          if (!confirm(`Disconnect ${CHANNEL_NAME[ch]}? The saved credentials are deleted from this PC.`)) break;
           afterSet(ch, await n.set(ch, null));
           break;
         }
@@ -439,6 +513,15 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
         case 'wOpen':
           setups?.open('watch');
           break;
+        case 'chkReal': {
+          const src = (box.querySelector<HTMLSelectElement>('[data-k="chkSrc"]')?.value ?? chkSrc) || chkSrc;
+          chkSrc = src;
+          setMsg('check', 'Checking…');
+          await ob.refreshStatus();
+          const r = await ob.checkRealPath(src, kindOf(src));
+          setMsg('check', `${r.ok ? '✓' : '✗'} ${r.text}`, !r.ok);
+          break;
+        }
         case 'clearLog':
           if (confirm('Clear the send log?')) ob.clearLog();
           render();
@@ -477,6 +560,15 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
       save();
       return render();
     }
+    if (t.dataset.sev) {
+      const [nm, id] = t.dataset.sev.split('|');
+      const all = (STRATEGY_EVENTS[nm] ?? []).map((x) => x.id);
+      const cur = new Set(s.strategyEvents[nm] ?? all);
+      if (t.checked) cur.add(id);
+      else cur.delete(id);
+      s.strategyEvents = { ...s.strategyEvents, [nm]: all.filter((x) => cur.has(x)) };
+      return save();
+    }
     if (t.dataset.kind) {
       s.kinds[t.dataset.kind as keyof OutboxSettings['kinds']] = t.checked;
       return save();
@@ -486,6 +578,24 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
       return save();
     }
     switch (t.dataset.k) {
+      case 'chkSrc':
+        chkSrc = t.value;
+        return;
+      case 'emPreset': {
+        const pr = EMAIL_PRESETS.find(([nm]) => nm === t.value);
+        emPreset = t.value;
+        if (pr && pr[1]) {
+          emHost = pr[1];
+          emPort = pr[2];
+        }
+        return render();
+      }
+      case 'emHost':
+        emHost = t.value.trim();
+        return;
+      case 'emPort':
+        emPort = Number(t.value) || 465;
+        return;
       case 'symbols':
         s.symbols = t.value;
         return save();
@@ -576,6 +686,7 @@ const CSS = `
 .ntf-ck{display:block;padding:2px 0 2px 22px;text-indent:-22px;line-height:1.35}
 .ntf-ck input{vertical-align:middle;margin:0 6px 0 0;text-indent:0}
 .ntf-ck .ntf-b{text-indent:0;display:inline-block;margin-left:4px}
+.ntf-evs{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0 0 4px 22px;color:#8b93a5;font-size:12px}.ntf-evs label{display:inline-flex;gap:4px;align-items:center}
 .ntf-grp{margin-bottom:6px}.ntf-gh{display:flex;gap:6px;align-items:center;margin:4px 0;position:sticky;top:-6px;background:#0a0d14;padding:2px 0}
 .ntf-gh button{padding:1px 7px;font-size:11px}
 .ntf-q{max-width:200px}
@@ -586,3 +697,52 @@ const CSS = `
 .ntf-t .s-sent{color:#7fe6cf}.ntf-t .s-failed{color:#ff9b9b}.ntf-t .s-held{color:#f2c94c}
 @media (max-width:600px){.ntf{right:8px;left:8px;width:auto}}
 `;
+
+/** Entry / SL / TP lines with labels and a red / green zone on the right of the plot (snapshot only). */
+export function planLayer(p: TradePlan, tr: ChartTransform) {
+  return (g: CanvasRenderingContext2D, _w: number, h: number): void => {
+    const top = tr.priceTop ?? 0;
+    const bottom = Math.min(tr.priceBottom, h);
+    const right = tr.plotRight;
+    const fmt = (v: number) => String(Number(v.toPrecision(8)));
+    const yOf = (v: number) => tr.pToY(v);
+    const targets = p.targets?.length ? p.targets : p.target !== undefined ? [p.target] : [];
+    const zx = right * 0.72;
+    const clampY = (y: number) => Math.max(top + 8, Math.min(bottom - 8, y));
+    // Zones from the entry to the stop (red) and to the first target (green).
+    const ye = yOf(p.entry);
+    const zone = (to: number, color: string) => {
+      const y1 = clampY(ye), y2 = clampY(yOf(to));
+      g.fillStyle = color;
+      g.fillRect(zx, Math.min(y1, y2), right - zx, Math.abs(y2 - y1));
+    };
+    zone(p.stop, 'rgba(239,83,80,.16)');
+    if (targets[0] !== undefined) zone(targets[0], 'rgba(38,166,154,.16)');
+    const line = (v: number, color: string, text: string) => {
+      const y0 = yOf(v);
+      const off = y0 < top ? '▲ ' : y0 > bottom ? '▼ ' : '';
+      const y = Math.round(clampY(y0)) + 0.5;
+      g.strokeStyle = color;
+      g.lineWidth = 1.5;
+      g.setLineDash(off ? [3, 3] : [7, 4]);
+      g.beginPath();
+      g.moveTo(off ? zx : 0, y);
+      g.lineTo(right, y);
+      g.stroke();
+      g.setLineDash([]);
+      g.font = 'bold 11px Inter, system-ui, sans-serif';
+      const label = `${off}${text} ${fmt(v)}`;
+      const w = g.measureText(label).width + 10;
+      g.fillStyle = color;
+      g.fillRect(right - w - 4, y - 8, w, 16);
+      g.fillStyle = '#0a0c13';
+      g.textBaseline = 'middle';
+      g.fillText(label, right - w + 1, y);
+    };
+    g.save();
+    line(p.stop, '#ef5350', 'SL');
+    targets.slice(0, 3).forEach((t, i) => line(t, '#26a69a', targets.length > 1 ? `TP${i + 1}` : 'TP'));
+    line(p.entry, '#e0e0e0', p.side === 'long' ? 'BUY' : 'SELL');
+    g.restore();
+  };
+}

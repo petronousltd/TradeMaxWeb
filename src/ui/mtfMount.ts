@@ -18,6 +18,8 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { categoryOf } from '../setups/quantStudy';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { addSnapshotLayer } from '../notify/snapshot';
+import { getOutbox } from '../notify/outbox';
 
 const TFS: Array<{ tf: string; ms: number; bars: number }> = [
   { tf: '1D', ms: 86_400_000, bars: 150 },
@@ -184,8 +186,49 @@ ${note ? `<p class="mu">${esc(note)}</p>` : ''}
   );
 
   const prev = chart.overlay;
+  let lastTr: Parameters<NonNullable<typeof chart.overlay>>[1] | undefined;
+  // Telegram / WhatsApp / email image: the swing levels above or below the visible prices as edge tags (the ones
+  // in view are on the chart already), and the top-down read in the message.
+  addSnapshotLayer((g, _w, h) => {
+    const tr = lastTr;
+    if (!onChart || !reads.length || !tr) return;
+    const top = (tr.priceTop ?? 0) + 4;
+    const bottom = Math.min(tr.priceBottom, h) - 4;
+    let up = 0;
+    let down = 0;
+    g.save();
+    g.font = 'bold 11px Inter, system-ui, sans-serif';
+    g.textBaseline = 'middle';
+    for (const r of reads) {
+      if (!LEVEL_TFS.has(r.tf)) continue;
+      for (const [p, name] of [
+        [r.swingHigh, 'H'],
+        [r.swingLow, 'L'],
+      ] as const) {
+        if (p === undefined) continue;
+        const y = tr.pToY(p);
+        if (y >= top && y <= bottom) continue;
+        const above = y < top;
+        const text = `${above ? '▲' : '▼'} ${r.tf} swing ${name} ${fmtP(p)} (off screen)`;
+        const w = g.measureText(text).width + 10;
+        const yy = above ? top + 9 + up++ * 18 : bottom - 9 - down++ * 18;
+        g.fillStyle = 'rgba(19,23,34,.9)';
+        g.fillRect(tr.plotRight - w - 70, yy - 8, w, 16);
+        g.fillStyle = COLOR[r.tf];
+        g.fillText(text, tr.plotRight - w - 65, yy);
+      }
+    }
+    g.restore();
+  });
+  getOutbox().contexts.add(() => {
+    if (!onChart || !reads.length) return undefined;
+    const td = topDown(reads);
+    const lv = reads.filter((r) => LEVEL_TFS.has(r.tf)).map((r) => `${r.tf}: ${r.trend === 'up' ? '▲' : r.trend === 'down' ? '▼' : '◆'} swing H ${r.swingHigh !== undefined ? fmtP(r.swingHigh) : '—'} · L ${r.swingLow !== undefined ? fmtP(r.swingLow) : '—'}`);
+    return { head: `Top-down: bias ${td.bias} · alignment ${(td.alignment * 100).toFixed(0)} %`, lines: [...lv, ...(td.invalidation !== undefined ? [`Invalidation ${fmtP(td.invalidation)}`] : []), ...(td.targets.length ? [`Targets ${td.targets.map(fmtP).join(' · ')}`] : [])] };
+  });
   chart.overlay = (g, tr) => {
     prev?.(g, tr);
+    lastTr = tr;
     if (!onChart || !reads.length) return;
     try {
       const top = tr.priceTop ?? 0;

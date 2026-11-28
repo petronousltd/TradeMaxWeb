@@ -6,7 +6,7 @@
  * Used by src/notify/outbox.ts.
  */
 
-export type NotifyChannel = 'telegram' | 'whatsapp';
+export type NotifyChannel = 'telegram' | 'whatsapp' | 'email';
 export type NotifyKind = 'setup' | 'strategy' | 'drawing' | 'ide' | 'manual' | 'test';
 
 export interface PlanStake {
@@ -64,6 +64,8 @@ export interface NotifyEvent {
   entry?: boolean;
   /** The strategy's rules checker (✓ met · … waiting · ✗ failed) at the time of the alert. */
   rules?: { head: string; lines: string[] };
+  /** Chart context sent with the image (e.g. the Top-down MTF read and its swing levels). */
+  context?: { head: string; lines: string[] };
 }
 
 export const CAPTION_MAX = 1024;
@@ -173,6 +175,10 @@ function compose(e: NotifyEvent, m: Markup, compact: boolean): string {
     lines.push('', `📋 ${m.b(m.esc(`Rules — ${e.rules.head}`))}`);
     for (const l of e.rules.lines.slice(0, compact ? 6 : 14)) lines.push(m.esc(l));
   }
+  if (e.context?.lines.length) {
+    lines.push('', `🧭 ${m.b(m.esc(e.context.head))}`);
+    for (const l of e.context.lines.slice(0, compact ? 3 : 8)) lines.push(m.esc(l));
+  }
   if (e.body && !(compact && (p || e.rules))) lines.push('', m.esc(e.body.slice(0, compact ? 300 : 1500)));
   lines.push('');
   const meta = [e.feedLabel || e.feed ? `📡 ${m.esc(e.feedLabel || e.feed || '')}` : '', `🕒 ${utc(e.ts)}`].filter(Boolean).join(' · ');
@@ -183,6 +189,7 @@ function compose(e: NotifyEvent, m: Markup, compact: boolean): string {
 
 /** Caption (≤ 1024) and full text (≤ 4096) for one channel. Text equal to the caption = one message. */
 export function formatFor(channel: NotifyChannel, e: NotifyEvent): { caption: string; text: string } {
+  if (channel === 'email') return { caption: emailSubject(e), text: emailHtml(e) };
   const m = channel === 'telegram' ? HTML : WA;
   const full = compose(e, m, false);
   const text = full.length > TEXT_MAX ? cut(full, TEXT_MAX, channel) : full;
@@ -212,4 +219,22 @@ export function logLine(e: NotifyEvent): string {
   const p = e.plan;
   const t = p ? (p.target ?? p.targets?.[0]) : undefined;
   return p ? `${p.side.toUpperCase()} ${e.symbol ?? ''} @ ${fmtPx(p.entry, p.tick)} SL ${fmtPx(p.stop, p.tick)}${t != null ? ` TP ${fmtPx(t, p.tick)}` : ''} — ${e.title}` : `${e.title}${e.body ? ` — ${e.body}` : ''}`;
+}
+
+/** Email subject: "[TradeMax] LONG BTCUSDT · ICC — SIGNAL". */
+export function emailSubject(e: NotifyEvent): string {
+  const side = e.plan ? `${e.plan.side.toUpperCase()} ` : '';
+  return `[TradeMax] ${side}${e.symbol ? `${e.symbol} · ` : ''}${e.title}${e.status ? ` — ${e.status}` : ''}`.replace(/\s+/g, ' ').slice(0, 200);
+}
+
+/** Email body: the chart image (cid:chart, attached by the main process when sent) above the same plan as Telegram. */
+export function emailHtml(e: NotifyEvent): string {
+  const body = compose(e, HTML, false)
+    .split('\n')
+    .map((l) => (l ? l : '&nbsp;'))
+    .join('<br>');
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1b1f2a;max-width:760px">
+<img src="cid:chart" alt="" style="max-width:100%;border-radius:6px;display:block;margin:0 0 12px">
+<div style="background:#f6f8fb;border:1px solid #e2e6ee;border-radius:8px;padding:12px 14px">${body}</div>
+<p style="color:#7a8292;font-size:12px">Sent by TradeMax on your PC. Notification only — nothing was ordered.</p></div>`;
 }

@@ -9,6 +9,7 @@
 import type { EngineEvent } from '../setups/engine';
 import { inQuietHours, RateLimiter } from '../setups/notify';
 import { formatFor, logLine, NotifyChannel, NotifyEvent, NotifyKind } from './message';
+import { DEFAULT_STRATEGY_EVENTS } from './rules';
 
 export type { NotifyChannel, NotifyEvent } from './message';
 export type FilterKind = Exclude<NotifyKind, 'manual' | 'test'>;
@@ -30,6 +31,8 @@ export interface OutboxSettings {
   symbols: string;
   /** Setup monitor event types to forward. */
   setupEvents: Record<string, boolean>;
+  /** Per chart strategy: the stages to forward (e.g. POI·CISD → ['cisd']); a strategy not listed sends every alert. */
+  strategyEvents: Record<string, string[]>;
   image: ImageMode;
   quiet: { on: boolean; start: string; end: string };
   /** Max events per minute (all channels together). 0 = no limit (the main process still caps 30 / min / channel). */
@@ -52,11 +55,12 @@ export const SETUP_EVENTS: Array<[string, string]> = [
 ];
 
 export const DEFAULT_OUTBOX: OutboxSettings = {
-  channels: { telegram: false, whatsapp: false },
+  channels: { telegram: false, whatsapp: false, email: false },
   kinds: { setup: true, strategy: true, drawing: true, ide: true },
   strategies: { all: true, list: [] },
   feeds: { all: true, list: [] },
   symbols: '',
+  strategyEvents: { ...DEFAULT_STRATEGY_EVENTS },
   setupEvents: { forming: false, triggered: true, filled: true, tp: true, be: false, won: true, lost: true, closed: false, invalidated: false, expired: false },
   image: 'entries',
   quiet: { on: false, start: '22:00', end: '07:00' },
@@ -82,12 +86,14 @@ export interface ChannelStatus {
   configured: boolean;
   mode?: 'cloud' | 'callmebot';
   hint?: string;
+  host?: string;
   stored?: 'encrypted' | 'session' | 'none';
 }
 export interface NotifyStatus {
   desktop: boolean;
   telegram: ChannelStatus;
   whatsapp: ChannelStatus;
+  email?: ChannelStatus;
   error?: string;
 }
 export interface Transport {
@@ -125,7 +131,8 @@ const K_LOG = 'trademax.notifyOut.log.v1';
 const LOG_MAX = 200;
 const PAYLOAD_KEEP = 30;
 const AUTO_RETRY_MS = 15_000;
-const CHANNELS: NotifyChannel[] = ['telegram', 'whatsapp'];
+const CHANNELS: NotifyChannel[] = ['telegram', 'whatsapp', 'email'];
+export const CHANNEL_NAME: Record<NotifyChannel, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp', email: 'Email' };
 
 const B64_PREFIX = /^data:image\/png;base64,/;
 
@@ -143,7 +150,9 @@ export const normSym = (s: string) => s.toUpperCase().replace(/[^A-Z0-9:]/g, '')
 export function filterReason(e: OutEvent, s: OutboxSettings, now = new Date()): string | undefined {
   if (e.kind === 'manual' || e.kind === 'test') return undefined;
   if (!s.kinds[e.kind]) return `${e.kind} alerts are off`;
-  if (e.stage && s.setupEvents[e.stage] === false) return `“${e.stage}” events are off`;
+  if (e.kind === 'setup' && e.stage && s.setupEvents[e.stage] === false) return `“${e.stage}” events are off`;
+  const only = e.kind === 'strategy' ? s.strategyEvents?.[e.source] : undefined;
+  if (only && e.stage !== undefined && !only.includes(e.stage)) return `${e.source}: “${e.stage}” alerts are off (only ${only.join(', ') || 'none'})`;
   if (!s.strategies.all && !s.strategies.list.includes(e.source)) return `strategy “${e.source}” not selected`;
   if (!s.feeds.all && !(e.feed && s.feeds.list.includes(e.feed))) return `feed “${e.feed ?? '?'}” not selected`;
   const syms = s.symbols.split(',').map(normSym).filter(Boolean);
@@ -215,8 +224,13 @@ export class Outbox {
   readonly known = new Map<string, string>();
   /** Last filtered-out reason (shown in the panel). */
   lastSkip?: { ts: number; source: string; reason: string };
-  snapshot?: () => Promise<string | undefined>;
+  /** The last alerts the rules held back (newest first; Log tab). */
+  skipped: Array<{ ts: number; source: string; line: string; reason: string }> = [];
+  /** PNG of the chart for this event (base64); the event lets it draw the plan's entry / SL / TP lines. */
+  snapshot?: (e?: NotifyEvent) => Promise<string | undefined>;
   context?: () => ChartContext;
+  /** Chart context added to messages that carry the chart image (Top-down MTF read …). */
+  readonly contexts = new Set<() => { head: string; lines: string[] } | undefined>();
   /** Feed key → readable name (the #feed list). */
   feedLabelOf?: (feed: string) => string | undefined;
   private readonly limiter: RateLimiter;
@@ -245,6 +259,7 @@ export class Outbox {
       strategies: { ...d.strategies, ...saved.strategies, list: [...(saved.strategies?.list ?? [])] },
       feeds: { ...d.feeds, ...saved.feeds, list: [...(saved.feeds?.list ?? [])] },
       setupEvents: { ...d.setupEvents, ...saved.setupEvents },
+      strategyEvents: { ...d.strategyEvents, ...saved.strategyEvents },
       quiet: { ...d.quiet, ...saved.quiet },
     };
     this.limiter = new RateLimiter(this.settings.perMinute);
@@ -326,19 +341,21 @@ export class Outbox {
     try {
       if (!this.transport) return [];
       this.register([{ name: e.source, group: e.kind === 'setup' ? 'Setup monitor' : e.kind === 'drawing' ? 'Drawing alerts' : e.kind === 'ide' ? 'IDE scripts' : 'Indicators & strategies' }]);
-      const channels = this.activeChannels();
-      if (!channels.length) return [];
       const ctx = this.context?.() ?? {};
       const ev = this.withContext(e, ctx);
-      const why = filterReason(ev, this.settings, new Date(this.now()));
+      const channels = this.activeChannels();
+      const why = channels.length ? filterReason(ev, this.settings, new Date(this.now())) : 'no channel is connected and switched on';
       if (why) {
-        this.lastSkip = { ts: this.now(), source: ev.source, reason: why };
+        this.skip(ev, why);
         return [];
       }
       const t = this.now();
       if (ev.dedupeKey && ev.kind !== 'manual' && ev.kind !== 'test') {
         for (const [k, at] of this.recent) if (t - at > this.settings.dedupeSec * 1000) this.recent.delete(k);
-        if (this.recent.has(ev.dedupeKey)) return [];
+        if (this.recent.has(ev.dedupeKey)) {
+          this.skip(ev, `same alert already sent in the last ${this.settings.dedupeSec} s`);
+          return [];
+        }
         this.recent.set(ev.dedupeKey, t);
       }
       if (ev.kind !== 'manual' && ev.kind !== 'test' && !this.limiter.take(t)) {
@@ -346,6 +363,7 @@ export class Outbox {
       }
       const image = await this.imageFor(ev, ctx);
       if (!image.png && image.note) ev.body = [ev.body, image.note].filter(Boolean).join('\n');
+      if (image.png) ev.context ??= this.chartContext();
       return await Promise.all(channels.map((c) => this.deliver(buildPayload(c, ev, image.png), ev)));
     } catch (err) {
       console.warn('notify outbox:', err instanceof Error ? err.message : err);
@@ -360,6 +378,7 @@ export class Outbox {
     const ctx = this.context?.() ?? {};
     const ev = this.withContext(e, ctx);
     const image = this.settings.image === 'never' && e.kind !== 'manual' ? {} : await this.imageFor({ ...ev, entry: true }, ctx, true);
+    if (image.png) ev.context ??= this.chartContext();
     return Promise.all(channels.map((c) => this.deliver(buildPayload(c, ev, image.png), ev)));
   }
 
@@ -382,6 +401,40 @@ export class Outbox {
     this.changed();
   }
 
+  private chartContext(): { head: string; lines: string[] } | undefined {
+    for (const f of this.contexts) {
+      try {
+        const c = f();
+        if (c?.lines.length) return c;
+      } catch {
+        /* skip a broken provider */
+      }
+    }
+    return undefined;
+  }
+
+  private skip(e: NotifyEvent, reason: string): void {
+    this.lastSkip = { ts: this.now(), source: e.source, reason };
+    this.skipped.unshift({ ts: this.now(), source: e.source, line: logLine(e).slice(0, 160), reason });
+    if (this.skipped.length > 30) this.skipped.length = 30;
+    this.changed();
+  }
+
+  /**
+   * A sample alert for `source` sent through emit() — the same rules a real alert meets (channel, alert type, strategy,
+   * feed, symbol, quiet hours, limit). Resolves with what happened: sent / held / failed, or the rule that blocked it.
+   */
+  async checkRealPath(source: string, kind: 'setup' | 'strategy' | 'drawing' | 'ide'): Promise<{ ok: boolean; text: string }> {
+    const before = this.lastSkip;
+    const res = await this.emit({ kind, stage: kind === 'setup' ? 'triggered' : undefined, source, title: `${source} — rules check (sample, not a real signal)`, status: 'RULES CHECK', body: 'Sent through the same rules as a real alert from this strategy: if you got this, its real alerts reach you too.', ts: this.now(), entry: true, dedupeKey: `check|${source}|${this.now()}|${this.seq}` });
+    if (res.length) {
+      const bad = res.filter((x) => x.status !== 'sent');
+      return bad.length ? { ok: false, text: bad.map((x) => `${x.channel}: ${x.status}${x.error ? ` — ${x.error}` : ''}`).join(' · ') } : { ok: true, text: `Sent to ${res.map((x) => CHANNEL_NAME[x.channel]).join(' + ')} — real alerts from ${source} will reach you.` };
+    }
+    const why = this.lastSkip !== before ? this.lastSkip?.reason : undefined;
+    return { ok: false, text: `Blocked: ${why ?? 'not sent'} — real alerts from ${source} would be held back the same way.` };
+  }
+
   /** Fills symbol / feed / timeframe from the chart when the trigger did not give them; feed keys get their name. */
   private withContext(e: OutEvent, ctx: ChartContext): OutEvent {
     const feed = e.feed ?? ctx.feed;
@@ -397,7 +450,7 @@ export class Outbox {
     const feedOk = !e.feed || !ctx.feed || e.feed === ctx.feed;
     if (!symOk || !feedOk) return { note: `(no chart image: the chart shows ${ctx.symbol ?? 'another market'}, not this one)` };
     try {
-      const png = await this.snapshot();
+      const png = await this.snapshot(e);
       return png ? { png } : {};
     } catch {
       return {};

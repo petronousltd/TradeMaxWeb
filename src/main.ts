@@ -891,7 +891,7 @@ import { mountSetupMonitor } from './ui/setupMonitorMount';
 const setupsHandle = mountSetupMonitor({ app, chart });
 // Tools → Notifications: Telegram / WhatsApp with the chart image and trade plan (strategy + feed multi-select).
 import { mountNotify } from './ui/notifyMount';
-mountNotify({ app, setups: setupsHandle });
+mountNotify({ app, chart, setups: setupsHandle });
 // Tools → Strategies: every setup strategy in one dropdown, drawn on the chart when enabled.
 import { mountStrategiesTools } from './ui/strategiesToolsMount';
 mountStrategiesTools({ setups: setupsHandle });

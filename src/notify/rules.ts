@@ -51,6 +51,29 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'TradMax', match: /^\W{0,3}\s*TRADMAX ·/i },
 ];
 
+export interface StrategyEventDef {
+  id: string;
+  label: string;
+  match: RegExp;
+}
+/** Strategies whose alerts have stages the user can pick (Monitor tab chips under the strategy). */
+export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
+  'POI·CISD': [
+    { id: 'leg', label: 'HTF break of structure', match: /"event":"PC_LEG"/ },
+    { id: 'mit', label: 'POI mitigated', match: /"event":"PC_MITIGATED"/ },
+    { id: 'sweep', label: 'Sweep', match: /"event":"PC_SWEEP"/ },
+    { id: 'cisd', label: 'CISD', match: /"event":"PC_CISD"|·\s+(LONG |SHORT )?CISD\b/ },
+    { id: 'fill', label: 'Filled', match: /"event":"PC_FILLED"/ },
+    { id: 'exit', label: 'TP / SL', match: /"event":"PC_(TP|SL)"/ },
+  ],
+};
+/** Default stages per strategy (POI·CISD: only when the CISD shows). */
+export const DEFAULT_STRATEGY_EVENTS: Record<string, string[]> = { 'POI·CISD': ['cisd'] };
+/** Which of the strategy's stages this alert text is (undefined = no stages for this strategy, or none matched). */
+export function eventOfText(strategy: string, text: string): string | undefined {
+  return STRATEGY_EVENTS[strategy]?.find((e) => e.match.test(text))?.id;
+}
+
 /** The ribbon strategy that wrote this event text (undefined = not a chart strategy alert). */
 export function strategyOfText(text: string): string | undefined {
   const t = text.trimStart();

@@ -11,6 +11,7 @@ const main = require('../electron/notifyOut.cjs') as {
   registerNotifyOut: (d: unknown) => void;
   checkTelegram: (c: unknown) => { value?: unknown; error?: string };
   checkWhatsApp: (c: unknown) => { value?: { to: string; phoneId?: string }; error?: string };
+  checkEmail: (c: unknown) => { value?: Record<string, unknown>; error?: string };
   checkSend: (p: unknown) => { value?: { image?: Buffer; caption: string }; error?: string };
   multipart: (f: Record<string, string | undefined>, file?: { field: string; name: string; type: string; data: Buffer }) => { body: Buffer; type: string };
 };
@@ -342,5 +343,141 @@ describe('chart strategies: names, plan from the alert, rules checker', () => {
     const s = { ...DEFAULT_OUTBOX, strategies: { all: false, list: ['ICC', 'CRT'] } };
     expect(filterReason({ kind: 'strategy', source: 'ICC', title: 'ICC', ts: 0 }, s)).toBeUndefined();
     expect(filterReason({ kind: 'strategy', source: 'MSNR', title: 'MSNR', ts: 0 }, s)).toMatch(/not selected/);
+  });
+});
+
+import { eventOfText } from '../src/notify/rules';
+
+describe('POI·CISD: only when the CISD shows', () => {
+  const line = (ev: string, words: string) => `POI·CISD · GC-PERP 15m · ${words} · {"event":"${ev}","symbol":"GC-PERP"}`;
+  it('reads the stage of each POI·CISD alert', () => {
+    expect(eventOfText('POI·CISD', line('PC_CISD', 'CISD · BUY limit 3680 · SL 3670 · TP 3710'))).toBe('cisd');
+    expect(eventOfText('POI·CISD', line('PC_SWEEP', 'Mitigation low swept 3675 · waiting for the CISD'))).toBe('sweep');
+    expect(eventOfText('POI·CISD', line('PC_LEG', '1h bullish BOS 3700'))).toBe('leg');
+    expect(eventOfText('POI·CISD', 'POI·CISD scan · GC 15m · LONG CISD · x')).toBe('cisd');
+    expect(eventOfText('ICC', 'ICC · x')).toBeUndefined();
+  });
+  it('default: the CISD goes out, the other stages are held back', () => {
+    const s = DEFAULT_OUTBOX;
+    expect(s.strategyEvents['POI·CISD']).toEqual(['cisd']);
+    expect(filterReason({ kind: 'strategy', stage: 'cisd', source: 'POI·CISD', title: 'x', ts: 0 } as never, s)).toBeUndefined();
+    expect(filterReason({ kind: 'strategy', stage: 'sweep', source: 'POI·CISD', title: 'x', ts: 0 } as never, s)).toMatch(/sweep/);
+    expect(filterReason({ kind: 'strategy', stage: 'fill', source: 'ICC', title: 'x', ts: 0 } as never, s)).toBeUndefined();
+  });
+});
+
+describe('check a real alert (full rules path)', () => {
+  it('says sent, or names the rule that blocks it, and lists held-back alerts', async () => {
+    const { t, sent } = fakeTransport();
+    const ob = new Outbox(t, memKV(), () => Date.UTC(2026, 10, 28, 12));
+    ob.context = () => ({ symbol: 'GC-PERP', feed: 'vest' });
+    await ob.refreshStatus();
+    expect((await ob.checkRealPath('ICC', 'strategy')).text).toMatch(/no channel/);
+    ob.settings.channels.telegram = true;
+    ob.settings.feeds = { all: false, list: ['deriv', 'vest'] };
+    const ok = await ob.checkRealPath('ICC', 'strategy');
+    expect(ok.ok).toBe(true);
+    expect(sent[0].text).toContain('rules check');
+    ob.settings.feeds = { all: false, list: ['deriv'] };
+    const bad = await ob.checkRealPath('ICC', 'strategy');
+    expect(bad.ok).toBe(false);
+    expect(bad.text).toMatch(/feed “vest” not selected/);
+    expect(ob.skipped[0].reason).toMatch(/feed/);
+  });
+});
+
+describe('POI·CISD prefix is not a CISD', () => {
+  it('fill and TP lines keep their own stage', () => {
+    expect(eventOfText('POI·CISD', 'POI·CISD · GC 15m · BUY filled 3680 · {"event":"PC_FILLED"}')).toBe('fill');
+    expect(eventOfText('POI·CISD', 'POI·CISD · GC 15m · TP +2R · {"event":"PC_TP"}')).toBe('exit');
+  });
+});
+
+import net from 'node:net';
+const mail = require('../electron/notifyEmail.cjs') as {
+  buildMime: (o: { from: string; to: string; subject: string; html: string; png?: Buffer; now?: Date; id?: string }) => string;
+  smtpSend: (o: Record<string, unknown>) => Promise<boolean>;
+};
+
+describe('email alerts', () => {
+  it('subject and HTML body carry the plan and the inline chart', () => {
+    const { caption, text } = formatFor('email', plan);
+    expect(caption).toBe('[TradeMax] LONG BTCUSDT · Prop long — TRADE PLAN');
+    expect(text).toContain('<img src="cid:chart"');
+    expect(text).toContain('Entry <code>67,250.00</code>');
+    expect(text).toContain('stake <b>$622.69</b>');
+  });
+
+  it('MIME: encoded subject, HTML + text parts, the PNG inline as cid:chart', () => {
+    const m = mail.buildMime({ from: 'me@gmail.com', to: 'me@gmail.com', subject: '[TradeMax] LONG · ICC — SIGNAL', html: '<b>Entry</b> 1', png: Buffer.from(PNG, 'base64'), id: 'x1', now: new Date(Date.UTC(2026, 10, 28)) });
+    expect(m).toContain('Subject: =?UTF-8?B?');
+    expect(m).toContain('Content-Type: multipart/related; boundary="rel_x1"');
+    expect(m).toContain('Content-Type: text/html; charset=UTF-8');
+    expect(m).toContain('Content-ID: <chart>');
+    expect(m.split('\r\n').every((l) => l.length <= 998 && !l.startsWith('.'))).toBe(true);
+    expect(Buffer.from(m.split('Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n')[1].split('\r\n--')[0].replace(/\r\n/g, ''), 'base64').toString()).toBe('Entry 1');
+  });
+
+  it('SMTP conversation: EHLO, AUTH PLAIN, MAIL, RCPT, DATA', async () => {
+    const seen: string[] = [];
+    const server = net.createServer((c) => {
+      let data = false;
+      let buf = '';
+      c.write('220 test ESMTP\r\n');
+      c.on('data', (d) => {
+        buf += d.toString();
+        let i;
+        while ((i = buf.indexOf('\r\n')) >= 0) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (data) {
+            if (line === '.') {
+              data = false;
+              c.write('250 queued\r\n');
+            }
+            continue;
+          }
+          seen.push(line.split(' ')[0]);
+          if (line.startsWith('EHLO')) c.write('250-test\r\n250 AUTH PLAIN\r\n');
+          else if (line.startsWith('AUTH PLAIN')) c.write(Buffer.from(line.slice(11), 'base64').toString() === '\0me@x.com\0pw12' ? '235 ok\r\n' : '535 bad\r\n');
+          else if (line.startsWith('MAIL') || line.startsWith('RCPT')) c.write('250 ok\r\n');
+          else if (line === 'DATA') {
+            data = true;
+            c.write('354 go\r\n');
+          } else if (line === 'QUIT') c.end('221 bye\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as net.AddressInfo).port;
+    const connect = () => net.connect({ host: '127.0.0.1', port });
+    const mime = mail.buildMime({ from: 'me@x.com', to: 'me@x.com', subject: 's', html: 'h' });
+    await expect(mail.smtpSend({ host: 'x', port: 465, user: 'me@x.com', pass: 'pw12', from: 'me@x.com', to: 'me@x.com', mime, connect })).resolves.toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seen).toEqual(['EHLO', 'AUTH', 'MAIL', 'RCPT', 'DATA', 'QUIT']);
+    await expect(mail.smtpSend({ host: 'x', port: 465, user: 'me@x.com', pass: 'wrong', from: 'me@x.com', to: 'me@x.com', mime, connect })).rejects.toThrow(/app password/);
+    server.close();
+  });
+
+  it('main process: email settings checked, password encrypted and never returned', async () => {
+    expect(main.checkEmail({ host: 'smtp.gmail.com', port: 465, user: 'me@gmail.com', pass: 'abcd efgh ijkl mnop', to: '' }).value).toMatchObject({ to: 'me@gmail.com', from: 'me@gmail.com', pass: 'abcdefghijklmnop' });
+    expect(main.checkEmail({ host: 'smtp.gmail.com', port: 25, user: 'a', pass: 'abcd', to: 'a@b.co' }).error).toMatch(/465/);
+    const handlers = new Map<string, (...a: unknown[]) => unknown>();
+    const sentMail: Array<Record<string, unknown>> = [];
+    main.registerNotifyOut({
+      ipcMain: { handle: (n: string, f: (...a: unknown[]) => unknown) => handlers.set(n, f) },
+      net: { fetch: vi.fn() },
+      safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(`enc:${s}`), decryptString: (b: Buffer) => b.toString().slice(4) },
+      userData: fs.mkdtempSync(path.join(os.tmpdir(), 'tmmail-')),
+      smtp: async (o: Record<string, unknown>) => (sentMail.push(o), true),
+    });
+    const call = (n: string, ...a: unknown[]) => handlers.get(n)!({}, ...a) as Promise<Record<string, unknown>>;
+    const st = await call('notify-set', 'email', { host: 'smtp.gmail.com', port: 465, user: 'me@gmail.com', pass: 'secretapppass', to: 'me@gmail.com' });
+    expect(JSON.stringify(st)).not.toContain('secretapppass');
+    expect((st.email as { configured: boolean }).configured).toBe(true);
+    const r = await call('notify-send', buildPayload('email', plan, PNG));
+    expect(r.ok).toBe(true);
+    expect(String(sentMail[0].mime)).toContain('Content-ID: <chart>');
+    expect(sentMail[0]).toMatchObject({ host: 'smtp.gmail.com', port: 465, to: 'me@gmail.com' });
   });
 });

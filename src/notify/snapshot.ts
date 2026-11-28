@@ -9,6 +9,15 @@ import { tfText } from './message';
 
 const MAX_W = 1600;
 
+/** Draws extra marks on the snapshot only, in the main chart's CSS pixels (w × h = the chart's size). */
+export type SnapshotLayer = (g: CanvasRenderingContext2D, w: number, h: number) => void;
+const snapLayers = new Set<SnapshotLayer>();
+/** E.g. the Top-down MTF swing levels that sit off the visible price range (src/ui/mtfMount.ts). */
+export function addSnapshotLayer(fn: SnapshotLayer): () => void {
+  snapLayers.add(fn);
+  return () => snapLayers.delete(fn);
+}
+
 export function chartPng(ctx: ChartContext = {}, root: ParentNode = document): string | undefined {
   const main = root.querySelector<HTMLCanvasElement>('#chart');
   if (!main || !main.width || !main.height) return undefined;
@@ -36,6 +45,16 @@ export function chartPng(ctx: ChartContext = {}, root: ParentNode = document): s
     } catch {
       /* a tainted / lost canvas is skipped */
     }
+  }
+  for (const L of snapLayers) {
+    g.save();
+    g.scale(scale, scale);
+    try {
+      L(g, base.width, base.height);
+    } catch {
+      /* a broken layer must not stop the image */
+    }
+    g.restore();
   }
   const y = o.height - footer;
   g.fillStyle = '#11151f';

@@ -1,14 +1,16 @@
 // Telegram / WhatsApp notifications (Tools → Notifications). Notifications only: nothing here can place a trade.
 //
 // The renderer sends { channel, text, caption, image } (image = a PNG of the chart as base64). This module adds the
-// user's credentials and calls one of three fixed hosts:
+// user's credentials and calls one of these hosts:
 //   Telegram Bot API          https://api.telegram.org          (bot token + chat id)
 //   WhatsApp Cloud API (Meta) https://graph.facebook.com        (access token + phone number id + recipient)
 //   CallMeBot WhatsApp        https://api.callmebot.com         (phone + api key; text only, no images)
+//   Email (SMTP)              the user's mail server, TLS 465 / STARTTLS 587 (app password; electron/notifyEmail.cjs)
 // Credentials are encrypted with the OS keychain (safeStorage) in userData/notify.json, kept in memory for this
 // session only when encryption is unavailable, never logged and never sent back to the renderer (status reports
 // only "configured" and a masked hint). Error texts are scrubbed of anything that could echo a secret.
 const fs = require('node:fs');
+const { buildMime, smtpSend } = require('./notifyEmail.cjs');
 const path = require('node:path');
 
 const TG_HOST = 'https://api.telegram.org';
@@ -22,6 +24,9 @@ const WA_TOKEN_RE = /^[A-Za-z0-9_\-.|]{20,1024}$/;
 const WA_PHONE_ID_RE = /^\d{6,20}$/;
 const PHONE_RE = /^\d{7,15}$/;
 const CMB_KEY_RE = /^[A-Za-z0-9]{4,40}$/;
+const HOST_RE = /^(?=.{4,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/i;
+const EMAIL_RE = /^[^\s@<>()",;:]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+const MAX_HTML = 200_000;
 
 const MAX_TEXT = 4096;
 const MAX_CAPTION = 1024;
@@ -64,13 +69,30 @@ function checkWhatsApp(c) {
   return { value: { mode, apiKey, to } };
 }
 
+/** Validates email (SMTP) settings: host, port 465 / 587, user, app password, recipient. */
+function checkEmail(c) {
+  const host = String((c && c.host) ?? '').trim().toLowerCase();
+  const port = Number(c && c.port);
+  const user = String((c && c.user) ?? '').trim();
+  const pass = String((c && c.pass) ?? '').replace(/\s+/g, '');
+  const to = String((c && c.to) ?? '').trim() || user;
+  if (!HOST_RE.test(host)) return { error: 'The SMTP server looks like smtp.gmail.com.' };
+  if (port !== 465 && port !== 587) return { error: 'Use port 465 (TLS) or 587 (STARTTLS).' };
+  if (!user || user.length > 254) return { error: 'Type the email account (user name) to sign in with.' };
+  if (pass.length < 4 || pass.length > 200) return { error: 'Paste the app password for that account.' };
+  if (!EMAIL_RE.test(to)) return { error: 'The “send to” address does not look like an email address.' };
+  const from = EMAIL_RE.test(user) ? user : to;
+  return { value: { host, port, user, pass, from, to } };
+}
+
 /** Checks the renderer's send request; returns the cleaned request or an error text. */
 function checkSend(p) {
   if (!p || typeof p !== 'object') return { error: 'Bad request.' };
-  const channel = p.channel === 'telegram' || p.channel === 'whatsapp' ? p.channel : undefined;
+  const channel = p.channel === 'telegram' || p.channel === 'whatsapp' || p.channel === 'email' ? p.channel : undefined;
   if (!channel) return { error: 'Unknown channel.' };
-  const text = String(p.text ?? '').slice(0, MAX_TEXT);
-  const caption = String(p.caption ?? '').slice(0, MAX_CAPTION);
+  // Email: caption = subject, text = the HTML body.
+  const text = String(p.text ?? '').slice(0, channel === 'email' ? MAX_HTML : MAX_TEXT);
+  const caption = String(p.caption ?? '').slice(0, channel === 'email' ? 300 : MAX_CAPTION);
   let image;
   if (p.image != null && p.image !== '') {
     const b64 = String(p.image).replace(/^data:image\/png;base64,/, '');
@@ -104,18 +126,18 @@ function multipart(fields, file) {
 /**
  * @param {{ ipcMain: any, net: { fetch: typeof fetch }, safeStorage: any, userData: string, now?: () => number }} deps
  */
-function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Date.now() }) {
+function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Date.now(), smtp = smtpSend }) {
   const file = path.join(userData, 'notify.json');
   /** @type {{ telegram?: { enc: string }, whatsapp?: { enc: string } }} */
   let disk = {};
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (const ch of ['telegram', 'whatsapp']) if (raw && raw[ch] && typeof raw[ch].enc === 'string') disk[ch] = { enc: raw[ch].enc };
+    for (const ch of ['telegram', 'whatsapp', 'email']) if (raw && raw[ch] && typeof raw[ch].enc === 'string') disk[ch] = { enc: raw[ch].enc };
   } catch {
     /* first run */
   }
   const session = new Map();
-  const sent = { telegram: [], whatsapp: [] };
+  const sent = { telegram: [], whatsapp: [], email: [] };
 
   const encOk = () => {
     try {
@@ -145,9 +167,9 @@ function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Da
   };
   const secrets = () => {
     const out = [];
-    for (const ch of ['telegram', 'whatsapp']) {
+    for (const ch of ['telegram', 'whatsapp', 'email']) {
       const c = creds(ch);
-      if (c) for (const k of ['token', 'apiKey']) if (c[k]) out.push(String(c[k]));
+      if (c) for (const k of ['token', 'apiKey', 'pass']) if (c[k]) out.push(String(c[k]));
     }
     return out;
   };
@@ -160,11 +182,13 @@ function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Da
   const status = () => {
     const tg = creds('telegram');
     const wa = creds('whatsapp');
+    const em = creds('email');
     const stored = (ch) => (session.has(ch) ? 'session' : disk[ch] ? 'encrypted' : 'none');
     return {
       desktop: true,
       telegram: tg ? { configured: true, hint: mask(tg.chatId), stored: stored('telegram') } : { configured: false, stored: 'none' },
       whatsapp: wa ? { configured: true, mode: wa.mode, hint: mask(wa.to), stored: stored('whatsapp') } : { configured: false, stored: 'none' },
+      email: em ? { configured: true, hint: `${String(em.to).slice(0, 2)}•••@${String(em.to).split('@')[1] || ''}`, host: em.host, stored: stored('email') } : { configured: false, stored: 'none' },
     };
   };
   const save = (ch, value) => {
@@ -275,12 +299,12 @@ function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Da
   ipcMain.handle('notify-status', () => status());
 
   ipcMain.handle('notify-set', (_e, ch, value) => {
-    if (ch !== 'telegram' && ch !== 'whatsapp') return { ...status(), error: 'Unknown channel.' };
+    if (ch !== 'telegram' && ch !== 'whatsapp' && ch !== 'email') return { ...status(), error: 'Unknown channel.' };
     if (value == null || value === '') {
       save(ch, undefined);
       return status();
     }
-    const r = ch === 'telegram' ? checkTelegram(value) : checkWhatsApp(value);
+    const r = ch === 'telegram' ? checkTelegram(value) : ch === 'email' ? checkEmail(value) : checkWhatsApp(value);
     if (r.error) return { ...status(), error: r.error };
     save(ch, r.value);
     return status();
@@ -310,10 +334,15 @@ function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Da
     if (r.error) return { ok: false, error: r.error };
     const req = r.value;
     const c = creds(req.channel);
-    if (!c) return { ok: false, error: req.channel === 'telegram' ? 'Connect Telegram first.' : 'Connect WhatsApp first.' };
+    if (!c) return { ok: false, error: `Connect ${req.channel === 'telegram' ? 'Telegram' : req.channel === 'email' ? 'email' : 'WhatsApp'} first.` };
     const held = gate(req.channel);
     if (held) return { ok: false, error: held, retryable: true };
     try {
+      if (req.channel === 'email') {
+        const mime = buildMime({ from: c.from, to: c.to, subject: req.caption || 'TradeMax alert', html: req.text || req.caption, png: req.image });
+        await smtp({ host: c.host, port: c.port, user: c.user, pass: c.pass, from: c.from, to: c.to, mime });
+        return { ok: true, imageSent: !!req.image };
+      }
       if (req.channel === 'telegram') await tgSend(c, req);
       else if (c.mode === 'callmebot') await cmbSend(c, req);
       else await waSend(c, req);
@@ -324,4 +353,4 @@ function registerNotifyOut({ ipcMain, net, safeStorage, userData, now = () => Da
   });
 }
 
-module.exports = { registerNotifyOut, checkTelegram, checkWhatsApp, checkSend, multipart };
+module.exports = { registerNotifyOut, checkTelegram, checkWhatsApp, checkEmail, checkSend, multipart };
