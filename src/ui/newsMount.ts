@@ -48,6 +48,7 @@ import {
   type TypeStats,
 } from '../analysis/newsImpact';
 import { fetchOptionChain } from '../analysis/options';
+import { fetchSymbols, type SymbolInfo } from '../feeds/symbols';
 import { loadRange } from '../report/data';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
@@ -204,6 +205,45 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
   let cache: { key: string; evs: Array<{ ev: NewsEvent; row?: Row }> } | undefined;
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const chartSym = () => (document.getElementById('symbol') as HTMLInputElement | null)?.value ?? '';
+  // ── Asset picker: every symbol of the active feed (searchable), reloaded when the feed changes ──
+  const feedList: { kind: string; syms: SymbolInfo[]; loading: boolean; error?: string } = { kind: '', syms: [], loading: false };
+  const feedSet = new Set<string>();
+  const dl = document.createElement('datalist');
+  dl.id = 'nwAssetList';
+  document.body.append(dl);
+  const feedName = (k: string) => k.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const loadFeedSymbols = async (): Promise<void> => {
+    const k = kindNow();
+    if (feedList.loading || (feedList.kind === k && feedList.syms.length)) return;
+    feedList.loading = true;
+    feedList.kind = k;
+    try {
+      const l = await fetchSymbols(k);
+      if (kindNow() !== k) return;
+      feedList.syms = l.symbols;
+      feedList.error = l.fallback ? l.error || 'live list unavailable' : undefined;
+    } catch (e) {
+      feedList.syms = [];
+      feedList.error = String((e as Error)?.message || e);
+    } finally {
+      feedList.loading = false;
+    }
+    feedSet.clear();
+    for (const x of feedList.syms) feedSet.add(x.symbol);
+    // Grouped by venue category, in the feed's own activity / volume order.
+    const groups = new Map<string, SymbolInfo[]>();
+    for (const x of feedList.syms) {
+      const g = x.market || '';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g)!.push(x);
+    }
+    const opt = (x: SymbolInfo) => {
+      const label = [x.name || (x.base && x.quote ? `${x.base}/${x.quote}` : ''), x.market ? x.market.replace(/_/g, ' ') : '', assetCurrencies(x.symbol).map((c) => c.cur).join('·')].filter(Boolean).join(' — ');
+      return `<option value="${esc(x.symbol)}" label="${esc(label)}">${esc(label)}</option>`;
+    };
+    dl.innerHTML = [...groups.values()].flat().map(opt).join('');
+    if (!view.hidden) render();
+  };
   const rangeNow = (): [number, number] => {
     const now = Date.now();
     const r = U.range;
@@ -252,7 +292,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   /** The feed that serves a symbol: Deriv for frx… / synthetics, Bitfinex for t…, OKX for …-SWAP, else the chart's. */
-  const kindFor = (sym: string) => (/^(frx|cry|R_|1HZ|BOOM|CRASH|JD|stpRNG)/i.test(sym) ? 'deriv' : /^t[A-Z0-9]{6,}/.test(sym) ? 'bitfinex' : /-SWAP$|-USDT$/i.test(sym) ? 'okx' : kindNow());
+  const kindFor = (sym: string) => (feedSet.has(sym) && feedList.kind === kindNow() ? kindNow() : /^(frx|cry|R_|1HZ|BOOM|CRASH|JD|stpRNG)/i.test(sym) ? 'deriv' : /^t[A-Z0-9]{6,}/.test(sym) ? 'bitfinex' : /-SWAP$|-USDT$/i.test(sym) ? 'okx' : kindNow());
   const refresh = async (force = false): Promise<void> => {
     if (busy) {
       pending = true;
@@ -644,7 +684,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const curs = assetCurrencies(asset.symbol || U.asset || chartSym());
     const active = filter.type || filter.cls || filter.cell || filter.cur;
     const head = `<div class="nw-head"><h2>📰 News</h2>
-      <label>Asset <input data-nw="asset" value="${esc(U.asset || chartSym())}" placeholder="chart symbol" style="width:110px" title="Blank = the chart's symbol"></label>
+      <label title="Pick any symbol of the active feed (type to search by symbol or name), or ⌂ for the chart's symbol">Asset <input data-nw="asset" list="nwAssetList" value="${esc(U.asset || chartSym())}" placeholder="search ${esc(feedName(kindNow()))}…" style="width:150px" autocomplete="off"><button data-nw="assetChart" title="Use the chart's symbol (${esc(chartSym())})">⌂</button><span class="nw-m">${feedList.loading ? 'loading symbols…' : feedList.kind === kindNow() && feedList.syms.length ? `${esc(feedName(feedList.kind))} · ${feedList.syms.length} symbols${feedList.error ? ' (built-in list)' : ''}` : feedList.error ? 'symbol list unavailable — type a symbol' : feedList.kind === kindNow() ? 'this feed has no symbol list — type a symbol' : ''}</span></label>
       <span class="nw-seg">${(['today', 'week', 'lastweek', '30d', 'custom'] as RangeKind[]).map((k) => `<button data-nw="range" data-k="${k}" class="${U.range.kind === k ? 'nw-on' : ''}">${{ today: 'Today', week: 'This week', lastweek: 'Last week', '30d': '30 days', custom: 'Custom' }[k]}</button>`).join('')}</span>
       <button data-nw="prev" title="One week back">◀</button><input type="date" data-nw="from" value="${wallDate(from)}"><span>→</span><input type="date" data-nw="to" value="${wallDate(to - 1)}"><button data-nw="next" title="One week forward">▶</button>
       <label title="Every time on this tab, the Today / week ranges and the dates follow this zone">Time zone <select data-nw="tz">${NEWS_TZS.map(([k, l]) => `<option value="${k}" ${TZ === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -698,6 +738,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
       <div class="nw-card nw-wide"><h4>Methodology</h4><p class="nw-m">σ = standard deviation of 1-minute log returns from 120 to 5 minutes before the release. Move Δh = ln(close at +h ÷ P0), P0 = the open of the release minute; z = Δh ÷ (σ√h). Spike = the largest excursion in the first 15 minutes in σ√15 units. Bull / bear trap = a spike ≥ 2.5 (σ√15) followed within 60 minutes by a close back through P0 by ≥ 50 % of the spike; fake breakout = a close outside the 30-minute pre-news range that is ≥ 2.5 σ√15 from P0, then back inside on the other side of P0; whipsaw = both spikes ≥ 2.5. At 2.5 a pure random walk triggers a spike only ≈ 1.2 % of the time per side, so traps are real events, not noise. Decay: mean |return| ÷ σ in 5-minute buckets, the excess over the normal √(2/π), fitted to A·e^(−t/τ); half-life = τ·ln 2. Calculus: a least-squares quadratic of the move (in σ) over the first 15 minutes gives the velocity and acceleration. Event study: the same clock minute on up to 10 earlier days without a release of these currencies within 90 minutes; p = (1 + #controls ≥ observed) ÷ (1 + n); variance share = 1 − median control² ÷ observed². Forecasts: the median |z15| of the same event type on this asset × the current σ√15; P(trap) and P(continue) as Beta(1 + k, 1 + n − k) posteriors with 90 % intervals. Gamma (BTC / ETH): Deribit options, dealer gamma flip by the naive convention (positioning assumed, not observed). Times are shown in the zone picked at the top (daylight saving handled by the browser’s time-zone data); every measurement runs on exact UTC timestamps. Calendar: ForexFactory’s free weekly feed (no actuals) + every stored week + CSV imports. Measured, not promised.</p></div></div>`;
     const dr = drill ? rows.find((r) => r.ev.id === drill) : undefined;
     const scroll = view.querySelector('.nw-body')?.scrollTop ?? 0;
+    if (feedList.kind !== kindNow() && !feedList.loading) void loadFeedSymbols();
     view.innerHTML = `${head}<div class="nw-body">${kpis}${dr ? drillHtml(dr) : ''}${charts}${table}${statsHtml}</div>`;
     const body = view.querySelector('.nw-body');
     if (body && !dr) body.scrollTop = scroll;
@@ -754,6 +795,10 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
       else if (a === 'range') {
         const [f0, t0] = rangeNow();
         U.range = { kind: k as RangeKind, from: f0, to: t0 };
+        saveUi();
+        void refresh();
+      } else if (a === 'assetChart') {
+        U.asset = '';
         saveUi();
         void refresh();
       } else if (a === 'prev' || a === 'next') {

@@ -194,7 +194,7 @@ contextBridge.exposeInMainWorld('trademaxAi', {
   setKey: (key) => ipcRenderer.invoke('ai-set-key', String(key ?? '')),
   setModel: (id) => ipcRenderer.invoke('ai-set-model', String(id ?? '')),
   models: () => ipcRenderer.invoke('ai-models'),
-  forecast: (req) => ipcRenderer.invoke('ai-forecast', { system: String(req?.system ?? ''), user: String(req?.user ?? '') }),
+  forecast: (req) => ipcRenderer.invoke('ai-forecast', { system: String(req?.system ?? ''), user: String(req?.user ?? ''), maxTokens: Number(req?.maxTokens) || undefined }),
   /** NVIDIA kumo-relational prediction (request built from market data; returns { result } or { error }). */
   kumo: (payload) => ipcRenderer.invoke('ai-kumo', JSON.parse(JSON.stringify(payload ?? {}))),
 });

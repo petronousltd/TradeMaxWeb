@@ -1047,6 +1047,8 @@ lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, char
 lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
 lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
 lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
+// IDE ribbon tab: code, test, debug and chart your own scripts; lessons, app tours and Kumo AI.
+lazyMounts.push(import('./ui/ideMount').then((m) => m.mountIde({ app, chart })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';

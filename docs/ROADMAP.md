@@ -645,6 +645,36 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.89 — IDE tab: write, test and debug your own indicators and strategies (TMScript, JavaScript, Pine import), lessons, app tours, Kumo AI
+
+- New IDE ribbon tab (src/ui/ideMount.ts, engine src/ide/): three languages that all run on one bar-by-bar runtime —
+  TMScript (Pine-like: indentation blocks, var, x[1] history, functions, tuples, switch, named arguments),
+  JavaScript with a Pine-style API, and Pine Script v4 / v5 import (v4 names upgraded; unsupported features such as
+  request.security, arrays and tables named per line; Convert turns an import into TMScript). Scripts run in a
+  locked-down worker with a time budget; nothing can read a later bar (negative history is refused, strategy market
+  orders fill at the next bar's open, stops are checked before targets inside a bar, gaps fill at the open).
+- Editor: syntax highlighting, autocomplete with docs, signature help, hover docs, live error / warning squiggles
+  with "did you mean", linter (conditional ta.* calls, unused variables, missing exits), find / replace, auto-indent,
+  comment toggle, duplicate / move lines, breakpoints, Undo-safe edits. Scripts library with versions, compare and
+  restore, import / export.
+- Debugging: time-travel debugger (every variable on every bar, step / scrub, jump to the next breakpoint, trade,
+  alert, log, value change or a typed condition), the lines that ran on the selected bar highlighted in the editor,
+  data window, console with bar links, profiler (run time, µs per bar, line hit counts), compiled-JavaScript view.
+- Tester: KPIs, equity and drawdown, trade list, and honesty checks — repaint (re-run with the future removed),
+  in-sample vs out-of-sample, walk-forward thirds, a noise test on 20 shuffled versions of the market, and costs.
+  Settings generated from the script's inputs; Scanner runs a script over many symbols of the active feed.
+- On chart: scripts draw live on the main chart (plots, fills, levels, shapes, labels, lines, background, bar colours,
+  trades; oscillators in their own inset pane) with alerts as notifications.
+- Learn: 16 interactive coding lessons with tasks checked on your own run, a syntax cheat sheet and a searchable
+  reference of every built-in; App tour: guided, spotlighted walk-throughs of TradeMax's features (feed and chart,
+  order flow, side panel, Report, TradMax, News, IDE, workspaces, help).
+- Kumo AI in the IDE: explain, write from a description, fix problems, comment, review for look-ahead and overfitting,
+  make robust, convert between languages; its code is compiled before it is offered (the code assistant asks the
+  NVIDIA model for longer answers).
+- News tab: the Asset field is a searchable picker of the active feed's symbols (names and categories), with a
+  one-click return to the chart's symbol.
+- Tests: tests/ide.test.ts.
+
 ## v1.42.88 — News tab: economic-calendar impact desk (measured reactions, traps, event study, forecasts, news zones)
 
 - New News ribbon tab (src/ui/newsMount.ts, engine src/analysis/newsImpact.ts): every release for the asset's currencies,

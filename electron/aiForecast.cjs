@@ -186,6 +186,8 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
   ipcMain.handle('ai-forecast', async (_e, req) => {
     const system = String((req && req.system) ?? '');
     const user = String((req && req.user) ?? '');
+    // Answer budget: forecasts keep 1500 tokens; the IDE's code assistant asks for more (bounded).
+    const maxTokens = Math.max(256, Math.min(6000, Math.round(Number(req && req.maxTokens) || 1500)));
     if (!user || system.length + user.length > MAX_PROMPT) return { error: 'Prompt missing or too large.' };
     if (!key()) return { error: 'Add your NVIDIA API key first.' };
     if (busy) return { error: 'A forecast is already running.' };
@@ -200,7 +202,7 @@ function registerAiForecast({ ipcMain, net, safeStorage, userData }) {
           model,
           temperature: 0.2,
           top_p: 0.9,
-          max_tokens: 1500,
+          max_tokens: maxTokens,
           stream: false,
           messages: [
             { role: 'system', content: system },
