@@ -645,6 +645,24 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.88 — News tab: economic-calendar impact desk (measured reactions, traps, event study, forecasts, news zones)
+
+- New News ribbon tab (src/ui/newsMount.ts, engine src/analysis/newsImpact.ts): every release for the asset's currencies,
+  measured on its 1-minute candles — moves at +1 / 5 / 15 / 60 min in normal-move units (z = Δ / σ√t, σ from the two
+  hours before), spikes, range and volatility ratios, volatility decay half-life, velocity / acceleration (calculus),
+  and the traps it set: bull / bear spike-and-reverse, fake breakout of the pre-news range, two-sided stop run (the
+  thresholds are calibrated so a pure random walk rarely triggers them).
+- Cause & effect: an event study per release (the same clock minute on quiet days, abnormal move, p-value, variance
+  share); correlations (Pearson / Spearman with p-values); forecasts for upcoming releases (expected 15-min move band,
+  P(trap) / P(continuation) as Beta posteriors); a single-neuron trap model validated leave-one-out (shown only when
+  it has 30 releases); BTC / ETH dealer gamma regime and options-implied move from Deribit.
+- Dashboard: calendar range picker (today, this / last week, 30 days, custom, ◀ ▶), time-zone picker (local, UTC, New
+  York, London, Lagos …), clickable KPI cards, five clickable charts that filter the sortable "News" table, a full
+  drill-down per release (1m chart with every mark, all measures, how to trade it, history), CSV import (history with
+  actual values) and export. The calendar is the free weekly feed; every week seen is stored locally.
+- News zones on the main chart: release line, caution window, countdown, forecast band, measured reaction and trap
+  marks, live. Tests: tests/newsImpact.test.ts.
+
 ## v1.42.87 — TradMax tab (30 original strategies tested on real data) + 1m Heikin-Ashi Doji Scalper
 
 - New TradMax ribbon tab: TradeMax's own strategies, at least one for every trading style (scalping, day, swing,
