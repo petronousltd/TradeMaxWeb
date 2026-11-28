@@ -6,6 +6,7 @@
  */
 import { EngineEvent, EngineEventType, KV, browserKV } from './engine';
 import { isCalendarTf, tfLabel as coreTfLabel } from '../core/timeframes';
+import { fromSetupEvent, getOutbox, notifyOut } from '../notify/outbox';
 
 export interface NotifySettings {
   inApp: boolean;
@@ -242,6 +243,8 @@ export class Notifier {
 
   handle(e: EngineEvent): void {
     const st = this.settings;
+    // Telegram / WhatsApp with the chart image and trade plan (Tools → Notifications has its own filters).
+    if (!e.setup.paused) notifyOut(fromSetupEvent(e));
     if (!st.events[e.type]) return;
     const text = formatMessage(e);
     const ts = e.ts;
@@ -301,7 +304,7 @@ export class Notifier {
     const st = this.settings;
     const jobs: Array<Promise<void>> = [];
     if (st.discord.on && st.discord.url) jobs.push(sendDiscord(st.discord.url, text));
-    if (st.telegram.on && st.telegram.token && st.telegram.chatId) jobs.push(sendTelegram(st.telegram.token, st.telegram.chatId, text));
+    if (st.telegram.on && st.telegram.token && st.telegram.chatId && !getOutbox().ownsTelegram()) jobs.push(sendTelegram(st.telegram.token, st.telegram.chatId, text));
     if (st.webhook.on && st.webhook.url) {
       const s = e.setup;
       jobs.push(
@@ -337,6 +340,7 @@ export class Notifier {
    */
   custom(o: { type: EngineEventType; title: string; text: string; tag: string; ts: number; source: string }): void {
     const st = this.settings;
+    notifyOut({ kind: 'strategy', source: o.source, title: o.title, body: o.text, status: o.type === 'triggered' ? 'SIGNAL' : o.type.toUpperCase(), ts: o.ts, dedupeKey: `${o.tag}|${o.title}|${o.text}`, entry: o.type === 'triggered' });
     if (st.toasts && typeof document !== 'undefined') {
       if (!this.toastBox || !this.toastBox.isConnected) {
         this.toastBox = document.createElement('div');
@@ -365,7 +369,7 @@ export class Notifier {
     const line = `${o.title} — ${o.text}`;
     const jobs: Array<Promise<void>> = [];
     if (st.discord.on && st.discord.url) jobs.push(sendDiscord(st.discord.url, line));
-    if (st.telegram.on && st.telegram.token && st.telegram.chatId) jobs.push(sendTelegram(st.telegram.token, st.telegram.chatId, line));
+    if (st.telegram.on && st.telegram.token && st.telegram.chatId && !getOutbox().ownsTelegram()) jobs.push(sendTelegram(st.telegram.token, st.telegram.chatId, line));
     if (st.webhook.on && st.webhook.url) jobs.push(sendWebhook(st.webhook.url, { source: o.source, event: o.type, text: line, ts: o.ts }));
     void Promise.allSettled(jobs).then((res) => {
       const bad = res.find((r): r is PromiseRejectedResult => r.status === 'rejected');

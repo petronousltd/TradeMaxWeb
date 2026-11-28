@@ -645,6 +645,26 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.91 — Telegram & WhatsApp notifications with the chart image and the trade plan
+
+- Tools → 📨 Notifications (src/ui/notifyMount.ts): connect a Telegram bot (token + chat id, "Find my chat id", Send
+  test) and WhatsApp — the official Meta WhatsApp Cloud API (access token + phone number id + recipient; chart image)
+  or CallMeBot (free, text only), with the setup steps in the panel (incl. Meta's 24 h messaging window).
+- Credentials are kept by the main process (electron/notifyOut.cjs), encrypted with the OS keychain, never returned to
+  the page or logged; messages go only to api.telegram.org, graph.facebook.com or api.callmebot.com. The Setup
+  monitor's older plain-text Telegram bot can be moved there in one click.
+- Every message: a PNG of the chart (all chart layers, drawings and long / short boxes, footer with symbol · TF · feed
+  · UTC time — attached only when the chart shows that market) and the formatted plan: side, entry, stop, targets,
+  R:R (net after spread & fees beside it), $ risk / $ target, and for Prop boxes the order value, stake, leverage and
+  liquidation price (src/notify/message.ts).
+- Triggers: Setup monitor signals (chosen event types), indicator / strategy alerts, drawing alerts, IDE script alerts,
+  and "📨 Send to Telegram / WhatsApp" on a long / short box.
+- Monitor: multi-select of the strategies to notify (every Setup monitor strategy, indicator alerts, drawing alerts,
+  IDE scripts — with a button to also run the ticked ones) and of the feeds; optional symbols; "monitor several feeds
+  at once" adds one Setup monitor watchlist row per ticked feed.
+- Rules: per-channel on / off, alert types, chart image mode, quiet hours, per-minute limit, de-duplication; Log with
+  every send and retry (src/notify/outbox.ts). Notifications only — nothing here places or arms a trade.
+
 ## v1.42.90 — Prop long / short: stake $ and leverage from your $ risk and $ target; asset names for every feed
 
 - Stake & leverage (src/exec/stakeCalc.ts) on Prop long / Prop short boxes and in the Prop calc: from the $ risk at

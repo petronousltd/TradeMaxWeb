@@ -199,6 +199,14 @@ contextBridge.exposeInMainWorld('trademaxAi', {
   kumo: (payload) => ipcRenderer.invoke('ai-kumo', JSON.parse(JSON.stringify(payload ?? {}))),
 });
 
+/** Tools → Notifications: Telegram / WhatsApp. Credentials go in and never come back out (status = configured + masked hint). */
+contextBridge.exposeInMainWorld('trademaxNotify', {
+  status: () => ipcRenderer.invoke('notify-status'),
+  set: (channel, value) => ipcRenderer.invoke('notify-set', String(channel ?? ''), value == null ? null : JSON.parse(JSON.stringify(value))),
+  telegramChats: (token) => ipcRenderer.invoke('notify-tg-chats', String(token ?? '')),
+  send: (p) => ipcRenderer.invoke('notify-send', { channel: String(p?.channel ?? ''), text: String(p?.text ?? ''), caption: String(p?.caption ?? ''), image: p?.image ? String(p.image) : undefined }),
+});
+
 /** Tools → Network: Secure DNS setting and the exchange reachability / region check. */
 contextBridge.exposeInMainWorld('trademaxNet', {
   get: () => ipcRenderer.invoke('net-get'),

@@ -665,6 +665,8 @@ app.whenReady().then(() => {
   require('./aiForecast.cjs').registerAiForecast({ ipcMain, net: require('electron').net, safeStorage, userData: app.getPath('userData') });
   // Finnhub / Alpaca API keys: encrypted with the OS keychain (they used to be plain text in localStorage).
   require('./secretVault.cjs').registerSecretVault({ ipcMain, safeStorage, userData: app.getPath('userData') });
+  // Telegram / WhatsApp notifications: credentials stay encrypted in this process; notifications only, never orders.
+  require('./notifyOut.cjs').registerNotifyOut({ ipcMain, net: require('electron').net, safeStorage, userData: app.getPath('userData') });
   registerPublicRest(ipcMain);
   registerPropRules(ipcMain);
   // Weltrade live ticks (src/feeds/weltrade.ts): the socket server checks the Origin, so requests to that one host carry

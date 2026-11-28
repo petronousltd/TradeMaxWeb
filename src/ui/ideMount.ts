@@ -13,6 +13,7 @@
  * code is compiled here before it is offered.
  */
 import type { OrderflowApp } from '../app';
+import { getOutbox, notifyOut } from '../notify/outbox';
 import type { FootprintBar } from '../core/types';
 import { fetchSymbols } from '../feeds/symbols';
 import { API, apiCheatSheet, type ApiDoc } from '../ide/api';
@@ -508,11 +509,14 @@ export function mountIde(ctx: { app: OrderflowApp; chart: ChartView }): void {
         if (!r?.result) continue;
         onChart.set(id, { key, res: r.result, time: bars.time });
         if (s.alerts) {
+          getOutbox().register([s.name], 'IDE scripts');
           for (const a of r.result.alerts.filter((x) => x.i >= n - 1)) {
             const k = `${id}|${a.t}|${a.title}`;
             if (alerted.has(k)) continue;
             alerted.add(k);
             notify(`${s.name}: ${a.title}`, a.msg || a.title);
+            // Telegram / WhatsApp (Tools → Notifications filters by script name).
+            notifyOut({ kind: 'ide', source: s.name, title: `${s.name}: ${a.title}`, status: 'ALERT', body: a.msg && a.msg !== a.title ? a.msg : undefined, ts: Date.now(), entry: true, dedupeKey: `ide|${k}` });
           }
         }
       }

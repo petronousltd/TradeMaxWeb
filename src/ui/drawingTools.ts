@@ -23,6 +23,8 @@ import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } f
 import { propAccountNow, propPosition, propPositionLines, propStake } from '../exec/propPosition';
 import { stakeLines } from '../exec/stakeCalc';
 import { symbolLimits } from '../feeds/symbols';
+import type { TradePlan } from '../notify/message';
+import { getOutbox, notifyOut } from '../notify/outbox';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -804,12 +806,70 @@ export class DrawingTools {
     if (!this.alerts.rules.length) return [];
     const fired = this.alerts.onTrade(trade, (id) => this.objs.find((d) => d.id === id), this.primCtx());
     if (fired.length) {
-      for (const f of fired) this.o.notify(`🔔 ${this.symbol}: ${f.text}`);
+      for (const f of fired) {
+        this.o.notify(`🔔 ${this.symbol}: ${f.text}`);
+        // Telegram / WhatsApp: the alert, the chart image, and the box's plan when the alert is on a long / short box.
+        const d = this.objs.find((x) => x.id === f.drawingId);
+        notifyOut({ kind: 'drawing', source: 'Drawing alerts', title: d ? displayName(d) : 'Drawing alert', status: 'ALERT', body: `${f.text} @ ${f.price}`, symbol: this.app.feed?.symbol ?? this.symbol, ts: f.ts, entry: true, dedupeKey: `draw|${f.ruleId}|${f.ts}`, plan: d ? this.boxPlan(d) : undefined });
+      }
       this.persistAlerts();
       this.renderTree();
       this.dirty();
     }
     return fired;
+  }
+
+  /** Trade plan of a long / short box (Prop boxes: the Prop size, $ risk / $ target and the stake & leverage). */
+  boxPlan(d: DObj): TradePlan | undefined {
+    if (!d.pos || (d.kind !== 'long' && d.kind !== 'short') || d.pts.length < 3) return undefined;
+    const side = d.kind;
+    const entry = d.pts[0].p, target = d.pts[1].p, stop = d.pts[2].p;
+    const sym = this.app.feed?.symbol ?? this.symbol;
+    if (d.pos.prop) {
+      const acct = propAccountNow();
+      const pp = propPosition(side, entry, stop, target, sym, acct, d.pos.spread ?? 0);
+      const sk = propStake(d.pos, side, entry, stop, target, pp, acct, symbolLimits(sym, this.app.feed?.feedKind));
+      const L = propPositionLines(pp, acct);
+      return {
+        side, entry, stop, target,
+        rr: pp.valid ? pp.rr : undefined,
+        rrNet: sk.valid ? sk.rr : undefined,
+        riskUsd: sk.valid ? sk.risk : pp.risk,
+        profitUsd: sk.valid ? sk.profit : pp.profit,
+        stake: sk.valid ? { notional: sk.notional, stake: sk.stake, lev: sk.lev, qty: sk.qty, unitName: pp.spec.unitName, lots: pp.spec.lotted ? sk.lots : undefined, liq: sk.liq } : undefined,
+        size: L.size,
+        tick: this.app.grid?.rowSize,
+        warnings: [...sk.warnings, ...pp.warnings].slice(0, 4),
+      };
+    }
+    const st = positionStats(side, entry, stop, target, d.pos.account, d.pos.riskPct, d.pos.qty);
+    return { side, entry, stop, target, rr: st.valid ? st.rr : undefined, riskUsd: st.valid ? Math.abs(st.riskAmount) : undefined, profitUsd: st.valid ? Math.abs(st.pnlTarget) : undefined, size: st.valid ? `qty ${fmtNum(st.qty)} (account ${fmtNum(d.pos.account)}, risk ${d.pos.riskPct}%)` : undefined, tick: this.app.grid?.rowSize };
+  }
+
+  /** Sends a long / short box (chart image + plan) to the connected Telegram / WhatsApp. Notification only. */
+  async sendBox(id: string): Promise<void> {
+    const d = this.objs.find((x) => x.id === id);
+    const plan = d && this.boxPlan(d);
+    if (!d || !plan) return;
+    const ob = getOutbox();
+    if (!ob.desktop) return this.o.notify('Telegram / WhatsApp sending works in the TradeMax desktop app.');
+    await ob.refreshStatus();
+    const ch = ob.activeChannels();
+    if (!ch.length) return this.o.notify('Connect and switch on Telegram or WhatsApp first: Tools → Notifications.');
+    // Selected boxes draw their handles: deselect for a clean image, then redraw before the snapshot.
+    const sel = this.selectedId;
+    this.selectedId = undefined;
+    this.dirty();
+    // Two frames for the redraw; a timer as well, since a hidden / minimised window runs no animation frames.
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, 150);
+      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(t), r())));
+    });
+    const res = await ob.sendNow({ kind: 'manual', source: d.pos?.prop ? 'Prop long / short' : 'Long / short box', title: displayName(d), status: 'TRADE PLAN', symbol: this.app.feed?.symbol ?? this.symbol, ts: Date.now(), entry: true, plan });
+    this.selectedId = sel;
+    this.dirty();
+    const bad = res.filter((r) => r.status !== 'sent');
+    this.o.notify(bad.length ? `Not sent: ${bad.map((r) => `${r.channel} — ${r.error ?? r.status}`).join(' · ')}` : `📨 Sent to ${res.map((r) => (r.channel === 'telegram' ? 'Telegram' : 'WhatsApp')).join(' + ')}`);
   }
 
   createAlert(id: string, condition = defaultCondition(this.objs.find((d) => d.id === id)!)): DrawingAlertRule | undefined {
@@ -857,6 +917,7 @@ export class DrawingTools {
     if (def.alert === 'line' || def.alert === 'both') items.push(['alert-cross', '🔔 Alert: price crosses'], ['alert-up', '🔔 Alert: crosses up'], ['alert-down', '🔔 Alert: crosses down']);
     if (def.alert === 'zone' || def.alert === 'both') items.push(['alert-zone', '🔔 Alert: enters / exits zone']);
     if (hasAlert) items.push(['alert-rm', '🔕 Remove alerts']);
+    if ((d.kind === 'long' || d.kind === 'short') && d.pos) items.push('sep', ['send', '📨 Send to Telegram / WhatsApp']);
     items.push('sep', ['del', '🗑 Delete  (Del)']);
     const m = document.createElement('div');
     m.className = 'dt-menu';
@@ -902,6 +963,8 @@ export class DrawingTools {
           return void this.createAlert(id, 'enter-exit');
         case 'alert-rm':
           return this.removeAlerts(id);
+        case 'send':
+          return void this.sendBox(id);
         case 'del':
           if (d.locked) return this.o.notify('Drawing is locked — unlock it first.');
           return this.remove(id);

@@ -1,0 +1,453 @@
+/**
+ * Notification outbox for Telegram / WhatsApp (Tools → Notifications): every trigger in the app (Setup monitor
+ * signals, indicator / strategy alerts, drawing alerts, IDE script alerts, "Send" on a long / short box) calls
+ * emit(); the outbox applies the user's filters (which strategies, which feeds, which symbols, event types, quiet
+ * hours), de-duplicates, rate-limits, attaches a PNG of the chart when it shows that market, formats the trade plan
+ * per channel and hands the payload to the desktop app's main process (electron/notifyOut.cjs), which holds the
+ * credentials. It keeps a send log with retry. Notifications only: nothing here can place or change an order.
+ */
+import type { EngineEvent } from '../setups/engine';
+import { inQuietHours, RateLimiter } from '../setups/notify';
+import { formatFor, logLine, NotifyChannel, NotifyEvent, NotifyKind } from './message';
+
+export type { NotifyChannel, NotifyEvent } from './message';
+export type FilterKind = Exclude<NotifyKind, 'manual' | 'test'>;
+export type ImageMode = 'entries' | 'always' | 'never';
+
+export interface OutEvent extends NotifyEvent {
+  /** Setup monitor event type (forming, triggered, tp, won …) for the event-type filter. */
+  stage?: string;
+}
+
+export interface OutboxSettings {
+  channels: Record<NotifyChannel, boolean>;
+  kinds: Record<FilterKind, boolean>;
+  /** Strategy / source names to forward (all = every one, also ones added later). */
+  strategies: { all: boolean; list: string[] };
+  /** Feed keys to forward (#feed values / setup venues). */
+  feeds: { all: boolean; list: string[] };
+  /** Comma-separated symbols ('' = all). */
+  symbols: string;
+  /** Setup monitor event types to forward. */
+  setupEvents: Record<string, boolean>;
+  image: ImageMode;
+  quiet: { on: boolean; start: string; end: string };
+  /** Max events per minute (all channels together). 0 = no limit (the main process still caps 30 / min / channel). */
+  perMinute: number;
+  /** Same alert again within this many seconds is sent once. */
+  dedupeSec: number;
+}
+
+export const SETUP_EVENTS: Array<[string, string]> = [
+  ['forming', 'Forming'],
+  ['triggered', 'Triggered (entry)'],
+  ['filled', 'Filled'],
+  ['tp', 'Target hit'],
+  ['be', 'Stop → breakeven'],
+  ['won', 'Won'],
+  ['lost', 'Stopped'],
+  ['closed', 'Closed'],
+  ['invalidated', 'Invalidated'],
+  ['expired', 'Expired'],
+];
+
+export const DEFAULT_OUTBOX: OutboxSettings = {
+  channels: { telegram: false, whatsapp: false },
+  kinds: { setup: true, strategy: true, drawing: true, ide: true },
+  strategies: { all: true, list: [] },
+  feeds: { all: true, list: [] },
+  symbols: '',
+  setupEvents: { forming: false, triggered: true, filled: true, tp: true, be: false, won: true, lost: true, closed: false, invalidated: false, expired: false },
+  image: 'entries',
+  quiet: { on: false, start: '22:00', end: '07:00' },
+  perMinute: 6,
+  dedupeSec: 60,
+};
+
+/** IPC payload for electron/notifyOut.cjs ('notify-send'). */
+export interface SendPayload {
+  channel: NotifyChannel;
+  text: string;
+  caption: string;
+  /** Base64 PNG (no data: prefix). */
+  image?: string;
+}
+export interface SendResult {
+  ok: boolean;
+  error?: string;
+  retryable?: boolean;
+  imageSent?: boolean;
+}
+export interface ChannelStatus {
+  configured: boolean;
+  mode?: 'cloud' | 'callmebot';
+  hint?: string;
+  stored?: 'encrypted' | 'session' | 'none';
+}
+export interface NotifyStatus {
+  desktop: boolean;
+  telegram: ChannelStatus;
+  whatsapp: ChannelStatus;
+  error?: string;
+}
+export interface Transport {
+  status(): Promise<NotifyStatus>;
+  send(p: SendPayload): Promise<SendResult>;
+}
+
+export interface LogEntry {
+  id: string;
+  ts: number;
+  channel: NotifyChannel;
+  source: string;
+  line: string;
+  status: 'sending' | 'sent' | 'failed' | 'held';
+  error?: string;
+  attempts: number;
+  image: boolean;
+}
+
+/** What the chart shows now (the image is attached only when the event is about this market). */
+export interface ChartContext {
+  symbol?: string;
+  feed?: string;
+  feedLabel?: string;
+  tfMs?: number;
+}
+
+interface KV {
+  get(k: string): string | null;
+  set(k: string, v: string): void;
+}
+
+const K_SETTINGS = 'trademax.notifyOut.v1';
+const K_LOG = 'trademax.notifyOut.log.v1';
+const LOG_MAX = 200;
+const PAYLOAD_KEEP = 30;
+const AUTO_RETRY_MS = 15_000;
+const CHANNELS: NotifyChannel[] = ['telegram', 'whatsapp'];
+
+const B64_PREFIX = /^data:image\/png;base64,/;
+
+/** Builds the IPC payload for one channel (exported for tests). */
+export function buildPayload(channel: NotifyChannel, e: NotifyEvent, image?: string): SendPayload {
+  const f = formatFor(channel, e);
+  const img = image ? image.replace(B64_PREFIX, '') : undefined;
+  return img ? { channel, caption: f.caption, text: f.text, image: img } : { channel, caption: f.caption, text: f.text };
+}
+
+/** "BTC-USDT", "btc/usdt", "BTCUSDT" → "BTCUSDT". */
+export const normSym = (s: string) => s.toUpperCase().replace(/[^A-Z0-9:]/g, '');
+
+/** Why an event is not forwarded (undefined = forward). Manual sends and tests skip the filters. */
+export function filterReason(e: OutEvent, s: OutboxSettings, now = new Date()): string | undefined {
+  if (e.kind === 'manual' || e.kind === 'test') return undefined;
+  if (!s.kinds[e.kind]) return `${e.kind} alerts are off`;
+  if (e.stage && s.setupEvents[e.stage] === false) return `“${e.stage}” events are off`;
+  if (!s.strategies.all && !s.strategies.list.includes(e.source)) return `strategy “${e.source}” not selected`;
+  if (!s.feeds.all && !(e.feed && s.feeds.list.includes(e.feed))) return `feed “${e.feed ?? '?'}” not selected`;
+  const syms = s.symbols.split(',').map(normSym).filter(Boolean);
+  if (syms.length && !(e.symbol && syms.includes(normSym(e.symbol)))) return `symbol ${e.symbol ?? '?'} not selected`;
+  if (inQuietHours(s.quiet, now)) return 'quiet hours';
+  return undefined;
+}
+
+/** Setup monitor event → notification (with the setup's trade plan). */
+export function fromSetupEvent(e: EngineEvent): OutEvent {
+  const t = e.setup;
+  const s = t.signal;
+  const status: Record<string, string> = { forming: 'FORMING', triggered: 'TRIGGERED', filled: 'FILLED', tp: `TP${(e.index ?? 0) + 1} HIT`, be: 'STOP → BREAKEVEN', won: 'WON', lost: 'STOPPED', closed: 'CLOSED', invalidated: 'INVALIDATED', expired: 'EXPIRED' };
+  const body =
+    e.type === 'forming'
+      ? `Waiting for ${s.waitingFor?.length ? s.waitingFor.join(', ') : 'the trigger'}. Invalidates: ${s.invalidation}`
+      : e.type === 'triggered'
+        ? [s.how && `How: ${s.how}`, s.management && `Manage: ${s.management}`, s.invalidation && `Invalidates: ${s.invalidation}`].filter(Boolean).join('\n')
+        : e.type === 'won' || e.type === 'lost' || e.type === 'closed'
+          ? `Result ${(t.resultR ?? 0) >= 0 ? '+' : '−'}${Math.abs(t.resultR ?? 0).toFixed(2)}R${t.note ? ` (${t.note})` : ''}`
+          : t.note;
+  const entryStage = e.type === 'forming' || e.type === 'triggered';
+  return {
+    kind: 'setup',
+    stage: e.type,
+    source: t.name,
+    title: `${t.name}${t.approx ? ' (approx. history bars)' : ''}`,
+    status: status[e.type] ?? e.type.toUpperCase(),
+    body: body || undefined,
+    symbol: t.symbol,
+    feed: t.venue,
+    tfMs: t.tfMs,
+    ts: e.ts,
+    entry: entryStage,
+    dedupeKey: `setup|${t.id}|${e.type}|${e.index ?? ''}`,
+    plan: {
+      side: s.dir,
+      entry: s.entry.price,
+      stop: s.stop,
+      targets: t.plan.targets.map((g) => g.price),
+      rr: t.plan.targets[0]?.r,
+      riskUsd: t.plan.qty > 0 ? t.plan.riskUsd : undefined,
+      size: t.plan.qty > 0 ? `size ${+t.plan.qty.toPrecision(4)}` : t.plan.note ? `size 0: ${t.plan.note}` : undefined,
+      tick: t.tick,
+      entryType: s.entry.type === 'market' ? 'market' : `${s.entry.type} order`,
+    },
+  };
+}
+
+const browserKV = (): KV | undefined => {
+  try {
+    const ls = globalThis.localStorage;
+    return ls ? { get: (k) => ls.getItem(k), set: (k, v) => ls.setItem(k, v) } : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const desktopTransport = (): Transport | undefined => {
+  const d = (globalThis as { trademaxNotify?: Partial<Transport> }).trademaxNotify;
+  return d && typeof d.send === 'function' && typeof d.status === 'function' ? (d as Transport) : undefined;
+};
+
+export class Outbox {
+  settings: OutboxSettings;
+  log: LogEntry[] = [];
+  status?: NotifyStatus;
+  /** Strategy / source names the panel lists (registered by the mounts, plus every one seen). */
+  readonly known = new Map<string, string>();
+  /** Last filtered-out reason (shown in the panel). */
+  lastSkip?: { ts: number; source: string; reason: string };
+  snapshot?: () => Promise<string | undefined>;
+  context?: () => ChartContext;
+  /** Feed key → readable name (the #feed list). */
+  feedLabelOf?: (feed: string) => string | undefined;
+  private readonly limiter: RateLimiter;
+  private readonly recent = new Map<string, number>();
+  private readonly payloads = new Map<string, SendPayload>();
+  private readonly listeners = new Set<() => void>();
+  private seq = 0;
+
+  constructor(
+    private readonly transport: Transport | undefined = desktopTransport(),
+    private readonly kv: KV | undefined = browserKV(),
+    private readonly now: () => number = () => Date.now(),
+  ) {
+    let saved: Partial<OutboxSettings> = {};
+    try {
+      saved = JSON.parse(kv?.get(K_SETTINGS) ?? '{}') as Partial<OutboxSettings>;
+    } catch {
+      /* ignore */
+    }
+    const d = DEFAULT_OUTBOX;
+    this.settings = {
+      ...d,
+      ...saved,
+      channels: { ...d.channels, ...saved.channels },
+      kinds: { ...d.kinds, ...saved.kinds },
+      strategies: { ...d.strategies, ...saved.strategies, list: [...(saved.strategies?.list ?? [])] },
+      feeds: { ...d.feeds, ...saved.feeds, list: [...(saved.feeds?.list ?? [])] },
+      setupEvents: { ...d.setupEvents, ...saved.setupEvents },
+      quiet: { ...d.quiet, ...saved.quiet },
+    };
+    this.limiter = new RateLimiter(this.settings.perMinute);
+    try {
+      const l = JSON.parse(kv?.get(K_LOG) ?? '[]') as LogEntry[];
+      if (Array.isArray(l)) this.log = l.slice(0, LOG_MAX).map((x) => (x.status === 'sending' ? { ...x, status: 'failed', error: 'interrupted (app closed)' } : x));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  get desktop(): boolean {
+    return !!this.transport;
+  }
+
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  private changed(): void {
+    for (const f of this.listeners) {
+      try {
+        f();
+      } catch {
+        /* a broken listener must not stop sending */
+      }
+    }
+  }
+
+  save(): void {
+    this.limiter.perMinute = this.settings.perMinute;
+    this.kv?.set(K_SETTINGS, JSON.stringify(this.settings));
+    this.changed();
+  }
+  private saveLog(): void {
+    try {
+      this.kv?.set(K_LOG, JSON.stringify(this.log.slice(0, LOG_MAX)));
+    } catch {
+      /* storage full */
+    }
+  }
+
+  async refreshStatus(): Promise<NotifyStatus | undefined> {
+    if (!this.transport) return undefined;
+    try {
+      this.status = await this.transport.status();
+    } catch {
+      /* keep the last one */
+    }
+    this.changed();
+    return this.status;
+  }
+
+  /** Channels that are switched on and connected. */
+  activeChannels(): NotifyChannel[] {
+    return CHANNELS.filter((c) => this.settings.channels[c] && (this.status ? this.status[c]?.configured : true));
+  }
+
+  /** True when this outbox sends Telegram (the older Setup-monitor Telegram webhook then stays quiet). */
+  ownsTelegram(): boolean {
+    return this.desktop && this.settings.channels.telegram && !!this.status?.telegram.configured;
+  }
+
+  register(names: Array<string | { name: string; group?: string }>, group = 'Other'): void {
+    let added = false;
+    for (const n of names) {
+      const name = typeof n === 'string' ? n : n.name;
+      const g = typeof n === 'string' ? group : (n.group ?? group);
+      if (name && !this.known.has(name)) {
+        this.known.set(name, g);
+        added = true;
+      }
+    }
+    if (added) this.changed();
+  }
+
+  /** Forwards an event to the active channels (filters, de-dup and rate limit first). Never throws. */
+  async emit(e: OutEvent): Promise<LogEntry[]> {
+    try {
+      if (!this.transport) return [];
+      this.register([{ name: e.source, group: e.kind === 'setup' ? 'Setup monitor' : e.kind === 'drawing' ? 'Drawing alerts' : e.kind === 'ide' ? 'IDE scripts' : 'Indicators & strategies' }]);
+      const channels = this.activeChannels();
+      if (!channels.length) return [];
+      const ctx = this.context?.() ?? {};
+      const ev = this.withContext(e, ctx);
+      const why = filterReason(ev, this.settings, new Date(this.now()));
+      if (why) {
+        this.lastSkip = { ts: this.now(), source: ev.source, reason: why };
+        return [];
+      }
+      const t = this.now();
+      if (ev.dedupeKey && ev.kind !== 'manual' && ev.kind !== 'test') {
+        for (const [k, at] of this.recent) if (t - at > this.settings.dedupeSec * 1000) this.recent.delete(k);
+        if (this.recent.has(ev.dedupeKey)) return [];
+        this.recent.set(ev.dedupeKey, t);
+      }
+      if (ev.kind !== 'manual' && ev.kind !== 'test' && !this.limiter.take(t)) {
+        return channels.map((c) => this.addLog({ channel: c, source: ev.source, line: logLine(ev), status: 'held', error: `more than ${this.settings.perMinute} alerts in a minute (Notifications → limit)`, image: false }));
+      }
+      const image = await this.imageFor(ev, ctx);
+      if (!image.png && image.note) ev.body = [ev.body, image.note].filter(Boolean).join('\n');
+      return await Promise.all(channels.map((c) => this.deliver(buildPayload(c, ev, image.png), ev)));
+    } catch (err) {
+      console.warn('notify outbox:', err instanceof Error ? err.message : err);
+      return [];
+    }
+  }
+
+  /** Sends to one channel (or both) regardless of the filters — the "Send" action and the panel's test button. */
+  async sendNow(e: OutEvent, only?: NotifyChannel): Promise<LogEntry[]> {
+    if (!this.transport) return [];
+    const channels = only ? [only] : this.activeChannels();
+    const ctx = this.context?.() ?? {};
+    const ev = this.withContext(e, ctx);
+    const image = this.settings.image === 'never' && e.kind !== 'manual' ? {} : await this.imageFor({ ...ev, entry: true }, ctx, true);
+    return Promise.all(channels.map((c) => this.deliver(buildPayload(c, ev, image.png), ev)));
+  }
+
+  async retry(id: string): Promise<LogEntry | undefined> {
+    const entry = this.log.find((x) => x.id === id);
+    const p = this.payloads.get(id);
+    if (!entry || !p || entry.status === 'sending' || entry.status === 'sent') return entry;
+    await this.attempt(entry, p);
+    return entry;
+  }
+  canRetry(id: string): boolean {
+    const e = this.log.find((x) => x.id === id);
+    return !!e && e.status !== 'sent' && e.status !== 'sending' && this.payloads.has(id);
+  }
+
+  clearLog(): void {
+    this.log = [];
+    this.payloads.clear();
+    this.saveLog();
+    this.changed();
+  }
+
+  /** Fills symbol / feed / timeframe from the chart when the trigger did not give them; feed keys get their name. */
+  private withContext(e: OutEvent, ctx: ChartContext): OutEvent {
+    const feed = e.feed ?? ctx.feed;
+    const feedLabel = e.feedLabel ?? (feed ? this.feedLabelOf?.(feed) : undefined) ?? (feed === ctx.feed ? ctx.feedLabel : undefined);
+    return { ...e, feed, feedLabel, symbol: e.symbol ?? ctx.symbol, tfMs: e.tfMs ?? (e.symbol && ctx.symbol && normSym(e.symbol) !== normSym(ctx.symbol) ? undefined : ctx.tfMs) };
+  }
+
+  private async imageFor(e: OutEvent, ctx: ChartContext, force = false): Promise<{ png?: string; note?: string }> {
+    const mode = this.settings.image;
+    if (!this.snapshot || (!force && (mode === 'never' || (mode === 'entries' && !e.entry)))) return {};
+    // A chart image of another market would be misleading: only attach it when the chart shows this one.
+    const symOk = !e.symbol || !ctx.symbol || normSym(e.symbol) === normSym(ctx.symbol);
+    const feedOk = !e.feed || !ctx.feed || e.feed === ctx.feed;
+    if (!symOk || !feedOk) return { note: `(no chart image: the chart shows ${ctx.symbol ?? 'another market'}, not this one)` };
+    try {
+      const png = await this.snapshot();
+      return png ? { png } : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private addLog(x: Omit<LogEntry, 'id' | 'ts' | 'attempts'>): LogEntry {
+    const entry: LogEntry = { id: `n${this.now().toString(36)}${(this.seq++).toString(36)}`, ts: this.now(), attempts: 0, ...x };
+    this.log.unshift(entry);
+    if (this.log.length > LOG_MAX) this.log.length = LOG_MAX;
+    this.saveLog();
+    this.changed();
+    return entry;
+  }
+
+  private async deliver(p: SendPayload, e: NotifyEvent): Promise<LogEntry> {
+    const entry = this.addLog({ channel: p.channel, source: e.source, line: logLine(e), status: 'sending', image: !!p.image });
+    this.payloads.set(entry.id, p);
+    while (this.payloads.size > PAYLOAD_KEEP) this.payloads.delete(this.payloads.keys().next().value!);
+    await this.attempt(entry, p, true);
+    return entry;
+  }
+
+  private async attempt(entry: LogEntry, p: SendPayload, auto = false): Promise<void> {
+    entry.status = 'sending';
+    entry.attempts++;
+    this.changed();
+    let r: SendResult;
+    try {
+      r = await this.transport!.send(p);
+    } catch (err) {
+      r = { ok: false, error: err instanceof Error ? err.message : String(err), retryable: true };
+    }
+    entry.status = r.ok ? 'sent' : 'failed';
+    entry.error = r.ok ? (p.image && r.imageSent === false ? 'sent as text (CallMeBot cannot send images)' : undefined) : (r.error ?? 'failed');
+    if (r.ok) this.payloads.delete(entry.id);
+    this.saveLog();
+    this.changed();
+    // One automatic retry for network / rate-limit failures.
+    if (!r.ok && r.retryable && auto && entry.attempts < 2) setTimeout(() => void this.attempt(entry, p), AUTO_RETRY_MS);
+  }
+}
+
+let shared: Outbox | undefined;
+/** The app's outbox (created on first use, so modules can import this without load-order issues). */
+export function getOutbox(): Outbox {
+  shared ??= new Outbox();
+  return shared;
+}
+/** Fire-and-forget emit for the triggers. */
+export function notifyOut(e: OutEvent): void {
+  void getOutbox().emit(e);
+}
