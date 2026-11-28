@@ -645,6 +645,28 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.90 — Prop long / short: stake $ and leverage from your $ risk and $ target; asset names for every feed
+
+- Stake & leverage (src/exec/stakeCalc.ts) on Prop long / Prop short boxes and in the Prop calc: from the $ risk at
+  the stop (default: the Prop calc's ÷N budget) and an optional $ target, constrained by the box's entry / stop /
+  target, the spread, the fee and the asset's contract (quote → USD, units per lot) — the order value to type in the
+  exchange's Amount (USD), the margin to stake and the leverage to set (the highest whole × whose liquidation stays
+  1.5 × the stop distance away, capped by the market's maximum), the liquidation price, and the stake at lower
+  leverages for the same risk. When the box's R:R cannot pay the $ target at that risk, the target price / stop that
+  would is named instead.
+- The market's own leverage cap and maintenance margin from the feed: Vest (funded-account margin: GC 25×, stocks 5×,
+  FX 100×, NQ 50×, ES 75×) and Hyperliquid (per coin); typed values still override.
+- Prop box corrections: the spread now counts in the PROP size; crypto / indices / synthetics show units, not
+  "lots · 1 unit per lot"; the order ticket's prop-risk size used $ per point as units for forex (wrong for
+  USD/JPY) — fixed. The chart shows the stake, the outcome, the PROP size and the account; the next-trade plan stays in
+  the settings and the Prop calc; the order ticket is opt-in. The Prop box settings show only what it uses (spread,
+  stake & leverage, fee, maintenance margin, order ticket).
+- Asset display names (src/feeds/assetNames.ts) for every feed's symbol list — stocks, ETFs, commodities, indices,
+  forex pairs and coins (Vest "PLTR Perpetual Future" → Palantir Technologies; BTCUSDT → Bitcoin; 1000PEPE / kPEPE →
+  Pepe (×1000); xyz:TSLA → Tesla), the venue's category settling clashes (PL = Platinum on Vest); unknown Vest
+  listings fall back to the company in their logo URL. Symbol search also matches names ("palantir").
+- Tests: tests/stakeCalc.test.ts, tests/assetNames.test.ts.
+
 ## v1.42.89 — IDE tab: write, test and debug your own indicators and strategies (TMScript, JavaScript, Pine import), lessons, app tours, Kumo AI
 
 - New IDE ribbon tab (src/ui/ideMount.ts, engine src/ide/): three languages that all run on one bar-by-bar runtime —

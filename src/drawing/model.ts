@@ -94,8 +94,14 @@ export interface PositionProps {
   prop?: boolean;
   /** Prop positions: the exchange order ticket under the box (src/exec/orderTicket.ts); on unless false. */
   ticket?: boolean;
-  /** Ticket size: the prop risk size, a USD order value, or a % of trading power (account × leverage). */
-  tMode?: 'risk' | 'usd' | 'pct';
+  /** Ticket size: auto (the stake & leverage plan), the prop risk size, a USD order value, or a % of trading power. */
+  tMode?: 'auto' | 'risk' | 'usd' | 'pct';
+  /** Stake & leverage (src/exec/stakeCalc.ts): shown unless false; $ risk (0 = the prop ÷N budget), $ target
+   *  (0 = what the drawn target pays), the exchange's maximum leverage (default 50). Uses `spread`, tFee and tMm. */
+  stake?: boolean;
+  sRisk?: number;
+  sProfit?: number;
+  sMaxLev?: number;
   /** Ticket leverage ×, USD amount, % of trading power, fee % per side, maintenance margin %. */
   tLev?: number;
   tUsd?: number;
@@ -105,7 +111,7 @@ export interface PositionProps {
 }
 
 /** Numeric calculator fields kept when drawings are loaded. */
-export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin', 'slAmt', 'tpAmt', 'tLev', 'tUsd', 'tPct', 'tFee', 'tMm'] as const;
+export const POS_CALC_NUMS = ['goal', 'spread', 'contract', 'quoteRate', 'leverage', 'multiplier', 'pointValue', 'commission', 'contractMargin', 'slAmt', 'tpAmt', 'tLev', 'tUsd', 'tPct', 'tFee', 'tMm', 'sRisk', 'sProfit', 'sMaxLev'] as const;
 
 export interface DObj {
   id: string;
@@ -473,7 +479,8 @@ export function validateObj(x: unknown): DObj | undefined {
     if (typeof pos.calc === 'boolean') out.pos.calc = pos.calc;
     if (pos.prop === true) out.pos.prop = true;
     if (typeof pos.ticket === 'boolean') out.pos.ticket = pos.ticket;
-    if (pos.tMode === 'risk' || pos.tMode === 'usd' || pos.tMode === 'pct') out.pos.tMode = pos.tMode;
+    if (pos.tMode === 'auto' || pos.tMode === 'risk' || pos.tMode === 'usd' || pos.tMode === 'pct') out.pos.tMode = pos.tMode;
+    if (typeof pos.stake === 'boolean') out.pos.stake = pos.stake;
     if (pos.market === 'auto' || pos.market === 'fx' || pos.market === 'mt5' || pos.market === 'mult' || pos.market === 'fut') out.pos.market = pos.market;
     for (const k of POS_CALC_NUMS) {
       const v = pos[k];

@@ -21,6 +21,8 @@ import { futuresPointValue, futuresRoot, futuresTick } from '../feeds/futuresSpe
 import { accountHealth, cashTargetPrice, qtyForProfit, DrawdownType, existingLossAtStop, failPrices, positionPnlAt, liquidationPrices, LogTrade, lossLadder, MICRO_OF, OpenPosition, openPnl, PROP_CALC_NOTE, propPlan, propSize, replayLog, rulesFromPct, simulate } from '../exec/propCalc';
 import { autoQuoteToAccount, CalcInput, calcTrade, InstrumentKind, presetFor, StopMode as CalcStopMode } from '../exec/tradeCalc';
 import { instrumentKindFor } from './tradeCalcMount';
+import { stakePlan } from '../exec/stakeCalc';
+import { symbolLimits } from '../feeds/symbols';
 import { atrOf, CalcMiniChart, createCalcMiniChart, MiniLine } from './calcMiniChart';
 
 const KEY = 'trademax.propCalc.v1';
@@ -362,6 +364,21 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
     else if (s.sizeBy === 'profit' && ok && win < s.tpCash - 0.5) warnings.unshift(`The size is capped (${c.cappedBy ?? 'margin / max size'}), so the TP makes ${sgn(win)}, not the ${usd(s.tpCash)} target — raise the leverage or move the TP further away.`);
     if (s.sizeBy === 'loss' && z.posLeg && z.exLoss >= s.wantLoss) warnings.unshift(`The position already open loses ${usd(z.exLoss)} at this stop — no room left for a $${s.wantLoss} loss. Move the stop or raise the $ loss.`);
     if (s.tpMode === 'price' && s.sizeBy !== 'profit' && ok && c.targets[0] && c.targets[0].r <= 0) warnings.unshift(`The take-profit price is on the wrong side for a ${s.side === 'long' ? 'BUY (it must be above the entry)' : 'SELL (it must be below the entry)'}.`);
+    // Stake & leverage for this size: the margin to post and the highest leverage whose liquidation stays 1.5 × the
+    // stop distance away (capped by the leverage set above) — not for futures (margin per contract).
+    const tp0 = ok ? c.targets[0]?.price : undefined;
+    // The feed's own leverage cap / maintenance margin for this market (Vest GC 25×) when it lists one.
+    const lim = symbolLimits(symbol(), app.feed?.feedKind);
+    const capLev = lim.maxLeverage ? (s.leverage ? Math.min(s.leverage, lim.maxLeverage) : lim.maxLeverage) : Math.max(1, z.lev);
+    const stake = ok && z.kind !== 'futures' && tp0 !== undefined ? stakePlan({ side: s.side, entry: z.entry, stop: c.stopPrice, target: tp0, riskUsd: risk, notional: c.notional, spread: z.spread, feePct: z.feePct, mmPct: lim.mmPct ?? 0.5, maxLev: capLev, account: balance }) : undefined;
+    const stakeHtml =
+      stake && stake.valid
+        ? `<div class="pc-ticket" style="border-color:#26a69a"><b>💵 Stake &amp; leverage</b> — stake <b>${usd(stake.stake)}</b> at <b>${stake.lev}×</b> → order value (Amount USD) <b>${usd(stake.notional)}</b><div class="pc-muted">Loses ${usd(risk)} at the SL and makes ${sgn(win)} at the TP whatever the leverage — the leverage only sets the margin tied up. Liquidation ${stake.liq !== undefined ? px(stake.liq) : 'N/A'} (stop ${stake.stopPct.toFixed(2)} % away; max safe ${stake.safeLev}× within ${lim.maxLeverage ? `the exchange's ${capLev}× max` : `the ${capLev}× set above`}). ${stake.alt
+            .filter((a) => a.lev < stake.lev && !a.liqBeforeStop)
+            .slice(-3)
+            .map((a) => `${a.lev}× → ${usd(a.stake)}`)
+            .join(' · ')}${stake.warnings.length ? `<br>⚠ ${stake.warnings.map((w) => esc(w)).join(' · ')}` : ''}</div></div>`
+        : '';
     // Open paper position → unrealized P&L, account value, leverage used and health (room above the floor).
     const price = lastPrice() ?? NaN;
     const op = s.open;
@@ -445,7 +462,7 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
             ok
               ? `<div class="pc-ticket"><b>Broker ticket</b> — ${s.side === 'long' ? 'Buy / Long' : 'Sell / Short'} · amount <b>${px(c.qty)}</b> ${z.unit} (≈ ${usd(c.notional)}) · TP <b>${c.targets[0] ? px(c.targets[0].price) : '—'}</b> · SL <b>${px(c.stopPrice)}</b> · leverage ${px(z.lev)}×<div class="pc-muted">${
                   wholeOn ? `Adds to the ${px(s.posQty)} already open: the TP / SL move to these prices for the whole position. ` : ''
-                }Loss at SL ${usd(risk)} · profit at TP ${sgn(win)} (fees, spread and slippage included). Round prices to the market's tick; re-check if the price moved.</div></div>`
+                }Loss at SL ${usd(risk)} · profit at TP ${sgn(win)} (fees, spread and slippage included). Round prices to the market's tick; re-check if the price moved.</div></div>${stakeHtml}`
               : ''
           }
           <table class="pc-t">

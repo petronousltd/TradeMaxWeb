@@ -20,7 +20,9 @@ import {
 } from '../drawing/alerts';
 import { constrainAngle, magnetSnap, MagnetMode, positionStats } from '../drawing/geometry';
 import { calcAmounts, calcCfgOf, calcLines, calcLock, calcLockLine, sizeCalc } from '../exec/sizeCalc';
-import { propAccountNow, propPosition, propPositionLines } from '../exec/propPosition';
+import { propAccountNow, propPosition, propPositionLines, propStake } from '../exec/propPosition';
+import { stakeLines } from '../exec/stakeCalc';
+import { symbolLimits } from '../feeds/symbols';
 import { CommandStack } from '../drawing/history';
 import {
   applyTemplate,
@@ -959,8 +961,12 @@ export class DrawingTools {
             .map((v, i) => `<span class="dt-lv"><input data-lv="${i}" type="number" step="0.001" value="${v}"><button data-lvdel="${i}" title="Remove level">✕</button></span>`)
             .join('')}<button data-lvadd title="Add a level">＋ Level</button></div>`
         : '';
+      // Prop long / short: only what it uses — the spread, the stake & leverage plan (with fee and maintenance margin)
+      // and the opt-in order ticket; account / risk % / qty and the small-move calculator belong to the plain tools.
       const pos = d.pos
-        ? row('Account', `<input data-f="account" type="number" value="${d.pos.account}">`) +
+        ? (d.pos.prop
+            ? row('Spread (price)', `<input data-f="spread" type="number" step="any" value="${d.pos.spread ?? 0}" title="Added to the stop distance and taken off the target for the PROP size and the stake">`)
+            : row('Account', `<input data-f="account" type="number" value="${d.pos.account}">`) +
           row('Risk %', `<input data-f="riskPct" type="number" step="0.1" value="${d.pos.riskPct}">`) +
           row('Qty (0 = auto)', `<input data-f="qty" type="number" step="any" value="${d.pos.qty ?? 0}">`) +
           '<div class="dt-sub">🧮 Small-move size calculator (risk and goal side by side, on the chart)</div>' +
@@ -977,16 +983,21 @@ export class DrawingTools {
           row('Commission $/contract', `<input data-f="commission" type="number" step="any" value="${d.pos.commission ?? 0}" title="Round trip, per contract">`) +
           row('Margin $/contract', `<input data-f="contractMargin" type="number" step="any" value="${d.pos.contractMargin ?? 0}" title="Your broker's day-trade margin per contract">`) +
           row('Futures leverage ×', '<span style="display:flex;flex-wrap:wrap;gap:3px">' + [1, 5, 10, 25, 50, 100].map((v) => `<button type="button" data-levx="${v}" class="dt-tog${(d.pos!.leverage ?? 0) === v ? ' on' : ''}">${v}×</button>`).join('') + `<button type="button" data-levx="0" class="dt-tog${!(d.pos!.leverage && d.pos!.leverage > 0) ? ' on' : ''}" title="Default: the margin $ per contract">default</button></span>`) +
-          row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`) +
+          row('Quote → USD',`<input data-f="quoteRate" type="number" step="any" value="${d.pos.quoteRate ?? 0}" title="0 = automatic (XXX/USD = 1, USD/XXX = 1 ÷ price); set it for crosses like EUR/GBP">`)) +
           (d.pos.prop
-            ? '<div class="dt-sub">🎟 Order ticket (exchange view, under the box): leverage, order value, margin, fee, liquidation price, account health</div>' +
-              row('Show on chart', `<label class="dt-inl"><input data-f="ticket" type="checkbox"${d.pos.ticket !== false ? ' checked' : ''}></label>`) +
-              row('Leverage ×', `<input data-f="tLev" type="number" step="1" min="1" value="${d.pos.tLev ?? 10}" style="width:64px"><span style="display:flex;flex-wrap:wrap;gap:3px">${[1, 3, 5, 10, 20, 25, 50, 100].map((v) => `<button type="button" data-tlev="${v}" class="dt-tog${(d.pos!.tLev ?? 10) === v ? ' on' : ''}">${v}×</button>`).join('')}</span>`) +
-              row('Size', `<select data-f="tMode">${([['risk', 'Prop risk size (the ÷N budget)'], ['usd', 'Amount: USD order value'], ['pct', '% of trading power (account × leverage)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.tMode ?? 'risk') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
-              row('Amount USD', `<input data-f="tUsd" type="number" step="any" min="0" value="${d.pos.tUsd ?? 1000}" title="Order value in USD (Size: Amount)">`) +
-              row('% of trading power', `<input data-f="tPct" type="number" step="1" min="0" max="100" value="${d.pos.tPct ?? 25}" style="width:64px"><span style="display:flex;gap:3px">${[25, 50, 75, 100].map((v) => `<button type="button" data-tpct="${v}" class="dt-tog${(d.pos!.tPct ?? 25) === v ? ' on' : ''}">${v}%</button>`).join('')}</span>`) +
+            ? '<div class="dt-sub">💵 Stake &amp; leverage — what to type on the exchange for your $ risk / $ target in this box (with the spread above)</div>' +
+              row('Show on chart', `<label class="dt-inl"><input data-f="stake" type="checkbox"${d.pos.stake !== false ? ' checked' : ''}></label>`) +
+              row('Risk $ at the stop', `<input data-f="sRisk" type="number" step="any" min="0" value="${d.pos.sRisk ?? 0}" title="The $ you lose if the stop is hit, spread and fees included (0 = the Prop calc's ÷N budget)">`) +
+              row('Target profit $', `<input data-f="sProfit" type="number" step="any" min="0" value="${d.pos.sProfit ?? 0}" title="The $ you want at the target (0 = whatever the drawn target pays at that risk). If the box's R:R cannot pay it at that risk, the target / stop that would is shown.">`) +
+              row('Exchange max leverage ×', `<input data-f="sMaxLev" type="number" step="1" min="0" value="${d.pos.sMaxLev ?? 0}" style="width:64px" title="The highest leverage the exchange allows for this asset (0 = the feed's own limit when it lists one — Vest GC 25×, stocks 5× — else 50×)"><span class="dt-hint">${(() => { const l = symbolLimits(this.app.feed?.symbol ?? this.symbol, this.app.feed?.feedKind); return l.maxLeverage ? `0 = ${l.maxLeverage}× from the feed` : '0 = 50×'; })()}</span>`) +
               row('Fee % per side', `<input data-f="tFee" type="number" step="0.005" min="0" value="${d.pos.tFee ?? 0.035}" title="Exchange taker fee, % of the order value (e.g. 0.035 taker, 0.01 maker)">`) +
-              row('Maint. margin %', `<input data-f="tMm" type="number" step="0.1" min="0" value="${d.pos.tMm ?? 0.5}" title="Maintenance margin, % of the order value: sets the liquidation price">`)
+              row('Maint. margin %', `<input data-f="tMm" type="number" step="0.1" min="0" value="${d.pos.tMm ?? ''}" placeholder="${symbolLimits(this.app.feed?.symbol ?? this.symbol, this.app.feed?.feedKind).mmPct ?? 0.5}" title="Maintenance margin, % of the order value: sets the liquidation price (empty = the feed's own, else 0.5)">`) +
+              '<div class="dt-sub">🎟 Order ticket (exchange view, under the box): leverage, order value, margin, fee, liquidation price, account health</div>' +
+              row('Show on chart', `<label class="dt-inl"><input data-f="ticket" type="checkbox"${d.pos.ticket === true ? ' checked' : ''}></label>`) +
+              row('Leverage ×', `<input data-f="tLev" type="number" step="1" min="1" value="${d.pos.tLev ?? 10}" style="width:64px"><span style="display:flex;flex-wrap:wrap;gap:3px">${[1, 3, 5, 10, 20, 25, 50, 100].map((v) => `<button type="button" data-tlev="${v}" class="dt-tog${(d.pos!.tLev ?? 10) === v ? ' on' : ''}">${v}×</button>`).join('')}</span>`) +
+              row('Size', `<select data-f="tMode">${([['auto', 'Auto: the stake & leverage plan above'], ['risk', 'Prop risk size (the ÷N budget)'], ['usd', 'Amount: USD order value'], ['pct', '% of trading power (account × leverage)']] as const).map(([v, l]) => `<option value="${v}"${(d.pos!.tMode ?? 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`) +
+              row('Amount USD', `<input data-f="tUsd" type="number" step="any" min="0" value="${d.pos.tUsd ?? 1000}" title="Order value in USD (Size: Amount)">`) +
+              row('% of trading power', `<input data-f="tPct" type="number" step="1" min="0" max="100" value="${d.pos.tPct ?? 25}" style="width:64px"><span style="display:flex;gap:3px">${[25, 50, 75, 100].map((v) => `<button type="button" data-tpct="${v}" class="dt-tog${(d.pos!.tPct ?? 25) === v ? ' on' : ''}">${v}%</button>`).join('')}</span>`)
             : '') +
           '<div class="dt-stats" data-stats></div>'
         : '';
@@ -1051,9 +1062,13 @@ export class DrawingTools {
       if (d.pos.prop) {
         // Prop position: the Prop calc engine on the Prop calc account (rules / divisor / trade log live there).
         const acct = propAccountNow();
-        const pp = propPosition(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, this.app.feed?.symbol ?? this.symbol, acct);
+        const pp = propPosition(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, this.app.feed?.symbol ?? this.symbol, acct, d.pos.spread ?? 0);
         const PL = propPositionLines(pp, acct);
-        el.innerHTML = `<b>${esc(PL.size)}</b><br>${esc(PL.account)}<br><b>${esc(PL.plan)}</b>${PL.branches.map((b) => `<div${b.startsWith('⚠') ? ' style="color:#f2b705"' : ''}>${esc(b)}</div>`).join('')}<div class="dt-hint">The account, the max loss / daily limit / target, the divisor and the trade log are the Prop calc's (Trade → Trade manager → Prop calc) — change them there; this box follows.</div>`;
+        const symNow = this.app.feed?.symbol ?? this.symbol;
+        const lim = symbolLimits(symNow, this.app.feed?.feedKind);
+        const sk = propStake(d.pos, d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, pp, acct, lim);
+        const SL = stakeLines(sk, d.kind, (x) => String(Number(x.toPrecision(8))), pp.spec.unitName, pp.spec.lotted);
+        el.innerHTML = `<div style="color:#4dd0b5"><b>${esc(SL[0])}</b>${SL[1] ? `<br>${esc(SL[1])}` : ''}</div>${sk.warnings.map((w) => `<div style="color:#f2b705">⚠ ${esc(w)}</div>`).join('')}<hr style="border:0;border-top:1px solid #444;margin:4px 0"><b>${esc(PL.size)}</b><br>${esc(PL.account)}<br><b>${esc(PL.plan)}</b>${PL.branches.map((b) => `<div${b.startsWith('⚠') ? ' style="color:#f2b705"' : ''}>${esc(b)}</div>`).join('')}<div class="dt-hint">The account, the max loss / daily limit / target, the divisor and the trade log are the Prop calc's (Trade → Trade manager → Prop calc) — change them there; this box follows.</div>`;
         return;
       }
       const st = positionStats(d.kind, d.pts[0].p, d.pts[2].p, d.pts[1].p, d.pos.account, d.pos.riskPct, d.pos.qty);
@@ -1138,8 +1153,22 @@ export class DrawingTools {
           case 'tUsd':
           case 'tPct':
           case 'tFee':
-          case 'tMm':
+          case 'sRisk':
+          case 'sProfit':
             if (d.pos) d.pos = { ...d.pos, [f]: Math.max(0, Number(v) || 0) };
+            break;
+          case 'tMm':
+            // Empty = back to the feed's own maintenance margin.
+            if (d.pos) {
+              const { tMm: _drop, ...rest } = d.pos;
+              d.pos = v.trim() === '' ? rest : { ...d.pos, tMm: Math.max(0, Number(v) || 0) };
+            }
+            break;
+          case 'sMaxLev':
+            if (d.pos) d.pos = { ...d.pos, sMaxLev: Math.max(0, Math.round(Number(v) || 0)) };
+            break;
+          case 'stake':
+            if (d.pos) d.pos = { ...d.pos, stake: chk };
             break;
           case 'tLev':
             if (d.pos) d.pos = { ...d.pos, tLev: Math.max(1, Number(v) || 1) };
@@ -1148,7 +1177,7 @@ export class DrawingTools {
             if (d.pos) d.pos = { ...d.pos, ticket: chk };
             break;
           case 'tMode':
-            if (d.pos && (v === 'risk' || v === 'usd' || v === 'pct')) d.pos = { ...d.pos, tMode: v };
+            if (d.pos && (v === 'auto' || v === 'risk' || v === 'usd' || v === 'pct')) d.pos = { ...d.pos, tMode: v };
             break;
           case 'calc':
             if (d.pos) d.pos = { ...d.pos, calc: chk };

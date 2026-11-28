@@ -9,6 +9,7 @@
  */
 import { DrawdownType, propPlan, PropPlan, propSize, replayLog, rulesFromPct } from './propCalc';
 import { calcFxPair, calcMetalOz, calcQuoteRate } from './sizeCalc';
+import { stakePlan, StakeResult } from './stakeCalc';
 
 export const PROP_KEY = 'trademax.propCalc.v1';
 
@@ -62,15 +63,31 @@ export function propAccountFrom(raw: string | null, now = Date.now()): PropAccou
 }
 
 /** Lot spec for the chart's asset: $ per 1.00 price move per lot, the step and the minimum (no futures). */
-export function propLotSpec(symbol: string, price: number): { usdPerPoint: number; step: number; minLot: number; what: string; crossWarn: boolean } {
+export interface PropLotSpec {
+  /** $ per 1.00 price move per lot (= units × quote→USD). */
+  usdPerPoint: number;
+  /** Units per lot and the quote → USD rate (1 when the price is in USD). */
+  units: number;
+  quoteRate: number;
+  /** What a unit is: currency units, oz, or coins / index units. */
+  unitName: string;
+  step: number;
+  minLot: number;
+  what: string;
+  crossWarn: boolean;
+  /** Forex / metals trade in lots; crypto / indices / synthetics are shown in units and USD. */
+  lotted: boolean;
+}
+
+export function propLotSpec(symbol: string, price: number): PropLotSpec {
   const metal = calcMetalOz(symbol);
-  if (metal) return { usdPerPoint: metal, step: 0.01, minLot: 0.01, what: `${metal.toLocaleString('en-US')} oz per lot`, crossWarn: false };
+  if (metal) return { usdPerPoint: metal, units: metal, quoteRate: 1, unitName: 'oz', step: 0.01, minLot: 0.01, what: `${metal.toLocaleString('en-US')} oz per lot`, crossWarn: false, lotted: true };
   if (calcFxPair(symbol) || symbol.toUpperCase().startsWith('FRX')) {
     const q = calcQuoteRate(symbol, price);
-    return { usdPerPoint: 100_000 * (q > 0 ? q : 1), step: 0.01, minLot: 0.01, what: '100 000 units per lot', crossWarn: !(q > 0) };
+    return { usdPerPoint: 100_000 * (q > 0 ? q : 1), units: 100_000, quoteRate: q > 0 ? q : 1, unitName: 'units', step: 0.01, minLot: 0.01, what: '100 000 units per lot', crossWarn: !(q > 0), lotted: true };
   }
-  // Deriv synthetics / indices / crypto CFDs on MT5: 1 unit per lot.
-  return { usdPerPoint: 1, step: 0.001, minLot: 0.001, what: '1 unit per lot', crossWarn: false };
+  // Deriv synthetics / indices / crypto: 1 unit per lot, priced in USD.
+  return { usdPerPoint: 1, units: 1, quoteRate: 1, unitName: 'units', step: 0.001, minLot: 0.001, what: '1 unit per lot', crossWarn: false, lotted: false };
 }
 
 export interface PropPositionResult {
@@ -84,19 +101,23 @@ export interface PropPositionResult {
   remaining: number;
   floor: number;
   plan?: PropPlan;
-  spec: ReturnType<typeof propLotSpec>;
+  spec: PropLotSpec;
+  /** Spread used (price units). */
+  spread: number;
   warnings: string[];
 }
 
 /** The prop-sized position for a drawn long / short (entry, stop, target). */
-export function propPosition(side: 'long' | 'short', entry: number, stop: number, target: number, symbol: string, a: PropAccountNow): PropPositionResult {
+export function propPosition(side: 'long' | 'short', entry: number, stop: number, target: number, symbol: string, a: PropAccountNow, spread = 0): PropPositionResult {
   const d = side === 'long' ? 1 : -1;
   const spec = propLotSpec(symbol, entry);
-  const stopDist = (entry - stop) * d, tgtDist = (target - entry) * d;
-  const valid = stopDist > 0 && tgtDist > 0 && entry > 0;
+  // The spread is paid once: it adds to the distance to the stop and comes off the distance to the target.
+  const sp = Math.max(0, spread || 0);
+  const stopDist = (entry - stop) * d + sp, tgtDist = (target - entry) * d - sp;
+  const valid = (entry - stop) * d > 0 && tgtDist > 0 && entry > 0;
   const base = propSize({ ...a, stopPoints: 0, pointValue: 0, commission: 0, rewardR: 2 });
   const warnings = base.warnings.filter((w) => !/stop distance|point value/.test(w));
-  const out: PropPositionResult = { valid, lots: 0, risk: 0, profit: 0, rr: valid ? tgtDist / stopDist : 0, budget: base.budget, remaining: base.remaining, floor: base.floor, spec, warnings };
+  const out: PropPositionResult = { valid, lots: 0, risk: 0, profit: 0, rr: valid ? tgtDist / stopDist : 0, budget: base.budget, remaining: base.remaining, floor: base.floor, spec, spread: sp, warnings };
   if (!valid) return out;
   const perLot = stopDist * spec.usdPerPoint + a.commission;
   let lots = Number((Math.floor(base.budget / perLot / spec.step + 1e-9) * spec.step).toFixed(6));
@@ -116,15 +137,45 @@ export function propPosition(side: 'long' | 'short', entry: number, stop: number
   return out;
 }
 
+/** Box settings the stake plan reads (src/drawing/model.ts PositionProps). */
+export interface StakeOpts {
+  spread?: number;
+  tFee?: number;
+  tMm?: number;
+  sRisk?: number;
+  sProfit?: number;
+  sMaxLev?: number;
+}
+
+/** Stake & leverage for the prop box: risk = the $ typed (0 = the ÷N budget), the asset's quote rate and units. */
+export function propStake(o: StakeOpts, side: 'long' | 'short', entry: number, stop: number, target: number, pp: PropPositionResult, a: PropAccountNow, limits: { maxLeverage?: number; mmPct?: number } = {}): StakeResult {
+  return stakePlan({
+    side,
+    entry,
+    stop,
+    target,
+    riskUsd: o.sRisk && o.sRisk > 0 ? o.sRisk : pp.budget,
+    profitUsd: o.sProfit && o.sProfit > 0 ? o.sProfit : 0,
+    spread: o.spread ?? 0,
+    feePct: o.tFee ?? 0.035,
+    // Typed values win; else the venue's own limits for this market (Vest GC 25×), else 0.5 % / 50×.
+    mmPct: o.tMm ?? limits.mmPct ?? 0.5,
+    maxLev: o.sMaxLev && o.sMaxLev >= 1 ? o.sMaxLev : (limits.maxLeverage ?? 50),
+    account: a.balance,
+    quoteRate: pp.spec.quoteRate,
+    unitsPerLot: pp.spec.units,
+  });
+}
+
 const usd = (v: number) => `$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const lotTxt = (n: number) => `${Number(n.toFixed(3))} lot${n === 1 ? '' : 's'}`;
 
 /** Chart lines for the box: the size line, the account line, the plan headline and the branches. */
 export function propPositionLines(r: PropPositionResult, a: PropAccountNow): { size: string; account: string; plan: string; branches: string[]; status: PropPlan['status'] | 'invalid' } {
   const n = Math.max(3, Math.min(15, Math.round(a.divisor)));
-  if (!r.valid) return { size: 'Prop: the stop and the target must be on opposite sides of the entry', account: '', plan: '', branches: [], status: 'invalid' };
+  if (!r.valid) return { size: r.spread > 0 ? 'Prop: the target must be past the entry by more than the spread, the stop on the other side' : 'Prop: the stop and the target must be on opposite sides of the entry', account: '', plan: '', branches: [], status: 'invalid' };
   return {
-    size: `PROP ÷${n}: ${r.lots > 0 ? lotTxt(r.lots) : 'no trade'} · −${usd(r.risk)} / +${usd(r.profit)} · R:R ${r.rr.toFixed(2)} · ${r.spec.what}`,
+    size: `PROP ÷${n}: ${r.lots > 0 ? (r.spec.lotted ? `${lotTxt(r.lots)} (${r.spec.what})` : `${Number((r.lots * r.spec.units).toFixed(3))} ${r.spec.unitName}`) : 'no trade'} · −${usd(r.risk)} / +${usd(r.profit)} · R:R ${r.rr.toFixed(2)}${r.spread > 0 ? ' · spread in' : ''}`,
     account: `Balance ${usd(a.balance)} · floor ${usd(r.floor)} · room ${usd(Math.max(0, r.remaining))} · budget ${usd(r.budget)}${a.dailyLimit > 0 ? ` · daily limit ${usd(a.dailyLimit)}` : ''}`,
     plan: r.plan?.headline ?? '',
     branches: [...(r.plan?.steps ?? []), ...r.warnings.map((w) => `⚠ ${w}`)],

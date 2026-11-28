@@ -52,6 +52,11 @@ export interface VestMarket {
   tick: number;
   base: string;
   trading: boolean;
+  /** Logo URL (TradingView-style: …/palantir--big.svg) — the company name when there is no better one. */
+  logo?: string;
+  /** Maximum leverage and maintenance margin %: Vest's funded-account margin (stocks 5×, gold 25×, FX 100×) when given. */
+  maxLev?: number;
+  mmPct?: number;
 }
 
 /** /v3/exchangeInfo → markets. */
@@ -70,8 +75,20 @@ export function parseVestExchangeInfo(body: unknown): VestMarket[] {
         tick: n(r.minTickSize ?? r.defaultTickSize ?? (Array.isArray(r.tickSizes) ? r.tickSizes[0] : undefined)),
         base: String(r.base ?? r.symbol).replace(/-USD$/, ''),
         trading: r.tradingStatus === undefined || r.tradingStatus === 'TRADING',
+        ...(typeof r.imageUrl === 'string' ? { logo: r.imageUrl } : {}),
+        ...vestLimits(r),
       };
     });
+}
+
+/** Vest's leverage cap = 1 ÷ the initial margin ratio (the funded-account one when listed, as Vest's app shows:
+ *  GC 0.04 → 25×, stocks 0.20 → 5×, FX 0.01 → 100×); maintenance margin = the listed maint ÷ init share of it. */
+function vestLimits(r: Json): { maxLev?: number; mmPct?: number } {
+  const init = n(r.initMarginRatio), maint = n(r.maintMarginRatio), funded = n(r.fundedInitMarginRatio);
+  const im = Number.isFinite(funded) && funded > 0 ? funded : init;
+  if (!(Number.isFinite(im) && im > 0)) return {};
+  const share = Number.isFinite(maint) && Number.isFinite(init) && init > 0 ? maint / init : 0.5;
+  return { maxLev: Math.max(1, Math.round(1 / im)), mmPct: im * share * 100 };
 }
 
 /** Picker group, as Vest's own tabs: Stocks, Forex, Crypto, Commodities, Indices, ETFs (DATs such as MSTR → Stocks). */

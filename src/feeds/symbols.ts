@@ -5,6 +5,7 @@ import { APEX_PRODUCTS } from './ninjaBridge';
 import { isVendorKind, vendorPickerSymbols } from './vendors';
 import { TRADINGVIEW_POPULAR } from './tradingview';
 import { mt5Symbols } from './mt5Data';
+import { assetName, genericName, nameFromLogo, withNames } from './assetNames';
 import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
 import { BREAKOUT_MARKETS } from './breakout';
 import { parseWeltradeSymbols, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
@@ -32,6 +33,9 @@ export interface SymbolInfo {
   pip?: number;
   /** Venue category (Deriv market: forex, indices, synthetic_index, commodities, cryptocurrency; stocks...). */
   market?: string;
+  /** The venue's maximum leverage for this market and its maintenance margin (% of the order value), when it says. */
+  maxLeverage?: number;
+  mmPct?: number;
 }
 
 export interface SymbolList {
@@ -124,11 +128,19 @@ export function parseDeribit(rows: Json[]): SymbolInfo[] {
 
 /** Hyperliquid info {type:'metaAndAssetCtxs'} → [meta.universe, assetCtxs] aligned by index. */
 export function parseHyperliquid(body: unknown): SymbolInfo[] {
-  const [meta, ctxs] = body as [{ universe: Array<{ name: string; isDelisted?: boolean }> }, Json[]];
+  const [meta, ctxs] = body as [{ universe: Array<{ name: string; isDelisted?: boolean; maxLeverage?: number }> }, Json[]];
   return meta.universe
     .map((u, i) => ({ u, c: ctxs[i] ?? {} }))
     .filter(({ u }) => !u.isDelisted)
-    .map(({ u, c }) => ({ symbol: u.name, base: u.name, quote: 'USD', last: n(c.markPx), quoteVolume: n(c.dayNtlVlm) }));
+    .map(({ u, c }) => ({
+      symbol: u.name,
+      base: u.name,
+      quote: 'USD',
+      last: n(c.markPx),
+      quoteVolume: n(c.dayNtlVlm),
+      // Hyperliquid: maintenance margin = half the initial margin at the maximum leverage.
+      ...(typeof u.maxLeverage === 'number' && u.maxLeverage > 0 ? { maxLeverage: u.maxLeverage, mmPct: 50 / u.maxLeverage } : {}),
+    }));
 }
 
 /**
@@ -399,9 +411,11 @@ async function fetchVestSymbols(fetchFn: FetchLike): Promise<SymbolInfo[]> {
       symbol: m.symbol,
       base: m.display,
       quote: 'USD',
-      name: `${m.display} · ${m.name}`,
+      // Vest's own names are "PLTR Perpetual Future": the asset's name from the shared map, else the company in the logo.
+      name: `${m.display} · ${assetName(m.display, 'USD', vestGroup(m), 'vest') ?? (genericName(m.name, { symbol: m.symbol, base: m.display }) ? (nameFromLogo(m.logo) ?? m.name) : m.name)}`,
       market: vestGroup(m),
       pip: Number.isFinite(m.tick) && m.tick > 0 ? m.tick : undefined,
+      ...(m.maxLev ? { maxLeverage: m.maxLev, mmPct: m.mmPct } : {}),
       last: (latest.get(m.symbol) as { mark?: number } | undefined)?.mark,
       quoteVolume: (vol.get(m.symbol) as { quoteVolume?: number } | undefined)?.quoteVolume,
     }))
@@ -414,6 +428,18 @@ const cache = new Map<string, SymbolList>();
 export function cachedPrice(kind: string, symbol: string): number | undefined {
   const l = cache.get(kind);
   return l && !l.fallback ? l.symbols.find((s) => s.symbol === symbol)?.last : undefined;
+}
+
+/** The venue's leverage limit and maintenance margin for a symbol, from any loaded list (the active feed's first). */
+export function symbolLimits(symbol: string, kind?: string): { maxLeverage?: number; mmPct?: number } {
+  const want = symbol.trim().toUpperCase();
+  if (!want) return {};
+  const lists = [...(kind && cache.get(kind) ? [cache.get(kind)!] : []), ...cache.values()];
+  for (const l of lists) {
+    const hit = l.symbols.find((s) => s.symbol.toUpperCase() === want && s.maxLeverage);
+    if (hit) return { maxLeverage: hit.maxLeverage, mmPct: hit.mmPct };
+  }
+  return {};
 }
 
 /** Full entry for a symbol from the most recent live list for that venue (pip size, name …). */
@@ -565,11 +591,11 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
     if (!symbols.length) throw new Error('empty list');
   } catch (e) {
     // Fallbacks are cached briefly so a blocked venue isn't hammered on every keystroke.
-    const fb: SymbolList = { venue: kind, symbols: fallbackSymbols(kind), fallback: true, error: String(e), at: Date.now() - maxAgeMs + 30_000 };
+    const fb: SymbolList = { venue: kind, symbols: withNames(fallbackSymbols(kind), kind), fallback: true, error: String(e), at: Date.now() - maxAgeMs + 30_000 };
     cache.set(kind, fb);
     return fb;
   }
-  const list: SymbolList = { venue: kind, symbols: symbols.sort(byVolume), fallback: false, at: Date.now() };
+  const list: SymbolList = { venue: kind, symbols: withNames(symbols, kind).sort(byVolume), fallback: false, at: Date.now() };
   cache.set(kind, list);
   return list;
 }
@@ -627,7 +653,9 @@ export function searchSymbols(list: SymbolInfo[], query: string, limit = 80): Sy
   list.forEach((s, i) => {
     const sym = s.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const base = s.base.toUpperCase();
-    const score = sym === q ? 0 : base === q ? 1 : sym.startsWith(q) || base.startsWith(q) ? 2 : sym.includes(q) ? 3 : -1;
+    // The asset's name matches too ("palantir", "gold", "euro") — after every ticker match.
+    const nm = s.name ? s.name.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+    const score = sym === q ? 0 : base === q ? 1 : sym.startsWith(q) || base.startsWith(q) ? 2 : sym.includes(q) ? 3 : q.length >= 3 && nm.includes(q) ? 4 : -1;
     if (score >= 0) scored.push([score, i, s]);
   });
   return scored
