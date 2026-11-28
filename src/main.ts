@@ -1046,6 +1046,7 @@ lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, char
 // Report ribbon tab: multi-market backtests with an account, KPIs, comparisons and drill-down.
 lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
 lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
+lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';
