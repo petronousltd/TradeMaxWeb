@@ -7,6 +7,7 @@
  * (the chart alone is too short for 4H context on 1m). Alerts (live only): BOE_BIAS, BOE_SHIFT, BOE_TAP, BOE_ENTRY,
  * BOE_FILLED, BOE_TP, BOE_SL, BOE_NEUTRAL. Signals only.
  */
+import { publishRules } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { HOUR } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
@@ -251,6 +252,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('BOE scalp', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
@@ -464,6 +466,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('BOE scalp', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();

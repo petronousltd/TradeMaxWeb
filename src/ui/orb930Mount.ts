@@ -11,6 +11,7 @@
  *
  * Usage (main.ts): mountOrb930({ app, chart });
  */
+import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -74,6 +75,8 @@ export const ORB930_SCAN_SHOW: ShowDefs<Orb930Day> = [
 
 export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const orbSig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const S = loadOrb930();
   const save = () => {
     try {
@@ -100,6 +103,8 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const days = runOrb930(bars, S.p);
       const done = days.flatMap((x) => (x.trade && x.trade.r !== undefined && x.trade.how ? [{ dir: x.trade.dir, r: x.trade.r }] : []));
       cache = { key, days, bars, perf: perfStats(done) };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(orbSig, days.flatMap((d) => (d.trade && d.trade.i >= closed.length - RECENT_BARS ? [{ key: `${closed[d.trade.i]?.start}|${d.trade.dir}`, text: signalLine('9:30 ORB', sym(), d.trade.dir, d.trade.entry, d.trade.stop, d.trade.target) }] : [])), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return cache;
   };
@@ -229,6 +234,7 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const w = Math.min(520, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('9.30 Opening Range', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();

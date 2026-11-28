@@ -18,7 +18,8 @@ import type { OrderflowApp } from '../app';
 import type { SetupEngine } from '../setups/engine';
 import type { Notifier } from '../setups/notify';
 import { OTHER_VENUES, REACHABLE_VENUES, TF_CHOICES, Watchlist } from '../setups/watchlist';
-import { getOutbox, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
+import { getOutbox, notifyOut, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
+import { planFromText, rulesFor, STRATEGIES, strategyOfText } from '../notify/rules';
 import { chartPng } from '../notify/snapshot';
 
 interface NotifyApi {
@@ -46,7 +47,17 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     return { symbol: app.feed?.symbol, feed: f, feedLabel: f ? feedLabel(f) : undefined, tfMs: app.cfg?.timeframeMs };
   };
   ob.snapshot = async () => chartPng(ob.context?.());
+  ob.register(STRATEGIES.map((x) => x.name), 'Chart strategies');
   ob.register(INDICATOR_SOURCES, 'Indicators & strategies');
+  // Chart strategies write their signals to the event list ("ICC · …", "CDX LONG on …"): each goes out under its own
+  // name (so the Monitor checkboxes decide), with the plan read from the alert and the strategy's rules checker.
+  app.onEvent((e) => {
+    if (e.level !== 'signal' && e.level !== 'trade') return;
+    const name = strategyOfText(e.text);
+    if (!name) return;
+    const r = rulesFor(name);
+    notifyOut({ kind: 'strategy', source: name, title: name, status: 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.text}` });
+  });
   ob.register(['Drawing alerts'], 'Drawing alerts');
   if (setups) ob.register(setups.engine.detectors.map((d) => ({ name: d.name, group: 'Setup monitor' })));
   void ob.refreshStatus();
@@ -140,7 +151,7 @@ export function mountNotify({ app, setups }: { app: OrderflowApp; setups?: { eng
     return out;
   };
   const detOf = (name: string) => setups?.engine.detectors.find((d) => d.name === name);
-  const ORDER = ['Setup monitor', 'Indicators & strategies', 'Drawing alerts', 'IDE scripts'];
+  const ORDER = ['Chart strategies', 'Setup monitor', 'Indicators & strategies', 'Drawing alerts', 'IDE scripts'];
   const rank = (g: string) => (ORDER.includes(g) ? ORDER.indexOf(g) : ORDER.length);
 
   const monitorHtml = () => {

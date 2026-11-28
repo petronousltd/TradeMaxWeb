@@ -10,6 +10,7 @@
  *
  * Usage (main.ts, after mountDrt): mountNyOrbFvg({ app, chart });
  */
+import { liveSignals, LiveSignalState, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -50,6 +51,8 @@ const nextRange = (): string => {
 
 export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const nySig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const s: S = (() => {
     try {
       return { enabled: false, bounce: true, max: 80, showAll: false, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<S>) };
@@ -80,6 +83,8 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       // Every closed day's trade on this chart feeds the performance panel.
       const done = days.flatMap((x) => (x.trade && x.trade.r !== undefined && x.trade.how ? [{ dir: x.trade.dir, r: x.trade.r }] : []));
       cache = { key, d: days[days.length - 1], bars, perf: perfStats(done), days: days.length };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(nySig, days.flatMap((d) => (d.trade && d.trade.i >= closed.length - RECENT_BARS ? [{ key: `${closed[d.trade.i]?.start}|${d.trade.dir}`, text: signalLine('NY 9AM FVG', sym(), d.trade.dir, d.trade.entry, d.trade.stop, d.trade.target) }] : [])), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return cache;
   };

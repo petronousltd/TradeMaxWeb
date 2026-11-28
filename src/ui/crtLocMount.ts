@@ -8,6 +8,7 @@
  * (CRT · 1H → 5m) says where the latest setup stands. Real CRT-TF / context-TF / daily history is loaded, and high-impact
  * news from the economic calendar blocks new orders (when on). Alerts (live only) use the pack's events. Signals only.
  */
+import { publishRules } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { blackoutWindows, CalendarEvent, fetchCalendar, filterEvents } from '../analysis/calendar';
 import { HOUR } from '../core/timeframes';
@@ -528,6 +529,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const w = Math.min(520, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('CRT lessons', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();

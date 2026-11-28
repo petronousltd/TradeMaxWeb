@@ -1,0 +1,131 @@
+/**
+ * Chart strategies (the strategy ribbon: DRT, Double RSI, ICC, CDX, CRT, MSNR …) for Telegram / WhatsApp:
+ *   - STRATEGIES: each strategy's name and the prefix of the alerts it writes to the event list, so the Notifications
+ *     panel can list them as checkboxes and forward only the ticked ones (src/ui/notifyMount.ts);
+ *   - the rules checker board: strategies with a rules checker (the ✓ / … / ✗ panel top right) publish it here when it
+ *     is drawn, and the message carries it as the strategy's rules;
+ *   - planFromText: side / entry / stop / target read from an alert line, for the trade-plan block;
+ *   - liveSignals: new-signal alerts for strategies that only draw their trades (first run is seeded, so the history
+ *     on screen does not alert).
+ * Pure apart from the in-memory board.
+ */
+import type { TradePlan } from './message';
+
+export interface StrategySource {
+  /** Name as on the strategy ribbon (the checkbox label and the filter key). */
+  name: string;
+  /** Matches the alert text this strategy writes to the event list. */
+  match: RegExp;
+}
+
+/** Order matters: the more specific prefixes (CRT·IRL, CRT·Loc) come before CRT. */
+export const STRATEGIES: StrategySource[] = [
+  { name: 'DRT', match: /^DRT ·/ },
+  { name: 'Double RSI', match: /^Double RSI ·/ },
+  { name: 'Option tactics', match: /^(Pristine|Elliott options) ·/ },
+  { name: 'Book patterns', match: /^(7 Patterns|Harmonics|GUNNER24|BS Trading) ·/ },
+  { name: 'ICC', match: /^ICC ·/ },
+  { name: 'CDX', match: /^CDX (LONG|SHORT)\b/ },
+  { name: 'CRT·IRL', match: /^CRT·IRL (scan )?·/ },
+  { name: 'CRT lessons', match: /^CRT·Loc ·/ },
+  { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·)/ },
+  { name: 'MSNR', match: /^MSNR ·/ },
+  { name: 'FLIP', match: /^\W{0,3}\s*FLIP (opportunity|auto) ·/ },
+  { name: 'APA', match: /^APA ·/ },
+  { name: 'NY 9AM FVG scalp', match: /^NY 9AM FVG ·/ },
+  { name: '9.30 Opening Range', match: /^9:30 ORB ·/ },
+  { name: '5-Step OTE', match: /^5-Step OTE ·/ },
+  { name: 'Session Liquidity IFVG', match: /^Session IFVG ·/ },
+  { name: '1m HA Doji Scalper', match: /^HA Doji ·/ },
+  { name: 'Sniper 50%', match: /^Sniper 50% ·/ },
+  { name: 'Spike Sniper', match: /^Spike Sniper ·/ },
+  { name: 'Engulfing Bar', match: /^EB Play ·/ },
+  { name: 'Sweeps & IFVGs', match: /^Sweeps \+ IFVG ·/ },
+  { name: 'Key Levels', match: /^Key Levels ·/ },
+  { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
+  { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
+  { name: 'BOE scalp', match: /^BOE ·/ },
+  { name: 'AMD Fractal', match: /^AMD Fractal (scan )?·/ },
+  { name: 'ERL/IRL versions', match: /^ERL\/IRL ·/ },
+  { name: 'Alchemy', match: /^Alchem(y|ist) ·/ },
+  { name: 'TradMax', match: /^\W{0,3}\s*TRADMAX ·/i },
+];
+
+/** The ribbon strategy that wrote this event text (undefined = not a chart strategy alert). */
+export function strategyOfText(text: string): string | undefined {
+  const t = text.trimStart();
+  return STRATEGIES.find((s) => s.match.test(t))?.name;
+}
+
+// ── Rules checker board ──
+export interface RulesSnapshot {
+  head: string;
+  lines: string[];
+  at: number;
+}
+const board = new Map<string, RulesSnapshot>();
+/** Rules older than this are not attached (the strategy is no longer drawn). */
+export const RULES_FRESH_MS = 10 * 60_000;
+
+/** Called where a strategy draws its rules checker. Cheap: only stores the strings. */
+export function publishRules(strategy: string, head: string, lines: readonly string[], now = Date.now()): void {
+  board.set(strategy, { head, lines: lines.slice(0, 14).map((l) => l.slice(0, 220)), at: now });
+}
+/** The strategy's rules checker as last drawn (undefined when it is not drawn or too old). */
+export function rulesFor(strategy: string, now = Date.now()): RulesSnapshot | undefined {
+  const r = board.get(strategy);
+  return r && now - r.at <= RULES_FRESH_MS ? r : undefined;
+}
+
+// ── Plan from an alert line ──
+const NUM = '(-?\\d[\\d,]*(?:\\.\\d+)?)';
+const num = (s?: string) => (s === undefined ? undefined : Number(s.replace(/,/g, '')));
+const grab = (text: string, re: RegExp) => num(text.match(re)?.[1]);
+
+/** Side, entry, stop and target written in an alert ("BUY … entry 1.0850 · SL 1.0820 · TP 1.0910"); undefined when incomplete or inconsistent. */
+export function planFromText(text: string): TradePlan | undefined {
+  const up = /\b(BUY|LONG|BULL)\b/i.test(text);
+  const down = /\b(SELL|SHORT|BEAR)\b/i.test(text);
+  const side = up && !down ? 'long' : down && !up ? 'short' : undefined;
+  if (!side) return undefined;
+  const entry = grab(text, new RegExp(`(?:entry|LIMIT:?|@|(?:BUY|SELL|LONG|SHORT)\\s+(?:limit\\s+|stop\\s+)?(?:at\\s+)?)\\s*≈?${NUM}`, 'i'));
+  const stop = grab(text, new RegExp(`(?:\\bSL|\\bstop(?:\\s+loss)?)\\s*:?\\s*${NUM}`, 'i'));
+  const target = grab(text, new RegExp(`(?:\\bTP1?|\\btarget)\\s*(?:\\(\\d+%\\))?\\s*:?\\s*${NUM}`, 'i'));
+  if (entry === undefined || stop === undefined || !Number.isFinite(entry) || !Number.isFinite(stop)) return undefined;
+  const d = side === 'long' ? 1 : -1;
+  if ((entry - stop) * d <= 0) return undefined;
+  const okT = target !== undefined && Number.isFinite(target) && (target - entry) * d > 0;
+  return { side, entry, stop, target: okT ? target : undefined };
+}
+
+// ── New-signal alerts for strategies that only draw their trades ──
+export interface LiveSignalState {
+  seen?: Set<string>;
+}
+/**
+ * Calls `push(text)` once for each item whose key was not there before. The first call only remembers the keys
+ * (trades already on the chart are history, not alerts); `live` = false (replay, history load) also only remembers.
+ */
+export function liveSignals(state: LiveSignalState, items: ReadonlyArray<{ key: string; text: string }>, live: boolean, push: (text: string) => void): number {
+  const first = !state.seen;
+  state.seen ??= new Set();
+  let n = 0;
+  for (const it of items) {
+    if (state.seen.has(it.key)) continue;
+    state.seen.add(it.key);
+    if (!first && live) {
+      push(it.text);
+      n++;
+    }
+  }
+  if (state.seen.size > 5000) state.seen = new Set([...state.seen].slice(-2000));
+  return n;
+}
+
+const px = (v: number) => String(Number(v.toPrecision(8)));
+/** "NAME · SYMBOL · BUY @ 1.085 · SL 1.082 · TP 1.091 · note" — the alert line the strategies above write. */
+export function signalLine(prefix: string, symbol: string, dir: 1 | -1, entry: number, stop: number, target?: number, note?: string): string {
+  return `${prefix} · ${symbol} · ${dir === 1 ? 'BUY' : 'SELL'} @ ${px(entry)} · SL ${px(stop)}${target !== undefined && Number.isFinite(target) ? ` · TP ${px(target)}` : ''}${note ? ` · ${note}` : ''}`;
+}
+/** Only signals on the last `recent` closed bars alert (a settings change that redraws old trades does not). */
+export const RECENT_BARS = 3;

@@ -278,3 +278,69 @@ describe('main process sender (mocked network)', () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+import { liveSignals, planFromText, publishRules, rulesFor, signalLine, STRATEGIES, strategyOfText } from '../src/notify/rules';
+
+describe('chart strategies: names, plan from the alert, rules checker', () => {
+  it('maps each strategy alert prefix to its ribbon name', () => {
+    const cases: Array<[string, string]> = [
+      ['ICC · EURUSD · Continuation BUY 1.08500 · stop 1.08200 · half off 1.087 · target 1.09100', 'ICC'],
+      ['CDX LONG on BTCUSDT 5m', 'CDX'],
+      ['📢 TradeMax CRT 4H BULL 🟢 | BTC\n⚖️ TP1 (50%): 1', 'CRT'],
+      ['CRT·IRL · BTC 5m · BUY', 'CRT·IRL'],
+      ['CRT·IRL scan · BTC 5m · LONG', 'CRT·IRL'],
+      ['CRT·Loc · BTC 5m · x', 'CRT lessons'],
+      ['MSNR · BTC', 'MSNR'],
+      ['🎯 FLIP opportunity · A · BUY BTC @ 1', 'FLIP'],
+      ['EB Play · BTC 5m · TP', 'Engulfing Bar'],
+      ['Sweeps + IFVG · BTC 1m · x', 'Sweeps & IFVGs'],
+      ['Harmonics · bullish Gartley · BTC', 'Book patterns'],
+      ['Elliott options · BTC · x', 'Option tactics'],
+      ['Alchemist · BUY · BTC', 'Alchemy'],
+      ['ERL/IRL · v2 · BTC 5m · BUY', 'ERL/IRL versions'],
+      [signalLine('9:30 ORB', 'NQ', 1, 100, 99, 102), '9.30 Opening Range'],
+      [signalLine('HA Doji', 'NQ', -1, 100, 101), '1m HA Doji Scalper'],
+      [signalLine('Session IFVG', 'NQ', 1, 100, 99), 'Session Liquidity IFVG'],
+      [signalLine('5-Step OTE', 'NQ', 1, 100, 99), '5-Step OTE'],
+      [signalLine('NY 9AM FVG', 'NQ', 1, 100, 99), 'NY 9AM FVG scalp'],
+      [signalLine('DRT', 'NQ', 1, 100, 99), 'DRT'],
+    ];
+    for (const [t, n] of cases) expect(strategyOfText(t), t).toBe(n);
+    expect(strategyOfText('[Setups] 🟢 TRIGGERED — x')).toBeUndefined();
+    expect(strategyOfText('iceberg bid ×3 refills @ 19793')).toBeUndefined();
+    expect(new Set(STRATEGIES.map((s) => s.name)).size).toBe(STRATEGIES.length);
+  });
+
+  it('reads the plan written in an alert', () => {
+    expect(planFromText('ICC · EURUSD · Continuation BUY 1.08500 · stop 1.08200 · half off 1.08700 · target 1.09100')).toEqual({ side: 'long', entry: 1.085, stop: 1.082, target: 1.091 });
+    expect(planFromText('📍 CRT 4H BTC (Model 1)\n🔹 SELL LIMIT: 67,250.5\n🔴 SL: 67,900\n🎯 TP1: 66,100')).toEqual({ side: 'short', entry: 67250.5, stop: 67900, target: 66100 });
+    expect(planFromText(signalLine('HA Doji', 'NQ', -1, 100, 101, 98))).toEqual({ side: 'short', entry: 100, stop: 101, target: 98 });
+    expect(planFromText('MSNR · BTC · level touched')).toBeUndefined();
+    expect(planFromText('BUY @ 100 · SL 105')).toBeUndefined(); // stop on the wrong side
+  });
+
+  it('the rules checker goes into the message', () => {
+    publishRules('5-Step OTE', '5-STEP OTE · bullish', ['✓ 1 HTF bias bullish', '… 4 waiting for the break of structure', '✗ 5 no fill'], 1000);
+    const r = rulesFor('5-Step OTE', 2000)!;
+    expect(rulesFor('5-Step OTE', 1000 + 11 * 60_000)).toBeUndefined();
+    const { text } = formatFor('telegram', { kind: 'strategy', source: '5-Step OTE', title: '5-Step OTE', ts: 0, rules: r, plan: { side: 'long', entry: 100, stop: 99, target: 103 } });
+    expect(text).toContain('📋 <b>Rules — 5-STEP OTE · bullish</b>');
+    expect(text).toContain('✓ 1 HTF bias bullish');
+    expect(text).toContain('… 4 waiting for the break of structure');
+  });
+
+  it('new-signal alerts: the first run and replays only remember', () => {
+    const st = {};
+    const out: string[] = [];
+    liveSignals(st, [{ key: 'a', text: 'A' }], true, (t) => out.push(t));
+    liveSignals(st, [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }], false, (t) => out.push(t));
+    liveSignals(st, [{ key: 'a', text: 'A' }, { key: 'b', text: 'B' }, { key: 'c', text: 'C' }], true, (t) => out.push(t));
+    expect(out).toEqual(['C']);
+  });
+
+  it('strategy filter: only the ticked chart strategies go out', () => {
+    const s = { ...DEFAULT_OUTBOX, strategies: { all: false, list: ['ICC', 'CRT'] } };
+    expect(filterReason({ kind: 'strategy', source: 'ICC', title: 'ICC', ts: 0 }, s)).toBeUndefined();
+    expect(filterReason({ kind: 'strategy', source: 'MSNR', title: 'MSNR', ts: 0 }, s)).toMatch(/not selected/);
+  });
+});

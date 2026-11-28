@@ -10,6 +10,7 @@
  *
  * Usage (main.ts): mountTradmax({ app, chart });
  */
+import { publishRules } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { fetchCalendar, filterEvents } from '../analysis/calendar';
 import { FootprintBar, PriceGrid } from '../core/types';
@@ -267,6 +268,7 @@ export function mountTradmax(ctx: { app: OrderflowApp; chart: ChartView }): void
       const w = Math.min(660, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('TradMax', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.9)';
       g.beginPath();

@@ -11,6 +11,7 @@
  *
  * Usage (main.ts): mountHaDoji({ app, chart });
  */
+import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -71,6 +72,8 @@ export const HD_SCAN_SHOW: ShowDefs<HdRow> = [
 
 export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const hdSig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const S = loadHd();
   const save = () => {
     try {
@@ -100,6 +103,8 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const res = runHaDoji(bars, S.p);
       const done = res.trades.flatMap((t) => (t.exitI !== undefined && t.r !== undefined ? [{ dir: t.dir, r: t.r }] : []));
       cache = { key, res, bars, perf: perfStats(done) };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(hdSig, res.trades.filter((x) => x.i >= closed.length - RECENT_BARS).map((x) => ({ key: `${closed[x.i]?.start}|${x.dir}`, text: signalLine('HA Doji', sym(), x.dir, x.entry, x.stop, x.target) })), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return cache;
   };
@@ -188,6 +193,7 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
       const w = Math.min(640, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('1m HA Doji Scalper', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();

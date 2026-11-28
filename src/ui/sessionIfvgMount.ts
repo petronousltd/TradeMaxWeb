@@ -11,6 +11,7 @@
  *
  * Usage (main.ts): mountSessionIfvg({ app, chart });
  */
+import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -76,6 +77,8 @@ export const SLI_SCAN_SHOW: ShowDefs<SliRow> = [
 
 export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const sliSig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const S = loadSli();
   const save = () => {
     try {
@@ -98,6 +101,8 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
       const days = runSessionIfvg(bars, S.p);
       const done = days.flatMap((d) => d.setups.flatMap((s) => (s.status === 'done' && s.r !== undefined ? [{ dir: s.dir, r: s.r }] : [])));
       cache = { key, days, bars, perf: perfStats(done) };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(sliSig, days.flatMap((d) => d.setups.flatMap((x) => (x.entry !== undefined && x.stop !== undefined && (x.invI ?? -1) >= closed.length - RECENT_BARS ? [{ key: `${closed[x.sweepI]?.start}|${x.dir}`, text: signalLine('Session IFVG', sym(), x.dir, x.entry, x.stop, x.target, `swept ${x.swept}`) }] : []))), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return cache;
   };
@@ -210,6 +215,7 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
       const w = Math.min(640, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('Session Liquidity IFVG', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();

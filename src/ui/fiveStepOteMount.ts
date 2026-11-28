@@ -12,6 +12,7 @@
  *
  * Usage (main.ts): mountFiveStepOte({ app, chart });
  */
+import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -94,6 +95,8 @@ export const OTE5_SCAN_SHOW: ShowDefs<Ote5State> = [
 
 export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const oteSig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const S = loadOte5();
   const save = () => {
     try {
@@ -115,6 +118,8 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
       const res = runFiveStepOte(bars, S.p);
       const done = res.setups.flatMap((x) => (x.status === 'done' && x.r !== undefined ? [{ dir: x.dir, r: x.r }] : []));
       cache = { key, res, bars, perf: perfStats(done) };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(oteSig, res.setups.flatMap((x) => { const at = x.fillI ?? x.r0I ?? x.bos?.i ?? x.sweepI; return x.entry !== undefined && x.stop !== undefined && at >= closed.length - RECENT_BARS ? [{ key: `${closed[x.sweepI]?.start}|${x.dir}|${x.fillI !== undefined ? 'fill' : 'order'}`, text: signalLine('5-Step OTE', sym(), x.dir, x.entry, x.stop, x.target, x.fillI !== undefined ? 'filled' : 'limit order in the OTE zone') }] : []; }), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return cache;
   };
@@ -233,6 +238,7 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
       const w = Math.min(620, Math.max(g.measureText(ck.head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const x = Math.max(4, tr.plotRight - w - 8);
+      publishRules('5-Step OTE', ck.head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
       const y = checklistTop(g.canvas, top, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();

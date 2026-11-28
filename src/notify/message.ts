@@ -62,6 +62,8 @@ export interface NotifyEvent {
   dedupeKey?: string;
   /** This event is about an entry (forming / triggered / manual): the chart image is attached by default. */
   entry?: boolean;
+  /** The strategy's rules checker (✓ met · … waiting · ✗ failed) at the time of the alert. */
+  rules?: { head: string; lines: string[] };
 }
 
 export const CAPTION_MAX = 1024;
@@ -167,7 +169,11 @@ function compose(e: NotifyEvent, m: Markup, compact: boolean): string {
     if (!planValid(p)) lines.push(`⚠️ ${m.esc('stop / target on the wrong side of the entry — check the box')}`);
     lines.push(...planLines(p, m, compact));
   }
-  if (e.body && !(compact && p)) lines.push('', m.esc(e.body.slice(0, compact ? 300 : 1500)));
+  if (e.rules?.lines.length) {
+    lines.push('', `📋 ${m.b(m.esc(`Rules — ${e.rules.head}`))}`);
+    for (const l of e.rules.lines.slice(0, compact ? 6 : 14)) lines.push(m.esc(l));
+  }
+  if (e.body && !(compact && (p || e.rules))) lines.push('', m.esc(e.body.slice(0, compact ? 300 : 1500)));
   lines.push('');
   const meta = [e.feedLabel || e.feed ? `📡 ${m.esc(e.feedLabel || e.feed || '')}` : '', `🕒 ${utc(e.ts)}`].filter(Boolean).join(' · ');
   lines.push(meta);

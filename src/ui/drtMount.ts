@@ -11,6 +11,7 @@
  *
  * Usage (main.ts): mountDrt({ app, chart });
  */
+import { liveSignals, LiveSignalState, RECENT_BARS, signalLine } from '../notify/rules';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -65,6 +66,8 @@ const RANK: Record<DrtStatus['kind'], number> = { trade: 0, setup: 1, recent: 2,
 
 export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
+  const drtSig: LiveSignalState = {};
+  const sym = () => app.feed?.symbol ?? '';
   const S: DrtSettings = (() => {
     try {
       return { ...DRT_UI_DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<DrtSettings>) };
@@ -95,6 +98,8 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       // Nothing live: still show the newest confirmed range (dimmed) so the levels are visible.
       if (st.kind === 'none' && res.ranges.length) st = { kind: 'none', range: res.ranges[res.ranges.length - 1] };
       cache = { key, st, bars, perf: perfStats(res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))) };
+      // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
+      liveSignals(drtSig, res.trades.filter((x) => x.i >= closed.length - RECENT_BARS).map((x) => ({ key: `${closed[x.i]?.start}|${x.dir}`, text: signalLine('DRT', sym(), x.dir, x.entry, x.stop, x.target) })), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
     return { st: cache.st, bars: cache.bars };
   };

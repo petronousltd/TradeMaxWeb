@@ -645,6 +645,18 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.92 — Notifications: every chart strategy as a checkbox, with its rules checker in the message
+
+- Tools → Notifications → Monitor lists the chart strategies first (src/notify/rules.ts): DRT, Double RSI, Option
+  tactics, Book patterns, ICC, CDX, CRT, CRT·IRL, CRT lessons, MSNR, FLIP, APA, NY 9AM FVG scalp, 9.30 Opening Range,
+  5-Step OTE, Session Liquidity IFVG, 1m HA Doji Scalper, Sniper 50%, Spike Sniper, Engulfing Bar, Sweeps & IFVGs,
+  Key Levels, AMD Cycle, POI·CISD, BOE scalp, AMD Fractal, ERL/IRL versions, Alchemy and TradMax — tick the ones to
+  send. Their signals (event list) go out under their own name, with the entry / stop / target read from the alert.
+- The rules checker (✓ met · … waiting · ✗ failed) of 5-Step OTE, Session IFVG, HA Doji, 9:30 ORB, BOE, CRT lessons,
+  POI·CISD and TradMax is sent with the alert as the strategy's rules.
+- New live alerts for DRT, NY 9AM FVG, 9:30 ORB, 5-Step OTE, Session IFVG and HA Doji (they only drew their trades):
+  a new signal on the latest bars alerts once; the trades already on the chart, replays and settings changes do not.
+
 ## v1.42.91 — Telegram & WhatsApp notifications with the chart image and the trade plan
 
 - Tools → 📨 Notifications (src/ui/notifyMount.ts): connect a Telegram bot (token + chat id, "Find my chat id", Send
