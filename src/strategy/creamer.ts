@@ -103,7 +103,15 @@ export interface StrategyEvent {
   level: 'info' | 'signal' | 'warn' | 'trade';
   text: string;
   /** The market a multi-asset scanner alert is about (not the chart's), for notifications. */
-  market?: { symbol: string; feed: string; tfMs: number; image?: (text: string) => Promise<string | undefined> };
+  market?: {
+    symbol: string;
+    feed: string;
+    tfMs: number;
+    /** Drawn picture of this market (src/notify/scanChart.ts). */
+    image?: (text: string) => Promise<string | undefined>;
+    /** The strategy's chart indicator, for the web alert engine's real-chart screenshot (src/notify/chartCapture.ts). */
+    indicator?: { btnId: string; onClass: string };
+  };
 }
 
 interface TradeCtx {

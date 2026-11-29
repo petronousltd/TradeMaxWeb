@@ -260,7 +260,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
         if (S.alerts && !app.replaying)
           for (const c of changes) {
             const mk = splitMarketKey(c.symbol);
-            app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(mk.symbol, tfLabel(tf), c.hit) , market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
+            app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(mk.symbol, tfLabel(tf), c.hit) , market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, indicator: { btnId: 'iccBtn', onClass: 'icc-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
           }
         lastScan = Date.now();
       }

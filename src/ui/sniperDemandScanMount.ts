@@ -229,7 +229,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
             app.pushEvent({
               ts: Date.now(),
               level: c.hit.stage === 'done' ? 'info' : 'signal',
-              text: `Sniper scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'LONG' : 'SHORT'} ${c.hit.stage === 'done' ? `${s.status}${s.r !== undefined ? ` ${s.r >= 0 ? '+' : ''}${s.r.toFixed(2)}R` : ''}` : SNIPER_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) }
+              text: `Sniper scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'LONG' : 'SHORT'} ${c.hit.stage === 'done' ? `${s.status}${s.r !== undefined ? ` ${s.r >= 0 ? '+' : ''}${s.r.toFixed(2)}R` : ''}` : SNIPER_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, indicator: { btnId: 'sniperBtn', onClass: 'snp-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) }
             });
           }
         lastScan = Date.now();

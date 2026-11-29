@@ -35,6 +35,13 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 type StudyRec = { aligned: { n: number; right: number }; alignedTest: { n: number; right: number }; htf: { n: number; right: number } };
 const STUDY = study as unknown as { horizonHours: number; classes: Record<string, StudyRec> };
 
+/** Set by mountMtf: shows (true) / restores (false) the swing levels for a chart capture (src/notify/chartCapture.ts). */
+let captureHook: ((on: boolean) => Promise<void>) | undefined;
+/** A chart capture shows the 1D / 4H / 1H swing levels of the market now on the chart (not saved), then restores. */
+export function mtfLevelsFor(on: boolean): Promise<void> {
+  return captureHook ? captureHook(on) : Promise.resolve();
+}
+
 export function mountMtf(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
   const { app, chart } = ctx;
   let onChart = false;
@@ -153,6 +160,20 @@ ${note ? `<p class="mu">${esc(note)}</p>` : ''}
   };
   document.addEventListener('change', onUi);
   document.addEventListener('click', onUi);
+
+  let held: boolean | undefined;
+  captureHook = async (on) => {
+    if (on) {
+      held ??= onChart;
+      onChart = true;
+      for (let i = 0; i < 40 && busy; i++) await new Promise((r) => setTimeout(r, 250));
+      await refresh(true); // this market's levels
+    } else if (held !== undefined) {
+      onChart = held;
+      held = undefined;
+    }
+    app.dirty = true;
+  };
 
   let timer: ReturnType<typeof setInterval> | undefined;
   const ensureTimer = () => {
