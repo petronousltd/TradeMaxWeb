@@ -11,7 +11,7 @@ import { PriceGrid } from '../core/types';
 import { HOUR, TIMEFRAMES, tfDivides } from '../core/timeframes';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
 import type { CrtBar } from '../indicators/crt';
 import { crtIrlScanBars, ScanHit } from '../indicators/crtIrlScan';
 import { parseWatchlist } from '../indicators/iccScan';
@@ -26,6 +26,9 @@ import { sniperPipFor } from '../indicators/sniperDemand';
 import { loadBoeUi } from './boeMount';
 import { CRTLOC_SCAN_SHOW, crtLocScanBars, crtLocScanShows } from '../indicators/crtLocScan';
 import { loadCrtLocUi } from './crtLocMount';
+import { registerScanner, scannerChanged } from '../notify/scanners';
+import { strategyOfText } from '../notify/rules';
+import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 
 const M = 60_000;
 /** 'all' · 'live' (rank ≥ 4) · or a key of the scanner's own `shows` (how many rules passed, where, which side). */
@@ -38,8 +41,11 @@ interface ScanSettings {
   filter: Filter;
   auto: number;
   alerts: boolean;
+  /** Feeds to scan (none = the chart's feed). */
+  feeds?: string[];
 }
 interface Row {
+  kind: string;
   info: SymbolInfo;
   hit?: ScanHit;
   err?: string;
@@ -134,7 +140,11 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   let progress = '';
   let lastScan = 0;
   let seen = new Map<string, string>();
+  let failedFeeds: Array<{ kind: string; error: string }> = [];
+  const startedAt = Date.now();
   const bodies = new Set<HTMLElement>();
+  ensureScanFeedsStyle();
+  const feedName = (k: string) => scanFeedChoices().find(([v]) => v === k)?.[1] ?? k;
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
   const reset = (why: string) => {
@@ -170,25 +180,26 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       const cls = h.rank >= 6 ? 'xs-open' : h.rank >= 4 ? 'xs-ready' : h.rank >= 2 ? 'xs-armed' : 'xs-muted';
       return `${side}<span class="${cls}">${esc(h.stage)}</span>${h.at ? `<div class="xs-muted">${esc(fmtTime(h.at))}</div>` : ''}`;
     };
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     const okTfs = tfs();
     if (okTfs.length && !okTfs.some(([v]) => v === S.tf)) S.tf = okTfs[okTfs.length - 1][0];
     const tfOpts = okTfs.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('');
     const opt = cfg.option;
     const html = `<div class="xs-win">
-      <div class="xs-bar"><b>${esc(scanKind || kindNow())}</b>
+      <div class="xs-bar">${feedsPickerHtml('xs', S.feeds, kindNow())}
         ${opt ? `<label>${esc(opt.label)} <select data-xs="opt">${opt
           .choices()
           .map(([v, l]) => `<option value="${esc(v)}"${v === opt.get() ? ' selected' : ''}>${esc(l)}</option>`)
           .join('')}</select></label>` : ''}
         <label>TF <select data-xs="tf">${tfOpts}</select></label>
         <label>Assets <select data-xs="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
-        ${S.source === 'market' ? `<select data-xs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        ${S.source === 'market' ? maxSelectHtml('xs', S.max) : ''}
         <label>Show <select data-xs="filter"><option value="all"${S.filter === 'all' ? ' selected' : ''}>Every asset</option><option value="live"${S.filter === 'live' ? ' selected' : ''}>Live setups only</option>${(cfg.shows?.() ?? []).map(([k, l]) => `<option value="${esc(k)}"${S.filter === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         ${running ? '<button data-xs="stop">■ Stop</button>' : '<button data-xs="scan" class="xs-go">Scan</button>'}
       </div>
       ${S.source === 'list' ? `<textarea data-xs="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. XAUUSD, NQ, EURUSD">${esc(S.list)}</textarea>` : ''}
       <div class="xs-bar">
-        <label>Auto refresh <select data-xs="auto">${[0, 5, 15, 60].map((v) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${v ? `${v} min` : 'Off'}</option>`).join('')}</select></label>
+        <label>Auto refresh ${autoSelectHtml('xs', S.auto)}</label>
         <label><input type="checkbox" data-xs="alerts"${S.alerts ? ' checked' : ''}> Alerts on live stage changes</label>
         ${lastScan ? `<span class="xs-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
       </div>
@@ -200,7 +211,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
           ? shown
               .map((r) => {
                 const h = r.hit;
-                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="xs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${h && Number.isFinite(h.price) ? esc(String(+h.price.toFixed(5))) : '—'}${h?.distPct !== undefined ? `<div class="xs-muted">${h.distPct.toFixed(2)} % from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${h?.lines.length ? h.lines.map((l, k) => (k ? `<div class="xs-muted">${esc(l)}</div>` : esc(l))).join('') : '<span class="xs-muted">—</span>'}</td><td>${h ? `${esc(h.record)}<div class="xs-muted">${esc(h.recordSub)}</div>` : ''}</td><td><button data-xs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with the indicator on">📈</button></td></tr>`;
+                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="xs-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="xs-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${h && Number.isFinite(h.price) ? esc(String(+h.price.toFixed(5))) : '—'}${h?.distPct !== undefined ? `<div class="xs-muted">${h.distPct.toFixed(2)} % from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${h?.lines.length ? h.lines.map((l, k) => (k ? `<div class="xs-muted">${esc(l)}</div>` : esc(l))).join('') : '<span class="xs-muted">—</span>'}</td><td>${h ? `${esc(h.record)}<div class="xs-muted">${esc(h.recordSub)}</div>` : ''}</td><td><button data-xs="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with the indicator on">📈</button></td></tr>`;
               })
               .join('')
           : `<tr><td colspan="6" class="xs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
@@ -213,29 +224,16 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    const kind = kindNow();
-    if (kind !== scanKind) seen = new Map();
-    scanKind = kind;
-    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    // Scan memory is per market (feed | symbol): switching feeds never re-alerts a setup already reported.
+    const kinds = scanFeedsOf(S.feeds, kindNow());
+    scanKind = kinds.join(', ');
+    const prevRows = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
     progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      let infos: SymbolInfo[];
-      if (S.source === 'list') {
-        const syms = parseWatchlist(S.list);
-        if (!syms.length) throw new Error('the watchlist is empty');
-        let known: SymbolInfo[] = [];
-        try {
-          known = (await fetchSymbols(scanKind)).symbols;
-        } catch {
-          known = [];
-        }
-        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
-      } else {
-        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
-        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
-      }
-      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      failedFeeds = uni.failed;
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const tf = S.tf;
       const grid = new PriceGrid(1);
       let done = 0;
@@ -244,10 +242,10 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
-          const info = rows[idx].info;
-          const r: Row = { info };
+          const { kind, info } = rows[idx];
+          const r: Row = { kind, info };
           try {
-            const feed = createFeed(scanKind, info.symbol);
+            const feed = createFeed(kind, info.symbol);
             if (!feed) throw new Error('not available');
             const fp = await fetchHistoryBars(feed, tf, grid, cfg.bars, ac.signal);
             const bars = toBars(fp.slice(0, -1));
@@ -261,7 +259,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
             r.hit = cfg.run(bars, info.symbol, tf, ext);
             const live = fp[fp.length - 1]?.close;
             if (live !== undefined && Number.isFinite(live)) r.hit.price = live;
-            found.push({ symbol: info.symbol, hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -277,34 +275,38 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       if (!ac.signal.aborted) {
         const changes = scanStageAlerts(seen, found);
         if (S.alerts && !app.replaying)
-          for (const c of changes)
+          for (const c of changes) {
+            if (cfg.rowFilter && !cfg.rowFilter(c.hit)) continue;
+            const m = splitMarketKey(c.symbol);
             app.pushEvent({
               ts: Date.now(),
               level: 'signal',
-              text: `${cfg.alertName} · ${c.symbol} ${tfShort(tf)} · ${c.hit.dir === 1 ? 'LONG ' : c.hit.dir === -1 ? 'SHORT ' : ''}${c.hit.stage}${c.hit.lines.length ? ` · ${c.hit.lines.join(' · ')}` : ''}`,
+              text: `${cfg.alertName} · ${m.symbol} ${tfShort(tf)} · ${c.hit.dir === 1 ? 'LONG ' : c.hit.dir === -1 ? 'SHORT ' : ''}${c.hit.stage}${c.hit.lines.length ? ` · ${c.hit.lines.join(' · ')}` : ''}`,
+              market: { symbol: m.symbol, feed: m.kind, tfMs: tf },
             });
+          }
         lastScan = Date.now();
       }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfShort(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+      const feedsTxt = kinds.length > 1 ? ` on ${kinds.length} feeds` : '';
+      const badFeeds = failedFeeds.length ? ` · no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')}` : '';
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${feedsTxt} · ${tfShort(tf)}${failed ? ` · ${failed} without data` : ''}${badFeeds}${S.auto ? ` · ${autoText(S.auto)}` : ''}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
     if (running === ac) running = undefined;
     render();
+    scannerChanged();
   };
 
+  // Auto refresh also starts on its own (no manual Scan first) and runs with the window closed, so alerts keep coming.
   setInterval(() => {
-    if (!S.auto || running || !lastScan) return;
-    if (Date.now() - lastScan >= S.auto * M) void scan(true);
-  }, 15_000);
+    if (running || app.replaying) return;
+    if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
+  }, 5_000);
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -351,6 +353,12 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
+      } else if (act === 'feed') {
+        const c = t as HTMLInputElement;
+        S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        rows = [];
+        progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
+        lastScan = 0;
       } else if (act === 'max') S.max = Number(val);
       else if (act === 'filter') S.filter = val === 'live' || (cfg.shows?.() ?? []).some(([k]) => k === val) ? val : 'all';
       else if (act === 'auto') S.auto = Number(val);
@@ -365,7 +373,10 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
 
   if (!document.getElementById('xs-style')) {
@@ -381,6 +392,37 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
 .xs-buy{color:#26a69a}.xs-sell{color:#ef5350}.xs-open{color:#26a69a;font-weight:600}.xs-ready{color:#f2b705;font-weight:600}.xs-armed{color:#ce93d8;font-weight:600}.xs-muted{color:var(--muted,#8a93a6);font-size:11px}`;
     document.head.append(st);
   }
+  // Tools → Notifications → Monitor → Strategy scanners: the same settings as this window.
+  registerScanner({
+    key: cfg.key,
+    title: cfg.title.replace(/^[^A-Za-z0-9]+/, ''),
+    strategy: strategyOfText(`${cfg.alertName} ·`) ?? cfg.alertName,
+    settings: () => ({ alerts: S.alerts, feeds: S.feeds ?? [], max: S.max, auto: S.auto }),
+    update: (p) => {
+      if (p.feeds && p.feeds.join('|') !== (S.feeds ?? []).join('|')) {
+        S.feeds = p.feeds;
+        rows = [];
+        lastScan = 0;
+        progress = 'Feeds changed — the next scan starts shortly.';
+      }
+      if (p.max !== undefined) S.max = p.max;
+      if (p.auto !== undefined) S.auto = p.auto;
+      if (p.alerts !== undefined) S.alerts = p.alerts;
+      save();
+      render();
+      scannerChanged();
+    },
+    status: () => ({ progress, lastScan, running: !!running }),
+    feedChoices: () => scanFeedChoices(),
+    scanNow: () => void scan(),
+    filter: () => (cfg.option?.display ? { label: cfg.option.label, choices: cfg.option.choices(), value: cfg.option.get() } : undefined),
+    setFilter: (v) => {
+      if (!cfg.option?.display) return;
+      cfg.option.set(v);
+      render();
+      scannerChanged();
+    },
+  });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -405,7 +447,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    // Follows the chart's feed only when no feed is ticked.
+    if (!running && k !== shownKind && !S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

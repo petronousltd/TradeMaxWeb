@@ -16,7 +16,9 @@ import { PriceGrid } from '../core/types';
 import { blackoutWindows, fetchCalendar, filterEvents } from '../analysis/calendar';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { registerScanner, scannerChanged } from '../notify/scanners';
+import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { ICC_DEFAULTS, IccParams } from '../indicators/icc';
 import { IccAlertLevel, iccAlertText, IccScanHit, iccScanBars, iccStageAlerts, ICC_STAGE_RANK, ICC_STAGE_TEXT, parseWatchlist, ICC_SCAN_SHOW, iccScanShows, iccScanShowOf, IccScanShow } from '../indicators/iccScan';
@@ -29,12 +31,6 @@ const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** The "Show" display filter (pure, in ../indicators/iccScan.ts): rules passed so far, side. */
 type Filter = IccScanShow;
 const FILTERS = ICC_SCAN_SHOW;
-const AUTOS: Array<[number, string]> = [
-  [0, 'Off'],
-  [1, '1 min'],
-  [5, '5 min'],
-  [15, '15 min'],
-];
 
 interface ScanSettings {
   tf: number;
@@ -46,10 +42,13 @@ interface ScanSettings {
   auto: number;
   alerts: boolean;
   alertLevel: IccAlertLevel;
+  /** Feeds to scan (none = the chart\'s feed). */
+  feeds?: string[];
 }
 const DEFAULTS: ScanSettings = { tf: 15 * M, source: 'market', list: '', max: 80, filter: 'live', auto: 0, alerts: true, alertLevel: 'ready' };
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
   hit?: IccScanHit;
   err?: string;
@@ -102,6 +101,11 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
   let lastScan = 0;
   /** symbol → stage key, for the stage-change alerts; reset when the market, timeframe or list changes. */
   let seen = new Map<string, string>();
+  let failedFeeds: Array<{ kind: string; error: string }> = [];
+  const startedAt = Date.now();
+  ensureScanFeedsStyle();
+  const feedName = (k: string) => scanFeedChoices().find(([v]) => v === k)?.[1] ?? k;
+  const multiFeeds = () => new Set(rows.map((r) => r.kind)).size > 1;
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): AlcBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
@@ -162,16 +166,16 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
     const cs = iccSettings();
     const html = `<div class="ics-win">
       <div class="ics-bar">
-        <b>${esc(scanKind || kindNow())}</b>
+        ${feedsPickerHtml('ics', S.feeds, kindNow())}
         <label>Chart TF <select data-ics="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Assets <select data-ics="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
-        ${S.source === 'market' ? `<select data-ics="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        ${S.source === 'market' ? maxSelectHtml('ics', S.max) : ''}
         <label>Show <select data-ics="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         ${running ? '<button data-ics="stop">■ Stop</button>' : '<button data-ics="scan" class="ics-go">Scan</button>'}
       </div>
       ${S.source === 'list' ? `<textarea data-ics="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. BTCUSDT, ETHUSDT (commas, spaces or new lines)">${esc(S.list)}</textarea>` : ''}
       <div class="ics-bar">
-        <label>Auto refresh <select data-ics="auto">${AUTOS.map(([v, l]) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Auto refresh ${autoSelectHtml('ics', S.auto)}</label>
         <label class="ics-chk"><input type="checkbox" data-ics="alerts"${S.alerts ? ' checked' : ''}> Alerts on</label>
         <select data-ics="alertLevel" title="Which stage changes alert"><option value="any"${S.alertLevel === 'any' ? ' selected' : ''}>every stage</option><option value="ready"${S.alertLevel === 'ready' ? ' selected' : ''}>ready + entries</option><option value="open"${S.alertLevel === 'open' ? ' selected' : ''}>entries only</option></select>
         ${lastScan ? `<span class="ics-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
@@ -185,7 +189,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map(
                 (r) =>
-                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ics-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.hit?.price)}${r.hit?.distLoiAtr !== undefined && r.hit.stage !== 'done' ? `<div class="ics-muted">${r.hit.distLoiAtr.toFixed(1)} ATR from LOI</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${r.hit ? `${trendTxt(r.hit.trend.htf)} / ${trendTxt(r.hit.trend.struct)}` : ''}</td><td>${recordCell(r)}</td><td><button data-ics="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with ICC on">📈</button></td></tr>`,
+                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ics-muted">${esc(r.info.name)}</div>` : ''}${multiFeeds() ? `<div class="ics-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.hit?.price)}${r.hit?.distLoiAtr !== undefined && r.hit.stage !== 'done' ? `<div class="ics-muted">${r.hit.distLoiAtr.toFixed(1)} ATR from LOI</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${r.hit ? `${trendTxt(r.hit.trend.htf)} / ${trendTxt(r.hit.trend.struct)}` : ''}</td><td>${recordCell(r)}</td><td><button data-ics="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with ICC on">📈</button></td></tr>`,
               )
               .join('')
           : `<tr><td colspan="7" class="ics-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
@@ -199,30 +203,17 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    const kind = kindNow();
-    if (kind !== scanKind) seen = new Map();
-    scanKind = kind;
-    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    // Scan memory is per market (feed | symbol): switching feeds never re-alerts a setup already reported.
+    const kinds = scanFeedsOf(S.feeds, kindNow());
+    scanKind = kinds.join(', ');
+    const prevRows = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
     progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      let infos: SymbolInfo[];
-      if (S.source === 'list') {
-        const syms = parseWatchlist(S.list);
-        if (!syms.length) throw new Error('the watchlist is empty');
-        let known: SymbolInfo[] = [];
-        try {
-          known = (await fetchSymbols(scanKind)).symbols;
-        } catch {
-          known = [];
-        }
-        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
-      } else {
-        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
-        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
-      }
+      const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      failedFeeds = uni.failed;
       // A refresh keeps the old row on screen until its new result is in.
-      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const cs = iccSettings();
       const params: Partial<IccParams> = { ...cs.p, blackouts: await loadNews() };
       const { tf } = S;
@@ -234,17 +225,17 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
-          const info = rows[idx].info;
-          const r: Row = { info };
+          const { kind, info } = rows[idx];
+          const r: Row = { kind, info };
           try {
-            const feed = createFeed(scanKind, info.symbol);
+            const feed = createFeed(kind, info.symbol);
             if (!feed) throw new Error('not available');
             const fp = await fetchHistoryBars(feed, tf, grid, nBars, ac.signal);
             const bars = toBars(fp.slice(0, -1)); // closed bars only
             if (bars.length < 60) throw new Error('not enough history');
             r.hit = iccScanBars(bars, params);
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
-            found.push({ symbol: info.symbol, hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -260,30 +251,30 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       if (!ac.signal.aborted) {
         const changes = iccStageAlerts(seen, found, S.alertLevel);
         if (S.alerts && !app.replaying)
-          for (const c of changes) app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(c.symbol, tfLabel(tf), c.hit) });
+          for (const c of changes) {
+            const mk = splitMarketKey(c.symbol);
+            app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(mk.symbol, tfLabel(tf), c.hit) , market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf } });
+          }
         lastScan = Date.now();
       }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${kinds.length > 1 ? ` on ${kinds.length} feeds` : ''}${failedFeeds.length ? ` (no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')})` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · ${autoText(S.auto)}` : ''}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
     if (running === ac) running = undefined;
     render();
+    scannerChanged();
   };
 
   // Live: rescan every S.auto minutes (also with the window closed, so the alerts keep coming).
   setInterval(() => {
-    if (!S.auto || running || !lastScan) return;
-    if (Date.now() - lastScan >= S.auto * M) void scan(true);
-  }, 15_000);
+    if (running || app.replaying) return;
+    if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
+  }, 5_000);
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -324,6 +315,12 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
+      } else if (act === 'feed') {
+        const c = t as HTMLInputElement;
+        S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        rows = [];
+        progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
+        lastScan = 0;
       } else if (act === 'max') S.max = Number(val);
       else if (act === 'filter') S.filter = iccScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
@@ -339,7 +336,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.kind || kindNow(), t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
   };
 
   if (!document.getElementById('ics-style')) {
@@ -355,6 +352,37 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
 .ics-buy{color:#26a69a}.ics-sell{color:#ef5350}.ics-open{color:#26a69a;font-weight:600}.ics-ready{color:#f2b705;font-weight:600}.ics-muted{color:var(--muted,#a8957d);font-size:11px}`;
     document.head.append(st);
   }
+  // Tools → Notifications → Monitor → Strategy scanners: the same settings as this window.
+  registerScanner({
+    key: 'icc-scan',
+    title: 'ICC scan',
+    strategy: 'ICC',
+    settings: () => ({ alerts: S.alerts, feeds: S.feeds ?? [], max: S.max, auto: S.auto }),
+    update: (p) => {
+      if (p.feeds && p.feeds.join('|') !== (S.feeds ?? []).join('|')) {
+        S.feeds = p.feeds;
+        rows = [];
+        lastScan = 0;
+        progress = 'Feeds changed — the next scan starts shortly.';
+      }
+      if (p.max !== undefined) S.max = p.max;
+      if (p.auto !== undefined) S.auto = p.auto;
+      if (p.alerts !== undefined) S.alerts = p.alerts;
+      save();
+      render();
+      scannerChanged();
+    },
+    status: () => ({ progress, lastScan, running: !!running }),
+    feedChoices: () => scanFeedChoices(),
+    scanNow: () => void scan(),
+    filter: () => ({ label: 'Alert on', choices: [['any', 'every stage'], ['ready', 'ready + entries'], ['open', 'entries only']], value: S.alertLevel }),
+    setFilter: (v) => {
+      S.alertLevel = v === 'any' || v === 'open' ? v : 'ready';
+      save();
+      render();
+      scannerChanged();
+    },
+  });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -380,7 +408,8 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    // Follows the chart's feed only when no feed is ticked.
+    if (!running && k !== shownKind && !S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

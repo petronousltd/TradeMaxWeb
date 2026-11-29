@@ -18,16 +18,19 @@ export interface StrategySource {
   match: RegExp;
 }
 
-/** Order matters: the more specific prefixes (CRT·IRL, CRT·Loc) come before CRT. */
+/**
+ * Order matters: the more specific prefixes (CRT·IRL, CRT·Loc) come before CRT. Each strategy also matches its
+ * multi-asset scanner's alerts ("ICC scan ·", "Sniper scan ·" …), so scanner hits reach Telegram / email / WhatsApp.
+ */
 export const STRATEGIES: StrategySource[] = [
   { name: 'DRT', match: /^DRT ·/ },
   { name: 'Double RSI', match: /^Double RSI ·/ },
   { name: 'Option tactics', match: /^(Pristine|Elliott options) ·/ },
   { name: 'Book patterns', match: /^(7 Patterns|Harmonics|GUNNER24|BS Trading) ·/ },
-  { name: 'ICC', match: /^ICC ·/ },
+  { name: 'ICC', match: /^ICC (scan )?·/ },
   { name: 'CDX', match: /^CDX (LONG|SHORT)\b/ },
   { name: 'CRT·IRL', match: /^CRT·IRL (scan )?·/ },
-  { name: 'CRT lessons', match: /^CRT·Loc ·/ },
+  { name: 'CRT lessons', match: /^CRT·Loc (scan )?·/ },
   { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·)/ },
   { name: 'MSNR', match: /^MSNR ·/ },
   { name: 'FLIP', match: /^\W{0,3}\s*FLIP (opportunity|auto) ·/ },
@@ -37,14 +40,14 @@ export const STRATEGIES: StrategySource[] = [
   { name: '5-Step OTE', match: /^5-Step OTE ·/ },
   { name: 'Session Liquidity IFVG', match: /^Session IFVG ·/ },
   { name: '1m HA Doji Scalper', match: /^HA Doji ·/ },
-  { name: 'Sniper 50%', match: /^Sniper 50% ·/ },
-  { name: 'Spike Sniper', match: /^Spike Sniper ·/ },
-  { name: 'Engulfing Bar', match: /^EB Play ·/ },
-  { name: 'Sweeps & IFVGs', match: /^Sweeps \+ IFVG ·/ },
+  { name: 'Sniper 50%', match: /^Sniper (50%|scan) ·/ },
+  { name: 'Spike Sniper', match: /^Spike (Sniper|scan) ·/ },
+  { name: 'Engulfing Bar', match: /^EB (Play|scan) ·/ },
+  { name: 'Sweeps & IFVGs', match: /^(Sweeps \+ IFVG|IFVG scan) ·/ },
   { name: 'Key Levels', match: /^Key Levels ·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
-  { name: 'BOE scalp', match: /^BOE ·/ },
+  { name: 'BOE scalp', match: /^BOE (scan )?·/ },
   { name: 'AMD Fractal', match: /^AMD Fractal (scan )?·/ },
   { name: 'ERL/IRL versions', match: /^ERL\/IRL ·/ },
   { name: 'Alchemy', match: /^Alchem(y|ist) ·/ },

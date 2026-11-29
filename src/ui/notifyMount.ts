@@ -21,6 +21,8 @@ import { OTHER_VENUES, REACHABLE_VENUES, TF_CHOICES, Watchlist } from '../setups
 import { CHANNEL_NAME, getOutbox, notifyOut, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
 import { eventOfText, planFromText, rulesFor, STRATEGIES, STRATEGY_EVENTS, strategyOfText } from '../notify/rules';
 import { addSnapshotLayer, chartPng } from '../notify/snapshot';
+import { onScannersChange, scanner, scanners, type ScannerControl } from '../notify/scanners';
+import { AUTO_CHOICES, MAX_CHOICES } from './scanFeeds';
 import type { TradePlan } from '../notify/message';
 import type { ChartTransform, ChartView } from './chart';
 
@@ -87,7 +89,9 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const r = rulesFor(name);
     const stage = eventOfText(name, e.text);
     const label = stage ? STRATEGY_EVENTS[name]?.find((x) => x.id === stage)?.label : undefined;
-    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.text}` });
+    // Scanner alerts name their own market (symbol, feed, timeframe): the message is about that market, not the chart's.
+    const m = e.market ? { symbol: e.market.symbol, feed: e.market.feed, tfMs: e.market.tfMs } : {};
+    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.market ? `${e.market.feed}|` : ''}${e.text}`, ...m });
   });
   ob.register(['Drawing alerts'], 'Drawing alerts');
   if (setups) ob.register(setups.engine.detectors.map((d) => ({ name: d.name, group: 'Setup monitor' })));
@@ -203,6 +207,28 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
   const ORDER = ['Chart strategies', 'Setup monitor', 'Indicators & strategies', 'Drawing alerts', 'IDE scripts'];
   const rank = (g: string) => (ORDER.includes(g) ? ORDER.indexOf(g) : ORDER.length);
 
+  /** Scanner feed lists left open (kept across redraws). */
+  const scanOpen = new Set<string>();
+  const scanStatus = (c: ScannerControl) => {
+    const st = c.status();
+    return `${st.running ? 'Scanning… ' : ''}${st.progress}${st.lastScan && !st.running ? ` · last scan ${new Date(st.lastScan).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`;
+  };
+  // Progress of the scanners while the Monitor tab is open (text only: no redraw under the mouse) — when a scan
+  // ends, and every 2 s while one runs.
+  const scanTick = () => {
+    if (box.hidden || tab !== 'monitor') return;
+    for (const el of box.querySelectorAll<HTMLElement>('[data-scs]')) {
+      const c = scanner(el.dataset.scs ?? '');
+      if (c) el.textContent = scanStatus(c);
+    }
+  };
+  onScannersChange(scanTick);
+  setInterval(scanTick, 2000);
+  box.addEventListener('toggle', (e) => {
+    const d = e.target as HTMLElement;
+    if (d.dataset?.scf) d.hasAttribute('open') ? scanOpen.add(d.dataset.scf) : scanOpen.delete(d.dataset.scf);
+  }, true);
+
   const monitorHtml = () => {
     const s = st();
     const q = stratQ.trim().toLowerCase();
@@ -233,6 +259,30 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
       .join('');
     const venues = [...REACHABLE_VENUES, ...OTHER_VENUES];
     const rows = setups?.watchlist.rows ?? [];
+    const scanCards = scanners();
+    const scanRow = (c: ScannerControl) => {
+      const v = c.settings();
+      const k = esc(c.key);
+      const on = s.strategies.all || s.strategies.list.includes(c.strategy);
+      const fsel = new Set(v.feeds ?? []);
+      const choices = c.feedChoices();
+      const fsum = fsel.size ? (fsel.size === 1 ? (choices.find(([x]) => fsel.has(x))?.[1] ?? [...fsel][0]) : `${fsel.size} feeds`) : 'the chart’s feed';
+      const f = c.filter?.();
+      const warn = !v.alerts ? '' : !v.auto ? '<span class="ntf-b warn" title="Without auto refresh the scanner only alerts when you press Scan">auto refresh off</span>' : !on ? `<span class="ntf-b warn" title="Tick ${esc(c.strategy)} under Strategies to notify">${esc(c.strategy)} not ticked above</span>` : '<span class="ntf-b ok">alerting</span>';
+      return `<div class="ntf-scn">
+        <div class="ntf-row"><label class="ntf-sw"><input type="checkbox" data-scn="alerts" data-key="${k}"${v.alerts ? ' checked' : ''}> <b>${esc(c.title)}</b></label><span class="ntf-m">→ ${esc(c.strategy)}</span>${warn}<span style="flex:1"></span>
+          ${v.max !== undefined ? `<select data-scn="max" data-key="${k}" title="Markets per feed">${MAX_CHOICES.map(([x, l]) => `<option value="${x}"${x === v.max ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}
+          <label class="ntf-inl2">Auto <select data-scn="auto" data-key="${k}">${AUTO_CHOICES.map(([x, l]) => `<option value="${x}"${x === v.auto ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+          ${f ? `<label class="ntf-inl2">${esc(f.label)} <select data-scn="filter" data-key="${k}">${f.choices.map(([x, l]) => `<option value="${esc(x)}"${x === f.value ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+          <button data-scn="scan" data-key="${k}">Scan now</button><button data-scn="open" data-key="${k}">Open</button></div>
+        <details class="ntf-scf" data-scf="${k}"${scanOpen.has(c.key) ? ' open' : ''}><summary>Feeds: <b>${esc(fsum)}</b></summary><div class="ntf-list ntf-cols">${choices.map(([x, l]) => `<label class="ntf-ck"><input type="checkbox" data-scn="feed" data-key="${k}" value="${esc(x)}"${fsel.has(x) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div></details>
+        <div class="ntf-m" data-scs="${k}">${esc(scanStatus(c))}</div></div>`;
+    };
+    const scanSection = scanCards.length
+      ? `<section class="ntf-card"><h4>🔎 Strategy scanners — every market of the feeds you tick <span class="ntf-m">${scanCards.filter((c) => c.settings().alerts && c.settings().auto).length} of ${scanCards.length} alerting</span></h4>
+      <p class="ntf-m">Each scanner checks its strategy’s rules on every market of its feeds (none ticked = the chart’s feed), rescans by itself (Continuous = back to back), and alerts when a market reaches a live stage — only what its alert filter selects. Its alerts go out under the strategy ticked above, with your feeds, symbols, quiet hours and per-minute limit; the same alert is never sent twice. These are the scanner windows’ own settings (changes show in both).</p>
+      ${scanCards.map(scanRow).join('')}</section>`
+      : '';
     return `
     <section class="ntf-card"><h4>🧠 Strategies to notify <span class="ntf-m">${s.strategies.all ? 'all' : `${s.strategies.list.length} selected`}</span></h4>
       <div class="ntf-row"><label class="ntf-sw"><input type="checkbox" data-a="stratAll"${s.strategies.all ? ' checked' : ''}> All strategies and alerts (including ones added later)</label><span style="flex:1"></span><input class="ntf-q" data-q="strat" placeholder="Search strategies" value="${esc(stratQ)}"></div>
@@ -240,6 +290,7 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
       ${setups ? `<div class="ntf-row"><button data-a="enableSel"${s.strategies.all ? ' disabled' : ''} title="Setup-monitor strategies only send signals while they run">▶ Also run the ticked Setup-monitor strategies</button><span class="ntf-m">Account-killer and blocked strategies are never switched on from here.</span></div>` : ''}
       ${note('strat')}
     </section>
+    ${scanSection}
     <section class="ntf-card"><h4>📡 Feeds to notify <span class="ntf-m">${s.feeds.all ? 'all' : `${s.feeds.list.length} selected`}</span></h4>
       <div class="ntf-row"><label class="ntf-sw"><input type="checkbox" data-a="feedAll"${s.feeds.all ? ' checked' : ''}> All feeds</label><button data-a="feedNone"${s.feeds.all ? ' disabled' : ''}>none</button><span style="flex:1"></span><input class="ntf-q" data-q="feed" placeholder="Search feeds" value="${esc(feedQ)}"></div>
       <div class="ntf-list ntf-cols">${feedList}</div>
@@ -379,6 +430,12 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
       return;
     }
     if (b.dataset.retry) return void ob.retry(b.dataset.retry).then(render);
+    if (b.dataset.scn && b.tagName === 'BUTTON') {
+      const c = scanner(b.dataset.key ?? '');
+      if (b.dataset.scn === 'scan') c?.scanNow();
+      else if (b.dataset.scn === 'open') document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: b.dataset.key } }));
+      return;
+    }
     if (b.dataset.gsel) {
       const s = st();
       const names = groups().get(b.dataset.gsel) ?? [];
@@ -544,6 +601,23 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
       s.channels[t.dataset.on as NotifyChannel] = t.checked;
       return save();
     }
+    if (t.dataset.scn) {
+      const c = scanner(t.dataset.key ?? '');
+      if (!c) return;
+      const sel = (t as unknown as HTMLSelectElement).value;
+      if (t.dataset.scn === 'alerts') c.update({ alerts: t.checked });
+      else if (t.dataset.scn === 'max') c.update({ max: Number(sel) });
+      else if (t.dataset.scn === 'auto') c.update({ auto: Number(sel) });
+      else if (t.dataset.scn === 'filter') c.setFilter?.(sel);
+      else if (t.dataset.scn === 'feed') {
+        const f = new Set(c.settings().feeds ?? []);
+        if (t.checked) f.add(t.value);
+        else f.delete(t.value);
+        scanOpen.add(c.key);
+        c.update({ feeds: [...f] });
+      }
+      return render();
+    }
     if (t.dataset.strat) {
       const set = new Set(s.strategies.list);
       if (t.checked) set.add(t.dataset.strat);
@@ -684,6 +758,9 @@ const CSS = `
 .ntf-list{max-height:260px;overflow:auto;border:1px solid #1c2230;border-radius:6px;padding:6px 8px;background:#0a0d14}
 .ntf-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:2px 10px;max-height:200px}
 .ntf-ck{display:block;padding:2px 0 2px 22px;text-indent:-22px;line-height:1.35}
+.ntf-scn{border-top:1px solid rgba(255,255,255,.08);padding:7px 0 5px}.ntf-scn:first-of-type{border-top:0}
+.ntf-scn .ntf-row{flex-wrap:wrap;gap:6px;align-items:center}.ntf-inl2{display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.ntf-scf>summary{cursor:pointer;font-size:12px;margin:3px 0;color:var(--muted,#8a93a6)}.ntf-scf[open]>summary{margin-bottom:4px}
 .ntf-ck input{vertical-align:middle;margin:0 6px 0 0;text-indent:0}
 .ntf-ck .ntf-b{text-indent:0;display:inline-block;margin-left:4px}
 .ntf-evs{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0 0 4px 22px;color:#8b93a5;font-size:12px}.ntf-evs label{display:inline-flex;gap:4px;align-items:center}

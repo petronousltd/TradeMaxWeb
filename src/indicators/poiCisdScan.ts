@@ -49,7 +49,17 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
     const tfn = htf >= 86_400_000 ? `${Math.round(htf / 86_400_000)}D` : `${Math.round(htf / 3_600_000)}H`;
     lines.push(`Extreme OB ${tfn} ${f(ext!.bot)}–${f(ext!.top)} valid · ${extDist === 0 ? 'price inside it' : `${extDist.toFixed(2)} % away`}`);
   }
-  const tags = [...(potlLive ? ['potl'] : []), ...(extLive ? ['extreme'] : []), ...(dolT !== undefined ? ['dol'] : [])];
+  // CISD: formed on this leg (the setup is on: limit waiting or in trade), or swept and still waiting for it.
+  const cisdLive = !!L.cisd && legRunning;
+  const waitCisd = L.state === 'wait-cisd' && legRunning;
+  if (L.cisd) lines.push(`CISD ${L.dir === -1 ? 'below' : 'above'} ${f(L.cisd.level)}${cisdLive ? '' : ' · leg over'}`);
+  const tags = [
+    ...(potlLive ? ['potl'] : []),
+    ...(extLive ? ['extreme'] : []),
+    ...(dolT !== undefined ? ['dol'] : []),
+    ...(cisdLive ? ['cisd'] : []),
+    ...(waitCisd ? ['wait-cisd'] : []),
+  ];
   const at =
     T?.status === 'open' ? t(T.iFill) : T ? t(T.iExit ?? T.iArm) : L.sweep ? L.sweep.t : L.mh ? L.mh.t : L.mit ? L.mit.t : L.tBos;
   return {
@@ -73,9 +83,11 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
 }
 
 /** POI·CISD scan "Show" filters. */
-export type PcScanShow = 'any' | 'potl' | 'extreme' | 'dol' | 'some';
+export type PcScanShow = 'any' | 'cisd' | 'wait-cisd' | 'potl' | 'extreme' | 'dol' | 'some';
 export const PC_SCAN_SHOW: Array<[PcScanShow, string]> = [
   ['any', 'Every stage'],
+  ['cisd', 'CISD formed (limit waiting or in trade)'],
+  ['wait-cisd', 'Swept · waiting for the CISD'],
   ['potl', 'Point of total liquidity formed'],
   ['extreme', 'Extreme OB (structure TF) still valid'],
   ['dol', 'DOL taken (leg complete)'],

@@ -5,6 +5,7 @@
  * and nothing is resent here: the app's outbox already retries once, as in the desktop app, and resending a Telegram
  * alert whose photo went out but whose text failed would repeat the photo.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Handler, IpcMainShim } from './electronShim';
@@ -20,7 +21,15 @@ export interface SendRecord {
   image: boolean;
   /** First words of the message (plain text). */
   preview: string;
+  /** Hash of the alert's stable key (automatic alerts): the server's memory of what it has sent. */
+  key?: string;
+  /** Not sent: the same alert was already delivered on this channel within DEDUPE_MS. */
+  duplicate?: boolean;
 }
+
+/** How long the server remembers a delivered alert: the same alert on the same channel is not sent again meanwhile. */
+export const DEDUPE_MS = 12 * 3600_000;
+export const keyHash = (channel: string, key: string): string => crypto.createHash('sha256').update(`${channel}|${key}`).digest('base64url').slice(0, 22);
 
 export class SendLog {
   private items: SendRecord[] = [];
@@ -57,6 +66,15 @@ export class SendLog {
     }
   }
 
+  /** When this alert was last delivered on this channel (from the log, so it survives restarts). */
+  lastDelivered(hash: string): number | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const r = this.items[i];
+      if (r.key === hash && r.ok && !r.duplicate) return r.ts;
+    }
+    return undefined;
+  }
+
   /** Newest first. */
   list(limit = 200): SendRecord[] {
     return this.items.slice(-Math.max(1, Math.min(limit, this.max))).reverse();
@@ -81,19 +99,30 @@ export function wrapNotifySend(ipc: IpcMainShim, log: SendLog, o: WrapOpts = {})
   if (!inner) throw new Error('notify-send is not registered');
   const now = o.now ?? (() => Date.now());
   const wrapped: Handler = async (event, payload) => {
-    const p = (payload ?? {}) as { channel?: string; text?: string; caption?: string; image?: string };
+    const p = (payload ?? {}) as { channel?: string; text?: string; caption?: string; image?: string; key?: unknown };
+    const role = (event as { sender?: { role?: string } })?.sender?.role;
+    const hash = typeof p.key === 'string' && p.key ? keyHash(String(p.channel ?? ''), p.key.slice(0, 500)) : undefined;
+    const base = { channel: String(p.channel ?? ''), from: role === 'worker' ? 'alert engine' : 'browser', image: !!p.image, preview: plainPreview(p.caption || p.text), key: hash };
+    // An automatic alert this server already delivered (any page, before any restart): never sent twice.
+    if (hash) {
+      const at = log.lastDelivered(hash);
+      if (at !== undefined && now() - at < DEDUPE_MS) {
+        log.add({ ts: now(), ok: true, attempts: 0, duplicate: true, ...base });
+        return { ok: true, duplicate: true };
+      }
+    }
     const r = (await inner(event, payload)) as { ok?: boolean; error?: string; retryable?: boolean };
     const attempts = 1;
-    const role = (event as { sender?: { role?: string } })?.sender?.role;
     log.add({
       ts: now(),
       channel: String(p.channel ?? ''),
       ok: !!r?.ok,
       error: r?.ok ? undefined : String(r?.error ?? 'failed'),
       attempts,
-      from: role === 'worker' ? 'alert engine' : 'browser',
-      image: !!p.image,
-      preview: plainPreview(p.caption || p.text),
+      from: base.from,
+      image: base.image,
+      preview: base.preview,
+      key: hash,
     });
     return r;
   };

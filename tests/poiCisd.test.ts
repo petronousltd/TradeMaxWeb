@@ -191,6 +191,24 @@ describe('POI → CISD: stages, checklist and the scanner rows', () => {
     expect(pcScanShows(done, 'dol')).toBe(true);
   });
 
+  it('scan filters: CISD formed while the setup is on, swept and waiting for the CISD before it', () => {
+    const at = (k: number) => poiCisdScanBars(BARS.slice(0, k), HTF, MTF, P);
+    const swept = at(88);
+    expect(swept.tags).toContain('wait-cisd');
+    expect(swept.tags).not.toContain('cisd');
+    expect(pcScanShows(swept, 'wait-cisd')).toBe(true);
+    expect(pcScanShows(swept, 'cisd')).toBe(false);
+    const lim = at(90); // CISD formed → limit waiting
+    expect(lim.tags).toContain('cisd');
+    expect(lim.tags).not.toContain('wait-cisd');
+    expect(lim.lines[lim.lines.length - 1]).toMatch(/^CISD below \d+\.\d$/);
+    expect(pcScanShows(lim, 'cisd')).toBe(true);
+    expect(pcScanShows(at(92), 'cisd')).toBe(true); // in trade
+    const done = at(93); // TP hit: the leg is over
+    expect(done.tags).not.toContain('cisd');
+    expect(done.lines[done.lines.length - 1]).toMatch(/ · leg over$/);
+  });
+
   it('stage-change alerts: first sighting only recorded; live stages alert; early stages do not', () => {
     const seen = new Map<string, string>();
     const row = (k: number) => [{ symbol: 'XAUUSD', hit: poiCisdScanBars(BARS.slice(0, k), HTF, MTF, P) }];

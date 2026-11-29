@@ -204,7 +204,7 @@ contextBridge.exposeInMainWorld('trademaxNotify', {
   status: () => ipcRenderer.invoke('notify-status'),
   set: (channel, value) => ipcRenderer.invoke('notify-set', String(channel ?? ''), value == null ? null : JSON.parse(JSON.stringify(value))),
   telegramChats: (token) => ipcRenderer.invoke('notify-tg-chats', String(token ?? '')),
-  send: (p) => ipcRenderer.invoke('notify-send', { channel: String(p?.channel ?? ''), text: String(p?.text ?? ''), caption: String(p?.caption ?? ''), image: p?.image ? String(p.image) : undefined }),
+  send: (p) => ipcRenderer.invoke('notify-send', { channel: String(p?.channel ?? ''), text: String(p?.text ?? ''), caption: String(p?.caption ?? ''), image: p?.image ? String(p.image) : undefined, key: p?.key ? String(p.key).slice(0, 500) : undefined }),
 });
 
 /** Tools → Network: Secure DNS setting and the exchange reachability / region check. */

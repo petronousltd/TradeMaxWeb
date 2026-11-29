@@ -102,6 +102,8 @@ export interface StrategyEvent {
   ts: number;
   level: 'info' | 'signal' | 'warn' | 'trade';
   text: string;
+  /** The market a multi-asset scanner alert is about (not the chart's), for notifications. */
+  market?: { symbol: string; feed: string; tfMs: number };
 }
 
 interface TradeCtx {

@@ -77,12 +77,16 @@ export interface SendPayload {
   caption: string;
   /** Base64 PNG (no data: prefix). */
   image?: string;
+  /** Automatic alerts: the alert's stable identity (no time), so a server can refuse to send it twice. */
+  key?: string;
 }
 export interface SendResult {
   ok: boolean;
   error?: string;
   retryable?: boolean;
   imageSent?: boolean;
+  /** The server had already sent this alert (same key): not sent again. */
+  duplicate?: boolean;
 }
 export interface ChannelStatus {
   configured: boolean;
@@ -369,7 +373,8 @@ export class Outbox {
       const image = await this.imageFor(ev, ctx);
       if (!image.png && image.note) ev.body = [ev.body, image.note].filter(Boolean).join('\n');
       if (image.png) ev.context ??= this.chartContext();
-      return await Promise.all(channels.map((c) => this.deliver(buildPayload(c, ev, image.png), ev)));
+      const key = ev.dedupeKey && ev.kind !== 'manual' && ev.kind !== 'test' && !ev.check ? ev.dedupeKey : undefined;
+      return await Promise.all(channels.map((c) => this.deliver(key ? { ...buildPayload(c, ev, image.png), key } : buildPayload(c, ev, image.png), ev)));
     } catch (err) {
       console.warn('notify outbox:', err instanceof Error ? err.message : err);
       return [];
@@ -489,8 +494,8 @@ export class Outbox {
     } catch (err) {
       r = { ok: false, error: err instanceof Error ? err.message : String(err), retryable: true };
     }
-    entry.status = r.ok ? 'sent' : 'failed';
-    entry.error = r.ok ? (p.image && r.imageSent === false ? 'sent as text (CallMeBot cannot send images)' : undefined) : (r.error ?? 'failed');
+    entry.status = r.ok ? (r.duplicate ? 'held' : 'sent') : 'failed';
+    entry.error = r.ok ? (r.duplicate ? 'same alert already sent — not repeated' : p.image && r.imageSent === false ? 'sent as text (CallMeBot cannot send images)' : undefined) : (r.error ?? 'failed');
     if (r.ok) this.payloads.delete(entry.id);
     this.saveLog();
     this.changed();

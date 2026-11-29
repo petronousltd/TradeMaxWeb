@@ -14,6 +14,8 @@ import { PriceGrid } from '../core/types';
 import { ensureWeltradeSpecs } from '../feeds/weltrade';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
+import { autoScanDue, autoSelectHtml } from './scanFeeds';
+import { registerScanner, scannerChanged } from '../notify/scanners';
 import { runSpikeSniper, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, spikeParamsFor, SpikeStats, SpikeTrade, SpikeUiSaved } from '../indicators/spikeSniper';
 import { showKey, SPIKE_SCAN_SHOW, spikeScanShows, SpikeScanShow } from '../indicators/scanShowFilters';
 
@@ -146,7 +148,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
             if (!alerted.has(id)) {
               alerted.add(id);
               const d = decOf(signal.entry);
-              app.pushEvent({ ts: Date.now(), level: 'signal', text: `Spike scan · ${symbol} · ${signal.dir === 1 ? 'BUY' : 'SELL'} next open ≈${signal.entry.toFixed(d)} · level ${signal.level.toFixed(d)} ×${signal.touches} spikes · SL ${signal.stop.toFixed(d)} · TP ${signal.target.toFixed(d)} · signal only` });
+              app.pushEvent({ ts: Date.now(), level: 'signal', text: `Spike scan · ${symbol} · ${signal.dir === 1 ? 'BUY' : 'SELL'} next open ≈${signal.entry.toFixed(d)} · level ${signal.level.toFixed(d)} ×${signal.touches} spikes · SL ${signal.stop.toFixed(d)} · TP ${signal.target.toFixed(d)} · signal only`, market: { symbol, feed: kind, tfMs: S.tf } });
             }
           }
         } catch (e) {
@@ -166,6 +168,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
     lastScan = Date.now();
     progress = ac.signal.aborted ? 'Stopped.' : `Scanned ${rows.length} markets at ${new Date(lastScan).toLocaleTimeString()}.`;
     render();
+    scannerChanged();
   };
 
   const zoneCell = (r: Row) => {
@@ -185,7 +188,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
 <label><input type="checkbox" data-sps="weltrade" ${S.weltrade ? 'checked' : ''}> Weltrade SyntX</label>
 <label>Show <select data-sps="filter">${SPIKE_SCAN_SHOW.map(([v, l]) => `<option value="${v}" ${S.filter === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
 <label>Near ≤ <input type="number" step="0.5" min="0" data-sps="near" value="${S.near}" style="width:56px"> ranges</label>
-<label>Auto <select data-sps="auto">${[0, 1, 5, 15].map((v) => `<option value="${v}" ${v === S.auto ? 'selected' : ''}>${v ? `${v} min` : 'Off'}</option>`).join('')}</select></label>
+<label>Auto ${autoSelectHtml('sps', S.auto)}</label>
 <label><input type="checkbox" data-sps="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label>
 <button data-sps="scan">${running ? 'Stop' : 'Scan'}</button></div>
 <div class="sps-m">${esc(progress)} Settings: the Spike Sniper window (${savedUi().tested === false ? 'your settings' : 'tuned per family'}). Weltrade history is rate-limited: a full scan can pause a few minutes.</div>
@@ -263,6 +266,30 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
 .sps-t th,.sps-t td{padding:3px 6px;text-align:left;border-bottom:1px solid rgba(255,255,255,.06);vertical-align:top}`;
     document.head.append(stl);
   }
+  // Tools → Notifications → Monitor → Strategy scanners: its two market families stand in for "feeds".
+  registerScanner({
+    key: 'spike-scan',
+    title: 'Spike Sniper scan',
+    strategy: 'Spike Sniper',
+    settings: () => ({ alerts: S.alerts, feeds: [...(S.deriv ? ['deriv'] : []), ...(S.weltrade ? ['weltrade'] : [])], auto: S.auto }),
+    update: (p) => {
+      if (p.feeds) {
+        S.deriv = p.feeds.includes('deriv');
+        S.weltrade = p.feeds.includes('weltrade');
+      }
+      if (p.auto !== undefined) S.auto = p.auto;
+      if (p.alerts !== undefined) S.alerts = p.alerts;
+      save();
+      render();
+      scannerChanged();
+    },
+    status: () => ({ progress, lastScan, running: !!running }),
+    feedChoices: () => [
+      ['deriv', 'Deriv synthetics'],
+      ['weltrade', 'Weltrade SyntX'],
+    ],
+    scanNow: () => void scan(),
+  });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -282,9 +309,12 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
       },
     }),
   );
+  // Auto refresh starts on its own and runs with the window closed too, so the alerts keep coming.
+  const startedAt = Date.now();
   setInterval(() => {
-    if (S.auto > 0 && !running && bodies.size && Date.now() - lastScan >= S.auto * M) void scan(true);
-  }, 15_000);
+    if (running || app.replaying) return;
+    if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
+  }, 5_000);
 
   // ── Ribbon: "Spike scan" next to the Spike Sniper button (mountSpikeSniper made the group) ──
   const sb = document.getElementById('spikeSniperBtn');

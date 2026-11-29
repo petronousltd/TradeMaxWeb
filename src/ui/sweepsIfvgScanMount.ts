@@ -14,7 +14,9 @@ import { PriceGrid } from '../core/types';
 import { TIMEFRAMES } from '../core/timeframes';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { registerScanner, scannerChanged } from '../notify/scanners';
+import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { tickDecimals } from '../indicators/sweepsIfvg';
@@ -28,12 +30,6 @@ const TFS = TIMEFRAMES;
 /** The "Show" display filter (pure, in ../indicators/sweepsIfvgScan.ts): rules passed so far, sweep type / side. */
 type Filter = SweepsScanShow;
 const FILTERS = SWEEPS_SCAN_SHOW;
-const AUTOS: Array<[number, string]> = [
-  [0, 'Off'],
-  [1, '1 min'],
-  [5, '5 min'],
-  [15, '15 min'],
-];
 interface ScanSettings {
   tf: number;
   source: 'market' | 'list';
@@ -43,9 +39,12 @@ interface ScanSettings {
   auto: number;
   alerts: boolean;
   entriesOnly: boolean;
+  /** Feeds to scan (none = the chart\'s feed). */
+  feeds?: string[];
 }
 const DEFAULTS: ScanSettings = { tf: 5 * M, source: 'market', list: '', max: 80, filter: 'all', auto: 0, alerts: true, entriesOnly: false };
 interface Row {
+  kind: string;
   info: SymbolInfo;
   hit?: SweepsScanHit;
   err?: string;
@@ -84,6 +83,11 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   let lastScan = 0;
   let seen = new Map<string, string>();
+  let failedFeeds: Array<{ kind: string; error: string }> = [];
+  const startedAt = Date.now();
+  ensureScanFeedsStyle();
+  const feedName = (k: string) => scanFeedChoices().find(([v]) => v === k)?.[1] ?? k;
+  const multiFeeds = () => new Set(rows.map((r) => r.kind)).size > 1;
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): AlcBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
@@ -130,16 +134,16 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
     const shown = [...rows].sort((a, b) => rank(a) - rank(b) || (a.hit?.distTicks ?? 1e9) - (b.hit?.distTicks ?? 1e9)).filter(pass);
     const n = (st: SweepsScanHit['stage']) => done.filter((r) => r.hit!.stage === st).length;
     const html = `<div class="sis-win">
-      <div class="sis-bar"><b>${esc(scanKind || kindNow())}</b>
+      <div class="sis-bar">${feedsPickerHtml('sis', S.feeds, kindNow())}
         <label>TF <select data-sis="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Assets <select data-sis="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
-        ${S.source === 'market' ? `<select data-sis="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        ${S.source === 'market' ? maxSelectHtml('sis', S.max) : ''}
         <label>Show <select data-sis="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         ${running ? '<button data-sis="stop">■ Stop</button>' : '<button data-sis="scan" class="sis-go">Scan</button>'}
       </div>
       ${S.source === 'list' ? `<textarea data-sis="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. NQ, ES, BTCUSDT">${esc(S.list)}</textarea>` : ''}
       <div class="sis-bar">
-        <label>Auto refresh <select data-sis="auto">${AUTOS.map(([v, l]) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Auto refresh ${autoSelectHtml('sis', S.auto)}</label>
         <label><input type="checkbox" data-sis="alerts"${S.alerts ? ' checked' : ''}> Alerts on</label>
         <label><input type="checkbox" data-sis="entriesOnly"${S.entriesOnly ? ' checked' : ''}> fills only</label>
         ${lastScan ? `<span class="sis-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
@@ -152,7 +156,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map(
                 (r) =>
-                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="sis-muted">${esc(r.info.name)}</div>` : ''}</td><td>${r.hit && Number.isFinite(r.hit.price) ? r.hit.price.toFixed(tickDecimals(r.hit.tick)) : '—'}${r.hit?.distTicks !== undefined && r.hit.stage === 'pending' ? `<div class="sis-muted">${r.hit.distTicks.toFixed(0)} ticks from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${recordCell(r)}</td><td><button data-sis="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with Sweeps + IFVG on">📈</button></td></tr>`,
+                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="sis-muted">${esc(r.info.name)}</div>` : ''}${multiFeeds() ? `<div class="sis-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${r.hit && Number.isFinite(r.hit.price) ? r.hit.price.toFixed(tickDecimals(r.hit.tick)) : '—'}${r.hit?.distTicks !== undefined && r.hit.stage === 'pending' ? `<div class="sis-muted">${r.hit.distTicks.toFixed(0)} ticks from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${recordCell(r)}</td><td><button data-sis="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with Sweeps + IFVG on">📈</button></td></tr>`,
               )
               .join('')
           : `<tr><td colspan="6" class="sis-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
@@ -165,29 +169,16 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    const kind = kindNow();
-    if (kind !== scanKind) seen = new Map();
-    scanKind = kind;
-    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    // Scan memory is per market (feed | symbol): switching feeds never re-alerts a setup already reported.
+    const kinds = scanFeedsOf(S.feeds, kindNow());
+    scanKind = kinds.join(', ');
+    const prevRows = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
     progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      let infos: SymbolInfo[];
-      if (S.source === 'list') {
-        const syms = parseWatchlist(S.list);
-        if (!syms.length) throw new Error('the watchlist is empty');
-        let known: SymbolInfo[] = [];
-        try {
-          known = (await fetchSymbols(scanKind)).symbols;
-        } catch {
-          known = [];
-        }
-        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
-      } else {
-        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
-        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
-      }
-      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      failedFeeds = uni.failed;
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const ui = loadSweepsIfvgUi();
       const { tf } = S;
       const grid = new PriceGrid(1);
@@ -197,10 +188,10 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
-          const info = rows[idx].info;
-          const r: Row = { info };
+          const { kind, info } = rows[idx];
+          const r: Row = { kind, info };
           try {
-            const feed = createFeed(scanKind, info.symbol);
+            const feed = createFeed(kind, info.symbol);
             if (!feed) throw new Error('not available');
             const fp = await fetchHistoryBars(feed, tf, grid, 1500, ac.signal);
             const bars = toBars(fp.slice(0, -1));
@@ -208,7 +199,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
             r.hit = sweepsScanBars(bars, sweepsIfvgParamsFor(ui, info.symbol, tf));
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
             if (r.hit.signal && Number.isFinite(r.hit.price)) r.hit.distTicks = Math.abs(r.hit.price - r.hit.signal.entry) / r.hit.tick;
-            found.push({ symbol: info.symbol, hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -225,6 +216,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
         const changes = sweepsStageAlerts(seen, found, S.entriesOnly);
         if (S.alerts && !app.replaying)
           for (const c of changes) {
+            const mk = splitMarketKey(c.symbol);
             const h = c.hit;
             const d = tickDecimals(h.tick);
             const s = h.signal;
@@ -233,30 +225,27 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
               : h.sweep
                 ? `${h.sweep.dir === 1 ? 'Bullish' : 'Bearish'} sweep of ${h.sweep.level.toFixed(d)} · waiting for an IFVG`
                 : SWEEPS_STAGE_TEXT[h.stage];
-            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${c.symbol} ${tfLabel(tf)} · ${what}` });
+            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${mk.symbol} ${tfLabel(tf)} · ${what}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf } });
           }
         lastScan = Date.now();
       }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${kinds.length > 1 ? ` on ${kinds.length} feeds` : ''}${failedFeeds.length ? ` (no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')})` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · ${autoText(S.auto)}` : ''}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
     if (running === ac) running = undefined;
     render();
+    scannerChanged();
   };
 
   setInterval(() => {
-    if (!S.auto || running || !lastScan) return;
-    if (Date.now() - lastScan >= S.auto * M) void scan(true);
-  }, 15_000);
+    if (running || app.replaying) return;
+    if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
+  }, 5_000);
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -296,6 +285,12 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
+      } else if (act === 'feed') {
+        const c = t as HTMLInputElement;
+        S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        rows = [];
+        progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
+        lastScan = 0;
       } else if (act === 'max') S.max = Number(val);
       else if (act === 'filter') S.filter = sweepsScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
@@ -311,7 +306,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.kind || kindNow(), t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
   };
 
   if (!document.getElementById('sis-style')) {
@@ -327,6 +322,37 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
 .sis-buy{color:#26a69a}.sis-sell{color:#ef5350}.sis-open{color:#26a69a;font-weight:600}.sis-ready{color:#f2b705;font-weight:600}.sis-armed{color:#ce93d8;font-weight:600}.sis-muted{color:var(--muted,#a8957d);font-size:11px}`;
     document.head.append(st);
   }
+  // Tools → Notifications → Monitor → Strategy scanners: the same settings as this window.
+  registerScanner({
+    key: 'sweeps-ifvg-scan',
+    title: 'Sweeps & IFVGs scan',
+    strategy: 'Sweeps & IFVGs',
+    settings: () => ({ alerts: S.alerts, feeds: S.feeds ?? [], max: S.max, auto: S.auto }),
+    update: (p) => {
+      if (p.feeds && p.feeds.join('|') !== (S.feeds ?? []).join('|')) {
+        S.feeds = p.feeds;
+        rows = [];
+        lastScan = 0;
+        progress = 'Feeds changed — the next scan starts shortly.';
+      }
+      if (p.max !== undefined) S.max = p.max;
+      if (p.auto !== undefined) S.auto = p.auto;
+      if (p.alerts !== undefined) S.alerts = p.alerts;
+      save();
+      render();
+      scannerChanged();
+    },
+    status: () => ({ progress, lastScan, running: !!running }),
+    feedChoices: () => scanFeedChoices(),
+    scanNow: () => void scan(),
+    filter: () => ({ label: 'Alert on', choices: [['all', 'every stage'], ['fills', 'fills only']], value: S.entriesOnly ? 'fills' : 'all' }),
+    setFilter: (v) => {
+      S.entriesOnly = v === 'fills';
+      save();
+      render();
+      scannerChanged();
+    },
+  });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -351,7 +377,8 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    // Follows the chart's feed only when no feed is ticked.
+    if (!running && k !== shownKind && !S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

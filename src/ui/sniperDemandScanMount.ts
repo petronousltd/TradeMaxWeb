@@ -13,7 +13,9 @@ import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { registerScanner, scannerChanged } from '../notify/scanners';
+import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { priceDecimals, SNIPER_DEFAULTS, SniperParams } from '../indicators/sniperDemand';
@@ -27,12 +29,6 @@ const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 /** The "Show" display filter (pure, in ../indicators/sniperDemandScan.ts): rules passed so far, side. */
 type Filter = SniperScanShow;
 const FILTERS = SNIPER_SCAN_SHOW;
-const AUTOS: Array<[number, string]> = [
-  [0, 'Off'],
-  [1, '1 min'],
-  [5, '5 min'],
-  [15, '15 min'],
-];
 interface ScanSettings {
   tf: number;
   source: 'market' | 'list';
@@ -42,9 +38,12 @@ interface ScanSettings {
   auto: number;
   alerts: boolean;
   entriesOnly: boolean;
+  /** Feeds to scan (none = the chart\'s feed). */
+  feeds?: string[];
 }
 const DEFAULTS: ScanSettings = { tf: H, source: 'market', list: '', max: 80, filter: 'live', auto: 0, alerts: true, entriesOnly: false };
 interface Row {
+  kind: string;
   info: SymbolInfo;
   hit?: SniperScanHit;
   err?: string;
@@ -90,6 +89,11 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   let lastScan = 0;
   let seen = new Map<string, string>();
+  let failedFeeds: Array<{ kind: string; error: string }> = [];
+  const startedAt = Date.now();
+  ensureScanFeedsStyle();
+  const feedName = (k: string) => scanFeedChoices().find(([v]) => v === k)?.[1] ?? k;
+  const multiFeeds = () => new Set(rows.map((r) => r.kind)).size > 1;
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): AlcBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
@@ -130,16 +134,16 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     const shown = [...rows].sort((a, b) => rank(a) - rank(b) || (a.hit?.distPips ?? 1e9) - (b.hit?.distPips ?? 1e9)).filter(pass);
     const n = (st: SniperScanHit['stage']) => done.filter((r) => r.hit!.stage === st).length;
     const html = `<div class="sns-win">
-      <div class="sns-bar"><b>${esc(scanKind || kindNow())}</b>
+      <div class="sns-bar">${feedsPickerHtml('sns', S.feeds, kindNow())}
         <label>TF <select data-sns="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Assets <select data-sns="source"><option value="market"${S.source === 'market' ? ' selected' : ''}>Market top</option><option value="list"${S.source === 'list' ? ' selected' : ''}>My watchlist</option></select></label>
-        ${S.source === 'market' ? `<select data-sns="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>` : ''}
+        ${S.source === 'market' ? maxSelectHtml('sns', S.max) : ''}
         <label>Show <select data-sns="filter">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         ${running ? '<button data-sns="stop">■ Stop</button>' : '<button data-sns="scan" class="sns-go">Scan</button>'}
       </div>
       ${S.source === 'list' ? `<textarea data-sns="list" rows="2" placeholder="Symbols of the ${esc(kindNow())} feed, e.g. frxEURUSD, frxGBPUSD">${esc(S.list)}</textarea>` : ''}
       <div class="sns-bar">
-        <label>Auto refresh <select data-sns="auto">${AUTOS.map(([v, l]) => `<option value="${v}"${v === S.auto ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Auto refresh ${autoSelectHtml('sns', S.auto)}</label>
         <label><input type="checkbox" data-sns="alerts"${S.alerts ? ' checked' : ''}> Alerts on</label>
         <label><input type="checkbox" data-sns="entriesOnly"${S.entriesOnly ? ' checked' : ''}> fills only</label>
         ${lastScan ? `<span class="sns-muted">last scan ${esc(fmtTime(lastScan))}</span>` : ''}
@@ -152,7 +156,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map(
                 (r) =>
-                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="sns-muted">${esc(r.info.name)}</div>` : ''}</td><td>${r.hit && Number.isFinite(r.hit.price) ? r.hit.price.toFixed(priceDecimals(r.hit.pip)) : '—'}${r.hit?.distPips !== undefined && r.hit.stage === 'pending' ? `<div class="sns-muted">${r.hit.distPips.toFixed(1)} pips from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${recordCell(r)}</td><td><button data-sns="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with Sniper 50% on">📈</button></td></tr>`,
+                  `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="sns-muted">${esc(r.info.name)}</div>` : ''}${multiFeeds() ? `<div class="sns-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${r.hit && Number.isFinite(r.hit.price) ? r.hit.price.toFixed(priceDecimals(r.hit.pip)) : '—'}${r.hit?.distPips !== undefined && r.hit.stage === 'pending' ? `<div class="sns-muted">${r.hit.distPips.toFixed(1)} pips from entry</div>` : ''}</td><td>${stageCell(r)}</td><td>${levelsCell(r)}</td><td>${recordCell(r)}</td><td><button data-sns="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with Sniper 50% on">📈</button></td></tr>`,
               )
               .join('')
           : `<tr><td colspan="6" class="sns-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” filter.') : S.source === 'list' && !parseWatchlist(S.list).length ? 'Type your symbols above, then press Scan.' : 'Press Scan.'}</td></tr>`
@@ -165,29 +169,16 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    const kind = kindNow();
-    if (kind !== scanKind) seen = new Map();
-    scanKind = kind;
-    const prevRows = new Map(rows.map((r) => [r.info.symbol, r]));
+    // Scan memory is per market (feed | symbol): switching feeds never re-alerts a setup already reported.
+    const kinds = scanFeedsOf(S.feeds, kindNow());
+    scanKind = kinds.join(', ');
+    const prevRows = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
     progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      let infos: SymbolInfo[];
-      if (S.source === 'list') {
-        const syms = parseWatchlist(S.list);
-        if (!syms.length) throw new Error('the watchlist is empty');
-        let known: SymbolInfo[] = [];
-        try {
-          known = (await fetchSymbols(scanKind)).symbols;
-        } catch {
-          known = [];
-        }
-        infos = syms.map((s) => known.find((k) => k.symbol === s) ?? known.find((k) => k.symbol.toLowerCase() === s.toLowerCase()) ?? { symbol: s, base: s, quote: '' });
-      } else {
-        infos = (await fetchSymbols(scanKind)).symbols.slice(0, S.max);
-        if (!infos.length) throw new Error(`the ${scanKind} feed has no symbol list — pick a venue or use My watchlist`);
-      }
-      rows = infos.map((info) => (auto ? (prevRows.get(info.symbol) ?? { info }) : { info }));
+      const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      failedFeeds = uni.failed;
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const params = sniperSettings();
       const { tf } = S;
       const grid = new PriceGrid(1);
@@ -197,10 +188,10 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
-          const info = rows[idx].info;
-          const r: Row = { info };
+          const { kind, info } = rows[idx];
+          const r: Row = { kind, info };
           try {
-            const feed = createFeed(scanKind, info.symbol);
+            const feed = createFeed(kind, info.symbol);
             if (!feed) throw new Error('not available');
             const fp = await fetchHistoryBars(feed, tf, grid, 1500, ac.signal);
             const bars = toBars(fp.slice(0, -1));
@@ -208,7 +199,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
             r.hit = sniperScanBars(bars, info.symbol, params);
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
             if (r.hit.setup && Number.isFinite(r.hit.price)) r.hit.distPips = Math.abs(r.hit.price - r.hit.setup.entry) / r.hit.pip;
-            found.push({ symbol: info.symbol, hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -225,36 +216,34 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
         const changes = sniperStageAlerts(seen, found, S.entriesOnly);
         if (S.alerts && !app.replaying)
           for (const c of changes) {
+            const mk = splitMarketKey(c.symbol);
             const s = c.hit.setup!;
             const d = priceDecimals(s.pip);
             app.pushEvent({
               ts: Date.now(),
               level: c.hit.stage === 'done' ? 'info' : 'signal',
-              text: `Sniper scan · ${c.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'LONG' : 'SHORT'} ${c.hit.stage === 'done' ? `${s.status}${s.r !== undefined ? ` ${s.r >= 0 ? '+' : ''}${s.r.toFixed(2)}R` : ''}` : SNIPER_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`,
+              text: `Sniper scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'LONG' : 'SHORT'} ${c.hit.stage === 'done' ? `${s.status}${s.r !== undefined ? ` ${s.r >= 0 ? '+' : ''}${s.r.toFixed(2)}R` : ''}` : SNIPER_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf }
             });
           }
         lastScan = Date.now();
       }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · next refresh in ${S.auto} min` : ''}`;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${kinds.length > 1 ? ` on ${kinds.length} feeds` : ''}${failedFeeds.length ? ` (no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')})` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · ${autoText(S.auto)}` : ''}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
     if (running === ac) running = undefined;
     render();
+    scannerChanged();
   };
 
   setInterval(() => {
-    if (!S.auto || running || !lastScan) return;
-    if (Date.now() - lastScan >= S.auto * M) void scan(true);
-  }, 15_000);
+    if (running || app.replaying) return;
+    if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
+  }, 5_000);
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -294,6 +283,12 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       } else if (act === 'source') {
         S.source = val === 'list' ? 'list' : 'market';
         reset('');
+      } else if (act === 'feed') {
+        const c = t as HTMLInputElement;
+        S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        rows = [];
+        progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
+        lastScan = 0;
       } else if (act === 'max') S.max = Number(val);
       else if (act === 'filter') S.filter = sniperScanShowOf(val);
       else if (act === 'auto') S.auto = Number(val);
@@ -309,7 +304,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.kind || kindNow(), t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
   };
 
   if (!document.getElementById('sns-style')) {
@@ -325,6 +320,37 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
 .sns-buy{color:#26a69a}.sns-sell{color:#ef5350}.sns-open{color:#26a69a;font-weight:600}.sns-ready{color:#f2b705;font-weight:600}.sns-muted{color:var(--muted,#a8957d);font-size:11px}`;
     document.head.append(st);
   }
+  // Tools → Notifications → Monitor → Strategy scanners: the same settings as this window.
+  registerScanner({
+    key: 'sniper-scan',
+    title: 'Sniper 50% scan',
+    strategy: 'Sniper 50%',
+    settings: () => ({ alerts: S.alerts, feeds: S.feeds ?? [], max: S.max, auto: S.auto }),
+    update: (p) => {
+      if (p.feeds && p.feeds.join('|') !== (S.feeds ?? []).join('|')) {
+        S.feeds = p.feeds;
+        rows = [];
+        lastScan = 0;
+        progress = 'Feeds changed — the next scan starts shortly.';
+      }
+      if (p.max !== undefined) S.max = p.max;
+      if (p.auto !== undefined) S.auto = p.auto;
+      if (p.alerts !== undefined) S.alerts = p.alerts;
+      save();
+      render();
+      scannerChanged();
+    },
+    status: () => ({ progress, lastScan, running: !!running }),
+    feedChoices: () => scanFeedChoices(),
+    scanNow: () => void scan(),
+    filter: () => ({ label: 'Alert on', choices: [['all', 'every stage'], ['fills', 'fills only']], value: S.entriesOnly ? 'fills' : 'all' }),
+    setFilter: (v) => {
+      S.entriesOnly = v === 'fills';
+      save();
+      render();
+      scannerChanged();
+    },
+  });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -349,7 +375,8 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    // Follows the chart's feed only when no feed is ticked.
+    if (!running && k !== shownKind && !S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

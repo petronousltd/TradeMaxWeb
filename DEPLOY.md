@@ -105,6 +105,14 @@ Open `https://trademax.petronous.com`, click **Sign in with Petronous SSO**, and
 Then set **Monitor / Rules** (which alerts, strategies, feeds, quiet hours, image) exactly as in the desktop app.
 The server picks up workspace changes about a minute after you stop editing.
 
+**Scan every market, 24/7:** Tools → Notifications → Monitor → **Strategy scanners** lists the strategy scanners
+(POI·CISD, ICC, CRT·IRL, CRT·Loc, AMD Fractal, BOE, Sniper 50%, Sweeps & IFVGs, Engulfing Bar, Spike Sniper). For each:
+tick the feeds to scan, pick **All markets**, set Auto to **Continuous** (or every N minutes) and the alert filter
+(e.g. POI·CISD → *CISD formed*), and tick the same strategy under *Strategies to notify*. The server's alert engine
+runs them around the clock; an alert goes out when a market reaches the stage you chose, and the same alert is never
+sent twice (the server remembers sent alerts for 12 hours, also across restarts). Very large feeds on Continuous
+(hundreds of markets) can hit the exchange's rate limits — prefer Top 150 or 1–5 min there.
+
 ## 7. Check the alert engine
 
 * `https://trademax.petronous.com/healthz` → `{"ok":true,"alertEngine":"running"}` (no sign-in needed).
