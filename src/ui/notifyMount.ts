@@ -21,7 +21,7 @@ import { OTHER_VENUES, REACHABLE_VENUES, TF_CHOICES, Watchlist } from '../setups
 import { CHANNEL_NAME, getOutbox, notifyOut, NotifyChannel, OutboxSettings, SETUP_EVENTS, type NotifyStatus } from '../notify/outbox';
 import { eventOfText, planFromText, rulesFor, STRATEGIES, STRATEGY_EVENTS, strategyOfText } from '../notify/rules';
 import { addSnapshotLayer, chartPng } from '../notify/snapshot';
-import { captureOnChart } from '../notify/chartCapture';
+import { captureOnChart, sameSymbol } from '../notify/chartCapture';
 import { onScannersChange, scanner, scanners, type ScannerControl } from '../notify/scanners';
 import { AUTO_CHOICES, MAX_CHOICES } from './scanFeeds';
 import type { TradePlan } from '../notify/message';
@@ -96,9 +96,11 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const label = stage ? STRATEGY_EVENTS[name]?.find((x) => x.id === stage)?.label : undefined;
     // Scanner alerts name their own market (symbol, feed, timeframe): the message is about that market, not the chart's.
     const mk = e.market;
+    // The rules checker board belongs to the chart's market: a scanner alert about another market does not carry it.
+    const ownRules = !mk || (sameSymbol(mk.symbol, app.feed?.symbol) && mk.feed === feedSel()?.value);
     const render = mk && engine() ? async (text: string) => (await captureOnChart(app, { kind: mk.feed, symbol: mk.symbol, tfMs: mk.tfMs, indicator: mk.indicator }, () => snapFor(text))) ?? (await mk.image?.(text)) : mk?.image;
     const m = mk ? { symbol: mk.symbol, feed: mk.feed, tfMs: mk.tfMs, render } : {};
-    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.market ? `${e.market.feed}|` : ''}${e.text}`, ...m });
+    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r && ownRules ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.market ? `${e.market.feed}|` : ''}${e.text}`, ...m });
   });
   ob.register(['Drawing alerts'], 'Drawing alerts');
   if (setups) ob.register(setups.engine.detectors.map((d) => ({ name: d.name, group: 'Setup monitor' })));
@@ -341,6 +343,51 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const g = ob.known.get(name);
     return g === 'Setup monitor' ? 'setup' : g === 'Drawing alerts' ? 'drawing' : g === 'IDE scripts' ? 'ide' : 'strategy';
   };
+  // ── Web version: what the server's 24/7 alert engine sent (this tab's log only shows this tab's sends) ──
+  type ServerSend = { ts: number; channel: string; ok: boolean; error?: string; from: string; image: boolean; preview: string; duplicate?: boolean };
+  const webApp = () => !!(window as unknown as { trademaxWeb?: unknown }).trademaxWeb;
+  let serverSends: ServerSend[] = [];
+  let serverEngine: { state?: string; connected?: boolean; lastReloadAt?: number; restarts?: number; lastError?: string } | undefined;
+  let serverErr = '';
+  const loadServer = async () => {
+    if (!webApp()) return;
+    try {
+      const [a, b] = await Promise.all([fetch('./api/sendlog?limit=40', { cache: 'no-store' }), fetch('./api/status', { cache: 'no-store' })]);
+      if (!a.ok || !b.ok) throw new Error(`HTTP ${a.ok ? b.status : a.status}`);
+      serverSends = ((await a.json()) as { sends?: ServerSend[] }).sends ?? [];
+      serverEngine = ((await b.json()) as { alertEngine?: typeof serverEngine }).alertEngine;
+      serverErr = '';
+    } catch (e) {
+      serverErr = e instanceof Error ? e.message : String(e);
+    }
+    if (!box.hidden && tab === 'log') render();
+  };
+  setInterval(() => {
+    if (!box.hidden && tab === 'log') void loadServer();
+  }, 15_000);
+  const hm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const serverHtml = () => {
+    if (!webApp()) return '';
+    const e = serverEngine;
+    const state = e
+      ? `${e.state === 'running' && e.connected ? '<span class="ntf-b ok">running 24/7</span>' : `<span class="ntf-b warn">${esc(e.state ?? 'off')}${e.connected ? '' : ' · not connected'}</span>`}${e.lastReloadAt ? ` · last reload ${hm(e.lastReloadAt)}` : ''}${e.restarts ? ` · ${e.restarts} restarts` : ''}${e.lastError ? ` · last error: ${esc(e.lastError)}` : ''}`
+      : serverErr
+        ? `<span class="ntf-b warn">status unavailable (${esc(serverErr)})</span>`
+        : 'loading…';
+    const result = (x: ServerSend) =>
+      x.duplicate
+        ? '<span class="ntf-m" title="The same alert went out earlier on this channel (server memory: 12 h)">already sent — not repeated</span>'
+        : x.ok
+          ? `<span class="s-sent">sent${x.image ? ' 🖼' : ' (no image)'}</span>`
+          : `<span class="s-failed">failed: ${esc(x.error ?? '')}</span>`;
+    const rows = serverSends
+      .map((x) => `<tr><td>${hm(x.ts)}</td><td>${esc(CHANNEL_NAME[x.channel as NotifyChannel] ?? x.channel)}</td><td>${esc(x.from)}</td><td>${esc(x.preview)}</td><td>${result(x)}</td></tr>`)
+      .join('');
+    return `<div class="ntf-sub">🛰 Server alert engine — ${state} <button data-a="srvRefresh" style="margin-left:6px">↻</button></div>${
+      rows ? `<div class="ntf-tw"><table class="ntf-t"><tr><th>Time</th><th>To</th><th>From</th><th>Message</th><th>Result</th></tr>${rows}</table></div>` : '<p class="ntf-m">The server has not sent anything yet.</p>'
+    }`;
+  };
+
   const logHtml = () => {
     const rows = ob.log.slice(0, 100);
     const skip = ob.lastSkip;
@@ -362,7 +409,7 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
           (x) =>
             `<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${x.channel === 'telegram' ? '✈️' : x.channel === 'email' ? '✉️' : '🟢'}${x.image ? ' 🖼' : ''}</td><td>${esc(x.source)}</td><td>${esc(x.line)}</td><td class="s-${x.status}">${x.status}${x.attempts > 1 ? ` (×${x.attempts})` : ''}${x.error ? `<br><small>${esc(x.error)}</small>` : ''}</td><td>${ob.canRetry(x.id) ? `<button data-retry="${x.id}">Retry</button>` : ''}</td></tr>`,
         )
-        .join('')}</table></div>${filtered}`;
+        .join('')}</table></div>${filtered}${serverHtml()}`;
   };
 
   const render = () => {
@@ -429,6 +476,7 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
       tab = b.dataset.tab as Tab;
       msg = undefined;
       if (tab === 'connect') void ob.refreshStatus().then(render);
+      if (tab === 'log') void loadServer();
       return render();
     }
     if (b.dataset.chat) {
@@ -586,6 +634,9 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
           setMsg('check', `${r.ok ? '✓' : '✗'} ${r.text}`, !r.ok);
           break;
         }
+        case 'srvRefresh':
+          void loadServer();
+          break;
         case 'clearLog':
           if (confirm('Clear the send log?')) ob.clearLog();
           render();
