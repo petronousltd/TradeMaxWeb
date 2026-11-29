@@ -1,6 +1,7 @@
 import { FeedBase, ReconnectingSocket } from './feed';
 import { publicFetch } from './publicRest';
 import { TickRule } from './sideRules';
+import { IS_WEB } from '../web/flags';
 
 /**
  * Weltrade (weltrade.com/tools/charts → weltradecharts.com): the broker's public chart data, no account or key.
@@ -386,7 +387,8 @@ export function parseWeltradeTick(msg: unknown): WeltradeTick | undefined {
 export function weltradeWsUrl(): string {
   if (typeof window === 'undefined') return WELTRADE_WS;
   const desktop = !!(window as unknown as { trademaxDesktop?: unknown }).trademaxDesktop;
-  if (!desktop && /^https?:$/.test(location.protocol) && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/xws/weltrade/ws`;
+  // The web build's server proxies it too (server/proxy.ts), on any host name.
+  if ((IS_WEB || !desktop) && /^https?:$/.test(location.protocol) && (IS_WEB || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/xws/weltrade/ws`;
   return WELTRADE_WS;
 }
 

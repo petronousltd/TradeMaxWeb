@@ -2,6 +2,7 @@ import { BridgeCommand, BridgeLink, ExecEvent } from '../feeds/bridgeProtocol';
 import { LiveBroker } from './liveBroker';
 import { DEFAULT_LIVE_LIMITS, GateResult, LiveLimits, LiveRiskGate, OrderIntent, PropGuard, sanitizeLimits } from './liveRisk';
 import { Broker, Fill, PaperBroker, Position } from './paper';
+import { IS_WEB, WEB_NO_LIVE } from '../web/flags';
 
 /**
  * Order routing PAPER ↔ LIVE and the LIVE safety controller.
@@ -244,6 +245,7 @@ export class LiveTrading {
 
   /** Why the bridge/account cannot be armed right now (undefined = it can). */
   canArm(link: BridgeLink | undefined, account: string | undefined): string | undefined {
+    if (IS_WEB) return WEB_NO_LIVE;
     if (!link) return 'the running feed has no trading connection (NT8 / Apex / MT5 bridge, or a broker account in Tools → Connections)';
     if (!link.connected) return 'bridge not connected';
     const h = link.hello;

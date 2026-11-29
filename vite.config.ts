@@ -1,5 +1,35 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * `--mode web` (npm run build:web): the self-hosted web build served by server/. The pages start with src/web/entry*.ts,
+ * and electron/preload.cjs — the desktop app's own preload, unchanged — is loaded as an ES module whose
+ * `require('electron')` is src/web/electronShim.ts (window APIs over the server's WebSocket).
+ */
+function tmWebPlugin(): Plugin {
+  const slash = (p: string) => p.split('\\').join('/');
+  const preload = slash(fileURLToPath(new URL('./electron/preload.cjs', import.meta.url)));
+  const shim = slash(fileURLToPath(new URL('./src/web/electronShim.ts', import.meta.url)));
+  return {
+    name: 'trademax-web',
+    resolveId(id) {
+      if (id === 'virtual:tm-preload') return preload;
+      return undefined;
+    },
+    transform(code, id) {
+      if (slash(id) !== preload) return undefined;
+      const req = "const { contextBridge, ipcRenderer } = require('electron');";
+      if (!code.includes(req)) throw new Error('electron/preload.cjs: the require line changed — update vite.config.ts');
+      return { code: code.replace(req, `import { contextBridge, ipcRenderer } from ${JSON.stringify(shim)};`), map: null };
+    },
+    // 'pre': before Vite collects the page's entry script.
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) => html.replace('src="./src/main.ts"', 'src="./src/web/entry.ts"').replace('src="./src/journalWindow.ts"', 'src="./src/web/entryJournal.ts"'),
+    },
+  };
+}
 
 // Same-origin proxies for providers that send no CORS headers (the desktop app fetches these in the main process).
 const proxy = {
@@ -22,20 +52,22 @@ const proxy = {
   },
 };
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  plugins: mode === 'web' ? [tmWebPlugin()] : [],
   // Relative asset paths so the same build runs from a web server or from file:// inside the desktop shell.
   base: './',
   // No source maps in the build: they would ship the full readable source inside the installer.
   // Pages: the app, the detached Trading Journal window and the built-in web browser's toolbar.
   build: {
     target: 'es2022',
-    outDir: 'dist',
     sourcemap: false,
-    rollupOptions: { input: { main: 'index.html', journal: 'journal.html', browser: 'browser.html' } },
+    // The web build has no built-in browser page (that is a desktop window) and goes to its own folder.
+    outDir: mode === 'web' ? 'dist-web' : 'dist',
+    rollupOptions: { input: mode === 'web' ? { main: 'index.html', journal: 'journal.html' } : { main: 'index.html', journal: 'journal.html', browser: 'browser.html' } },
   },
   server: { port: 5173, proxy },
   preview: { proxy },
   // The end-to-end simulations take a few seconds each; under a full parallel run they need more than 5 s.
   // Custom JS indicators / plugins run in the real sandbox worker, as a node worker thread (tests/setup/sandboxNode.ts).
   test: { testTimeout: 30_000, setupFiles: ['tests/setup/sandboxNode.ts'] },
-});
+}));

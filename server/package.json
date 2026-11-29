@@ -1,0 +1,11 @@
+{
+  "name": "trademax-web-server",
+  "private": true,
+  "description": "Runtime dependencies of the TradeMax web server image (Dockerfile). Versions match the app's package-lock.json.",
+  "type": "module",
+  "dependencies": {
+    "ccxt": "4.5.91",
+    "playwright-core": "1.64.1",
+    "ws": "8.21.0"
+  }
+}

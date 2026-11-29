@@ -1,0 +1,122 @@
+/**
+ * Web build: the app keeps its settings, layouts, drawings, alerts, scripts and notification rules in localStorage,
+ * exactly as in the desktop app. Here they are also mirrored to the TradeMax server (server/state.ts), so
+ *  - the server's 24/7 alert engine (a headless copy of this app, server/worker.ts) runs with the same alerts, and
+ *  - another browser / device signed in to the same server opens with the same workspace.
+ * Pull once before the app starts; then every change made in this tab is pushed (last writer wins per key).
+ * The alert engine's own page only reads (it never pushes).
+ */
+
+/** Never mirrored: live-trading locks / limits / audit and the desktop auto-trade engine (not part of the web build). */
+export const SYNC_EXCLUDE: RegExp[] = [/^trademax\.live\./, /^trademax\.autotrade/, /^trademax\.web\./];
+export const syncable = (key: string): boolean => !SYNC_EXCLUDE.some((r) => r.test(key));
+
+export interface StateSnapshot {
+  rev: number;
+  items: Record<string, string>;
+  role?: 'tab' | 'worker';
+}
+
+/** What a pull does to this browser's storage (exported for tests). */
+export function planPull(server: StateSnapshot, local: Record<string, string>): { set: Record<string, string>; del: string[]; upload?: Record<string, string> } {
+  const mine = Object.fromEntries(Object.entries(local).filter(([k]) => syncable(k)));
+  // A server that has never been written to adopts this browser's workspace.
+  if (!server.rev) return { set: {}, del: [], upload: mine };
+  const set: Record<string, string> = {};
+  for (const [k, v] of Object.entries(server.items)) if (syncable(k) && mine[k] !== v) set[k] = v;
+  const del = Object.keys(mine).filter((k) => !(k in server.items));
+  return { set, del };
+}
+
+export interface SyncDeps {
+  storage: Storage;
+  fetchFn: typeof fetch;
+  base: string;
+}
+
+const readAll = (s: Storage): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < s.length; i++) {
+    const k = s.key(i);
+    if (k !== null) out[k] = s.getItem(k) ?? '';
+  }
+  return out;
+};
+
+export class AuthRequired extends Error {}
+
+export async function pullState(d: SyncDeps): Promise<StateSnapshot> {
+  const r = await d.fetchFn(`${d.base}api/state`, { credentials: 'same-origin', cache: 'no-store' });
+  if (r.status === 401) throw new AuthRequired('sign in');
+  if (!r.ok) throw new Error(`state HTTP ${r.status}`);
+  const snap = (await r.json()) as StateSnapshot;
+  const plan = planPull(snap, readAll(d.storage));
+  for (const k of plan.del) d.storage.removeItem(k);
+  for (const [k, v] of Object.entries(plan.set)) {
+    try {
+      d.storage.setItem(k, v);
+    } catch {
+      /* quota: the key keeps this browser's value */
+    }
+  }
+  if (plan.upload && snap.role !== 'worker' && Object.keys(plan.upload).length) await putState(d, plan.upload, []);
+  return snap;
+}
+
+async function putState(d: SyncDeps, set: Record<string, string>, del: string[]): Promise<void> {
+  await d.fetchFn(`${d.base}api/state`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-TradeMax': '1' },
+    body: JSON.stringify({ set, del }),
+  });
+}
+
+/**
+ * Pushes this tab's localStorage changes to the server, batched. Hooks Storage.prototype for localStorage only.
+ * Returns a flush function (also run when the page is hidden).
+ */
+export function startPush(d: SyncDeps, periodMs = 1500): () => Promise<void> {
+  const dirty = new Set<string>();
+  const proto = Object.getPrototypeOf(d.storage) as Storage;
+  const set0 = proto.setItem;
+  const rem0 = proto.removeItem;
+  const clr0 = proto.clear;
+  const target = d.storage;
+  proto.setItem = function (this: Storage, k: string, v: string) {
+    set0.call(this, k, v);
+    if (this === target && syncable(String(k))) dirty.add(String(k));
+  };
+  proto.removeItem = function (this: Storage, k: string) {
+    rem0.call(this, k);
+    if (this === target && syncable(String(k))) dirty.add(String(k));
+  };
+  proto.clear = function (this: Storage) {
+    if (this === target) for (let i = 0; i < this.length; i++) dirty.add(this.key(i) ?? '');
+    clr0.call(this);
+  };
+  let busy = false;
+  const flush = async () => {
+    if (busy || !dirty.size) return;
+    busy = true;
+    const keys = [...dirty];
+    dirty.clear();
+    const set: Record<string, string> = {};
+    const del: string[] = [];
+    for (const k of keys) {
+      if (!k) continue;
+      const v = target.getItem(k);
+      if (v === null) del.push(k);
+      else set[k] = v;
+    }
+    try {
+      await putState(d, set, del);
+    } catch {
+      for (const k of keys) dirty.add(k); // offline: try again next round
+    } finally {
+      busy = false;
+    }
+  };
+  setInterval(() => void flush(), periodMs);
+  return flush;
+}

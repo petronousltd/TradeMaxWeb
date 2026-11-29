@@ -1,0 +1,15 @@
+node_modules
+dist
+dist-web
+dist-server
+release
+research-data
+scratch_dbg
+data
+secrets
+.env
+.git
+*.log
+0
+docs
+e2e

@@ -1,0 +1,57 @@
+# TradeMax web on one server: the app + alert engine (trademax) behind Caddy (HTTPS with Let's Encrypt).
+# Settings come from .env (copy .env.example). Steps: DEPLOY.md.
+services:
+  trademax:
+    build: .
+    image: trademax-web:1.42.93
+    restart: unless-stopped
+    environment:
+      TRADEMAX_DOMAIN: ${TRADEMAX_DOMAIN:?set TRADEMAX_DOMAIN in .env}
+      TRADEMAX_PUBLIC_URL: https://${TRADEMAX_DOMAIN}
+      TRADEMAX_TZ: ${TRADEMAX_TZ:-UTC}
+      TRADEMAX_ALERT_ENGINE: ${TRADEMAX_ALERT_ENGINE:-on}
+      TRADEMAX_SECRET_KEY: ${TRADEMAX_SECRET_KEY:-}
+      TRADEMAX_SSO_CLIENT_ID: ${TRADEMAX_SSO_CLIENT_ID:-}
+      TRADEMAX_SSO_CLIENT_SECRET: ${TRADEMAX_SSO_CLIENT_SECRET:-}
+      TRUST_PROXY: "1"
+    volumes:
+      - trademax-data:/data
+    # Headless Chromium (alert engine) needs more shared memory than Docker's 64 MB default.
+    shm_size: 1gb
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    depends_on:
+      trademax:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      TRADEMAX_DOMAIN: ${TRADEMAX_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  trademax-data:
+  caddy-data:
+  caddy-config:

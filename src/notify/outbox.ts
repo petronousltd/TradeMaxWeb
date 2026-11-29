@@ -233,6 +233,8 @@ export class Outbox {
   readonly contexts = new Set<() => { head: string; lines: string[] } | undefined>();
   /** Feed key → readable name (the #feed list). */
   feedLabelOf?: (feed: string) => string | undefined;
+  /** Web build: a reason to leave automatic alerts to the server's 24/7 alert engine (undefined = send them here). */
+  autoGate?: () => string | undefined;
   private readonly limiter: RateLimiter;
   private readonly recent = new Map<string, number>();
   private readonly payloads = new Map<string, SendPayload>();
@@ -345,8 +347,9 @@ export class Outbox {
       const ev = this.withContext(e, ctx);
       const channels = this.activeChannels();
       const why = channels.length ? filterReason(ev, this.settings, new Date(this.now())) : 'no channel is connected and switched on';
-      if (why) {
-        this.skip(ev, why);
+      const held = why ?? (ev.kind !== 'manual' && ev.kind !== 'test' ? this.autoGate?.() : undefined);
+      if (held) {
+        this.skip(ev, held);
         return [];
       }
       const t = this.now();

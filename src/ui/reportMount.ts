@@ -23,6 +23,7 @@ import { TIMEFRAMES } from '../core/timeframes';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
 import { loadRange } from '../report/data';
 import { createAutoTrade } from './autoTradeMount';
+import { IS_WEB } from '../web/flags';
 import { KumoRecord, kumoStats, scoreKumo } from '../ai/kumo';
 import { buildKumoRelational, kumoRelationalForecast, parseKumoRelational } from '../ai/kumoRelational';
 import type { ExpBar } from '../indicators/expansion';
@@ -2702,14 +2703,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ['pilot', '🤖 Auto-pilot'],
       ['params', '🎛 Parameters'],
       ['prop', '🏆 Prop firms'],
-      ['trade', `⚡ Auto-trade${atUi.engine.st.enabled ? (atUi.engine.armed ? ' · LIVE' : ' · paper') : ''}`],
+      // The web build leaves the auto-trade engine out (alerts and paper trading only).
+      ...(IS_WEB ? [] : ([['trade', `⚡ Auto-trade${atUi.engine.st.enabled ? (atUi.engine.armed ? ' · LIVE' : ' · paper') : ''}`]] as Array<[OptSub, string]>)),
       ['saved', `💾 Saved${optSaved().length ? ` (${optSaved().length})` : ''}`],
     ];
     const subNav = `<div class="rp-osub">${subs.map(([k, l]) => `<button type="button" data-optsub="${k}" class="${optSub === k ? 'rp-on' : ''}">${l}</button>`).join('')}</div>`;
     const intro = `<div class="rp-verdict">The optimizer backtests <b>every strategy</b> on these feeds and markets. It then tries the best primaries with <b>each secondary</b> (confirm, exit or both) and with <b>pairs</b> of their best secondaries, and ranks them overall, per feed and per asset. Then it checks the winners for <b>over-fitting</b>: a deflated Sharpe ratio for the number of setups tried, the probability of backtest over-fitting (CSCV), and a walk-forward re-pick. It also builds a <b>portfolio</b> of low-correlated strategy × asset legs. ✓ robust means a setup still made money in the last 30 % of the period.</div>`;
     if (optSub === 'params') return subNav + paramsView();
     if (optSub === 'prop') return subNav + propView();
-    if (optSub === 'trade') return ctl + subNav + atUi.view();
+    if (optSub === 'trade' && !IS_WEB) return ctl + subNav + atUi.view();
     if (optSub === 'saved') return ctl + subNav + savedOptView();
     if (optSub === 'pilot' && R && !R.running && optIn) return ctl + subNav + pilotView();
     if (!R) return ctl + subNav + intro + '<div class="rp-empty">Press 🏆 Run the optimizer (or Optimize on the Report tab). ⚡ Auto-trade runs its own daily optimisation and needs no run here.</div>';

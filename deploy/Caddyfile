@@ -1,0 +1,14 @@
+# HTTPS for TradeMax web: Caddy gets and renews the Let's Encrypt certificate for $TRADEMAX_DOMAIN.
+{
+	email {$ACME_EMAIL}
+}
+
+{$TRADEMAX_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# WebSockets (the app's /api/ipc and the Weltrade relay) pass through as-is.
+	reverse_proxy trademax:8080
+}
