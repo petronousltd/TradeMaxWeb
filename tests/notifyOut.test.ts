@@ -131,7 +131,7 @@ const fakeTransport = (fail = false) => {
 };
 
 describe('outbox: rate limit, de-dup, image, log', () => {
-  it('rate limit holds the extra alerts and logs them', async () => {
+  it('rate limit holds the extra alerts, queues them and sends them first once the limit allows', async () => {
     const { t, sent } = fakeTransport();
     let now = 1_000_000;
     const ob = new Outbox(t, memKV(), () => now);
@@ -142,9 +142,12 @@ describe('outbox: rate limit, de-dup, image, log', () => {
     for (let i = 0; i < 3; i++) await ob.emit({ kind: 'strategy', source: 'Flow pack', title: `a${i}`, ts: now });
     expect(sent).toHaveLength(2);
     expect(ob.log[0].status).toBe('held');
+    expect(ob.queued).toBe(1);
     now += 61_000;
     await ob.emit({ kind: 'strategy', source: 'Flow pack', title: 'later', ts: now });
-    expect(sent).toHaveLength(3);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toHaveLength(4); // the held a2 first, then "later"
+    expect(ob.queued).toBe(0);
   });
 
   it('same dedupe key is sent once inside the window', async () => {

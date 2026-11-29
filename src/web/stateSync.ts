@@ -7,6 +7,40 @@
  * The alert engine's own page only reads (it never pushes).
  */
 
+/** Storage methods before startPush hooks them (remote changes are written with these: no echo back). */
+const ORIG = typeof Storage === 'undefined' ? undefined : { set: Storage.prototype.setItem, remove: Storage.prototype.removeItem };
+/** Keys this page changed recently: a server broadcast never overwrites a local edit still on its way. */
+const touched = new Map<string, number>();
+export const LOCAL_WINS_MS = 5_000;
+
+/**
+ * Changes another page / device made (the server's broadcast after a PUT): written to this page's storage, then
+ * `trademax:state` tells the app which keys changed (scanners re-read their settings). Returns the changed keys.
+ */
+export function applyRemoteState(storage: Storage, p: { set?: Record<string, string>; del?: string[] }, now = Date.now(), dispatch: (keys: string[]) => void = defaultDispatch): string[] {
+  const changed: string[] = [];
+  const fresh = (k: string) => now - (touched.get(k) ?? -Infinity) < LOCAL_WINS_MS;
+  for (const [k, v] of Object.entries(p.set ?? {})) {
+    if (!syncable(k) || fresh(k) || storage.getItem(k) === v) continue;
+    try {
+      (ORIG?.set ?? storage.setItem).call(storage, k, v);
+      changed.push(k);
+    } catch {
+      /* quota */
+    }
+  }
+  for (const k of p.del ?? []) {
+    if (!syncable(k) || fresh(k) || storage.getItem(k) === null) continue;
+    (ORIG?.remove ?? storage.removeItem).call(storage, k);
+    changed.push(k);
+  }
+  if (changed.length) dispatch(changed);
+  return changed;
+}
+function defaultDispatch(keys: string[]): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('trademax:state', { detail: { keys } }));
+}
+
 /** Never mirrored: live-trading locks / limits / audit and the desktop auto-trade engine (not part of the web build). */
 export const SYNC_EXCLUDE: RegExp[] = [/^trademax\.live\./, /^trademax\.autotrade/, /^trademax\.web\./];
 export const syncable = (key: string): boolean => !SYNC_EXCLUDE.some((r) => r.test(key));
@@ -98,11 +132,17 @@ export function startPush(d: SyncDeps, periodMs = 1500): () => Promise<void> {
   const target = d.storage;
   proto.setItem = function (this: Storage, k: string, v: string) {
     set0.call(this, k, v);
-    if (this === target && syncable(String(k))) dirty.add(String(k));
+    if (this === target && syncable(String(k))) {
+      dirty.add(String(k));
+      touched.set(String(k), Date.now());
+    }
   };
   proto.removeItem = function (this: Storage, k: string) {
     rem0.call(this, k);
-    if (this === target && syncable(String(k))) dirty.add(String(k));
+    if (this === target && syncable(String(k))) {
+      dirty.add(String(k));
+      touched.set(String(k), Date.now());
+    }
   };
   proto.clear = function (this: Storage) {
     if (this === target) for (let i = 0; i < this.length; i++) dirty.add(this.key(i) ?? '');

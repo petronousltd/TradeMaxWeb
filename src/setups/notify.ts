@@ -128,6 +128,11 @@ export class RateLimiter {
     this.times.push(now);
     return true;
   }
+  /** Sends allowed right now (Infinity without a limit). */
+  room(now: number): number {
+    while (this.times.length && this.times[0] <= now - 60_000) this.times.shift();
+    return this.perMinute > 0 ? Math.max(0, this.perMinute - this.times.length) : Infinity;
+  }
 }
 
 // ── Outbound (opt-in) ────────────────────────────────────────────────────────

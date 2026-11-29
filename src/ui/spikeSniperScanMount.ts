@@ -12,9 +12,8 @@ import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
 import { ensureWeltradeSpecs } from '../feeds/weltrade';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { autoScanDue, autoSelectHtml } from './scanFeeds';
+import { autoScanDue, autoSelectHtml, fetchBarsT, STALL_MS, watchStoredSettings } from './scanFeeds';
 import { registerScanner, scannerChanged } from '../notify/scanners';
 import { runSpikeSniper, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, spikeParamsFor, SpikeStats, SpikeTrade, SpikeUiSaved } from '../indicators/spikeSniper';
 import { showKey, SPIKE_SCAN_SHOW, spikeScanShows, SpikeScanShow } from '../indicators/scanShowFilters';
@@ -101,10 +100,13 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
   /** The Show field: display only (rows are hidden, never rescanned). */
   const pass = (r: Row) => spikeScanShows(r.hit, S.filter, { near: S.near, verdict: verdictOf(r.symbol) });
 
+  /** Last time the running pass finished a market (stall watchdog). */
+  let progressAt = 0;
   const scan = async (auto = false) => {
     if (running) return;
     const ac = new AbortController();
     running = ac;
+    progressAt = Date.now();
     const markets = SPIKE_SCAN_MARKETS.filter(([k]) => (k === 'deriv' ? S.deriv : S.weltrade));
     const prev = new Map(rows.map((r) => [`${r.kind}|${r.symbol}`, r]));
     rows = markets.map(([kind, symbol]) => (auto ? (prev.get(`${kind}|${symbol}`) ?? { kind, symbol }) : { kind, symbol }));
@@ -123,7 +125,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
           if (!g) throw new Error('not a synthetic');
           const feed = createFeed(kind, symbol);
           if (!feed) throw new Error('feed not available');
-          const fp = (await fetchHistoryBars(feed, S.tf, grid, kind === 'deriv' ? 3000 : 2000, ac.signal)) as FootprintBar[];
+          const fp = (await fetchBarsT(feed, S.tf, grid, kind === 'deriv' ? 3000 : 2000, ac.signal)) as FootprintBar[];
           const closed = fp.slice(0, -1);
           if (closed.length < 300) throw new Error(`only ${closed.length} bars`);
           const bars = closed.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
@@ -157,6 +159,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
         }
         rows[idx] = r;
         done++;
+        progressAt = Date.now();
         progress = `Scanning ${done} / ${rows.length}…`;
         render();
       }
@@ -267,6 +270,25 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
     document.head.append(stl);
   }
   // Tools → Notifications → Monitor → Strategy scanners: its two market families stand in for "feeds".
+  // Settings changed in another tab / device / the alert engine's copy: follow them live.
+  watchStoredSettings([KEY], () => {
+    const before = `${S.deriv}|${S.weltrade}`;
+    let saved: Partial<ScanSettings> = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>;
+    } catch {
+      /* keep the defaults */
+    }
+    Object.assign(S, DEFAULTS, saved);
+    if (`${S.deriv}|${S.weltrade}` !== before) {
+      running?.abort();
+      running = undefined;
+      rows = [];
+      lastScan = 0;
+    }
+    render();
+    scannerChanged();
+  });
   registerScanner({
     key: 'spike-scan',
     title: 'Spike Sniper scan',
@@ -312,6 +334,13 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
   // Auto refresh starts on its own and runs with the window closed too, so the alerts keep coming.
   const startedAt = Date.now();
   setInterval(() => {
+    // A pass that stopped making progress (a feed that never answers) is stopped and started again.
+    if (running && Date.now() - progressAt > STALL_MS) {
+      running.abort();
+      running = undefined;
+      progress = 'Restarting: the last pass stopped making progress.';
+      lastScan = 0;
+    }
     if (running || app.replaying) return;
     if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
   }, 5_000);

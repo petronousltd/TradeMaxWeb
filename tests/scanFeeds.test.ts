@@ -4,7 +4,10 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { autoScanDue, autoText, CONTINUOUS, CONTINUOUS_PAUSE_MS, marketKey, marketUniverse, scanFeedsOf, shortName, splitMarketKey, toggleFeed } from '../src/ui/scanFeeds';
+import { autoScanDue, autoText, CONTINUOUS, CONTINUOUS_PAUSE_MS, marketKey, marketUniverse, scanFeedsOf, seedFirstSightings, shortName, splitMarketKey, toggleFeed, withTimeout } from '../src/ui/scanFeeds';
+import { scanStageAlerts } from '../src/indicators/poiCisdScan';
+import { applyRemoteState } from '../src/web/stateSync';
+import type { ScanHit } from '../src/indicators/crtIrlScan';
 import { strategyOfText } from '../src/notify/rules';
 import { Outbox, type SendPayload, type Transport } from '../src/notify/outbox';
 import { createIpcMain } from '../server/electronShim';
@@ -149,5 +152,79 @@ describe('never the same alert twice', () => {
     expect(await send(ipc, 'telegram', 'ICC|vest|BTC ready')).toEqual({ ok: true }); // 12 h later it may alert again
     expect(sends).toBe(5);
     expect(fs.readFileSync(file, 'utf8')).not.toContain('BTC ready'); // only a hash of the key is stored
+  });
+});
+
+describe('alerts over the per-minute limit are queued, not dropped', () => {
+  it('sends in turn as the limit allows, oldest first; manual sends are never queued', async () => {
+    let t = Date.UTC(2026, 10, 29, 9);
+    const sent: string[] = [];
+    const status = { telegram: { configured: true }, whatsapp: { configured: false }, email: { configured: false } };
+    const tr = { status: async () => status, send: async (p: SendPayload) => (sent.push(p.key ?? 'manual'), { ok: true }) } as unknown as Transport;
+    const box = new Outbox(tr, undefined, () => t);
+    box.status = status as never;
+    box.settings.channels.telegram = true;
+    box.settings.image = 'never';
+    box.settings.perMinute = 2;
+    box.save();
+    const ev = (i: number) => ({ kind: 'strategy' as const, source: 'ICC', title: 'ICC', ts: t, entry: true, dedupeKey: `ICC|m${i}` });
+    const held = [];
+    for (let i = 1; i <= 5; i++) held.push(...(await box.emit(ev(i))));
+    expect(sent).toEqual(['ICC|m1', 'ICC|m2']);
+    expect(held.filter((x) => x.status === 'held').map((x) => x.error)).toEqual([
+      'over 2 alerts a minute — queued, sends in turn (1 waiting)',
+      'over 2 alerts a minute — queued, sends in turn (2 waiting)',
+      'over 2 alerts a minute — queued, sends in turn (3 waiting)',
+    ]);
+    await box.sendNow({ kind: 'manual', source: 'x', title: 'Plan', ts: t });
+    expect(sent).toHaveLength(3); // manual: not limited, not queued
+    t += 60_001;
+    box.drain();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent.slice(3)).toEqual(['ICC|m3', 'ICC|m4']);
+    expect(box.queued).toBe(1);
+    t += 60_001;
+    box.drain();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent.slice(5)).toEqual(['ICC|m5']);
+    expect(box.queued).toBe(0);
+  });
+});
+
+describe('first sightings (web) and live settings', () => {
+  const hit = (rank: number, key: string): ScanHit => ({ price: 1, stage: 'x', rank, lines: [], key, record: '', recordSub: '' });
+
+  it('web: a setup already live when first seen alerts; desktop: only recorded', () => {
+    const found = [
+      { symbol: 'vest|BTC-PERP', hit: hit(6, 'a') },
+      { symbol: 'vest|GC-PERP', hit: hit(2, 'b') },
+    ];
+    const web = new Map<string, string>();
+    seedFirstSightings(web, found, true);
+    expect(scanStageAlerts(web, found).map((x) => x.symbol)).toEqual(['vest|BTC-PERP']); // live only
+    expect(scanStageAlerts(web, found)).toEqual([]); // nothing new on the next pass
+    const desk = new Map<string, string>();
+    seedFirstSightings(desk, found, false);
+    expect(scanStageAlerts(desk, found)).toEqual([]);
+  });
+
+  it('changes from another page are written and announced; excluded and unchanged keys are not', () => {
+    const m = new Map<string, string>([['trademax.poiCisdScan.v1', '{"auto":0}']]);
+    const storage = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) } as unknown as Storage;
+    const told: string[][] = [];
+    const changed = applyRemoteState(storage, { set: { 'trademax.poiCisdScan.v1': '{"auto":-1}', 'trademax.live.lock.v1': 'x', 'trademax.same': 'y' }, del: ['trademax.gone'] }, Date.now(), (k) => told.push(k));
+    expect(changed).toEqual(['trademax.poiCisdScan.v1', 'trademax.same']);
+    expect(m.get('trademax.poiCisdScan.v1')).toBe('{"auto":-1}');
+    expect(m.has('trademax.live.lock.v1')).toBe(false);
+    expect(told).toEqual([['trademax.poiCisdScan.v1', 'trademax.same']]);
+    expect(applyRemoteState(storage, { set: { 'trademax.same': 'y' } }, Date.now(), (k) => told.push(k))).toEqual([]);
+  });
+});
+
+describe('a feed that never answers cannot freeze a pass', () => {
+  it('times out a stuck market, passes results and errors through', async () => {
+    await expect(withTimeout(new Promise(() => undefined), 20, 'no answer from the feed')).rejects.toThrow('no answer from the feed');
+    await expect(withTimeout(Promise.resolve(7), 1000)).resolves.toBe(7);
+    await expect(withTimeout(Promise.reject(new Error('HTTP 429')), 1000)).rejects.toThrow('HTTP 429');
   });
 });

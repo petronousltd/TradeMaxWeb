@@ -8,7 +8,7 @@
  */
 import { createWebIpc, WebIpc } from './ipc';
 import { setIpc } from './electronShim';
-import { AuthRequired, pullState, startPush } from './stateSync';
+import { applyRemoteState, AuthRequired, pullState, startPush } from './stateSync';
 import type { ServerMsg } from './wire';
 
 export interface WebStatus {
@@ -95,6 +95,8 @@ export async function bootWeb(): Promise<void> {
     onReconnect: () => usedStateful && location.reload(),
   });
   const ipc: WebIpc = Object.assign(Object.create(raw) as WebIpc, { invoke: (ch: string, ...a: unknown[]) => ((usedStateful ||= STATEFUL.has(ch)), raw.invoke(ch, ...a)) });
+  // Another tab / device (or the Notifications panel there) changed the workspace: follow it live.
+  raw.on('tm-state', (_e, p) => void applyRemoteState(localStorage, (p ?? {}) as { set?: Record<string, string>; del?: string[] }));
   raw.onServer((m: ServerMsg) => {
     if (m.t !== 'hello') return;
     status = { role: m.role === 'worker' ? 'worker' : 'tab', worker: !!m.worker };

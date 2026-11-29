@@ -242,6 +242,9 @@ export class Outbox {
   /** Web build: a reason to leave automatic alerts to the server's 24/7 alert engine (undefined = send them here). */
   autoGate?: () => string | undefined;
   private readonly limiter: RateLimiter;
+  /** Automatic alerts over the per-minute limit, sent in turn as the limit allows (oldest first). */
+  private readonly queue: OutEvent[] = [];
+  private drainTimer?: ReturnType<typeof setTimeout>;
   private readonly recent = new Map<string, number>();
   private readonly payloads = new Map<string, SendPayload>();
   private readonly listeners = new Set<() => void>();
@@ -345,7 +348,7 @@ export class Outbox {
   }
 
   /** Forwards an event to the active channels (filters, de-dup and rate limit first). Never throws. */
-  async emit(e: OutEvent): Promise<LogEntry[]> {
+  async emit(e: OutEvent, fromQueue = false): Promise<LogEntry[]> {
     try {
       if (!this.transport) return [];
       this.register([{ name: e.source, group: e.kind === 'setup' ? 'Setup monitor' : e.kind === 'drawing' ? 'Drawing alerts' : e.kind === 'ide' ? 'IDE scripts' : 'Indicators & strategies' }]);
@@ -367,8 +370,18 @@ export class Outbox {
         }
         this.recent.set(ev.dedupeKey, t);
       }
-      if (ev.kind !== 'manual' && ev.kind !== 'test' && !this.limiter.take(t)) {
-        return channels.map((c) => this.addLog({ channel: c, source: ev.source, line: logLine(ev), status: 'held', error: `more than ${this.settings.perMinute} alerts in a minute (Notifications → limit)`, image: false }));
+      // Alerts already waiting go first (order kept), as far as the limit allows now.
+      if (!fromQueue && this.queue.length && ev.kind !== 'manual' && ev.kind !== 'test') this.drain();
+      if (ev.kind !== 'manual' && ev.kind !== 'test' && ((!fromQueue && this.queue.length > 0) || !this.limiter.take(t))) {
+        // Over the per-minute limit (or others already waiting): queued and sent in turn — never dropped.
+        if (ev.dedupeKey) this.recent.delete(ev.dedupeKey);
+        if (this.queue.length >= QUEUE_MAX) {
+          const old = this.queue.shift()!;
+          this.skip(old, `alert queue full (${QUEUE_MAX} waiting over the per-minute limit) — oldest dropped`);
+        }
+        this.queue.push(e);
+        this.scheduleDrain();
+        return channels.map((c) => this.addLog({ channel: c, source: ev.source, line: logLine(ev), status: 'held', error: `over ${this.settings.perMinute} alerts a minute — queued, sends in turn (${this.queue.length} waiting)`, image: false }));
       }
       const image = await this.imageFor(ev, ctx);
       if (!image.png && image.note) ev.body = [ev.body, image.note].filter(Boolean).join('\n');
@@ -379,6 +392,26 @@ export class Outbox {
       console.warn('notify outbox:', err instanceof Error ? err.message : err);
       return [];
     }
+  }
+
+  /** Alerts waiting for the per-minute limit. */
+  get queued(): number {
+    return this.queue.length;
+  }
+
+  private scheduleDrain(): void {
+    if (this.drainTimer) return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = undefined;
+      this.drain();
+    }, QUEUE_TICK_MS);
+  }
+
+  /** Sends as many queued alerts as the limit allows now (each goes through every rule again). */
+  drain(): void {
+    let room = this.limiter.room(this.now());
+    while (this.queue.length && room-- > 0) void this.emit(this.queue.shift()!, true);
+    if (this.queue.length) this.scheduleDrain();
   }
 
   /** Sends to one channel (or both) regardless of the filters — the "Send" action and the panel's test button. */
@@ -506,6 +539,10 @@ export class Outbox {
 
 let shared: Outbox | undefined;
 /** The app's outbox (created on first use, so modules can import this without load-order issues). */
+/** Most automatic alerts waiting for the per-minute limit; how often the queue is retried. */
+export const QUEUE_MAX = 200;
+export const QUEUE_TICK_MS = 5_000;
+
 export function getOutbox(): Outbox {
   shared ??= new Outbox();
   return shared;

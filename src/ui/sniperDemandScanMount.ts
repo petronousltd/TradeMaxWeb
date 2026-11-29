@@ -11,11 +11,10 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
 import type { SymbolInfo } from '../feeds/symbols';
 import { registerScanner, scannerChanged } from '../notify/scanners';
-import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
+import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
 import { priceDecimals, SNIPER_DEFAULTS, SniperParams } from '../indicators/sniperDemand';
@@ -165,10 +164,13 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     for (const b of bodies) b.innerHTML = html;
   };
 
+  /** Last time the running pass finished a market (stall watchdog). */
+  let progressAt = 0;
   const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
+    progressAt = Date.now();
     // Scan memory is per market (feed | symbol): switching feeds never re-alerts a setup already reported.
     const kinds = scanFeedsOf(S.feeds, kindNow());
     scanKind = kinds.join(', ');
@@ -193,7 +195,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
           try {
             const feed = createFeed(kind, info.symbol);
             if (!feed) throw new Error('not available');
-            const fp = await fetchHistoryBars(feed, tf, grid, 1500, ac.signal);
+            const fp = await fetchBarsT(feed, tf, grid, 1500, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 40) throw new Error('not enough history');
             r.hit = sniperScanBars(bars, info.symbol, params);
@@ -206,6 +208,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
           }
           rows[idx] = r;
           done++;
+          progressAt = Date.now();
           progress = `${done}/${rows.length}`;
           render();
           await new Promise((res) => setTimeout(res, 120));
@@ -213,6 +216,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       };
       await Promise.all([worker(), worker(), worker()]);
       if (!ac.signal.aborted) {
+        seedFirstSightings(seen, found);
         const changes = sniperStageAlerts(seen, found, S.entriesOnly);
         if (S.alerts && !app.replaying)
           for (const c of changes) {
@@ -238,6 +242,13 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
   };
 
   setInterval(() => {
+    // A pass that stopped making progress (a feed that never answers) is stopped and started again.
+    if (running && Date.now() - progressAt > STALL_MS) {
+      running.abort();
+      running = undefined;
+      progress = 'Restarting: the last pass stopped making progress.';
+      lastScan = 0;
+    }
     if (running || app.replaying) return;
     if (autoScanDue(S.auto, lastScan, startedAt, Date.now())) void scan(true);
   }, 5_000);
@@ -321,6 +332,25 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     document.head.append(st);
   }
   // Tools → Notifications → Monitor → Strategy scanners: the same settings as this window.
+  // Settings changed in another tab / device / the alert engine's copy: follow them live.
+  watchStoredSettings([KEY], () => {
+    const before = (S.feeds ?? []).join('|');
+    let saved: Partial<ScanSettings> = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<ScanSettings>;
+    } catch {
+      /* keep the defaults */
+    }
+    Object.assign(S, DEFAULTS, saved);
+    if ((S.feeds ?? []).join('|') !== before) {
+      running?.abort();
+      running = undefined;
+      rows = [];
+      lastScan = 0;
+    }
+    render();
+    scannerChanged();
+  });
   registerScanner({
     key: 'sniper-scan',
     title: 'Sniper 50% scan',
@@ -329,6 +359,8 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     update: (p) => {
       if (p.feeds && p.feeds.join('|') !== (S.feeds ?? []).join('|')) {
         S.feeds = p.feeds;
+        running?.abort();
+        running = undefined;
         rows = [];
         lastScan = 0;
         progress = 'Feeds changed — the next scan starts shortly.';

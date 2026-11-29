@@ -10,8 +10,10 @@
  *     feed; a scanner only alerts when a market's stage changes, and the same alert is never sent twice
  *     (src/notify/outbox.ts dedupe + the web server's memory of sent alerts).
  */
+import { fetchHistoryBars } from '../feeds/history';
 import { fetchSymbols, type SymbolInfo } from '../feeds/symbols';
 import { parseWatchlist } from '../indicators/iccScan';
+import { IS_WEB } from '../web/flags';
 
 const M = 60_000;
 
@@ -172,3 +174,60 @@ export function selectChartFeed(kind: string, doc: Document = document): void {
     fs.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
+
+/**
+ * Calls `cb` when one of these saved-settings keys changes outside this scanner: another tab of this browser
+ * (`storage`) or another page / device / the alert engine's copy through the web server (`trademax:state`).
+ */
+export function watchStoredSettings(keys: readonly string[], cb: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const onState = (e: Event) => {
+    const ks = (e as CustomEvent<{ keys?: string[] }>).detail?.keys ?? [];
+    if (ks.some((k) => keys.includes(k))) cb();
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key && keys.includes(e.key)) cb();
+  };
+  window.addEventListener('trademax:state', onState);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener('trademax:state', onState);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+/**
+ * Web build: a market seen for the first time counts as a change, so a setup that is already live alerts (the web
+ * server remembers sent alerts for 12 h, so restarts and reloads never repeat one). The desktop app only records
+ * first sightings, as before.
+ */
+export function seedFirstSightings(seen: Map<string, string>, found: ReadonlyArray<{ symbol: string }>, web = IS_WEB): void {
+  if (!web) return;
+  for (const f of found) if (!seen.has(f.symbol)) seen.set(f.symbol, '');
+}
+
+/** A market whose candles do not arrive in this time is skipped ("no answer"), so one feed can never freeze a pass. */
+export const MARKET_TIMEOUT_MS = 45_000;
+/** A pass without progress for this long is stopped and started again by the auto refresh. */
+export const STALL_MS = 120_000;
+
+/** `p`, or a rejection after `ms` (the pending work is left to finish or fail on its own). */
+export function withTimeout<T>(p: Promise<T>, ms: number, what = 'timed out'): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(what)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+/** fetchHistoryBars for the scanners: at most MARKET_TIMEOUT_MS per call. */
+export const fetchBarsT = (...a: Parameters<typeof fetchHistoryBars>): ReturnType<typeof fetchHistoryBars> =>
+  withTimeout(fetchHistoryBars(...a), MARKET_TIMEOUT_MS, 'no answer from the feed');

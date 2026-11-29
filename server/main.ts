@@ -113,6 +113,19 @@ const worker = ENGINE_ON
     })
   : undefined;
 state.onChange(() => worker?.noteStateChange());
+// Every open page and the alert engine follow workspace changes live (scanner settings, rules…). Large values are
+// left out (the engine picks those up at its next reload).
+const BROADCAST_MAX = 64 * 1024;
+state.onChange((keys) => {
+  const set: Record<string, string> = {};
+  const del: string[] = [];
+  for (const k of keys) {
+    const v = state.items[k];
+    if (v === undefined) del.push(k);
+    else if (v.length <= BROADCAST_MAX) set[k] = v;
+  }
+  if (Object.keys(set).length || del.length) broadcast('tm-state', { set, del });
+});
 
 // ── HTTP ──
 const isHttps = (req: http.IncomingMessage) => (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') || !!(req.socket as { encrypted?: boolean }).encrypted;
