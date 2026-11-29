@@ -645,6 +645,25 @@ Setup steps for every licensed-data and broker connection: [CONNECT_GUIDE.md](CO
   big". Direction is not: every |IC| < 0.025 and Q-Prob 51 %, so Q-Prob arrows only appear after it beats 55 % live on
   that market. Both models learn online per market and show their live hit rate.
 
+## v1.42.94 — GS Quant risk panel, OpenBB calendar actuals and stock options levels, web version merged in
+
+- Tools → Risk (src/ui/riskMount.ts, src/analysis/gsRisk.ts): market risk for the active feed's symbols, computed by
+  Goldman Sachs' open-source GS Quant library (gs_quant.timeseries, offline, no Marquee account) in a local sidecar
+  (bridges/python/gsquant_server.py, started on first use by electron/gsquant.cjs; a `gsquant` service in Docker
+  Compose for the web build): 1D / 5D / 22D returns, annualised volatility (22 / 66 day, EWMA) with its one-year
+  percentile and regime, daily σ, 1-day historical VaR / CVaR 95 %, max drawdown over a year, Sharpe (risk-free 0),
+  20-day z-score, RSI 14, beta and correlation to a benchmark (Vest → NQ, crypto → BTC, US stocks → SPY), a
+  correlation matrix, and a volatility stop (k × daily σ) with the order value that loses your $ risk there (default:
+  the Prop calc's ÷N budget). Daily closes come from the feed's own history.
+- OpenBB (electron/openbb.cjs): the economic calendar gets actual results (Nasdaq) beside forecast / previous, so news
+  impact can use the surprise; stock / ETF / index options chains (yfinance through the OpenBB sidecar) give IV walls,
+  gamma walls and open-interest walls beyond BTC / ETH; an `openbb` service in Docker Compose.
+- The installed app now finds the Python helpers in ~/Downloads/TradeHub/quant-tools (it only looked beside the app
+  folder, where the installer puts none).
+- Includes the web-version work: the desktop app in the browser (Petronous SSO), the 24/7 server alert engine with
+  scanner alerts pictured on the chart, and the Docker Compose deploy (DEPLOY.md).
+- Tests: tests/gsRisk.test.ts (with a live GS Quant check when the Python helper is installed), tests/openbbSidecar.test.ts.
+
 ## v1.42.93 — Email alerts, plan lines on the chart image, real-alert check, POI·CISD on the CISD only
 
 - Email as a third channel (Tools → Notifications → Connect): Gmail / Yahoo / iCloud / Zoho / Outlook presets or any

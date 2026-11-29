@@ -1,5 +1,5 @@
 import { OrderflowApp } from '../app';
-import { blackoutWindows, CalendarEvent, fetchCalendar, filterEvents, Impact, nextEvent } from '../analysis/calendar';
+import { blackoutWindows, CalendarEvent, calendarSourceText, fetchCalendar, filterEvents, Impact, nextEvent } from '../analysis/calendar';
 import { ChartView } from './chart';
 
 /**
@@ -24,7 +24,8 @@ export class CalendarPanel {
     for (const id of ['calImpact', 'calCcy', 'calBlackout', 'calBefore', 'calAfter']) $(id).addEventListener('change', () => this.update());
     $('calLoad').addEventListener('click', () => void this.load(true));
     void this.load(false);
-    setInterval(() => void this.load(false), 3_600_000);
+    // 15 min: Nasdaq actuals land minutes after a release (ForexFactory itself is still fetched at most hourly).
+    setInterval(() => void this.load(false), 900_000);
     setInterval(() => this.tick(), 15_000);
   }
 
@@ -77,11 +78,11 @@ export class CalendarPanel {
                 .map(
                   (e) => `<div class="ev ${e.impact}${e.ts < now ? ' past' : ''}" title="${esc(e.impact)} impact">
                     <span>${new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span>${esc(e.currency)}</span>
-                    <span>${esc(e.title)}</span><span title="forecast">${esc(e.forecast)}</span><span class="muted" title="previous">${esc(e.previous)}</span></div>`,
+                    <span>${esc(e.title)}${e.tentative ? ' <span class="muted" title="Nasdaq gives no release time">(all day)</span>' : ''}</span><span title="forecast">${esc(e.forecast)}</span><span class="muted" title="previous">${esc(e.previous)}</span><span class="act" title="actual (Nasdaq)">${esc(e.actual ?? '')}</span></div>`,
                 )
                 .join(''),
           )
-          .join('')
+          .join('') + `<div class="src muted">Forecast · previous · actual — ${esc(calendarSourceText())}</div>`
       : '<span class="muted">No events match the filter this week.</span>';
     this.renderNext();
   }

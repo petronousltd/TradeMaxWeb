@@ -98,13 +98,42 @@ export interface MmLevels {
   /** Put wall: largest put gamma — below it they lose money (naive GEX). */
   floor?: number;
   gammaFlip?: number;
+  /** Open-interest walls: the strike with the most call / put contracts open (same expiries). Observed, not assumed. */
+  callOiWall?: number;
+  putOiWall?: number;
 }
 
-/** Ceiling / floor from the expiries within `days` (falls back to the whole chain when none). */
+/**
+ * Open-interest walls: summed OI per strike over the given quotes; the call wall is the largest call-OI strike at or
+ * above `spot`, the put wall the largest put-OI strike at or below it (deep in-the-money OI is not resistance /
+ * support), both within ±`band` of spot (far-away hedges — NVDA's 75 puts at 151 — are not levels price trades
+ * at). Falls back to the whole band when that side has no OI.
+ */
+export function oiWalls(options: readonly OptionQuote[], spot: number, band = 0.2): { callOiWall?: number; putOiWall?: number } {
+  const call = new Map<number, number>();
+  const put = new Map<number, number>();
+  for (const o of options) {
+    if (!(o.oi > 0) || Math.abs(o.strike / spot - 1) > band) continue;
+    const m = o.type === 'call' ? call : put;
+    m.set(o.strike, (m.get(o.strike) ?? 0) + o.oi);
+  }
+  const best = (m: Map<number, number>, ok: (k: number) => boolean) => {
+    let top: [number, number] | undefined;
+    for (const [k, v] of m) if (ok(k) && (!top || v > top[1])) top = [k, v];
+    return top?.[0];
+  };
+  return {
+    callOiWall: best(call, (k) => k >= spot) ?? best(call, () => true),
+    putOiWall: best(put, (k) => k <= spot) ?? best(put, () => true),
+  };
+}
+
+/** Ceiling / floor (gamma) and OI walls from the expiries within `days` (falls back to the whole chain when none). */
 export function mmLevels(options: readonly OptionQuote[], spot: number, now: number, days = 7): MmLevels {
   const near = [...new Set(options.map((o) => o.expiry))].filter((e) => e > now && e - now <= days * 86_400_000);
   const g = computeGex(options as OptionQuote[], spot, { now, expiries: near.length ? near : undefined, flipSteps: 61 });
-  return { ceiling: g.callWall, floor: g.putWall, gammaFlip: g.gammaFlip };
+  const sel = near.length ? options.filter((o) => near.includes(o.expiry)) : options;
+  return { ceiling: g.callWall, floor: g.putWall, gammaFlip: g.gammaFlip, ...oiWalls(sel, spot) };
 }
 
 /** Session start for a bar time: 00:00 UTC for 24/7 markets, 18:00 New York for CME-style sessions. */

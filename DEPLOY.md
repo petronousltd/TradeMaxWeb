@@ -74,6 +74,11 @@ docker compose logs -f     # "TradeMax web server on http://0.0.0.0:8080 …" an
 ```
 
 The first build takes a few minutes (it downloads Chromium). Caddy gets the certificate on the first request.
+
+`openbb` is the OpenBB Platform data sidecar (internal only, no public port): stock / ETF / S&P 500 / Nasdaq-100
+options chains from yfinance for Tools → Options levels (IV walls, gamma and open-interest walls). It needs about a
+minute to start; until it answers (or if you remove the service) those levels fall back to realised volatility. The
+economic calendar's actual values come from Nasdaq directly and do not need it.
 Open `https://trademax.petronous.com`, click **Sign in with Petronous SSO**, and you are in the app.
 
 ## 6. Notifications — in the app, as in the desktop

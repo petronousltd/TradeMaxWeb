@@ -796,6 +796,21 @@ app.whenReady().then(() => {
     if (!r.ok) throw new Error(`calendar HTTP ${r.status}`);
     return r.text();
   });
+  // Nasdaq calendar (actual values), one `date=` query at a time; fixed URL, validated date (electron/openbb.cjs).
+  ipcMain.handle('nasdaq-calendar-day', (_e, date) => require('./openbb.cjs').nasdaqCalendarDay(date));
+  // OpenBB sidecar (stock / ETF options chains): started on first use, stopped on quit.
+  {
+    const { registerOpenbb, findLauncher } = require('./openbb.cjs');
+    const openbb = registerOpenbb(ipcMain, { launcher: findLauncher(path.join(__dirname, '..')), log: (s) => console.log(s) });
+    app.on('before-quit', () => openbb.stop());
+  }
+  // GS Quant risk sidecar (Tools → Risk): started on first use, stopped on quit (electron/gsquant.cjs).
+  {
+    const { registerGsquant, findPython, findScript } = require('./gsquant.cjs');
+    const appDir = path.join(__dirname, '..');
+    const gsq = registerGsquant(ipcMain, { python: findPython(appDir), script: findScript(appDir), log: (s) => console.log(s) });
+    app.on('before-quit', () => gsq.stop());
+  }
   // "Open in TradingView": only tradingview.com chart URLs (and the NinjaTrader / MetaTrader web sites) go to the external browser.
   ipcMain.handle('open-external', (_e, url) => {
     if (!externalAllowed(url)) return false;

@@ -7,7 +7,11 @@
  *                  underlying_price (expiry's forward/future, USD), estimated_delivery_price (index, USD), bid/ask (BTC), volume}
  * Deribit options are inverse: European options on the USD index, quoted and settled in BTC. Their USD value is the
  * Black-Scholes value on the forward (`underlying_price`) with r ≈ 0; BTC price = USD value ÷ underlying.
+ *
+ * Stock / ETF / index chains (yfinance via the OpenBB sidecar, `obb.derivatives.options.chains`; verified for SPY,
+ * 10,285 contracts, Nov 2026) are mapped to the same shape: parseObbChain / fetchStockOptionChain below.
  */
+import { easternToUtc } from '../feeds/vendors/common';
 
 export const DERIBIT_API = 'https://www.deribit.com/api/v2/public';
 const YEAR_MS = 365 * 24 * 3_600_000;
@@ -202,6 +206,101 @@ export async function fetchOptionChain(currency = 'BTC', opts: { fetch?: typeof 
     get<RawDeribitSummary[]>(`/get_book_summary_by_currency?currency=${currency}&kind=option`),
   ]);
   return parseChain(currency, sums, inst);
+}
+
+// ── Stock / ETF / index options (yfinance through the OpenBB sidecar, electron/openbb.cjs) ──
+
+/** One row of OpenBB `derivatives.options.chains(provider='yfinance')` (the OBBject `results`). */
+export interface RawObbOption {
+  underlying_symbol?: string;
+  underlying_price?: number | null;
+  contract_symbol?: string;
+  /** "YYYY-MM-DD". */
+  expiration?: string;
+  strike?: number;
+  option_type?: string;
+  open_interest?: number | null;
+  volume?: number | null;
+  bid?: number | null;
+  ask?: number | null;
+  last_trade_price?: number | null;
+  /** Fraction (0.18 = 18 %). */
+  implied_volatility?: number | null;
+}
+
+/** yfinance prints junk IVs for untraded / deep in-the-money contracts (1e-5, 3+): kept only inside this band. */
+export const STOCK_IV_BAND: [number, number] = [0.01, 3];
+
+/**
+ * yfinance chain rows → the Deribit-shaped chain the GEX / walls code uses. US listed options: 100 shares per
+ * contract, expiry 16:00 New York on the expiration date, `underlying` = the spot price (no per-expiry forward),
+ * mark = bid/ask mid (else the last trade), `markBtc` = mark in units of the underlying. Rows without a strike,
+ * expiry or an IV inside STOCK_IV_BAND are dropped.
+ */
+export function parseObbChain(symbol: string, rows: readonly RawObbOption[], at = Date.now()): OptionChainData {
+  const options: OptionQuote[] = [];
+  let spot = 0;
+  for (const r of rows) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(r.expiration ?? ''));
+    const type: OptionType | undefined = r.option_type === 'call' ? 'call' : r.option_type === 'put' ? 'put' : undefined;
+    const S = Number(r.underlying_price);
+    const iv = Number(r.implied_volatility);
+    const strike = Number(r.strike);
+    if (!m || !type || !(strike > 0) || !(S > 0) || !(iv >= STOCK_IV_BAND[0] && iv <= STOCK_IV_BAND[1])) continue;
+    if (!spot) spot = S;
+    const bid = Number(r.bid) > 0 ? Number(r.bid) : undefined;
+    const ask = Number(r.ask) > 0 ? Number(r.ask) : undefined;
+    const mark = bid !== undefined && ask !== undefined ? (bid + ask) / 2 : Number(r.last_trade_price) > 0 ? Number(r.last_trade_price) : 0;
+    options.push({
+      instrument: r.contract_symbol || `${symbol}-${m[0]}-${strike}-${type === 'call' ? 'C' : 'P'}`,
+      type,
+      strike,
+      expiry: easternToUtc(Number(m[1]), Number(m[2]), Number(m[3]), 16, 0, 0),
+      oi: Number(r.open_interest) > 0 ? Number(r.open_interest) : 0,
+      multiplier: 100,
+      iv,
+      underlying: S,
+      markBtc: mark / S,
+      markUsd: mark,
+      bidBtc: bid !== undefined ? bid / S : undefined,
+      askBtc: ask !== undefined ? ask / S : undefined,
+      volume: Number(r.volume) > 0 ? Number(r.volume) : 0,
+    });
+  }
+  return { currency: symbol.toUpperCase(), at, spot, options };
+}
+
+/**
+ * Stock / ETF / index options chain (SPY, AAPL, ^SPX) from the OpenBB sidecar: desktop / web IPC, else the dev
+ * proxy /openbb. Rejects with "OpenBB sidecar not running …" when it is not available.
+ */
+export async function fetchStockOptionChain(symbol: string, opts: { fetch?: typeof fetch } = {}): Promise<OptionChainData> {
+  const desktop = (globalThis as unknown as { trademaxDesktop?: { openbb?: { options: (s: string) => Promise<string> } } }).trademaxDesktop;
+  let text: string;
+  if (desktop?.openbb) {
+    try {
+      text = await desktop.openbb.options(symbol);
+    } catch (e) {
+      throw new Error(String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+    }
+  } else {
+    const r = await (opts.fetch ?? fetch)(`/openbb/api/v1/derivatives/options/chains?provider=yfinance&symbol=${encodeURIComponent(symbol)}`);
+    text = await r.text();
+    // The dev proxy answers 500 / 502 / 504 with no JSON body when nothing listens on 127.0.0.1:6900.
+    if (!r.ok) {
+      let detail: unknown;
+      try {
+        detail = (JSON.parse(text) as { detail?: unknown }).detail;
+      } catch {
+        throw new Error('OpenBB sidecar not running (start openbb-api on 127.0.0.1:6900)');
+      }
+      throw new Error(`OpenBB HTTP ${r.status}${typeof detail === 'string' ? `: ${detail.slice(0, 160)}` : ''}`);
+    }
+  }
+  const body = JSON.parse(text) as { results?: RawObbOption[] };
+  const chain = parseObbChain(symbol, body.results ?? []);
+  if (!chain.options.length) throw new Error(`no options with a usable implied vol for ${symbol}`);
+  return chain;
 }
 
 /** Years to expiry, floored at 1 minute so near-expiry Greeks stay finite. */

@@ -13,6 +13,11 @@ services:
       TRADEMAX_SECRET_KEY: ${TRADEMAX_SECRET_KEY:-}
       TRADEMAX_SSO_CLIENT_ID: ${TRADEMAX_SSO_CLIENT_ID:-}
       TRADEMAX_SSO_CLIENT_SECRET: ${TRADEMAX_SSO_CLIENT_SECRET:-}
+      # OpenBB sidecar below (stock / ETF options for Tools → Options levels). Without it those levels fall back to
+      # realised volatility; nothing else depends on it.
+      TRADEMAX_OPENBB_URL: http://openbb:6900
+      # GS Quant risk sidecar below (Tools → Risk). Without it the Risk panel says so; nothing else depends on it.
+      TRADEMAX_GSQUANT_URL: http://gsquant:6910
       TRUST_PROXY: "1"
     volumes:
       - trademax-data:/data
@@ -29,6 +34,61 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
+
+  # OpenBB Platform REST server: yfinance options chains (expiration, strike, open interest, implied vol). Internal
+  # only (no published port); the trademax server asks it over the compose network (electron/openbb.cjs).
+  openbb:
+    build:
+      # The image copies nothing from the repo: a small context.
+      context: ./deploy
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        RUN pip install --no-cache-dir openbb-core==2.0.1 openbb-platform-api==2.0.1 openbb-derivatives==2.0.0 openbb-yfinance==2.1.0 \
+         && useradd -m openbb
+        USER openbb
+        ENV PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1
+        EXPOSE 6900
+        CMD ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]
+    image: trademax-openbb:2.0.1
+    restart: unless-stopped
+    expose:
+      - "6900"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:6900/docs', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 120s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # GS Quant risk sidecar: Goldman Sachs' open-source gs-quant timeseries library on daily closes (offline, no
+  # Marquee account). Internal only; the trademax server posts to it (electron/gsquant.cjs).
+  gsquant:
+    build:
+      context: ./bridges/python
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        RUN pip install --no-cache-dir gs-quant==2.3.4 && useradd -m gsq
+        COPY gsquant_server.py /app/gsquant_server.py
+        USER gsq
+        ENV PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1
+        EXPOSE 6910
+        CMD ["python", "-I", "/app/gsquant_server.py", "--host", "0.0.0.0", "--port", "6910"]
+    image: trademax-gsquant:2.3.4
+    restart: unless-stopped
+    expose:
+      - "6910"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:6910/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   caddy:
     image: caddy:2.8

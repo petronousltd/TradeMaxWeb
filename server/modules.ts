@@ -146,6 +146,13 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
     if (!r.ok) throw new Error(`calendar HTTP ${r.status}`);
     return r.text();
   });
+  // Nasdaq calendar (actual values) and the OpenBB sidecar (stock / ETF options): the compose service `openbb`,
+  // never launched by the server; without it the options calls answer "OpenBB sidecar not running".
+  const openbbMod = req('./openbb.cjs');
+  ipc.handle('nasdaq-calendar-day', (_e, date) => openbbMod.nasdaqCalendarDay(date));
+  openbbMod.registerOpenbb(ipc, { baseUrl: process.env.TRADEMAX_OPENBB_URL || 'http://127.0.0.1:6900' });
+  // GS Quant risk sidecar (Tools → Risk): the compose service `gsquant`, never launched by the server.
+  req('./gsquant.cjs').registerGsquant(ipc, { baseUrl: process.env.TRADEMAX_GSQUANT_URL || 'http://127.0.0.1:6910' });
 
   // Report → PDF (desktop: printToPDF of a hidden window with scripts off).
   ipc.handle('report-pdf', async (_e, html) => {

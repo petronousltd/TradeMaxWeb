@@ -35,6 +35,17 @@ function tmWebPlugin(): Plugin {
 const proxy = {
   // The ForexFactory calendar feed.
   '/ffcal': { target: 'https://nfs.faireconomy.media', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/ffcal/, '') },
+  // The Nasdaq economic calendar (actual values; answers browser-like requests only).
+  '/nasdaqcal': {
+    target: 'https://api.nasdaq.com',
+    changeOrigin: true,
+    rewrite: (p: string) => p.replace(/^\/nasdaqcal/, ''),
+    headers: { Origin: 'https://www.nasdaq.com', Referer: 'https://www.nasdaq.com/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' },
+  },
+  // The GS Quant risk sidecar (bridges/python/gsquant_server.py) when it runs on this machine: /gsquant/risk → 127.0.0.1:6910.
+  '/gsquant': { target: 'http://127.0.0.1:6910', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/gsquant/, '') },
+  // The OpenBB sidecar (electron/openbb.cjs) when it runs on this machine: /openbb/api/v1/… → 127.0.0.1:6900.
+  '/openbb': { target: 'http://127.0.0.1:6900', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/openbb/, '') },
   // Public exchange REST without CORS (src/feeds/publicRest.ts): /xrest/<alias>/path → https://<host>/path.
   ...Object.fromEntries(
     Object.entries({ bitfinex: 'api-pub.bitfinex.com', bitmex: 'www.bitmex.com', phemex: 'api.phemex.com', whitebit: 'whitebit.com', krakenfut: 'futures.kraken.com', weltrade: 'weltradecharts.com', vest: 'api-gateway.hz.vestmarkets.com' }).map(([alias, host]) => [

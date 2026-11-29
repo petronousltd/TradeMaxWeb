@@ -38,7 +38,7 @@ export interface NBar {
 export interface NewsEvent extends CalendarEvent {
   /** Stable key: release time | currency | title. */
   id: string;
-  /** Actual value when known (CSV import); the free weekly feed has none. */
+  /** Actual value when known (Nasdaq calendar or a CSV import). */
   actual?: string;
 }
 export const eventId = (e: CalendarEvent) => `${e.ts}|${e.currency}|${e.title}`;

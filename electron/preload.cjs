@@ -108,6 +108,20 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
   calendar() {
     return ipcRenderer.invoke('calendar');
   },
+  /** Nasdaq economic calendar (with actual values) for one `date=` query, YYYY-MM-DD: the raw JSON text. */
+  nasdaqCalendarDay(date) {
+    return ipcRenderer.invoke('nasdaq-calendar-day', String(date));
+  },
+  /** GS Quant risk sidecar (Tools → Risk): metrics for daily close series (JSON text) and status. */
+  gsquant: {
+    risk: (payload) => ipcRenderer.invoke('gsquant-risk', payload),
+    status: () => ipcRenderer.invoke('gsquant-status'),
+  },
+  /** OpenBB sidecar: yfinance options chain (JSON text) and status. */
+  openbb: {
+    options: (symbol) => ipcRenderer.invoke('openbb-options', String(symbol)),
+    status: () => ipcRenderer.invoke('openbb-status'),
+  },
   /** Continuous disk recorder (Documents\TradeMax\recordings). */
   recorder: {
     open: (symbol, header) => ipcRenderer.invoke('rec-open', String(symbol), header),

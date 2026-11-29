@@ -123,7 +123,9 @@ kbd { background: #110c0a; border: 1px solid var(--border); border-radius: 3px; 
 .layout.noside { grid-template-columns: 1fr; }
 .layout.noside .side { display: none; }
 .cal .day { margin-top: 6px; color: var(--muted); font-weight: 600; }
-.cal .ev { display: grid; grid-template-columns: 44px 34px 1fr 50px 50px; gap: 4px; padding: 2px 0; border-bottom: 1px solid #1c1512; }
+.cal .ev { display: grid; grid-template-columns: 44px 34px 1fr 50px 50px 50px; gap: 4px; padding: 2px 0; border-bottom: 1px solid #1c1512; }
+.cal .ev .act { font-weight: 600; }
+.cal .src { margin-top: 4px; font-size: 11px; }
 .cal .ev.High { color: #ff8a80; }
 .cal .ev.Medium { color: #ffd54f; }
 .cal .ev.past { opacity: 0.45; }

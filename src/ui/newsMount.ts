@@ -9,14 +9,14 @@
  *    single-neuron trap model with its leave-one-out validation) and the methodology.
  *  - Chart indicator: news zones (the release line, the caution window, the label with a countdown or the measured
  *    reaction and trap, the forecast band before it), updated live.
- * Engine: src/analysis/newsImpact.ts. Calendar: this week from ForexFactory's free feed (no actuals), plus every week
- * stored since and CSV imports. Gamma regime and implied-vol move for BTC / ETH from Deribit (naive GEX convention).
+ * Engine: src/analysis/newsImpact.ts. Calendar: this week from ForexFactory's free feed with actual values from
+ * Nasdaq (last week → next week, src/analysis/calendar.ts), plus every week stored since and CSV imports. Gamma regime and implied-vol move for BTC / ETH from Deribit (naive GEX convention).
  * Settings: localStorage `trademax.news.v1`; event archive `trademax.news.archive.v1`. Nothing trades.
  *
  * Usage (main.ts): mountNews({ app, chart });
  */
 import type { OrderflowApp } from '../app';
-import { fetchCalendar, type Impact } from '../analysis/calendar';
+import { calendarSourceText, fetchCalendar, type Impact } from '../analysis/calendar';
 import { atmIv, mmLevels } from '../analysis/ivWalls';
 import {
   assetCurrencies,
@@ -271,7 +271,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
     add('Impact rating → |15-min reaction| (z)', done.map((r) => RANK[r.ev.impact]), done.map((r) => Math.abs(r.re.moves[15]?.z ?? 0)), 'Do the calendar’s ratings match what this asset actually does?');
     add('Spike size → trap score', done.map((r) => Math.max(r.re.upZ ?? 0, r.re.dnZ ?? 0)), done.map((r) => r.re.trapScore), 'Do bigger spikes reverse more often?');
     const sur = done.map((r) => ({ s: surprise(r.ev), r })).filter((x) => x.s && x.s.sign !== 0);
-    add('Surprise (better / worse than forecast) → 15-min move for the currency', sur.map((x) => x.s!.sign), sur.map((x) => (x.r.re.moves[15]?.z ?? 0) * x.r.sign), 'Cause → effect: needs actual values (import a CSV).');
+    add('Surprise (better / worse than forecast) → 15-min move for the currency', sur.map((x) => x.s!.sign), sur.map((x) => (x.r.re.moves[15]?.z ?? 0) * x.r.sign), 'Cause → effect: needs actual values (Nasdaq calendar or a CSV import).');
     return out;
   }
   const loadGamma = async () => {
@@ -370,7 +370,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
       rows = built;
       stats = typeStats(done).sort((x, y) => y.meanAbsZ15 - x.meanAbsZ15);
       corrs = correlations(built);
-      status = `${sel.length} releases · ${bars.length.toLocaleString()} 1-minute candles of ${asset.symbol} (${asset.kind}) · ${curs.map((c) => c.cur).join(' / ')} news · ${archive.length} events stored`;
+      status = `${sel.length} releases · ${bars.length.toLocaleString()} 1-minute candles of ${asset.symbol} (${asset.kind}) · ${curs.map((c) => c.cur).join(' / ')} news · ${archive.length} events stored${calendarSourceText() ? ` · calendar: ${calendarSourceText()}` : ''}`;
       void loadGamma();
     } catch (e) {
       status = `Failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`;
@@ -735,7 +735,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
           ? `<table class="nw-t"><tr><td>Trained on</td><td>${model.n} measured releases</td></tr><tr><td>Leave-one-out accuracy</td><td class="${model.acc > model.base ? 'nw-pos' : 'nw-neg'}">${pct(model.acc, 1)} vs ${pct(model.base, 1)} always guessing the majority</td></tr><tr><td>Brier score (lower is better)</td><td class="${model.brier < model.brierBase ? 'nw-pos' : 'nw-neg'}">${model.brier.toFixed(3)} vs ${model.brierBase.toFixed(3)} base rate</td></tr></table><p class="nw-m">${model.acc > model.base && model.brier < model.brierBase ? 'It beats the base rate on releases it did not see — its P(trap) column is informative.' : 'It does NOT beat the base rate out of sample yet — treat its P(trap) as noise until more history is stored.'} Features: impact, pre-release volatility, pre-news range, time of day.</p>`
           : `<p class="nw-m">Trains once 30 measured releases (with traps and non-traps) are in the range — now ${rows.filter((r) => r.re.status === 'done').length}. Widen the range or import history. A deep network would memorise a sample this small, so this is a single neuron validated leave-one-out.</p>`
       }</div>
-      <div class="nw-card nw-wide"><h4>Methodology</h4><p class="nw-m">σ = standard deviation of 1-minute log returns from 120 to 5 minutes before the release. Move Δh = ln(close at +h ÷ P0), P0 = the open of the release minute; z = Δh ÷ (σ√h). Spike = the largest excursion in the first 15 minutes in σ√15 units. Bull / bear trap = a spike ≥ 2.5 (σ√15) followed within 60 minutes by a close back through P0 by ≥ 50 % of the spike; fake breakout = a close outside the 30-minute pre-news range that is ≥ 2.5 σ√15 from P0, then back inside on the other side of P0; whipsaw = both spikes ≥ 2.5. At 2.5 a pure random walk triggers a spike only ≈ 1.2 % of the time per side, so traps are real events, not noise. Decay: mean |return| ÷ σ in 5-minute buckets, the excess over the normal √(2/π), fitted to A·e^(−t/τ); half-life = τ·ln 2. Calculus: a least-squares quadratic of the move (in σ) over the first 15 minutes gives the velocity and acceleration. Event study: the same clock minute on up to 10 earlier days without a release of these currencies within 90 minutes; p = (1 + #controls ≥ observed) ÷ (1 + n); variance share = 1 − median control² ÷ observed². Forecasts: the median |z15| of the same event type on this asset × the current σ√15; P(trap) and P(continue) as Beta(1 + k, 1 + n − k) posteriors with 90 % intervals. Gamma (BTC / ETH): Deribit options, dealer gamma flip by the naive convention (positioning assumed, not observed). Times are shown in the zone picked at the top (daylight saving handled by the browser’s time-zone data); every measurement runs on exact UTC timestamps. Calendar: ForexFactory’s free weekly feed (no actuals) + every stored week + CSV imports. Measured, not promised.</p></div></div>`;
+      <div class="nw-card nw-wide"><h4>Methodology</h4><p class="nw-m">σ = standard deviation of 1-minute log returns from 120 to 5 minutes before the release. Move Δh = ln(close at +h ÷ P0), P0 = the open of the release minute; z = Δh ÷ (σ√h). Spike = the largest excursion in the first 15 minutes in σ√15 units. Bull / bear trap = a spike ≥ 2.5 (σ√15) followed within 60 minutes by a close back through P0 by ≥ 50 % of the spike; fake breakout = a close outside the 30-minute pre-news range that is ≥ 2.5 σ√15 from P0, then back inside on the other side of P0; whipsaw = both spikes ≥ 2.5. At 2.5 a pure random walk triggers a spike only ≈ 1.2 % of the time per side, so traps are real events, not noise. Decay: mean |return| ÷ σ in 5-minute buckets, the excess over the normal √(2/π), fitted to A·e^(−t/τ); half-life = τ·ln 2. Calculus: a least-squares quadratic of the move (in σ) over the first 15 minutes gives the velocity and acceleration. Event study: the same clock minute on up to 10 earlier days without a release of these currencies within 90 minutes; p = (1 + #controls ≥ observed) ÷ (1 + n); variance share = 1 − median control² ÷ observed². Forecasts: the median |z15| of the same event type on this asset × the current σ√15; P(trap) and P(continue) as Beta(1 + k, 1 + n − k) posteriors with 90 % intervals. Gamma (BTC / ETH): Deribit options, dealer gamma flip by the naive convention (positioning assumed, not observed). Times are shown in the zone picked at the top (daylight saving handled by the browser’s time-zone data); every measurement runs on exact UTC timestamps. Calendar: ForexFactory’s free weekly feed + actual values from the Nasdaq calendar + every stored week + CSV imports. Measured, not promised.</p></div></div>`;
     const dr = drill ? rows.find((r) => r.ev.id === drill) : undefined;
     const scroll = view.querySelector('.nw-body')?.scrollTop ?? 0;
     if (feedList.kind !== kindNow() && !feedList.loading) void loadFeedSymbols();

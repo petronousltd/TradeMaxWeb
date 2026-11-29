@@ -2,10 +2,12 @@
  * Tools → Options levels: "IV walls", "Ceiling / Floor" and "Wall alerts".
  *
  *  - IV walls: today's expected range (default 90 %) from the session open and the at-the-money implied volatility
- *    of the nearest Deribit expiry (BTC / ETH symbols), or — for markets without an options chain in TradeMax — the
- *    realised volatility of the loaded bars (labelled HV, an estimate).
- *  - Ceiling / Floor: dealer gamma call wall / put wall from the Deribit chain (naive GEX: positioning is assumed).
- *    Only BTC / ETH have a chain here; other markets show why it is unavailable.
+ *    of the nearest expiry — Deribit for BTC / ETH symbols, yfinance through the OpenBB sidecar for stocks / ETFs /
+ *    the S&P 500 and Nasdaq-100 indices (electron/openbb.cjs) — or, without an options chain, the realised
+ *    volatility of the loaded bars (labelled HV, an estimate).
+ *  - Ceiling / Floor: dealer gamma call wall / put wall (naive GEX: positioning is assumed) and the open-interest
+ *    walls (the strikes with the most calls / puts open, expiries ≤ 7 days). A stock chain is used only when its
+ *    underlying price is within 3 % of the chart's price (a CFD / ETF on another scale would put the levels wrong).
  *  - Wall alerts: at every bar close, a rejection of a wall (reach it, close back inside) is announced through the
  *    Setups notifier, with entry / stop / targets; graded "aligned" when the ceiling or floor lines up with the wall.
  *
@@ -14,7 +16,7 @@
  * Usage (main.ts): mountIvWalls({ app, chart });
  */
 import type { OrderflowApp } from '../app';
-import { fetchOptionChain, OptionChainData } from '../analysis/options';
+import { fetchOptionChain, fetchStockOptionChain, OptionChainData } from '../analysis/options';
 import { atmIv, containment, dailyHv, dailyWallStats, DayWallStats, expectedRange, fetchDvol, IvWalls, mmLevels, MmLevels, OhlcBar, realizedVol, sessionStart, wallSignal } from '../analysis/ivWalls';
 import { PriceGrid } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
@@ -35,8 +37,10 @@ interface Settings {
   /** Probability inside the walls (0.68 / 0.8 / 0.9 / 0.95). */
   prob: number;
   alignedOnly: boolean;
+  /** Options ticker per chart symbol for stock / ETF / index markets (absent = from the symbol). */
+  optTickers: Record<string, string>;
 }
-const DEFAULTS: Settings = { walls: false, mm: false, alerts: false, prob: 0.9, alignedOnly: false };
+const DEFAULTS: Settings = { walls: false, mm: false, alerts: false, prob: 0.9, alignedOnly: false, optTickers: {} };
 
 function load(): Settings {
   try {
@@ -54,6 +58,31 @@ export function optionsCurrency(symbol: string): 'BTC' | 'ETH' | undefined {
   return undefined;
 }
 
+/** Cash-index CFD names → the yfinance index whose options share their price scale. */
+const INDEX_OPTIONS: Array<[RegExp, string]> = [
+  [/^(US500|SPX500|SPX|SP500|S&P500|USA500|US500CASH)\b/, '^SPX'],
+  [/^(US100|NAS100|NDX|USTEC|NASDAQ100|USA100|US100CASH)\b/, '^NDX'],
+];
+
+/**
+ * Where a symbol's options come from: Deribit (BTC / ETH), or yfinance through the OpenBB sidecar — the `override`
+ * ticker when set, an S&P 500 / Nasdaq-100 cash-index CFD, or the base ticker of a symbol on a stocks feed
+ * ("AAPL", "NASDAQ:AAPL", "AAPL.US", "AAPL-USD-PERP"). Futures and forex have no mapping (their scale differs).
+ */
+export function optionsSource(symbol: string, feedGroup = '', override = ''): { kind: 'deribit'; ccy: 'BTC' | 'ETH' } | { kind: 'stock'; ticker: string } | undefined {
+  const o = override.trim().toUpperCase();
+  if (o) return { kind: 'stock', ticker: o };
+  const ccy = optionsCurrency(symbol);
+  if (ccy) return { kind: 'deribit', ccy };
+  const s = symbol.toUpperCase().replace(/^[A-Z]+:/, '');
+  for (const [re, t] of INDEX_OPTIONS) if (re.test(s)) return { kind: 'stock', ticker: t };
+  if (!/stock/i.test(feedGroup)) return undefined;
+  const base = s.replace(/\.(US|O|N|K)$/, '').split(/[-/_ ]/)[0];
+  return /^[A-Z]{1,5}(\.[A-Z])?$/.test(base) ? { kind: 'stock', ticker: base } : undefined;
+}
+const sourceKey = (src: ReturnType<typeof optionsSource>) => (!src ? '' : src.kind === 'deribit' ? `deribit:${src.ccy}` : `stock:${src.ticker}`);
+const sourceName = (src: ReturnType<typeof optionsSource>) => (!src ? '' : src.kind === 'deribit' ? `Deribit ${src.ccy}` : `${src.ticker} options (yfinance via OpenBB)`);
+
 export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
   const { app, chart } = ctx;
   const settings = load();
@@ -69,6 +98,20 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   let chain: { ccy: string; data: OptionChainData; at: number } | undefined;
   let chainErr = '';
   let loading = false;
+  /** Last failed chain load: no automatic retry for a minute (a missing sidecar would otherwise be asked every second). */
+  let failedAt = 0;
+  const feedGroup = () => ((feedSel()?.selectedOptions[0]?.parentElement as HTMLOptGroupElement | null)?.label ?? '');
+  const tickerFor = (sym: string) => settings.optTickers?.[sym] ?? '';
+  const src = () => optionsSource(app.feed?.symbol ?? '', feedGroup(), tickerFor(app.feed?.symbol ?? ''));
+  /** The chain of the chart's current market, when it is loaded and on the chart's price scale. */
+  const liveChain = () => (chain && chain.ccy === sourceKey(src()) && !scaleError() ? chain : undefined);
+  function scaleError(): string {
+    if (!chain || !chain.ccy.startsWith('stock:')) return '';
+    const last = app.fp?.bars.at(-1)?.close;
+    if (!last || !(chain.data.spot > 0)) return '';
+    const diff = Math.abs(chain.data.spot / last - 1);
+    return diff > 0.03 ? `${chain.ccy.slice(6)} trades at ${fmt(chain.data.spot)}, the chart at ${fmt(last)} (${(diff * 100).toFixed(1)} % apart): its strikes are on another price scale — set the options ticker in ⚙ Levels` : '';
+  }
   let walls: IvWalls | undefined;
   let mm: MmLevels = {};
   let sessStart = 0;
@@ -121,14 +164,25 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const fmt = (p: number) => (p >= 1000 ? p.toLocaleString(undefined, { maximumFractionDigits: 1 }) : p.toPrecision(6));
 
   async function refreshChain(force = false): Promise<void> {
-    const ccy = optionsCurrency(app.feed?.symbol ?? '');
-    if (!ccy || loading || (!settings.walls && !settings.mm && !settings.alerts)) return;
-    if (!force && chain && chain.ccy === ccy && Date.now() - chain.at < 5 * 60_000) return;
+    const source = src();
+    const key = sourceKey(source);
+    if (!source || loading || (!settings.walls && !settings.mm && !settings.alerts)) return;
+    // Deribit every 5 min; a stock chain (thousands of contracts, slower provider) every 15 min.
+    const maxAge = source.kind === 'deribit' ? 5 * 60_000 : 15 * 60_000;
+    if (!force && chain && chain.ccy === key && Date.now() - chain.at < maxAge) return;
+    if (!force && Date.now() - failedAt < 60_000) return;
     loading = true;
+    if (source.kind === 'stock' && !chain) {
+      chainErr = `loading ${source.ticker} options (the OpenBB sidecar can take a minute to start)…`;
+      renderButtons();
+    }
     try {
-      chain = { ccy, data: await fetchOptionChain(ccy), at: Date.now() };
+      const data = source.kind === 'deribit' ? await fetchOptionChain(source.ccy) : await fetchStockOptionChain(source.ticker);
+      if (sourceKey(src()) === key) chain = { ccy: key, data, at: Date.now() };
       chainErr = '';
+      failedAt = 0;
     } catch (e) {
+      failedAt = Date.now();
       chainErr = `options chain unavailable (${String((e as Error)?.message ?? e)})`;
     } finally {
       loading = false;
@@ -147,11 +201,11 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
     const first = (app.fp?.bars ?? []).find((b) => b.start >= sessStart);
     const anchor = first?.open ?? bars.at(-1)?.c;
     walls = undefined;
-    const ccy = optionsCurrency(app.feed?.symbol ?? '');
+    const ch = liveChain();
     // The ceiling / floor come from the options chain alone; the walls also need the session open.
-    mm = chain && chain.ccy === ccy ? mmLevels(chain.data.options, chain.data.spot, Date.now()) : {};
+    mm = ch ? mmLevels(ch.data.options, ch.data.spot, Date.now()) : {};
     if (anchor) {
-      const iv = chain && chain.ccy === ccy ? atmIv(chain.data.options, Date.now()) : undefined;
+      const iv = ch ? atmIv(ch.data.options, Date.now()) : undefined;
       const tf = app.cfg.timeframeMs;
       const hv = realizedVol(bars, tf, { yearDays: yearDays() });
       const sigma = iv?.iv ?? hv;
@@ -196,7 +250,7 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   chart.overlay = (g: CanvasRenderingContext2D, tr: ChartTransform) => {
     prev?.(g, tr);
     const showWalls = settings.walls && !!walls;
-    const showMm = settings.mm && (mm.ceiling !== undefined || mm.floor !== undefined);
+    const showMm = settings.mm && (mm.ceiling !== undefined || mm.floor !== undefined || mm.callOiWall !== undefined || mm.putOiWall !== undefined);
     if (!showWalls && !showMm) return;
     const top = tr.priceTop ?? 0;
     const x0 = Math.max(0, Math.min(tr.plotRight, tr.tsToX(sessStart)));
@@ -264,6 +318,9 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
     if (showMm) {
       if (mm.ceiling !== undefined) line(mm.ceiling, '#ef5350', `MM ceiling (call wall) ${fmt(mm.ceiling)}`, [], 1.5);
       if (mm.floor !== undefined) line(mm.floor, '#26a69a', `MM floor (put wall) ${fmt(mm.floor)}`, [], 1.5);
+      // Open-interest walls (drawn only where they differ from the gamma walls).
+      if (mm.callOiWall !== undefined && mm.callOiWall !== mm.ceiling) line(mm.callOiWall, '#ff8a80', `Call OI wall ${fmt(mm.callOiWall)}`, [3, 3], 1.2);
+      if (mm.putOiWall !== undefined && mm.putOiWall !== mm.floor) line(mm.putOiWall, '#80cbc4', `Put OI wall ${fmt(mm.putOiWall)}`, [3, 3], 1.2);
     }
     g.restore();
   };
@@ -290,24 +347,29 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   document.body.append(pop);
 
   function renderButtons(): void {
-    const ccy = optionsCurrency(app.feed?.symbol ?? '');
+    const source = src();
+    const scale = scaleError();
+    const oi = mm.callOiWall !== undefined || mm.putOiWall !== undefined ? ` · OI walls: calls ${mm.callOiWall !== undefined ? fmt(mm.callOiWall) : '—'} / puts ${mm.putOiWall !== undefined ? fmt(mm.putOiWall) : '—'}` : '';
     btn('ivWallsBtn').classList.toggle('active', settings.walls);
     btn('mmLevelsBtn').classList.toggle('active', settings.mm);
     btn('ivAlertsBtn').classList.toggle('active', settings.alerts);
     btn('ivWallsBtn').title = walls
-      ? `IV walls ${Math.round(walls.prob * 100)}%: ${fmt(walls.lower)} – ${fmt(walls.upper)} from the session open ${fmt(walls.anchor)} · ${walls.source === 'iv' ? `implied vol ${(walls.sigma * 100).toFixed(1)}% (Deribit ATM)` : `realised vol ${(walls.sigma * 100).toFixed(1)}% of the loaded bars (estimate — no options chain for this market)`}`
+      ? `IV walls ${Math.round(walls.prob * 100)}%: ${fmt(walls.lower)} – ${fmt(walls.upper)} from the session open ${fmt(walls.anchor)} · ${walls.source === 'iv' ? `implied vol ${(walls.sigma * 100).toFixed(1)}% (${sourceName(source)}, ATM)` : `realised vol ${(walls.sigma * 100).toFixed(1)}% of the loaded bars (estimate — no options chain for this market)`}`
       : 'IV walls: the expected range for today from implied (or historical) volatility. Press Start first.';
-    btn('mmLevelsBtn').title = !ccy
-      ? 'Ceiling / Floor needs an options chain: available for BTC and ETH (Deribit). Not available for this market.'
+    btn('mmLevelsBtn').title = !source
+      ? 'Ceiling / Floor needs an options chain: BTC and ETH (Deribit), stocks / ETFs / S&P 500 / Nasdaq-100 (yfinance via the OpenBB sidecar). None for this market — set an options ticker in ⚙ Levels.'
       : chainErr
         ? `Ceiling / Floor: ${chainErr}`
-        : `Market-maker ceiling (call wall) ${mm.ceiling !== undefined ? fmt(mm.ceiling) : '—'} · floor (put wall) ${mm.floor !== undefined ? fmt(mm.floor) : '—'} — naive dealer gamma (Deribit ${ccy}, expiries ≤ 7 days); dealer positioning is assumed.`;
+        : scale
+          ? `Ceiling / Floor: ${scale}`
+          : `Market-maker ceiling (call wall) ${mm.ceiling !== undefined ? fmt(mm.ceiling) : '—'} · floor (put wall) ${mm.floor !== undefined ? fmt(mm.floor) : '—'} — naive dealer gamma (${sourceName(source)}, expiries ≤ 7 days); dealer positioning is assumed${oi}.`;
     btn('ivAlertsBtn').title = 'Alert when price rejects an IV wall (reaches it and closes back inside), with entry, stop and targets; stronger when the ceiling / floor lines up.';
     if (!pop.hidden) renderPop();
   }
 
   function renderPop(): void {
-    const ccy = optionsCurrency(app.feed?.symbol ?? '');
+    const source = src();
+    const has = !!liveChain();
     const pctTxt = `${Math.round(settings.prob * 100)}%`;
     const d = daily.stats;
     const st = d
@@ -320,7 +382,8 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
       : 'Press Start: the wall test loads about 180 days of daily candles for this market.';
     pop.innerHTML = `
       <h4>IV walls & Ceiling / Floor</h4>
-      <p class="muted">Walls = session open × e<sup>±z·σ·√(1/${yearDays()})</sup>. ${ccy ? `σ = Deribit ${ccy} at-the-money implied vol (nearest expiry); ceiling / floor = call / put gamma walls.` : 'No options chain for this market in TradeMax: σ = realised volatility of the loaded bars (estimate); ceiling / floor unavailable.'}</p>
+      <p class="muted">Walls = session open × e<sup>±z·σ·√(1/${yearDays()})</sup>. ${has ? `σ = ${escHtml(sourceName(source))} at-the-money implied vol (nearest expiry); ceiling / floor = call / put gamma walls; OI walls = most open calls / puts.` : `No options chain in use${chainErr || scaleError() ? ` (${escHtml(chainErr || scaleError())})` : ''}: σ = realised volatility of the loaded bars (estimate); ceiling / floor unavailable.`}</p>
+      <label title="yfinance ticker of the options to use for this market, e.g. SPY, QQQ, AAPL, ^SPX. Empty = from the chart symbol (stocks feeds, US500 / US100 cash indices).">Options ticker <input id="ivTicker" value="${escHtml(tickerFor(app.feed?.symbol ?? ''))}" placeholder="${escHtml(source?.kind === 'stock' ? source.ticker : 'auto')}" style="width:80px" spellcheck="false"></label>
       <label>Probability inside <select id="ivProb">${[0.68, 0.8, 0.9, 0.95].map((p) => `<option value="${p}"${p === settings.prob ? ' selected' : ''}>${Math.round(p * 100)}%</option>`).join('')}</select></label>
       <label><input type="checkbox" id="ivAligned"${settings.alignedOnly ? ' checked' : ''}> Alert only when the ceiling / floor lines up with the wall</label>
       <p>${escHtml(st)}</p>
@@ -334,6 +397,17 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
     pop.querySelector<HTMLInputElement>('#ivAligned')!.onchange = (e) => {
       settings.alignedOnly = (e.target as HTMLInputElement).checked;
       save();
+    };
+    pop.querySelector<HTMLInputElement>('#ivTicker')!.onchange = (e) => {
+      const v = (e.target as HTMLInputElement).value.trim().toUpperCase();
+      const sym = app.feed?.symbol ?? '';
+      settings.optTickers = { ...(settings.optTickers ?? {}) };
+      if (/^\^?[A-Z0-9][A-Z0-9.\-]{0,11}$/.test(v)) settings.optTickers[sym] = v;
+      else delete settings.optTickers[sym];
+      save();
+      chain = undefined;
+      chainErr = '';
+      void refreshChain(true);
     };
     pop.querySelector<HTMLButtonElement>('#ivRefresh')!.onclick = () => void refreshChain(true);
   }
