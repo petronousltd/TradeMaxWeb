@@ -97,7 +97,7 @@ export class WebSso {
   begin(next: string): { url: string; state: string } {
     const t = this.now();
     for (const [k, p] of this.pending) if (t - p.at > 10 * 60_000) this.pending.delete(k);
-    if (this.pending.size > 500) this.pending.clear();
+    while (this.pending.size >= 500) this.pending.delete(this.pending.keys().next().value as string);
     const verifier = rand();
     const state = rand();
     const nonce = rand();

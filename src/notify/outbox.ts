@@ -18,6 +18,8 @@ export type ImageMode = 'entries' | 'always' | 'never';
 export interface OutEvent extends NotifyEvent {
   /** Setup monitor event type (forming, triggered, tp, won …) for the event-type filter. */
   stage?: string;
+  /** "Check a real alert" sample (Log tab): the user's own test, never left to the web server's alert engine. */
+  check?: boolean;
 }
 
 export interface OutboxSettings {
@@ -347,7 +349,7 @@ export class Outbox {
       const ev = this.withContext(e, ctx);
       const channels = this.activeChannels();
       const why = channels.length ? filterReason(ev, this.settings, new Date(this.now())) : 'no channel is connected and switched on';
-      const held = why ?? (ev.kind !== 'manual' && ev.kind !== 'test' ? this.autoGate?.() : undefined);
+      const held = why ?? (ev.kind !== 'manual' && ev.kind !== 'test' && !ev.check ? this.autoGate?.() : undefined);
       if (held) {
         this.skip(ev, held);
         return [];
@@ -429,7 +431,7 @@ export class Outbox {
    */
   async checkRealPath(source: string, kind: 'setup' | 'strategy' | 'drawing' | 'ide'): Promise<{ ok: boolean; text: string }> {
     const before = this.lastSkip;
-    const res = await this.emit({ kind, stage: kind === 'setup' ? 'triggered' : undefined, source, title: `${source} — rules check (sample, not a real signal)`, status: 'RULES CHECK', body: 'Sent through the same rules as a real alert from this strategy: if you got this, its real alerts reach you too.', ts: this.now(), entry: true, dedupeKey: `check|${source}|${this.now()}|${this.seq}` });
+    const res = await this.emit({ kind, stage: kind === 'setup' ? 'triggered' : undefined, source, title: `${source} — rules check (sample, not a real signal)`, status: 'RULES CHECK', body: 'Sent through the same rules as a real alert from this strategy: if you got this, its real alerts reach you too.', ts: this.now(), entry: true, check: true, dedupeKey: `check|${source}|${this.now()}|${this.seq}` });
     if (res.length) {
       const bad = res.filter((x) => x.status !== 'sent');
       return bad.length ? { ok: false, text: bad.map((x) => `${x.channel}: ${x.status}${x.error ? ` — ${x.error}` : ''}`).join(' · ') } : { ok: true, text: `Sent to ${res.map((x) => CHANNEL_NAME[x.channel]).join(' + ')} — real alerts from ${source} will reach you.` };

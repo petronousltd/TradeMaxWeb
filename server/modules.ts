@@ -7,6 +7,8 @@
  */
 import Module, { createRequire } from 'node:module';
 import path from 'node:path';
+import fs from 'node:fs';
+import { installDohLookup } from './doh';
 import * as shim from './electronShim';
 import type { IpcMainShim, SafeStorageShim } from './electronShim';
 import type { WebSender } from './ipcRouter';
@@ -40,7 +42,10 @@ export interface ModuleDeps {
   printPdf?: (html: string) => Promise<Buffer>;
 }
 
-export const BROKER_READ_ONLY = 'Broker orders are not available in the TradeMax web version (account data only).';
+/** Tools → Network for a new server: Secure DNS always on, through the desktop app's default resolvers. */
+export const WEB_NETWORK_DEFAULT = { mode: 'secure', servers: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'], dontAsk: false };
+
+export const BROKER_READ_ONLY = 'Broker trading connections are not available in the TradeMax web version (market data only).';
 
 export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   installElectronShim();
@@ -49,6 +54,21 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   const userData = shim.app.getPath('userData');
   const p = (...a: string[]) => path.join(userData, ...a);
 
+  // Secure DNS: on by default in the web version (the desktop's default is "auto"); the user can still turn it off.
+  installDohLookup();
+  const netFile = p('network.json');
+  // Turned on once per server (also over an earlier saved setting); after that the user's choice is kept.
+  const onceFile = p('network.web-secure-default');
+  if (!fs.existsSync(onceFile)) {
+    let saved: { servers?: string[] } | undefined;
+    try {
+      saved = JSON.parse(fs.readFileSync(netFile, 'utf8'));
+    } catch {
+      /* none yet */
+    }
+    fs.writeFileSync(netFile, JSON.stringify({ ...WEB_NETWORK_DEFAULT, ...(Array.isArray(saved?.servers) && saved.servers.length ? { servers: saved.servers } : {}) }, null, 2));
+    fs.writeFileSync(onceFile, new Date().toISOString());
+  }
   req('./secureDns.cjs').registerSecureDns(ipc);
   req('./aiForecast.cjs').registerAiForecast({ ipcMain: ipc, net: shim.net, safeStorage: safe, userData });
   req('./secretVault.cjs').registerSecretVault({ ipcMain: ipc, safeStorage: safe, userData });
@@ -78,8 +98,11 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   };
   ipc.handle('vendor-config-get', () => vendorNet.view());
   ipc.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
+  // Broker APIs and FIX venues can place orders by writing raw frames: not opened at all in the web build.
+  const tradingVendors = new Set<string>([...Object.keys(req('./vendorNet.cjs').BROKERS ?? {}), ...(req('./vendorNet.cjs').FIX_VENUES ?? [])]);
   ipc.handle('vendor-open', (e, id, vendor, channel, opts) => {
     const ev = e as { sender: WebSender };
+    if (tradingVendors.has(String(vendor))) return { error: BROKER_READ_ONLY };
     if (!ownsVendor(ev, id)) return { error: 'This connection id belongs to another window.' };
     vendorOwner.set(String(id), ev.sender);
     ev.sender.once('destroyed', () => {

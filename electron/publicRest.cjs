@@ -5,7 +5,7 @@
 // Keep the host list in sync with src/feeds/publicRest.ts.
 const { net } = require('electron');
 
-const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com', 'futures.kraken.com', 'weltradecharts.com']);
+const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com', 'futures.kraken.com', 'weltradecharts.com', 'api-gateway.hz.vestmarkets.com']);
 const MAX_BYTES = 16 * 1024 * 1024;
 
 function allowed(url) {

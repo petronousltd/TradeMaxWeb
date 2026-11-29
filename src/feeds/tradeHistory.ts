@@ -12,6 +12,7 @@ import { BitfinexFeed, BitmexFeed, parseBitfinexTrade, parseBitmexTrade, parsePh
 import { publicFetch } from './publicRest';
 import { wsRequest } from './history';
 import { fetchVestTrades, VestFeed } from './vest';
+import { IS_WEB } from '../web/flags';
 import { tfCeilStart } from '../core/timeframes';
 
 /**
@@ -719,7 +720,8 @@ async function bybit(c: Ctx, symbol: string): Promise<HTrade[]> {
 }
 
 async function vest(c: Ctx, symbol: string): Promise<HTrade[]> {
-  const t = (await fetchVestTrades(symbol, c.signal, c.fetch as typeof fetch)).map((x, i) => ({ ...x, seq: i }));
+  // No CORS on Vest REST: the web build uses the proxied fetch.
+  const t = (await fetchVestTrades(symbol, c.signal, (IS_WEB ? c.pub : c.fetch) as typeof fetch)).map((x, i) => ({ ...x, seq: i }));
   c.progress(t.length, minTs(t));
   return t;
 }

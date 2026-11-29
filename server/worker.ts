@@ -41,8 +41,12 @@ export interface WorkerOpts {
   timezoneId?: string;
   /** Workspace changes are applied after this long without further changes… */
   quietMs?: number;
-  /** …and at most this often. */
+  /** …and at most this often… */
   minReloadMs?: number;
+  /** …but at the latest this long after the first change, even if the workspace keeps changing. */
+  maxWaitMs?: number;
+  /** Restart back-off starts again from the shortest wait after this long without a crash. */
+  stableMs?: number;
   /** Restart when the page has had no IPC socket for this long. */
   watchdogMs?: number;
   /** Fresh browser every this long (memory hygiene). */
@@ -74,6 +78,8 @@ export class AlertWorker {
       viewport: { width: 1600, height: 900 },
       quietMs: 45_000,
       minReloadMs: 120_000,
+      maxWaitMs: 300_000,
+      stableMs: 120_000,
       watchdogMs: 180_000,
       freshMs: 24 * 3600_000,
       backoffMs: [5_000, 30_000, 120_000, 600_000],
@@ -135,7 +141,6 @@ export class AlertWorker {
       this.startedAt = this.o.now();
       this.pendingSince = undefined;
       this.noSocketSince = undefined;
-      this.fails = 0;
       this.lastError = undefined;
       this.o.log('running');
     } catch (e) {
@@ -165,12 +170,14 @@ export class AlertWorker {
       this.noSocketSince ??= t;
       if (t - this.noSocketSince >= this.o.watchdogMs) return this.fail('the alert page lost its server connection');
     } else this.noSocketSince = undefined;
+    if (this.fails && this.startedAt !== undefined && t - this.startedAt >= this.o.stableMs) this.fails = 0;
     if (this.startedAt !== undefined && t - this.startedAt >= this.o.freshMs) {
       this.o.log('daily fresh start');
       this.restarts++;
       return void this.boot();
     }
-    if (this.pendingSince !== undefined && this.lastChange !== undefined && t - this.lastChange >= this.o.quietMs && t - (this.lastReloadAt ?? this.startedAt ?? 0) >= this.o.minReloadMs) {
+    const settled = this.lastChange !== undefined && (t - this.lastChange >= this.o.quietMs || (this.pendingSince !== undefined && t - this.pendingSince >= this.o.maxWaitMs));
+    if (this.pendingSince !== undefined && settled && t - (this.lastReloadAt ?? this.startedAt ?? 0) >= this.o.minReloadMs) {
       this.pendingSince = undefined;
       this.lastReloadAt = t;
       this.o.log('workspace changed — reloading');

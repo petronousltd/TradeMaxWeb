@@ -59,17 +59,30 @@ export async function pullState(d: SyncDeps): Promise<StateSnapshot> {
       /* quota: the key keeps this browser's value */
     }
   }
-  if (plan.upload && snap.role !== 'worker' && Object.keys(plan.upload).length) await putState(d, plan.upload, []);
+  if (plan.upload && snap.role !== 'worker' && Object.keys(plan.upload).length) reportRefused(await putState(d, plan.upload, []));
   return snap;
 }
 
-async function putState(d: SyncDeps, set: Record<string, string>, del: string[]): Promise<void> {
-  await d.fetchFn(`${d.base}api/state`, {
+/** Sends changes; throws when the server did not store them; returns the keys it refused (too large / not mirrored). */
+async function putState(d: SyncDeps, set: Record<string, string>, del: string[]): Promise<string[]> {
+  const r = await d.fetchFn(`${d.base}api/state`, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-TradeMax': '1' },
     body: JSON.stringify({ set, del }),
   });
+  if (!r.ok) throw new Error(`state HTTP ${r.status}`);
+  const j = (await r.json().catch(() => ({}))) as { rejected?: unknown };
+  return Array.isArray(j.rejected) ? j.rejected.map(String) : [];
+}
+
+/** Keys the server refused, reported once each (the 24/7 alert engine runs without them). */
+const refusedSeen = new Set<string>();
+function reportRefused(keys: string[]): void {
+  const fresh = keys.filter((k) => !refusedSeen.has(k));
+  if (!fresh.length) return;
+  for (const k of fresh) refusedSeen.add(k);
+  console.warn(`TradeMax server did not store ${fresh.join(', ')} (too large): the server alert engine runs without these changes.`);
 }
 
 /**
@@ -110,9 +123,9 @@ export function startPush(d: SyncDeps, periodMs = 1500): () => Promise<void> {
       else set[k] = v;
     }
     try {
-      await putState(d, set, del);
+      reportRefused(await putState(d, set, del));
     } catch {
-      for (const k of keys) dirty.add(k); // offline: try again next round
+      for (const k of keys) dirty.add(k); // offline / server error / signed out: try again next round
     } finally {
       busy = false;
     }

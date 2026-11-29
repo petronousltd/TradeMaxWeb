@@ -1,6 +1,7 @@
 import { ccxtSymbols, ccxtVenue, isCcxtKind } from './ccxtFeed';
 import { DERIV_PUBLIC_WS } from './deriv';
 import { publicFetch } from './publicRest';
+import { IS_WEB } from '../web/flags';
 import { APEX_PRODUCTS } from './ninjaBridge';
 import { isVendorKind, vendorPickerSymbols } from './vendors';
 import { TRADINGVIEW_POPULAR } from './tradingview';
@@ -489,7 +490,8 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         break;
       }
       case 'kraken':
-        symbols = parseKraken((await getJson(fetchFn, 'https://futures.kraken.com/derivatives/api/v3/tickers')) as Json);
+        // No CORS header on this host: the web build goes through its server.
+        symbols = parseKraken((await getJson(IS_WEB ? pub : fetchFn, 'https://futures.kraken.com/derivatives/api/v3/tickers')) as Json);
         break;
       case 'deribit': {
         const parts = await Promise.all(
@@ -539,7 +541,7 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         symbols = parseDerivActiveSymbols(await fetchDerivActiveSymbols());
         break;
       case 'vest':
-        symbols = await fetchVestSymbols(fetchFn);
+        symbols = await fetchVestSymbols(IS_WEB ? pub : fetchFn); // no CORS on Vest REST (web: via its server)
         break;
       case 'weltrade': {
         // CORS-open list; RAW_SPREAD (…_r) + SyntX with their groups (src/feeds/weltrade.ts).

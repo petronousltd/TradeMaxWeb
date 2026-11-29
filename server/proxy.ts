@@ -14,6 +14,7 @@ export const XREST_HOSTS: Record<string, string> = {
   whitebit: 'whitebit.com',
   krakenfut: 'futures.kraken.com',
   weltrade: 'weltradecharts.com',
+  vest: 'api-gateway.hz.vestmarkets.com',
 };
 
 /** Upstream URL for a proxied path, or undefined (exported for tests). */
@@ -51,12 +52,24 @@ export async function proxyHttp(req: IncomingMessage, res: ServerResponse): Prom
 const WELTRADE_WS = 'wss://ws.weltradecharts.com:9443';
 const relay = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
 
+/** Upstream for /xws/weltrade[/…]: always Weltrade's own host (null = refuse, undefined = not this route). */
+export function weltradeUpstream(url: string): string | null | undefined {
+  const u = new URL(url, 'http://x');
+  if (u.pathname !== '/xws/weltrade' && !u.pathname.startsWith('/xws/weltrade/')) return undefined;
+  const target = new URL(`${u.pathname.slice('/xws/weltrade'.length) || '/'}${u.search}`, WELTRADE_WS);
+  return target.host === new URL(WELTRADE_WS).host && !target.username ? target.toString() : null;
+}
+
 /** /xws/weltrade/… → Weltrade's socket with its Origin. Returns false for other paths. */
 export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-  const u = new URL(req.url ?? '/', 'http://x');
-  if (!u.pathname.startsWith('/xws/weltrade')) return false;
+  const target = weltradeUpstream(req.url ?? '/');
+  if (target === undefined) return false;
+  if (target === null) {
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    return true;
+  }
   relay.handleUpgrade(req, socket, head, (client) => {
-    const up = new WebSocket(`${WELTRADE_WS}${u.pathname.slice('/xws/weltrade'.length) || '/'}${u.search}`, { headers: { Origin: 'https://weltradecharts.com' }, handshakeTimeout: 15_000 });
+    const up = new WebSocket(target, { headers: { Origin: 'https://weltradecharts.com' }, handshakeTimeout: 15_000 });
     const queue: Buffer[] = [];
     up.on('open', () => {
       for (const m of queue.splice(0)) up.send(m);

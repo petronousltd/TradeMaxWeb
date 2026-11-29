@@ -12,6 +12,11 @@
  */
 import type { Side, Trade } from '../core/types';
 import { ExchangeFeed } from './exchanges';
+import { publicFetch } from './publicRest';
+import { IS_WEB } from '../web/flags';
+
+/** Vest REST sends no CORS header: the web build goes through its server (desktop and dev: unchanged). */
+const vestFetch: typeof fetch = (...a) => (IS_WEB ? publicFetch(String(a[0]), a[1]) : fetch(...a));
 
 export const VEST_REST = 'https://api-gateway.hz.vestmarkets.com';
 export const VEST_WS = 'wss://ws.hz.vestmarkets.com/ws';
@@ -170,7 +175,7 @@ export function parseVestKlines(body: unknown): Array<{ t: number; o: number; h:
 }
 
 /** Vest's own chart candles (the history its web chart shows): ≈500 bars of `intervalMs`. */
-export async function fetchVestKlines(symbol: string, intervalMs: number, signal?: AbortSignal, fetchFn: typeof fetch = (...a) => fetch(...a)) {
+export async function fetchVestKlines(symbol: string, intervalMs: number, signal?: AbortSignal, fetchFn: typeof fetch = vestFetch) {
   const iv = VEST_KLINE_INTERVALS[intervalMs];
   if (!iv) throw new Error(`Vest has no ${intervalMs / 60_000}-minute candles`);
   const r = await fetchFn(`${VEST_REST}/v2/klines?symbol=${encodeURIComponent(symbol)}&interval=${iv}`, { signal });
@@ -179,7 +184,7 @@ export async function fetchVestKlines(symbol: string, intervalMs: number, signal
 }
 
 /** The last ≤ 1000 prints of a market (REST; no older trade history — older bars come from fetchVestKlines). */
-export async function fetchVestTrades(symbol: string, signal?: AbortSignal, fetchFn: typeof fetch = (...a) => fetch(...a)): Promise<VestTrade[]> {
+export async function fetchVestTrades(symbol: string, signal?: AbortSignal, fetchFn: typeof fetch = vestFetch): Promise<VestTrade[]> {
   const r = await fetchFn(`${VEST_REST}/v3/trades?symbol=${encodeURIComponent(symbol)}&limit=${VEST_TRADES_MAX}`, { signal });
   if (!r.ok) throw new Error(`Vest trades HTTP ${r.status}`);
   return parseVestTrades((await r.json()) as unknown[]);

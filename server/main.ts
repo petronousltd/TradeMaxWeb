@@ -63,6 +63,10 @@ const LOGIN_HTML = fs.readFileSync(path.join(APP_DIR, 'electron', 'login.html'),
 const senders = new Set<WebSender>();
 let senderSeq = 0;
 const workerConnected = () => [...senders].some((s) => s.role === 'worker' && !s.isDestroyed());
+/** When the alert engine's page was last connected: a restart (reload, crash, daily fresh start) keeps tabs quiet. */
+let workerLastSeen = 0;
+const WORKER_GRACE_MS = 180_000;
+const workerUp = () => workerConnected() || (!!worker && worker.state !== 'stopped' && Date.now() - workerLastSeen < WORKER_GRACE_MS);
 const broadcast = (ch: string, ...args: unknown[]) => {
   for (const s of senders) s.send(ch, ...args);
 };
@@ -74,10 +78,18 @@ const launchChromium = async (): Promise<BrowserLike & { newContext(o: object): 
   const args = (env.CHROMIUM_ARGS ?? '--no-sandbox --disable-dev-shm-usage').split(/\s+/).filter(Boolean);
   return (await chromium.launch({ executablePath: env.CHROMIUM_PATH || undefined, headless: true, args })) as never;
 };
-const printPdf = async (html: string): Promise<Buffer> => {
+/** One PDF at a time (each is a Chromium); the report HTML is self-contained, so no request leaves the server. */
+let pdfQueue: Promise<unknown> = Promise.resolve();
+const printPdf = (html: string): Promise<Buffer> => {
+  const job = pdfQueue.then(() => printPdfNow(html));
+  pdfQueue = job.catch(() => undefined);
+  return job;
+};
+const printPdfNow = async (html: string): Promise<Buffer> => {
   const b = await launchChromium();
   try {
     const ctx = await b.newContext({ javaScriptEnabled: false });
+    await ctx.route('**/*', (r: { request(): { url(): string }; continue(): Promise<void>; abort(): Promise<void> }) => (/^(data|about|blob):/.test(r.request().url()) ? r.continue() : r.abort()));
     const page = await ctx.newPage();
     await page.setContent(html, { waitUntil: 'load', timeout: 60_000 });
     return await page.pdf({ format: 'A4', printBackground: true });
@@ -200,7 +212,14 @@ const server = http.createServer((req, res) => {
 
 // ── WebSocket IPC ──
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
-const hello = (s: WebSender) => s.role === 'tab' && sendRaw(s, { t: 'hello', role: s.role, worker: workerConnected() });
+const hello = (s: WebSender) => s.role === 'tab' && sendRaw(s, { t: 'hello', role: s.role, worker: workerUp() });
+// Tabs hear when the engine's grace period after a disconnect runs out (they then send automatic alerts themselves).
+let helloWorker = false;
+setInterval(() => {
+  const up = workerUp();
+  if (up !== helloWorker) for (const t of senders) hello(t);
+  helloWorker = up;
+}, 15_000).unref();
 const sockets = new Map<WebSender, WebSocket>();
 const senderSid = new Map<WebSender, string>();
 /** An SSO session ended (sign-out, or Keycloak said no at the 15-min recheck): its pages go to the sign-in page. */
@@ -254,7 +273,7 @@ server.on('upgrade', (req, socket, head) => {
       sockets.delete(s);
       senderSid.delete(s);
       s.destroy();
-      if (kind === 'worker') for (const t of senders) hello(t);
+      if (kind === 'worker') workerLastSeen = Date.now();
     };
     ws.on('close', gone);
     ws.on('error', gone);

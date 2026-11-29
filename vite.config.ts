@@ -37,7 +37,7 @@ const proxy = {
   '/ffcal': { target: 'https://nfs.faireconomy.media', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/ffcal/, '') },
   // Public exchange REST without CORS (src/feeds/publicRest.ts): /xrest/<alias>/path → https://<host>/path.
   ...Object.fromEntries(
-    Object.entries({ bitfinex: 'api-pub.bitfinex.com', bitmex: 'www.bitmex.com', phemex: 'api.phemex.com', whitebit: 'whitebit.com', krakenfut: 'futures.kraken.com', weltrade: 'weltradecharts.com' }).map(([alias, host]) => [
+    Object.entries({ bitfinex: 'api-pub.bitfinex.com', bitmex: 'www.bitmex.com', phemex: 'api.phemex.com', whitebit: 'whitebit.com', krakenfut: 'futures.kraken.com', weltrade: 'weltradecharts.com', vest: 'api-gateway.hz.vestmarkets.com' }).map(([alias, host]) => [
       `/xrest/${alias}/`,
       { target: `https://${host}`, changeOrigin: true, rewrite: (p: string) => p.replace(`/xrest/${alias}`, '') },
     ]),

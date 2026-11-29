@@ -4,13 +4,14 @@
  *  - safeStorage: AES-256-GCM with a key from TRADEMAX_SECRET_KEY or a 0600 key file in the data folder (instead of
  *    the OS keychain), so the modules keep storing credentials encrypted at rest;
  *  - net: Node's fetch (options only Chromium knows are dropped) and DNS lookup;
- *  - app: getPath() under the data folder; host-resolver settings are a no-op (the server uses the system resolver).
+ *  - app: getPath() under the data folder; the Secure DNS setting switches the server's DNS-over-HTTPS (server/doh.ts).
  * The esbuild bundle (scripts/build-server.mjs) maps `require('electron')` in those modules to this file.
  */
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setDohServers } from './doh';
 
 export type Handler = (event: unknown, ...args: unknown[]) => unknown;
 
@@ -91,7 +92,11 @@ export function createSafeStorage(key: Buffer): SafeStorageShim {
 export const net = {
   fetch(url: string | URL, init: RequestInit & Record<string, unknown> = {}): Promise<Response> {
     const { cache: _c, credentials: _cr, ...rest } = init;
-    return fetch(url, rest as RequestInit);
+    // Node says only "fetch failed": add the cause (ENOTFOUND …) so callers can tell a DNS failure, as with Chromium.
+    return fetch(url, rest as RequestInit).catch((e: Error & { cause?: { code?: string; message?: string } }) => {
+      const why = e?.cause?.code || e?.cause?.message;
+      throw why && e?.message === 'fetch failed' ? Object.assign(new Error(`fetch failed: ${why}`), { cause: e.cause }) : e;
+    });
   },
   async resolveHost(host: string): Promise<{ endpoints: Array<{ address: string; family: 'ipv4' | 'ipv6' }> }> {
     const all = await dns.promises.lookup(host, { all: true });
@@ -112,8 +117,9 @@ export const app = {
     fs.mkdirSync(p, { recursive: true });
     return p;
   },
-  configureHostResolver(): void {
-    /* Chromium's resolver setting: the server uses the system resolver */
+  /** Tools → Network → Secure DNS (electron/secureDns.cjs): DNS-over-HTTPS for the server's connections (server/doh.ts). */
+  configureHostResolver(o?: { secureDnsMode?: string; secureDnsServers?: string[] }): void {
+    setDohServers(o?.secureDnsMode === 'secure' ? o.secureDnsServers : undefined);
   },
   on(): void {},
   whenReady: () => Promise.resolve(),

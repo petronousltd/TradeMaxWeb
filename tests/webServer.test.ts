@@ -18,7 +18,9 @@ import { SendLog, wrapNotifySend } from '../server/sendLog';
 import { AlertWorker, type BrowserLike, type PageLike } from '../server/worker';
 import { WebSso, type SsoCore } from '../server/sso';
 import { desktopLoginPage, safeNext, staticFile } from '../server/http';
-import { upstreamFor } from '../server/proxy';
+import { upstreamFor, weltradeUpstream, XREST_HOSTS } from '../server/proxy';
+import { PUBLIC_REST_HOSTS } from '../src/feeds/publicRest';
+import { buildDnsQuery, createDohLookup, parseDnsAnswer } from '../server/doh';
 import { Outbox, type SendPayload, type Transport } from '../src/notify/outbox';
 
 const require = createRequire(import.meta.url);
@@ -202,6 +204,20 @@ describe('server sessions', () => {
     expect(upstreamFor('/ffcal/ff_calendar_thisweek.json')).toBe('https://nfs.faireconomy.media/ff_calendar_thisweek.json');
     expect(upstreamFor('/xrest/evil/x')).toBeUndefined();
     expect(upstreamFor('/api/state')).toBeUndefined();
+    expect(upstreamFor('/xrest/vest/v3/exchangeInfo')).toBe('https://api-gateway.hz.vestmarkets.com/v3/exchangeInfo');
+  });
+
+  it('the Weltrade socket relay only ever connects to Weltrade', () => {
+    expect(weltradeUpstream('/xws/weltrade/ws?x=1')).toBe('wss://ws.weltradecharts.com:9443/ws?x=1');
+    expect(weltradeUpstream('/xws/weltrade')).toBe('wss://ws.weltradecharts.com:9443/');
+    expect(weltradeUpstream('/xws/weltrade@evil.example:443/x')).toBeUndefined();
+    expect(weltradeUpstream('/xws/weltrade//evil.example/x')).toBeNull();
+    expect(weltradeUpstream('/api/ipc')).toBeUndefined();
+  });
+
+  it('web build: Vest REST goes through the server proxy (no CORS on Vest)', () => {
+    expect(PUBLIC_REST_HOSTS['api-gateway.hz.vestmarkets.com']).toBe('vest');
+    expect(XREST_HOSTS.vest).toBe('api-gateway.hz.vestmarkets.com');
   });
 });
 
@@ -307,7 +323,7 @@ describe('IPC routing and the send log', () => {
     expect(pushed).toEqual([{ t: 'event', ch: 'ccxt-data', args: [{ a: 1 }] }]);
   });
 
-  it('desktop notifyOut through the server: logged, transient failures retried, no token in the log', async () => {
+  it('desktop notifyOut through the server: every send logged, nothing resent by the server, no token in the log', async () => {
     const main = require('../electron/notifyOut.cjs') as { registerNotifyOut(d: unknown): void };
     const ipc = createIpcMain();
     let calls = 0;
@@ -327,13 +343,20 @@ describe('IPC routing and the send log', () => {
     });
     const file = path.join(tmp('tmlog-'), 'send-log.jsonl');
     const log = new SendLog(file);
-    wrapNotifySend(ipc, log, { delays: [1, 1], sleep: async () => undefined });
+    wrapNotifySend(ipc, log);
     const engine = createSender(9, 'worker', () => undefined);
     const token = '123456789:AAEhBP0av18KZ9v2b1example_token_abcdEF';
     await routeMessage(ipc, engine, { t: 'invoke', id: 1, ch: 'notify-set', args: ['telegram', { token, chatId: '42' }] });
-    const r = await routeMessage(ipc, engine, { t: 'invoke', id: 2, ch: 'notify-send', args: [{ channel: 'telegram', text: '<b>BTC</b> long', caption: '<b>BTC</b> long' }] });
-    expect(r).toMatchObject({ ok: true, value: { ok: true } });
-    expect(log.list()[0]).toMatchObject({ channel: 'telegram', ok: true, attempts: 2, from: 'alert engine', preview: 'BTC long' });
+    const send = { channel: 'telegram', text: '<b>BTC</b> long', caption: '<b>BTC</b> long' };
+    const first = await routeMessage(ipc, engine, { t: 'invoke', id: 2, ch: 'notify-send', args: [send] });
+    expect(first).toMatchObject({ ok: true, value: { ok: false, retryable: true } }); // the outbox decides about a retry
+    expect(calls).toBe(1);
+    const again = await routeMessage(ipc, engine, { t: 'invoke', id: 3, ch: 'notify-send', args: [send] });
+    expect(again).toMatchObject({ ok: true, value: { ok: true } });
+    expect(log.list().map((x) => [x.ok, x.attempts, x.from, x.preview])).toEqual([
+      [true, 1, 'alert engine', 'BTC long'],
+      [false, 1, 'alert engine', 'BTC long'],
+    ]);
     expect(fs.readFileSync(file, 'utf8')).not.toContain('AAEhBP0');
   });
 });
@@ -351,6 +374,11 @@ describe('tab and alert engine do not both send', () => {
     await box.emit({ kind: 'drawing', source: 'Drawing alerts', title: 'Line', ts: 1, entry: true });
     expect(sent).toHaveLength(0);
     expect(box.lastSkip?.reason).toMatch(/server alert engine/);
+    // "Check a real alert" (Log tab) is the user's own test: it goes through while the engine runs.
+    const chk = await box.checkRealPath('Drawing alerts', 'drawing');
+    expect(chk.ok).toBe(true);
+    expect(sent).toHaveLength(1);
+    sent.length = 0;
     box.autoGate = undefined;
     await box.emit({ kind: 'drawing', source: 'Drawing alerts', title: 'Line 2', ts: 2, entry: true });
     expect(sent).toHaveLength(1);
@@ -386,7 +414,7 @@ describe('alert engine supervisor', () => {
     let t = 0;
     let connected = true;
     const b = fakeBrowser();
-    const w = new AlertWorker({ launch: b.launch, url: 'http://127.0.0.1:8080/', cookie: () => ({ name: 'tm_session', value: 'x' }), connected: () => connected, now: () => t, log: () => undefined, quietMs: 1000, minReloadMs: 1000, watchdogMs: 5000, backoffMs: [100] });
+    const w = new AlertWorker({ launch: b.launch, url: 'http://127.0.0.1:8080/', cookie: () => ({ name: 'tm_session', value: 'x' }), connected: () => connected, now: () => t, log: () => undefined, quietMs: 1000, minReloadMs: 1000, maxWaitMs: 5000, watchdogMs: 5000, backoffMs: [100] });
     w.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(w.status().state).toBe('running');
@@ -403,12 +431,69 @@ describe('alert engine supervisor', () => {
     t = 12_000;
     await w.tick();
     expect(b.pages[1].reloads).toBe(1);
+    // A tab that keeps writing does not starve the reload: applied at the latest maxWaitMs after the first change.
+    for (t = 20_000; t <= 26_000; t += 500) {
+      w.noteStateChange();
+      await w.tick();
+    }
+    expect(b.pages[1].reloads).toBe(2);
     connected = false;
     await w.tick();
-    t = 18_000;
+    t += 6_000;
     await w.tick();
     expect(w.status().state).toBe('restarting');
     await w.stop();
     expect(w.status().state).toBe('stopped');
   });
 });
+
+describe('Secure DNS on the server (DNS-over-HTTPS)', () => {
+  /** A DNS response for `name` with the given A / AAAA records (as a DoH resolver returns it). */
+  const answer = (name: string, type: 1 | 28, ips: number[][]) => {
+    const q = Buffer.from(buildDnsQuery(name, type));
+    q[2] = 0x81; // response, recursion desired
+    q[3] = 0x80; // recursion available, no error
+    q.writeUInt16BE(ips.length, 6);
+    const rr = ips.map((ip) => Buffer.from([0xc0, 0x0c, 0, type, 0, 1, 0, 0, 0, 120, 0, ip.length, ...ip]));
+    return Buffer.concat([q, ...rr]);
+  };
+
+  it('parses A / AAAA answers', () => {
+    const a = parseDnsAnswer(answer('fapi.binance.com', 1, [[13, 112, 1, 2], [13, 112, 1, 3]]));
+    expect(a.addrs).toEqual([{ address: '13.112.1.2', family: 4 }, { address: '13.112.1.3', family: 4 }]);
+    expect(a.ttl).toBe(120);
+    const six = parseDnsAnswer(answer('x.example', 28, [[0x2a, 1, 0x4f, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]));
+    expect(six.addrs[0]).toEqual({ address: '2a01:4f09:0:0:0:0:0:1', family: 6 });
+  });
+
+  it('resolves through the resolvers while on; system resolver when off, for Docker names and when DoH fails', async () => {
+    let servers: string[] | undefined = ['https://cloudflare-dns.com/dns-query'];
+    const asked: string[] = [];
+    const fetchFn = (async (u: URL) => {
+      const name = parseQName(Buffer.from(u.searchParams.get('dns')!, 'base64url'));
+      asked.push(name);
+      if (name === 'down.example') return { ok: false, status: 502 } as Response;
+      const type = Buffer.from(u.searchParams.get('dns')!, 'base64url').readUInt16BE(Buffer.from(u.searchParams.get('dns')!, 'base64url').length - 4);
+      const body = type === 1 ? answer(name, 1, [[1, 2, 3, 4]]) : answer(name, 28, []);
+      return { ok: true, status: 200, arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) } as Response;
+    }) as unknown as typeof fetch;
+    const sys: string[] = [];
+    const lookup = createDohLookup({ servers: () => servers, fetchFn, fallback: (h, _o, cb) => (sys.push(h), cb(null, '9.9.9.9', 4)) });
+    const run = (h: string, o: unknown = {}) => new Promise<unknown[]>((r) => lookup(h, o, (...a) => r(a)));
+    expect(await run('fapi.binance.com')).toEqual([null, '1.2.3.4', 4]);
+    expect(await run('fapi.binance.com', { all: true })).toEqual([null, [{ address: '1.2.3.4', family: 4 }]]);
+    expect(asked.filter((n) => n === 'fapi.binance.com')).toHaveLength(2); // A + AAAA once, then cached
+    expect(await run('trademax')).toEqual([null, '9.9.9.9', 4]); // Docker service name
+    expect(await run('cloudflare-dns.com')).toEqual([null, '9.9.9.9', 4]); // the resolver itself
+    expect(await run('down.example')).toEqual([null, '9.9.9.9', 4]); // DoH failed → system resolver
+    servers = undefined;
+    expect(await run('api.bybit.com')).toEqual([null, '9.9.9.9', 4]);
+    expect(sys).toEqual(['trademax', 'cloudflare-dns.com', 'down.example', 'api.bybit.com']);
+  });
+});
+
+function parseQName(b: Buffer): string {
+  const out: string[] = [];
+  for (let i = 12; b[i]; i += b[i] + 1) out.push(b.subarray(i + 1, i + 1 + b[i]).toString());
+  return out.join('.');
+}

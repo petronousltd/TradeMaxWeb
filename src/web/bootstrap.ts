@@ -117,6 +117,10 @@ export async function bootWeb(): Promise<void> {
     addEventListener('pagehide', () => void flush());
     // While the server's alert engine runs it sends the automatic alerts; this tab sending them too would double them.
     const { getOutbox } = await import('../notify/outbox');
-    getOutbox().autoGate = () => (status.worker ? 'sent by the server alert engine (runs 24/7)' : undefined);
+    const t0 = Date.now();
+    let heard = false;
+    raw.onServer((m) => void (m.t === 'hello' && (heard = true)));
+    getOutbox().autoGate = () =>
+      status.worker ? 'sent by the server alert engine (runs 24/7)' : !heard && Date.now() - t0 < 15_000 ? 'waiting for the server alert engine' : undefined;
   }
 }

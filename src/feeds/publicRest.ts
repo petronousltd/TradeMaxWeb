@@ -18,7 +18,11 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'futures.kraken.com': 'krakenfut',
   // Weltrade chart history (weltradecharts.com/v1/charts/history) sends no CORS header (verified 2026-11-24).
   'weltradecharts.com': 'weltrade',
+  // Vest Markets REST sends no CORS header (verified 2026-11-29). Routed only in the web build (src/feeds/vest.ts).
+  'api-gateway.hz.vestmarkets.com': 'vest',
 };
+
+import { IS_WEB } from '../web/flags';
 
 interface DesktopRest {
   publicGet?: (url: string) => Promise<{ status: number; body: string; retryAfter?: string | null }>;
@@ -54,7 +58,8 @@ export async function publicFetch(url: string, init?: RequestInit): Promise<Resp
   const alias = PUBLIC_REST_HOSTS[u.host];
   if (!alias || typeof window === 'undefined' || (init?.method && init.method !== 'GET')) return fetch(url, init);
   const desktop = (window as unknown as { trademaxDesktop?: DesktopRest }).trademaxDesktop;
-  if (desktop?.publicGet) {
+  // The web build's server answers /xrest/<alias> for every host above (server/proxy.ts).
+  if (desktop?.publicGet && !IS_WEB) {
     const r = await abortable(desktop.publicGet(url), init?.signal);
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (r.retryAfter) headers['retry-after'] = r.retryAfter;
