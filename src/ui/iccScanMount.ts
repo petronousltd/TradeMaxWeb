@@ -17,6 +17,7 @@ import { blackoutWindows, fetchCalendar, filterEvents } from '../analysis/calend
 import { createFeed } from '../feeds/registry';
 import type { SymbolInfo } from '../feeds/symbols';
 import { registerScanner, scannerChanged } from '../notify/scanners';
+import { marketImage } from '../notify/scanChart';
 import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { ICC_DEFAULTS, IccParams } from '../indicators/icc';
@@ -223,7 +224,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       const grid = new PriceGrid(1);
       let done = 0;
       let next = 0;
-      const found: Array<{ symbol: string; hit: IccScanHit }> = [];
+      const found: Array<{ symbol: string; hit: IccScanHit; fp?: readonly FootprintBar[] }> = [];
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
@@ -237,7 +238,7 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
             if (bars.length < 60) throw new Error('not enough history');
             r.hit = iccScanBars(bars, params);
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
-            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit, fp });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -252,12 +253,14 @@ export function mountIccScan(ctx: { app: OrderflowApp }): void {
       };
       await Promise.all([worker(), worker(), worker()]);
       if (!ac.signal.aborted) {
+        // Each market's candles, for its alert's chart image.
+        const fpOf = new Map(found.map((f) => [f.symbol, f.fp]));
         seedFirstSightings(seen, found);
         const changes = iccStageAlerts(seen, found, S.alertLevel);
         if (S.alerts && !app.replaying)
           for (const c of changes) {
             const mk = splitMarketKey(c.symbol);
-            app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(mk.symbol, tfLabel(tf), c.hit) , market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf } });
+            app.pushEvent({ ts: Date.now(), level: c.hit.stage === 'open' || c.hit.stage === 'ready' ? 'signal' : 'info', text: iccAlertText(mk.symbol, tfLabel(tf), c.hit) , market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
           }
         lastScan = Date.now();
       }

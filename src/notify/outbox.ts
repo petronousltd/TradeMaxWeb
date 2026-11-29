@@ -20,6 +20,8 @@ export interface OutEvent extends NotifyEvent {
   stage?: string;
   /** "Check a real alert" sample (Log tab): the user's own test, never left to the web server's alert engine. */
   check?: boolean;
+  /** Draws this alert's own chart (a scanner market the chart does not show): base64 PNG from the alert text. */
+  render?: (text: string) => Promise<string | undefined>;
 }
 
 export interface OutboxSettings {
@@ -255,24 +257,7 @@ export class Outbox {
     private readonly kv: KV | undefined = browserKV(),
     private readonly now: () => number = () => Date.now(),
   ) {
-    let saved: Partial<OutboxSettings> = {};
-    try {
-      saved = JSON.parse(kv?.get(K_SETTINGS) ?? '{}') as Partial<OutboxSettings>;
-    } catch {
-      /* ignore */
-    }
-    const d = DEFAULT_OUTBOX;
-    this.settings = {
-      ...d,
-      ...saved,
-      channels: { ...d.channels, ...saved.channels },
-      kinds: { ...d.kinds, ...saved.kinds },
-      strategies: { ...d.strategies, ...saved.strategies, list: [...(saved.strategies?.list ?? [])] },
-      feeds: { ...d.feeds, ...saved.feeds, list: [...(saved.feeds?.list ?? [])] },
-      setupEvents: { ...d.setupEvents, ...saved.setupEvents },
-      strategyEvents: { ...d.strategyEvents, ...saved.strategyEvents },
-      quiet: { ...d.quiet, ...saved.quiet },
-    };
+    this.settings = readSettings(kv);
     this.limiter = new RateLimiter(this.settings.perMinute);
     try {
       const l = JSON.parse(kv?.get(K_LOG) ?? '[]') as LogEntry[];
@@ -394,6 +379,31 @@ export class Outbox {
     }
   }
 
+  /** Gap kept between two sends on one channel (the app's outbox: the desktop / server allow one a second). */
+  sendGapMs = 0;
+  private readonly chanTail = new Map<string, Promise<void>>();
+  /** One send at a time per channel, `sendGapMs` apart (a burst would be refused as "sending too fast"). */
+  private async spaced<T>(ch: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.chanTail.get(ch) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    this.chanTail.set(ch, prev.then(() => mine));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      if (this.sendGapMs > 0) setTimeout(release, this.sendGapMs);
+      else release();
+    }
+  }
+
+  /** Re-reads the saved settings (changed in another tab / device / by the Notifications panel elsewhere). */
+  reloadSettings(): void {
+    this.settings = readSettings(this.kv);
+    this.limiter.perMinute = this.settings.perMinute;
+    this.changed();
+  }
+
   /** Alerts waiting for the per-minute limit. */
   get queued(): number {
     return this.queue.length;
@@ -487,7 +497,17 @@ export class Outbox {
 
   private async imageFor(e: OutEvent, ctx: ChartContext, force = false): Promise<{ png?: string; note?: string }> {
     const mode = this.settings.image;
-    if (!this.snapshot || (!force && (mode === 'never' || (mode === 'entries' && !e.entry)))) return {};
+    if (!force && (mode === 'never' || (mode === 'entries' && !e.entry))) return {};
+    // A scanner alert draws its own market's chart (candles, the setup's levels, 1D / 4H / 1H swings).
+    if (e.render) {
+      try {
+        const png = await e.render([e.title, e.body].filter(Boolean).join(' · '));
+        if (png) return { png };
+      } catch {
+        /* fall back to the rules below */
+      }
+    }
+    if (!this.snapshot) return {};
     // A chart image of another market would be misleading: only attach it when the chart shows this one.
     const symOk = !e.symbol || !ctx.symbol || normSym(e.symbol) === normSym(ctx.symbol);
     const feedOk = !e.feed || !ctx.feed || e.feed === ctx.feed;
@@ -523,7 +543,7 @@ export class Outbox {
     this.changed();
     let r: SendResult;
     try {
-      r = await this.transport!.send(p);
+      r = await this.spaced(p.channel, () => this.transport!.send(p));
     } catch (err) {
       r = { ok: false, error: err instanceof Error ? err.message : String(err), retryable: true };
     }
@@ -544,8 +564,39 @@ export const QUEUE_MAX = 200;
 export const QUEUE_TICK_MS = 5_000;
 
 export function getOutbox(): Outbox {
-  shared ??= new Outbox();
+  if (!shared) {
+    shared = new Outbox();
+    shared.sendGapMs = 1100;
+    // Settings changed in another tab / device (or the alert engine's copy): applied live, no reload needed.
+    if (typeof window !== 'undefined') {
+      const box = shared;
+      window.addEventListener('trademax:state', (e) => (e as CustomEvent<{ keys?: string[] }>).detail?.keys?.includes(K_SETTINGS) && box.reloadSettings());
+      window.addEventListener('storage', (e) => e.key === K_SETTINGS && box.reloadSettings());
+    }
+  }
   return shared;
+}
+
+/** Saved settings merged over the defaults. */
+function readSettings(kv: KV | undefined): OutboxSettings {
+  let saved: Partial<OutboxSettings> = {};
+  try {
+    saved = JSON.parse(kv?.get(K_SETTINGS) ?? '{}') as Partial<OutboxSettings>;
+  } catch {
+    /* ignore */
+  }
+  const d = DEFAULT_OUTBOX;
+  return {
+    ...d,
+    ...saved,
+    channels: { ...d.channels, ...saved.channels },
+    kinds: { ...d.kinds, ...saved.kinds },
+    strategies: { ...d.strategies, ...saved.strategies, list: [...(saved.strategies?.list ?? [])] },
+    feeds: { ...d.feeds, ...saved.feeds, list: [...(saved.feeds?.list ?? [])] },
+    setupEvents: { ...d.setupEvents, ...saved.setupEvents },
+    strategyEvents: { ...d.strategyEvents, ...saved.strategyEvents },
+    quiet: { ...d.quiet, ...saved.quiet },
+  };
 }
 /** Fire-and-forget emit for the triggers. */
 export function notifyOut(e: OutEvent): void {

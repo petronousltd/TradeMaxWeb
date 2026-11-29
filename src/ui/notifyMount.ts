@@ -90,7 +90,7 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const stage = eventOfText(name, e.text);
     const label = stage ? STRATEGY_EVENTS[name]?.find((x) => x.id === stage)?.label : undefined;
     // Scanner alerts name their own market (symbol, feed, timeframe): the message is about that market, not the chart's.
-    const m = e.market ? { symbol: e.market.symbol, feed: e.market.feed, tfMs: e.market.tfMs } : {};
+    const m = e.market ? { symbol: e.market.symbol, feed: e.market.feed, tfMs: e.market.tfMs, render: e.market.image } : {};
     notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.market ? `${e.market.feed}|` : ''}${e.text}`, ...m });
   });
   ob.register(['Drawing alerts'], 'Drawing alerts');

@@ -26,6 +26,7 @@ import { loadBoeUi } from './boeMount';
 import { CRTLOC_SCAN_SHOW, crtLocScanBars, crtLocScanShows } from '../indicators/crtLocScan';
 import { loadCrtLocUi } from './crtLocMount';
 import { registerScanner, scannerChanged } from '../notify/scanners';
+import { marketImage } from '../notify/scanChart';
 import { strategyOfText } from '../notify/rules';
 import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 
@@ -240,7 +241,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       const grid = new PriceGrid(1);
       let done = 0;
       let next = 0;
-      const found: Array<{ symbol: string; hit: ScanHit }> = [];
+      const found: Array<{ symbol: string; hit: ScanHit; fp?: readonly FootprintBar[] }> = [];
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
@@ -261,7 +262,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
             r.hit = cfg.run(bars, info.symbol, tf, ext);
             const live = fp[fp.length - 1]?.close;
             if (live !== undefined && Number.isFinite(live)) r.hit.price = live;
-            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit, fp });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -276,6 +277,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       };
       await Promise.all([worker(), worker(), worker()]);
       if (!ac.signal.aborted) {
+        // Each market's candles, for its alert's chart image.
+        const fpOf = new Map(found.map((f) => [f.symbol, f.fp]));
         seedFirstSightings(seen, found);
         const changes = scanStageAlerts(seen, found);
         if (S.alerts && !app.replaying)
@@ -286,7 +289,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
               ts: Date.now(),
               level: 'signal',
               text: `${cfg.alertName} · ${m.symbol} ${tfShort(tf)} · ${c.hit.dir === 1 ? 'LONG ' : c.hit.dir === -1 ? 'SHORT ' : ''}${c.hit.stage}${c.hit.lines.length ? ` · ${c.hit.lines.join(' · ')}` : ''}`,
-              market: { symbol: m.symbol, feed: m.kind, tfMs: tf },
+              market: { symbol: m.symbol, feed: m.kind, tfMs: tf, image: marketImage({ kind: m.kind, symbol: m.symbol, feedLabel: feedName(m.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit }) },
             });
           }
         lastScan = Date.now();

@@ -9,6 +9,7 @@ import { scanStageAlerts } from '../src/indicators/poiCisdScan';
 import { applyRemoteState } from '../src/web/stateSync';
 import type { ScanHit } from '../src/indicators/crtIrlScan';
 import { strategyOfText } from '../src/notify/rules';
+import { chartMarks, planMarks, priceRange } from '../src/notify/scanChart';
 import { Outbox, type SendPayload, type Transport } from '../src/notify/outbox';
 import { createIpcMain } from '../server/electronShim';
 import { createSender, routeMessage } from '../server/ipcRouter';
@@ -226,5 +227,80 @@ describe('a feed that never answers cannot freeze a pass', () => {
     await expect(withTimeout(new Promise(() => undefined), 20, 'no answer from the feed')).rejects.toThrow('no answer from the feed');
     await expect(withTimeout(Promise.resolve(7), 1000)).resolves.toBe(7);
     await expect(withTimeout(Promise.reject(new Error('HTTP 429')), 1000)).rejects.toThrow('HTTP 429');
+  });
+});
+
+describe('chart image of a scanner alert', () => {
+  const bars = Array.from({ length: 50 }, (_, i) => ({ t: i * 60_000, o: 100 + i * 0.1, h: 101 + i * 0.1, l: 99 + i * 0.1, c: 100.5 + i * 0.1 }));
+
+  it('levels: the setup first, swing highs / lows dashed, no duplicates', () => {
+    const marks = chartMarks({
+      marks: [{ price: 103, label: 'Entry', color: '#fff' }, { price: 103, label: 'Entry', color: '#fff' }],
+      swings: [{ tf: '1D', high: 140, low: 80 }, { tf: '4H', high: 106 }, { tf: '1H', low: 99.2 }],
+    });
+    expect(marks.map((m) => m.label)).toEqual(['Entry', '1D swing H', '1D swing L', '4H swing H', '1H swing L']);
+    expect(marks.filter((m) => m.dash)).toHaveLength(4);
+  });
+
+  it('price range: stretched for levels near the candles, far ones left for edge tags', () => {
+    const { lo, hi } = priceRange(bars, [
+      { price: 107.5, label: 'TP', color: '' },
+      { price: 140, label: '1D swing H', color: '' },
+    ]);
+    expect(hi).toBeGreaterThanOrEqual(107.5);
+    expect(hi).toBeLessThan(140);
+    expect(lo).toBeLessThan(99);
+  });
+
+  it('entry / SL / TP read from the alert text', () => {
+    expect(planMarks('Sniper scan · BTC-PERP 5m · LONG limit waiting · entry 100 · SL 98 · TP 106').map((m) => [m.label, m.price])).toEqual([
+      ['Entry', 100],
+      ['SL', 98],
+      ['TP', 106],
+    ]);
+    expect(planMarks('POI·CISD scan · X 5m · Waiting for the POI')).toEqual([]);
+  });
+
+  it('the outbox uses the scanner market own picture, even when the chart shows another market', async () => {
+    const sent: SendPayload[] = [];
+    const status = { telegram: { configured: true }, whatsapp: { configured: false }, email: { configured: false } };
+    const tr = { status: async () => status, send: async (p: SendPayload) => (sent.push(p), { ok: true }) } as unknown as Transport;
+    const box = new Outbox(tr, undefined, () => 1);
+    box.status = status as never;
+    box.settings.channels.telegram = true;
+    box.context = () => ({ symbol: 'BTCUSDT', feed: 'binance' });
+    box.snapshot = async () => 'CHART';
+    const PNG = 'iVBORw0KGgo';
+    let text = '';
+    await box.emit({ kind: 'strategy', source: 'POI·CISD', title: 'POI·CISD', body: 'POI·CISD scan · GC-PERP 5m · LONG', ts: 1, entry: true, symbol: 'GC-PERP', feed: 'vest', render: async (t) => ((text = t), PNG) });
+    expect(sent[0].image).toBe(PNG);
+    expect(text).toContain('GC-PERP');
+  });
+});
+
+describe('sending', () => {
+  it('one send at a time per channel, spaced apart (no "sending too fast")', async () => {
+    const at: number[] = [];
+    const status = { telegram: { configured: true }, whatsapp: { configured: false }, email: { configured: false } };
+    const tr = { status: async () => status, send: async () => (at.push(Date.now()), { ok: true }) } as unknown as Transport;
+    const box = new Outbox(tr, undefined);
+    box.status = status as never;
+    box.settings.channels.telegram = true;
+    box.settings.image = 'never';
+    box.sendGapMs = 120;
+    await Promise.all([1, 2, 3].map((i) => box.emit({ kind: 'strategy', source: 'ICC', title: `a${i}`, ts: i, entry: true, dedupeKey: `k${i}` })));
+    expect(at).toHaveLength(3);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(110);
+    expect(at[2] - at[1]).toBeGreaterThanOrEqual(110);
+  });
+
+  it('settings changed elsewhere are re-read live', () => {
+    const kv = new Map<string, string>();
+    const box = new Outbox(undefined, { get: (k: string) => kv.get(k) ?? null, set: (k: string, v: string) => void kv.set(k, v) });
+    expect(box.settings.perMinute).toBe(6);
+    kv.set('trademax.notifyOut.v1', JSON.stringify({ perMinute: 20, channels: { telegram: true } }));
+    box.reloadSettings();
+    expect(box.settings.perMinute).toBe(20);
+    expect(box.settings.channels.telegram).toBe(true);
   });
 });

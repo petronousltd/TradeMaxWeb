@@ -204,6 +204,13 @@ describe('POI → CISD: stages, checklist and the scanner rows', () => {
     expect(lim.lines[lim.lines.length - 1]).toMatch(/^CISD below \d+\.\d$/);
     expect(pcScanShows(lim, 'cisd')).toBe(true);
     expect(pcScanShows(at(92), 'cisd')).toBe(true); // in trade
+    // "CISD formed · not in trade yet": the early setup only (limit waiting), not the trade that followed.
+    expect(pcScanShows(lim, 'cisd-early')).toBe(true);
+    expect(pcScanShows(at(92), 'cisd-early')).toBe(false);
+    expect(pcScanShows(swept, 'cisd-early')).toBe(false);
+    // The alert's chart image gets the setup's levels and POI zones.
+    expect(lim.marks?.map((m) => m.label)).toEqual(expect.arrayContaining(['DOL', 'CISD', 'Entry', 'SL', 'TP']));
+    expect(lim.zones?.length).toBeGreaterThan(0);
     const done = at(93); // TP hit: the leg is over
     expect(done.tags).not.toContain('cisd');
     expect(done.lines[done.lines.length - 1]).toMatch(/ · leg over$/);

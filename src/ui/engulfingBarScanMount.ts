@@ -14,6 +14,7 @@ import { PriceGrid } from '../core/types';
 import { createFeed } from '../feeds/registry';
 import type { SymbolInfo } from '../feeds/symbols';
 import { registerScanner, scannerChanged } from '../notify/scanners';
+import { marketImage } from '../notify/scanChart';
 import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
@@ -190,7 +191,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
       const grid = new PriceGrid(1);
       let done = 0;
       let next = 0;
-      const found: Array<{ symbol: string; hit: EngulfScanHit }> = [];
+      const found: Array<{ symbol: string; hit: EngulfScanHit; fp?: readonly FootprintBar[] }> = [];
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
@@ -205,7 +206,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
             r.hit = engulfScanBars(bars, info.symbol, params);
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
             if (r.hit.setup && Number.isFinite(r.hit.price)) r.hit.distPips = Math.abs(r.hit.price - r.hit.setup.entry) / r.hit.pip;
-            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit, fp });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -220,6 +221,8 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
       };
       await Promise.all([worker(), worker(), worker()]);
       if (!ac.signal.aborted) {
+        // Each market's candles, for its alert's chart image.
+        const fpOf = new Map(found.map((f) => [f.symbol, f.fp]));
         seedFirstSightings(seen, found);
         const changes = engulfStageAlerts(seen, found, S.entriesOnly);
         if (S.alerts && !app.replaying)
@@ -230,7 +233,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
             app.pushEvent({
               ts: Date.now(),
               level: c.hit.stage === 'done' ? 'info' : 'signal',
-              text: `EB scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'BULL EB' : 'BEAR EB'} ${c.hit.stage === 'done' ? `${s.status}${fR(s.r)}` : ENGULF_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf }
+              text: `EB scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'BULL EB' : 'BEAR EB'} ${c.hit.stage === 'done' ? `${s.status}${fR(s.r)}` : ENGULF_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) }
             });
           }
         lastScan = Date.now();

@@ -51,6 +51,8 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
   }
   // CISD: formed on this leg (the setup is on: limit waiting or in trade), or swept and still waiting for it.
   const cisdLive = !!L.cisd && legRunning;
+  // The early setup: CISD printed, the limit is waiting — not yet in a trade.
+  const cisdEarly = cisdLive && T?.status !== 'open';
   const waitCisd = L.state === 'wait-cisd' && legRunning;
   if (L.cisd) lines.push(`CISD ${L.dir === -1 ? 'below' : 'above'} ${f(L.cisd.level)}${cisdLive ? '' : ' · leg over'}`);
   const tags = [
@@ -58,12 +60,22 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
     ...(extLive ? ['extreme'] : []),
     ...(dolT !== undefined ? ['dol'] : []),
     ...(cisdLive ? ['cisd'] : []),
+    ...(cisdEarly ? ['cisd-early'] : []),
     ...(waitCisd ? ['wait-cisd'] : []),
   ];
   const at =
     T?.status === 'open' ? t(T.iFill) : T ? t(T.iExit ?? T.iArm) : L.sweep ? L.sweep.t : L.mh ? L.mh.t : L.mit ? L.mit.t : L.tBos;
+  // For the alert's chart image: the setup's lines and zones.
+  const marks: NonNullable<ScanHit['marks']> = [{ price: L.dol, label: 'DOL', color: '#f2b705' }];
+  if (L.cisd) marks.push({ price: L.cisd.level, label: 'CISD', color: '#e040fb' });
+  if (L.potl) marks.push({ price: L.potl.price, label: 'POTL', color: '#ff8a65', dash: true });
+  if (L.mh) marks.push({ price: L.mh.price, label: `Mitigation ${L.dir === -1 ? 'high' : 'low'}`, color: '#90a4ae', dash: true });
+  if (T && T.status !== 'skipped') marks.push({ price: T.entry, label: 'Entry', color: '#e8ecf4' }, { price: T.sl, label: 'SL', color: '#ef5350' }, { price: T.tp, label: 'TP', color: '#26a69a' });
+  const zones = L.pois.map((z) => ({ top: z.top, bot: z.bot, label: `${z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'}${z.failT !== undefined ? ' ✗' : ''}`, color: z.kind === 'extreme' ? '#7c4dff' : '#26c6da' }));
   return {
     ...base,
+    marks,
+    zones,
     stage: `${L.dir === -1 ? 'Bearish' : 'Bullish'} leg · ${stage}`,
     rank,
     dir: L.dir,
@@ -83,9 +95,10 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
 }
 
 /** POI·CISD scan "Show" filters. */
-export type PcScanShow = 'any' | 'cisd' | 'wait-cisd' | 'potl' | 'extreme' | 'dol' | 'some';
+export type PcScanShow = 'any' | 'cisd-early' | 'cisd' | 'wait-cisd' | 'potl' | 'extreme' | 'dol' | 'some';
 export const PC_SCAN_SHOW: Array<[PcScanShow, string]> = [
   ['any', 'Every stage'],
+  ['cisd-early', 'CISD formed · not in trade yet (early setup)'],
   ['cisd', 'CISD formed (limit waiting or in trade)'],
   ['wait-cisd', 'Swept · waiting for the CISD'],
   ['potl', 'Point of total liquidity formed'],

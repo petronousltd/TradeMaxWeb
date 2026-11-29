@@ -15,6 +15,7 @@ import { TIMEFRAMES } from '../core/timeframes';
 import { createFeed } from '../feeds/registry';
 import type { SymbolInfo } from '../feeds/symbols';
 import { registerScanner, scannerChanged } from '../notify/scanners';
+import { marketImage } from '../notify/scanChart';
 import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 import type { AlcBar } from '../indicators/alchemist';
 import { parseWatchlist } from '../indicators/iccScan';
@@ -186,7 +187,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       const grid = new PriceGrid(1);
       let done = 0;
       let next = 0;
-      const found: Array<{ symbol: string; hit: SweepsScanHit }> = [];
+      const found: Array<{ symbol: string; hit: SweepsScanHit; fp?: readonly FootprintBar[] }> = [];
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
           const idx = next++;
@@ -201,7 +202,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
             r.hit = sweepsScanBars(bars, sweepsIfvgParamsFor(ui, info.symbol, tf));
             r.hit.price = fp[fp.length - 1]?.close ?? r.hit.price;
             if (r.hit.signal && Number.isFinite(r.hit.price)) r.hit.distTicks = Math.abs(r.hit.price - r.hit.signal.entry) / r.hit.tick;
-            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit });
+            found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit, fp });
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
@@ -216,6 +217,8 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
       };
       await Promise.all([worker(), worker(), worker()]);
       if (!ac.signal.aborted) {
+        // Each market's candles, for its alert's chart image.
+        const fpOf = new Map(found.map((f) => [f.symbol, f.fp]));
         seedFirstSightings(seen, found);
         const changes = sweepsStageAlerts(seen, found, S.entriesOnly);
         if (S.alerts && !app.replaying)
@@ -229,7 +232,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
               : h.sweep
                 ? `${h.sweep.dir === 1 ? 'Bullish' : 'Bearish'} sweep of ${h.sweep.level.toFixed(d)} · waiting for an IFVG`
                 : SWEEPS_STAGE_TEXT[h.stage];
-            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${mk.symbol} ${tfLabel(tf)} · ${what}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf } });
+            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${mk.symbol} ${tfLabel(tf)} · ${what}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
           }
         lastScan = Date.now();
       }
