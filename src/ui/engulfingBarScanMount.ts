@@ -233,7 +233,7 @@ export function mountEngulfingBarScan(ctx: { app: OrderflowApp }): void {
             app.pushEvent({
               ts: Date.now(),
               level: c.hit.stage === 'done' ? 'info' : 'signal',
-              text: `EB scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'BULL EB' : 'BEAR EB'} ${c.hit.stage === 'done' ? `${s.status}${fR(s.r)}` : ENGULF_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, indicator: { btnId: 'engulfBtn', onClass: 'ebp-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) }
+              text: `EB scan · ${mk.symbol} ${tfLabel(tf)} · ${s.dir === 1 ? 'BULL EB' : 'BEAR EB'} ${c.hit.stage === 'done' ? `${s.status}${fR(s.r)}` : ENGULF_STAGE_TEXT[c.hit.stage]} · entry ${s.entry.toFixed(d)} · SL ${s.stop.toFixed(d)} · TP ${s.target.toFixed(d)}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, key: `EB scan|${c.symbol}|${tf}|${seen.get(c.symbol) ?? ''}`, indicator: { btnId: 'engulfBtn', onClass: 'ebp-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) }
             });
           }
         lastScan = Date.now();

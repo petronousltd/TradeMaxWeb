@@ -40,8 +40,13 @@ export const MAX_CHOICES: Array<[number, string]> = [
   [0, 'All markets'],
 ];
 
-/** Feeds without a symbol list to scan (files, synthetic data). */
-const NOT_SCANNABLE = new Set(['synthetic', 'csv', 'venue-file', 'replay']);
+/**
+ * Feeds a scanner cannot scan: files / synthetic data, multi-feed views, local bridges (NT8 / MT5 / ATAS / DTC),
+ * FIX venues, and vendors that need your login or a paid plan for history (checked feed by feed, 2026-11-30).
+ */
+const NOT_SCANNABLE = new Set(['synthetic', 'csv', 'venue-file', 'replay', 'multi', 'multi-open', 'spread', 'ninja', 'mt5', 'apex', 'rithmic', 'ib', 'iqfeed', 'exante', 'finnhub', 'alpaca', 'oanda']);
+const NOT_SCANNABLE_PREFIX = ['atas', 'fx-', 'dxfeed', 'databento'];
+export const scannableFeed = (kind: string): boolean => !NOT_SCANNABLE.has(kind) && !NOT_SCANNABLE_PREFIX.some((p) => kind.startsWith(p));
 
 /** "Vest Markets — GC-PERP gold, CL oil …" → "Vest Markets". */
 export const shortName = (label: string): string => label.split(/\s[—–]\s/)[0].trim() || label;
@@ -51,7 +56,7 @@ export function scanFeedChoices(doc: Pick<Document, 'getElementById'> | undefine
   const sel = doc?.getElementById('feed') as HTMLSelectElement | null | undefined;
   if (!sel) return [];
   return Array.from(sel.options)
-    .filter((o) => o.value && !NOT_SCANNABLE.has(o.value))
+    .filter((o) => o.value && scannableFeed(o.value))
     .map((o) => [o.value, shortName(o.textContent ?? o.value)] as [string, string]);
 }
 
@@ -79,7 +84,7 @@ export interface UniverseOpts {
   source: 'market' | 'list';
   /** "My watchlist" symbols (of the first feed). */
   list: string;
-  fetchSymbolsFn?: (kind: string) => Promise<{ symbols: SymbolInfo[] }>;
+  fetchSymbolsFn?: (kind: string) => Promise<{ symbols: SymbolInfo[]; fallback?: boolean; error?: string }>;
 }
 
 export interface UniverseResult {
@@ -108,7 +113,11 @@ export async function marketUniverse(o: UniverseOpts): Promise<UniverseResult> {
   }
   for (const kind of o.feeds) {
     try {
-      const all = (await fetchFn(kind)).symbols;
+      const list = await fetchFn(kind);
+      // A failed download returns a short built-in list: scanning it would quietly skip most markets (and alert the
+      // rest as "new" when the full list comes back) — the feed is reported and tried again next pass instead.
+      if (list.fallback) throw new Error(`symbol list unavailable${list.error ? ` (${String(list.error).slice(0, 60)})` : ''}`);
+      const all = list.symbols;
       if (!all.length) throw new Error('no symbol list');
       for (const info of o.max > 0 ? all.slice(0, o.max) : all) markets.push({ kind, info });
     } catch (e) {

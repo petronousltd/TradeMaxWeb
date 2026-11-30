@@ -232,7 +232,7 @@ export function mountSweepsIfvgScan(ctx: { app: OrderflowApp }): void {
               : h.sweep
                 ? `${h.sweep.dir === 1 ? 'Bullish' : 'Bearish'} sweep of ${h.sweep.level.toFixed(d)} · waiting for an IFVG`
                 : SWEEPS_STAGE_TEXT[h.stage];
-            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${mk.symbol} ${tfLabel(tf)} · ${what}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, indicator: { btnId: 'sweepsIfvgBtn', onClass: 'sif-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
+            app.pushEvent({ ts: Date.now(), level: h.stage === 'done' ? 'info' : 'signal', text: `IFVG scan · ${mk.symbol} ${tfLabel(tf)} · ${what}`, market: { symbol: mk.symbol, feed: mk.kind, tfMs: tf, key: `IFVG scan|${c.symbol}|${tf}|${seen.get(c.symbol) ?? ''}`, indicator: { btnId: 'sweepsIfvgBtn', onClass: 'sif-on' }, image: marketImage({ kind: mk.kind, symbol: mk.symbol, feedLabel: feedName(mk.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit as { dir?: 1 | -1 } }) } });
           }
         lastScan = Date.now();
       }

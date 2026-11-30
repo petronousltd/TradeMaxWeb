@@ -289,7 +289,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
               ts: Date.now(),
               level: 'signal',
               text: `${cfg.alertName} · ${m.symbol} ${tfShort(tf)} · ${c.hit.dir === 1 ? 'LONG ' : c.hit.dir === -1 ? 'SHORT ' : ''}${c.hit.stage}${c.hit.lines.length ? ` · ${c.hit.lines.join(' · ')}` : ''}`,
-              market: { symbol: m.symbol, feed: m.kind, tfMs: tf, indicator: { btnId: cfg.anchorBtnId, onClass: cfg.onClass }, image: marketImage({ kind: m.kind, symbol: m.symbol, feedLabel: feedName(m.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit }) },
+              market: { symbol: m.symbol, feed: m.kind, tfMs: tf, key: `${cfg.alertName}|${c.symbol}|${tf}|${c.hit.key}`, indicator: { btnId: cfg.anchorBtnId, onClass: cfg.onClass }, image: marketImage({ kind: m.kind, symbol: m.symbol, feedLabel: feedName(m.kind), tfMs: tf, bars: fpOf.get(c.symbol), hit: c.hit }) },
             });
           }
         lastScan = Date.now();

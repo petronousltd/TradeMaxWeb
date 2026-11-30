@@ -99,7 +99,7 @@ export function parseWatchlist(text: string): string[] {
 
 /** Identity of a setup's current stage: changes when a new setup appears or the setup moves on. */
 export function iccStageKey(h: IccScanHit): string {
-  return h.setup ? `${h.setup.dir}|${h.setup.s2.i}|${h.setup.loi}|${h.stage}` : h.stage;
+  return h.setup ? `${h.setup.dir}|${h.setup.loi}|${h.stage}` : h.stage;
 }
 
 export type IccAlertLevel = 'any' | 'ready' | 'open';

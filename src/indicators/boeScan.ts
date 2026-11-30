@@ -42,7 +42,7 @@ export function boeScanBars(bars: readonly CrtBar[], p: Partial<BoeParams>, o: {
     dir: B.dir,
     at,
     lines,
-    key: `${B.tSweep}|${B.state}|${B.zones.length}|${T?.status ?? ''}|${T?.iArm ?? ''}`,
+    key: `${B.tSweep}|${B.state}|${B.zones.length}|${T?.status ?? ''}|${T?.entry ?? ''}`,
     ...(T?.status === 'pending' && Number.isFinite(price) ? { distPct: (Math.abs(price - T.entry) / price) * 100 } : near !== undefined ? { distPct: near } : {}),
   };
 }

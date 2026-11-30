@@ -60,8 +60,8 @@ export function sweepsScanBars(bars: readonly AlcBar[], params: Partial<SweepsIf
 }
 
 export function sweepsStageKey(h: SweepsScanHit): string {
-  if (h.signal) return `${h.signal.dir}|${h.signal.i}|${h.signal.entry}|${h.stage}|${h.signal.status}`;
-  if (h.sweep) return `sweep|${h.sweep.dir}|${h.sweep.i}`;
+  if (h.signal) return `${h.signal.dir}|${h.signal.entry}|${h.signal.stop}|${h.stage}|${h.signal.status}`;
+  if (h.sweep) return `sweep|${h.sweep.dir}|${h.sweep.level}`;
   return h.stage;
 }
 

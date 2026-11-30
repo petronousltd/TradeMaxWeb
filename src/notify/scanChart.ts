@@ -12,6 +12,7 @@ import { createFeed } from '../feeds/registry';
 import type { ExpBar } from '../indicators/expansion';
 import { analyzeTf } from '../indicators/mtf';
 import { fetchBarsT } from '../ui/scanFeeds';
+import { previousDayClose } from '../ui/chartDisplayMount';
 import { tfText } from './message';
 import { planFromText } from './rules';
 
@@ -317,6 +318,17 @@ export async function scanAlertImage(o: {
   zones?: readonly ChartZone[];
 }): Promise<string | undefined> {
   const swings = await swingLevels(o.kind, o.symbol).catch(() => []);
+  // Chart → Display → "Previous day close": the same line on the picture (the chart's own calculation and session).
+  const extra: ChartMark[] = [];
+  try {
+    const d = JSON.parse(localStorage.getItem('trademax.chartDisplay.v1') ?? '{}') as { pdc?: boolean; tz?: string };
+    if (d.pdc) {
+      const pdc = previousDayClose(o.bars, d.tz || 'America/New_York');
+      if (pdc !== undefined) extra.push({ price: pdc, label: 'PDC', color: 'rgba(255,213,79,0.9)', dash: true });
+    }
+  } catch {
+    /* no display settings */
+  }
   return renderScanChart({
     title: o.title,
     symbol: o.symbol,
@@ -324,7 +336,7 @@ export async function scanAlertImage(o: {
     tfMs: o.tfMs,
     dir: o.dir,
     bars: o.bars.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close })),
-    marks: [...(o.marks ?? []), ...planMarks(o.text)],
+    marks: [...(o.marks ?? []), ...planMarks(o.text), ...extra],
     zones: o.zones,
     swings,
   });

@@ -111,6 +111,8 @@ export interface StrategyEvent {
     image?: (text: string) => Promise<string | undefined>;
     /** The strategy's chart indicator, for the web alert engine's real-chart screenshot (src/notify/chartCapture.ts). */
     indicator?: { btnId: string; onClass: string };
+    /** Stable identity of this alert (scanner · feed · market · timeframe · stage — nothing that moves between scans). */
+    key?: string;
   };
 }
 

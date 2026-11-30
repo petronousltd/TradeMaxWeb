@@ -66,13 +66,27 @@ export class SendLog {
     }
   }
 
-  /** When this alert was last delivered on this channel (from the log, so it survives restarts). */
+  /** Delivered alerts by key hash → time (rebuilt from the log at start; not limited by the log's size). */
+  private readonly delivered = new Map<string, number>();
+  /** Alerts being sent right now (a second copy arriving meanwhile is a duplicate). */
+  private readonly inFlight = new Set<string>();
+
+  /** When this alert was last delivered on this channel (survives restarts: rebuilt from the log). */
   lastDelivered(hash: string): number | undefined {
-    for (let i = this.items.length - 1; i >= 0; i--) {
-      const r = this.items[i];
-      if (r.key === hash && r.ok && !r.duplicate) return r.ts;
-    }
-    return undefined;
+    if (!this.delivered.size) for (const r of this.items) if (r.key && r.ok && !r.duplicate) this.delivered.set(r.key, Math.max(r.ts, this.delivered.get(r.key) ?? 0));
+    return this.delivered.get(hash);
+  }
+  /** Claims `hash` for one send; false = it is being sent already. */
+  reserve(hash: string): boolean {
+    if (this.inFlight.has(hash)) return false;
+    this.inFlight.add(hash);
+    return true;
+  }
+  release(hash: string, delivered: boolean, at: number): void {
+    this.inFlight.delete(hash);
+    if (!delivered) return;
+    this.delivered.set(hash, at);
+    if (this.delivered.size > 20_000) for (const [k, t] of this.delivered) if (at - t > DEDUPE_MS) this.delivered.delete(k);
   }
 
   /** Newest first. */
@@ -106,12 +120,19 @@ export function wrapNotifySend(ipc: IpcMainShim, log: SendLog, o: WrapOpts = {})
     // An automatic alert this server already delivered (any page, before any restart): never sent twice.
     if (hash) {
       const at = log.lastDelivered(hash);
-      if (at !== undefined && now() - at < DEDUPE_MS) {
-        log.add({ ts: now(), ok: true, attempts: 0, duplicate: true, ...base });
+      // Repeats are refused (and shown in the Log once per alert, not once per repeat).
+      if ((at !== undefined && now() - at < DEDUPE_MS) || !log.reserve(hash)) {
+        if (!log.list(1).some((x) => x.key === hash && x.duplicate)) log.add({ ts: now(), ok: true, attempts: 0, duplicate: true, ...base });
         return { ok: true, duplicate: true };
       }
     }
-    const r = (await inner(event, payload)) as { ok?: boolean; error?: string; retryable?: boolean };
+    let r: { ok?: boolean; error?: string; retryable?: boolean };
+    try {
+      r = (await inner(event, payload)) as typeof r;
+    } finally {
+      if (hash) log.release(hash, false, now());
+    }
+    if (hash && r?.ok) log.release(hash, true, now());
     const attempts = 1;
     log.add({
       ts: now(),

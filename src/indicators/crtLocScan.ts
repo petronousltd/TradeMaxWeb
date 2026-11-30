@@ -41,7 +41,7 @@ export function crtLocScanBars(
     dir: S.dir,
     at,
     lines,
-    key: `${S.tSweep}|${S.dir}|${S.status}|${T?.status ?? ''}|${T?.iArm ?? ''}`,
+    key: `${S.tSweep}|${S.dir}|${S.status}|${T?.status ?? ''}|${T?.entry ?? ''}`,
     ...(T?.status === 'pending' && Number.isFinite(price) ? { distPct: (Math.abs(price - T.entry) / price) * 100 } : g && Number.isFinite(price) ? { distPct: (Math.max(0, g.bot - price, price - g.top) / price) * 100 } : {}),
     tags: [...S.locs, ...(S.ct ? ['ct'] : [])],
   };

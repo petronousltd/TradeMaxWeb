@@ -57,7 +57,7 @@ export function engulfScanBars(bars: readonly AlcBar[], symbol: string, params: 
 }
 
 export function engulfStageKey(h: EngulfScanHit): string {
-  return h.setup ? `${h.setup.dir}|${h.setup.i}|${h.setup.entry}|${h.stage}|${h.setup.status}` : h.stage;
+  return h.setup ? `${h.setup.dir}|${h.setup.entry}|${h.setup.stop}|${h.stage}|${h.setup.status}` : h.stage;
 }
 
 /** Stage changes since the previous scan (a symbol seen for the first time is only recorded). `seen` is updated in place. */

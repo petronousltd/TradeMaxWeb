@@ -151,7 +151,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
             if (!alerted.has(id)) {
               alerted.add(id);
               const d = decOf(signal.entry);
-              app.pushEvent({ ts: Date.now(), level: 'signal', text: `Spike scan · ${symbol} · ${signal.dir === 1 ? 'BUY' : 'SELL'} next open ≈${signal.entry.toFixed(d)} · level ${signal.level.toFixed(d)} ×${signal.touches} spikes · SL ${signal.stop.toFixed(d)} · TP ${signal.target.toFixed(d)} · signal only`, market: { symbol, feed: kind, tfMs: S.tf, indicator: { btnId: 'spikeSniperBtn', onClass: 'spk-on' }, image: marketImage({ kind, symbol, feedLabel: kind === 'deriv' ? 'Deriv' : 'Weltrade', tfMs: S.tf, bars: fp, hit: { dir: signal.dir === 1 ? 1 : -1 } }) } });
+              app.pushEvent({ ts: Date.now(), level: 'signal', text: `Spike scan · ${symbol} · ${signal.dir === 1 ? 'BUY' : 'SELL'} next open ≈${signal.entry.toFixed(d)} · level ${signal.level.toFixed(d)} ×${signal.touches} spikes · SL ${signal.stop.toFixed(d)} · TP ${signal.target.toFixed(d)} · signal only`, market: { symbol, feed: kind, tfMs: S.tf, key: `Spike scan|${kind}|${id}|${S.tf}`, indicator: { btnId: 'spikeSniperBtn', onClass: 'spk-on' }, image: marketImage({ kind, symbol, feedLabel: kind === 'deriv' ? 'Deriv' : 'Weltrade', tfMs: S.tf, bars: fp, hit: { dir: signal.dir === 1 ? 1 : -1 } }) } });
             }
           }
         } catch (e) {

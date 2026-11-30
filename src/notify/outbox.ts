@@ -20,6 +20,9 @@ export interface OutEvent extends NotifyEvent {
   stage?: string;
   /** "Check a real alert" sample (Log tab): the user's own test, never left to the web server's alert engine. */
   check?: boolean;
+  /** A multi-asset scanner's alert: the feeds ticked in the scanner are its feeds (the "Feeds to notify" filter is for
+   *  chart alerts). */
+  scanned?: boolean;
   /** Draws this alert's own chart (a scanner market the chart does not show): base64 PNG from the alert text. */
   render?: (text: string) => Promise<string | undefined>;
 }
@@ -162,7 +165,7 @@ export function filterReason(e: OutEvent, s: OutboxSettings, now = new Date()): 
   const only = e.kind === 'strategy' ? s.strategyEvents?.[e.source] : undefined;
   if (only && e.stage !== undefined && !only.includes(e.stage)) return `${e.source}: “${e.stage}” alerts are off (only ${only.join(', ') || 'none'})`;
   if (!s.strategies.all && !s.strategies.list.includes(e.source)) return `strategy “${e.source}” not selected`;
-  if (!s.feeds.all && !(e.feed && s.feeds.list.includes(e.feed))) return `feed “${e.feed ?? '?'}” not selected`;
+  if (!s.feeds.all && !e.scanned && !(e.feed && s.feeds.list.includes(e.feed))) return `feed “${e.feed ?? '?'}” not selected`;
   const syms = s.symbols.split(',').map(normSym).filter(Boolean);
   if (syms.length && !(e.symbol && syms.includes(normSym(e.symbol)))) return `symbol ${e.symbol ?? '?'} not selected`;
   if (inQuietHours(s.quiet, now)) return 'quiet hours';

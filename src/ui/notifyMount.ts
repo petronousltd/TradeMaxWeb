@@ -88,7 +88,8 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
   // Chart strategies write their signals to the event list ("ICC · …", "CDX LONG on …"): each goes out under its own
   // name (so the Monitor checkboxes decide), with the plan read from the alert and the strategy's rules checker.
   app.onEvent((e) => {
-    if (e.level !== 'signal' && e.level !== 'trade') return;
+    // Scanner alerts (e.market) already passed their scanner's own alert filter, whatever their level.
+    if (e.level !== 'signal' && e.level !== 'trade' && !e.market) return;
     const name = strategyOfText(e.text);
     if (!name) return;
     const r = rulesFor(name);
@@ -100,7 +101,7 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const ownRules = !mk || (sameSymbol(mk.symbol, app.feed?.symbol) && mk.feed === feedSel()?.value);
     const render = mk && engine() ? async (text: string) => (await captureOnChart(app, { kind: mk.feed, symbol: mk.symbol, tfMs: mk.tfMs, indicator: mk.indicator }, () => snapFor(text))) ?? (await mk.image?.(text)) : mk?.image;
     const m = mk ? { symbol: mk.symbol, feed: mk.feed, tfMs: mk.tfMs, render } : {};
-    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r && ownRules ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: `${name}|${e.market ? `${e.market.feed}|` : ''}${e.text}`, ...m });
+    notifyOut({ kind: 'strategy', stage, source: name, title: name, status: label ? label.toUpperCase() : 'SIGNAL', body: e.text, plan: planFromText(e.text), rules: r && ownRules ? { head: r.head, lines: r.lines } : undefined, ts: e.ts, entry: true, dedupeKey: mk?.key ? `${name}|${mk.key}` : `${name}|${mk ? `${mk.feed}|` : ''}${e.text}`, scanned: !!mk, ...m });
   });
   ob.register(['Drawing alerts'], 'Drawing alerts');
   if (setups) ob.register(setups.engine.detectors.map((d) => ({ name: d.name, group: 'Setup monitor' })));
