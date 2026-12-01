@@ -934,6 +934,8 @@ mountFlowPack({ app, chart });
 import { mountTradeCalc } from './ui/tradeCalcMount';
 mountTradeCalc({ app, chart });
 lazyMounts.push(import('./ui/propCalcMount').then((m) => m.mountPropCalc({ app })));
+// Sim trades ribbon tab: quick-scalp simulator ($ SL / $ TP → prices, auto-closes at TP / SL; paper only).
+lazyMounts.push(import('./ui/simTradesMount').then((m) => m.mountSimTrades({ app, chart })));
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
 const quantumFlow = mountQuantumFlow({ app, chart });

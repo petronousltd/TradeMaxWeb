@@ -25,6 +25,7 @@
           <button class="rtab" data-rtab="indicators">Indicators</button>
           <button class="rtab" data-rtab="drawing">Drawing</button>
           <button class="rtab" data-rtab="tradeR">Trade</button>
+          <button class="rtab" data-rtab="simTrades" title="Sim trades: quick-scalp simulator — set a $ stop loss and a $ target, auto-sized for the chart's asset (lots / perp / prop futures); paper only">Sim trades</button>
           <button class="rtab" data-rtab="analysis">Analysis</button>
           <button class="rtab" data-rtab="toolsR">Tools</button>
           <button class="rtab" data-rtab="view">View</button>
@@ -261,6 +262,9 @@
           <button class="rbig" data-click="atmFlat"><span>⏹</span>Flatten</button>
         </div><div class="rcap">Paper order (ATM bracket)</div></div>
       </section>
+
+      <!-- SIM TRADES (built by src/ui/simTradesMount.ts; simulation only) -->
+      <section class="rpane" data-rpane="simTrades" hidden></section>
 
       <!-- ANALYSIS -->
       <section class="rpane" data-rpane="analysis" hidden>
