@@ -134,6 +134,6 @@ describe('Report inputs (MoreA): every field is in its group defaults', () => {
         for (const f of g.fields) expect(Object.prototype.hasOwnProperty.call(def, f.k), `${si.id} ${g.title} ${f.k}`).toBe(true);
       }
     }
-    expect(MORE_INPUTS_A.map((s) => s.id).sort()).toEqual(['alchemist', 'alchemy', 'amd-cycle', 'harmonics', 'key-levels', 'mtf-topdown', 'seven-patterns']);
+    expect(MORE_INPUTS_A.map((s) => s.id).sort()).toEqual(['alchemist', 'alchemy', 'amd-cycle', 'harmonics', 'key-levels', 'mtf-topdown', 'seven-patterns', 'vwap-profile-rr']);
   });
 });

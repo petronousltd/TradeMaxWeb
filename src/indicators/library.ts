@@ -104,6 +104,57 @@ const NaNs = (n: number): number[] => new Array<number>(n).fill(NaN);
 const ok = (x: number) => !Number.isNaN(x);
 export const nz = (x: number, r = 0) => (Number.isNaN(x) ? r : x);
 
+export interface SessionVwap {
+  vwap: number[];
+  upper: number[];
+  lower: number[];
+  /** Volume-weighted standard deviation of the price around the VWAP. */
+  sd: number[];
+}
+
+/**
+ * Session-anchored VWAP with ± mult·σ bands. VWAP = Σ(p·v)/Σv and σ² = Σ(p²·v)/Σv − VWAP² (volume-weighted
+ * population variance), both reset whenever `keys[i]` changes. A bar whose key is undefined belongs to no
+ * session (e.g. outside RTH hours): it gets NaN and the next keyed bar starts a fresh session.
+ */
+export function sessionVwap(price: readonly number[], volume: readonly number[], keys: ReadonlyArray<string | number | undefined>, mult = 1): SessionVwap {
+  const n = price.length;
+  const vwap = NaNs(n);
+  const upper = NaNs(n);
+  const lower = NaNs(n);
+  const sd = NaNs(n);
+  let pv = 0;
+  let p2v = 0;
+  let vol = 0;
+  let cur: string | number | undefined;
+  let started = false;
+  for (let i = 0; i < n; i++) {
+    const k = keys[i];
+    if (k === undefined) {
+      started = false;
+      continue;
+    }
+    if (!started || k !== cur) pv = p2v = vol = 0;
+    cur = k;
+    started = true;
+    const v = volume[i];
+    const x = price[i];
+    if (ok(x) && ok(v) && v > 0) {
+      pv += x * v;
+      p2v += x * x * v;
+      vol += v;
+    }
+    if (vol <= 0) continue;
+    const m = pv / vol;
+    const s = Math.sqrt(Math.max(0, p2v / vol - m * m));
+    vwap[i] = m;
+    sd[i] = s;
+    upper[i] = m + mult * s;
+    lower[i] = m - mult * s;
+  }
+  return { vwap, upper, lower, sd };
+}
+
 /** ta.sma — NaN while the window holds any NaN. */
 export function sma(src: number[], len: number): number[] {
   const out = NaNs(src.length);
@@ -860,30 +911,8 @@ export const INDICATORS: IndicatorDef[] = [
     outputs: [line('vwap', 'VWAP', '#2962FF', 1), line('upper', 'Upper', '#4CAF50', 1), line('lower', 'Lower', '#4CAF50', 1)],
     fills: [{ a: 'upper', b: 'lower', color: 'rgba(76,175,80,0.06)' }],
     compute: (d, p) => {
-      const tp = sourceOf(d, 'hlc3');
-      const n = tp.length;
-      const v = NaNs(n);
-      const u = NaNs(n);
-      const l = NaNs(n);
-      let pv = 0;
-      let p2v = 0;
-      let vol = 0;
-      let day = NaN;
-      for (let i = 0; i < n; i++) {
-        const dd = dayOf(d.time[i]);
-        if (dd !== day) pv = p2v = vol = 0;
-        day = dd;
-        pv += tp[i] * d.volume[i];
-        p2v += tp[i] * tp[i] * d.volume[i];
-        vol += d.volume[i];
-        if (vol <= 0) continue;
-        const m = pv / vol;
-        const sd = Math.sqrt(Math.max(0, p2v / vol - m * m));
-        v[i] = m;
-        u[i] = m + N(p, 'mult') * sd;
-        l[i] = m - N(p, 'mult') * sd;
-      }
-      return { vwap: v, upper: u, lower: l };
+      const r = sessionVwap(sourceOf(d, 'hlc3'), d.volume, d.time.map(dayOf), N(p, 'mult'));
+      return { vwap: r.vwap, upper: r.upper, lower: r.lower };
     },
   },
   {

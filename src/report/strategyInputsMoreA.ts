@@ -3,6 +3,7 @@ import { ALC_DEFAULTS, ALC_ENTRY_NAMES, AlcEntry } from '../indicators/alchemist
 import { DAY_CYCLE_DEFAULTS } from '../indicators/dayCycle';
 import { HB_DEFAULTS } from '../indicators/harmonicBook';
 import { KEY_LEVELS_DEFAULTS } from '../indicators/keyLevels';
+import { VP_RR_DEFAULTS, VP_SESSION_MODES, VWAP_PROFILE_DEFAULTS } from '../indicators/vwapProfile';
 import { SP_NAMES, SP_PATTERNS } from '../indicators/sevenPatterns';
 import { AL_DEFAULTS, AL_FAMILIES, AlFamily } from '../indicators/tradingAlchemy';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -30,6 +31,45 @@ const KEY_LEVELS: StoreGroup = {
     num('retestBars', 'Retest within (bars)', 1, 1000, 1),
     num('reactAtr', 'Reaction held at (× ATR)', 0, 10, 0.1),
     num('reactBars', 'Reaction window (bars)', 1, 1000, 1),
+  ],
+};
+
+// ── VWAP + Session Profile: trademax.vwapProfile.v1 (loadVwapProfileUi merges the defaults; session at the top,
+// the VWAP / profile maths under p, the RR box rules under rr). ──
+const VP_KEY = 'trademax.vwapProfile.v1';
+const VP_SESSION: StoreGroup = {
+  title: 'Session',
+  key: VP_KEY,
+  path: '',
+  defaults: () => ({ session: 'feed' }),
+  fields: [{ k: 'session', label: 'Session', type: 'select', opts: VP_SESSION_MODES.map((m): [string, string] => [m.id, m.id === 'feed' ? 'Trading day (CME 18:00 NY in the Report)' : m.label]) }],
+};
+const VP_CALC: StoreGroup = {
+  title: 'VWAP + profile',
+  key: VP_KEY,
+  path: 'p',
+  defaults: () => ({ ...VWAP_PROFILE_DEFAULTS }),
+  fields: [num('mult', 'Deviation multiplier (σ)', 0, 10, 0.1), num('valueAreaPct', 'Value area (%)', 1, 100, 1), num('rowsPerBin', 'Profile row size (× tick)', 1, 1000, 1)],
+};
+const VP_RR: StoreGroup = {
+  title: 'RR box rules',
+  key: VP_KEY,
+  path: 'rr',
+  defaults: () => ({ ...VP_RR_DEFAULTS }),
+  fields: [
+    bool('longs', 'Longs'),
+    bool('shorts', 'Shorts'),
+    num('rr', 'Reward : risk (1 = 1:1)', 0.25, 10, 0.25),
+    num('minConfluence', 'Independent levels stacked', 1, 4, 1),
+    num('maxRiskSd', 'Max stop (× σ, 0 = no limit)', 0, 10, 0.25),
+    bool('requireRoom', 'Clear path to target'),
+    num('tolRows', 'Stack / touch tolerance (rows)', 0, 100, 1),
+    num('stopRows', 'Stop beyond wick (rows)', 0, 100, 1),
+    num('minSessionBars', 'Session bars before VA counts', 1, 500, 1),
+    bool('useVa', 'Use VAH / VAL / POC'),
+    bool('usePrev', 'Use pVAH / pVAL / pPOC'),
+    bool('useVwap', 'Use VWAP'),
+    bool('useBands', 'Use ±σ'),
   ],
 };
 
@@ -110,6 +150,7 @@ const BP_KEY = 'trademax.bookPatterns.v1';
 const SP_ON: Record<string, boolean> = { pin: true, inside: true, twobar: true, failure: true, pivot: false, naked: true, cpr: true };
 
 export const MORE_INPUTS_A: StrategyInputs[] = [
+  { id: 'vwap-profile-rr', groups: [VP_SESSION, VP_CALC, VP_RR], note: 'Custom session hours and the colours are edited in the VWAP + VP window.' },
   { id: 'key-levels', groups: [KEY_LEVELS], note: 'Confluence with PDH / PDL and the opens is not used by the Report (it only ranks the zones drawn).' },
   { id: 'amd-cycle', groups: [AMD_MODE, AMD_P], note: 'The day phase clock times (Asia / London / NY from…) are edited in the AMD Cycle window.' },
   { id: 'mtf-topdown', groups: [], note: 'No inputs: the fixed 1D + 4H swing structure of the Top-down MTF panel.' },

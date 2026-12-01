@@ -1,0 +1,327 @@
+import { describe, expect, it } from 'vitest';
+import type { LevelVolume } from '../src/core/types';
+import { VolumeProfile } from '../src/core/volumeProfile';
+import { sessionVwap } from '../src/indicators/library';
+import {
+  profileLevels,
+  rrBoxes,
+  rrScan,
+  rrStats,
+  runVwapProfile,
+  sessionProfile,
+  vpSessionIds,
+  vpSessionSpec,
+  VP_RR_DEFAULTS,
+  VWAP_PROFILE_DEFAULTS,
+  type RrBar,
+  type VpBar,
+} from '../src/indicators/vwapProfile';
+import { sigmaLabel } from '../src/ui/vwapProfileMount';
+
+const H = 3_600_000;
+const D0 = Date.UTC(2026, 10, 2); // Mon 2 Nov 2026 00:00 UTC
+
+const lv = (entries: Array<[number, number]>): Map<number, LevelVolume> => new Map(entries.map(([r, v]) => [r, { bid: v / 2, ask: v / 2 }]));
+
+describe('sessionVwap', () => {
+  it('computes the volume-weighted mean and σ, reset per session', () => {
+    // Session A: prices 10 (v=1) and 20 (v=3) → VWAP 17.5, σ² = (100 + 1200)/4 − 17.5² = 325 − 306.25 = 18.75.
+    const r = sessionVwap([10, 20, 50], [1, 3, 2], ['A', 'A', 'B'], 1);
+    expect(r.vwap[0]).toBe(10);
+    expect(r.sd[0]).toBe(0);
+    expect(r.vwap[1]).toBeCloseTo(17.5, 12);
+    expect(r.sd[1]).toBeCloseTo(Math.sqrt(18.75), 12);
+    expect(r.upper[1]).toBeCloseTo(17.5 + Math.sqrt(18.75), 12);
+    expect(r.lower[1]).toBeCloseTo(17.5 - Math.sqrt(18.75), 12);
+    // New session: starts over.
+    expect(r.vwap[2]).toBe(50);
+    expect(r.sd[2]).toBe(0);
+  });
+
+  it('scales the band with the multiplier and skips bars outside any session', () => {
+    const r = sessionVwap([10, 20, 30, 40], [1, 1, 5, 1], ['A', 'A', undefined, 'A'], 2);
+    expect(r.vwap[1]).toBe(15);
+    expect(r.upper[1]).toBeCloseTo(15 + 2 * 5, 12);
+    expect(r.lower[1]).toBeCloseTo(15 - 2 * 5, 12);
+    expect(r.vwap[2]).toBeNaN();
+    // After a gap the same key restarts (RTH day after the overnight).
+    expect(r.vwap[3]).toBe(40);
+  });
+
+  it('waits for volume before printing', () => {
+    const r = sessionVwap([10, 12], [0, 2], ['A', 'A']);
+    expect(r.vwap[0]).toBeNaN();
+    expect(r.vwap[1]).toBe(12);
+  });
+});
+
+describe('profile POC / VAH / VAL', () => {
+  it('expands the value area from the POC to the heavier side (CBOT)', () => {
+    // rows 100..106; total 100 → 70% = 70.
+    const vols: Array<[number, number]> = [
+      [100, 5],
+      [101, 10],
+      [102, 20],
+      [103, 30],
+      [104, 15],
+      [105, 12],
+      [106, 8],
+    ];
+    const p = sessionProfile([{ start: 0, high: 0, low: 0, close: 0, volume: 100, levels: lv(vols) }], 0.25);
+    const L = profileLevels(p, 0.25, 1, 0.7)!;
+    // POC 103 (30) → 102 (20 > 15) = 50 → 104 (15 > 10) = 65 → 105 (12 > 10) = 77 ≥ 70.
+    expect(L.poc).toBe(103 * 0.25);
+    expect(L.val).toBe(102 * 0.25);
+    expect(L.vah).toBe(105 * 0.25);
+    expect(L.total).toBe(100);
+    expect(L.enclosed).toBeCloseTo(0.77, 12);
+  });
+
+  it('spreads bar volume over high–low when the bar has no footprint', () => {
+    // 1.00–1.04 on a 0.01 row: 5 rows × 2 each; a second bar puts 6 more on 1.02.
+    const bars: VpBar[] = [
+      { start: 0, high: 1.04, low: 1.0, close: 1.02, volume: 10 },
+      { start: 1, high: 1.02, low: 1.02, close: 1.02, volume: 6 },
+    ];
+    const p = sessionProfile(bars, 0.01);
+    expect(p.total).toBeCloseTo(16, 12);
+    expect(p.rows.get(102)!.bid + p.rows.get(102)!.ask).toBeCloseTo(8, 12);
+    expect(p.rows.get(100)!.bid + p.rows.get(100)!.ask).toBeCloseTo(2, 12);
+    const L = profileLevels(p, 0.01, 1, 0.7)!;
+    expect(L.poc).toBe(1.02);
+    // 8 → +1.03 (tie goes up) = 10 → +1.04 (tie goes up) = 12 ≥ 11.2.
+    expect(L.vah).toBe(1.04);
+    expect(L.val).toBe(1.02);
+  });
+
+  it('bins several rows per profile row', () => {
+    const p = sessionProfile(
+      [
+        {
+          start: 0,
+          high: 0,
+          low: 0,
+          close: 0,
+          volume: 0,
+          levels: lv([
+            [100, 1],
+            [101, 1],
+            [102, 9],
+            [103, 9],
+            [104, 1],
+            [105, 1],
+          ]),
+        },
+      ],
+      1,
+      2,
+    );
+    // bins: 50 = 2, 51 = 18, 52 = 2 → POC bin 51 (rows 102..103) holds 18/22 ≥ 70%.
+    const L = profileLevels(p, 1, 2, 0.7)!;
+    expect(L.poc).toBe(102.5);
+    expect(L.val).toBe(102);
+    expect(L.vah).toBe(103);
+  });
+
+  it('returns undefined for an empty profile', () => {
+    expect(profileLevels(new VolumeProfile(), 1)).toBeUndefined();
+  });
+});
+
+describe('sessions', () => {
+  it('UTC days, RTH windows and the feed session', () => {
+    const utc = vpSessionSpec('utc', { tz: 'America/New_York', sessionStart: '18:00' }, { tz: 'UTC', start: '00:00', hours: 24 });
+    expect(vpSessionIds([D0 + 23 * H, D0 + 25 * H], utc)).toEqual(['2026-11-02', '2026-11-03']);
+    const rth = vpSessionSpec('rth', { tz: 'UTC', sessionStart: '00:00' }, { tz: 'UTC', start: '00:00', hours: 24 });
+    // 09:30 ET = 14:30 UTC in November (EST); 16:00 ET = 21:00 UTC.
+    const ids = vpSessionIds([D0 + 14 * H, D0 + 14.5 * H, D0 + 20.9 * H, D0 + 21 * H], rth);
+    expect(ids[0]).toBeUndefined();
+    expect(ids[1]).toBeDefined();
+    expect(ids[1]).toBe(ids[2]);
+    expect(ids[3]).toBeUndefined();
+    const feed = vpSessionSpec('feed', { tz: 'America/New_York', sessionStart: '18:00' }, { tz: 'UTC', start: '00:00', hours: 24 });
+    // 17:59 ET and 18:00 ET belong to different trade dates.
+    const [a, b] = vpSessionIds([D0 + 22 * H + 59 * 60_000, D0 + 23 * H], feed);
+    expect(a).not.toBe(b);
+  });
+});
+
+describe('runVwapProfile', () => {
+  it('finds the current and the previous session with their levels and a session-anchored VWAP', () => {
+    const spec = vpSessionSpec('utc', { tz: 'UTC', sessionStart: '00:00' }, { tz: 'UTC', start: '00:00', hours: 24 });
+    const bars: VpBar[] = [];
+    // Day 1: two bars around 100; day 2: three bars around 110 (no footprint → spread over high–low).
+    for (const [h, px] of [
+      [10, 100],
+      [11, 101],
+    ])
+      bars.push({
+        start: D0 + h * H,
+        high: px + 0.5,
+        low: px - 0.5,
+        close: px,
+        volume: 10,
+      });
+    for (const [h, px] of [
+      [34, 110],
+      [35, 111],
+      [36, 110],
+    ])
+      bars.push({
+        start: D0 + h * H,
+        high: px + 0.5,
+        low: px - 0.5,
+        close: px,
+        volume: 10,
+      });
+    const r = runVwapProfile(bars, spec, 0.5, {
+      mult: 1,
+      valueAreaPct: 70,
+      rowsPerBin: 1,
+    });
+    expect(r.current?.id).toBe('2026-11-03');
+    expect(r.previous?.id).toBe('2026-11-02');
+    expect(r.current?.i0).toBe(2);
+    expect(r.current?.i1).toBe(4);
+    expect(r.previous?.i0).toBe(0);
+    expect(r.previous?.partial).toBe(true);
+    expect(r.live).toBe(true);
+    // VWAP restarts on day 2: the first bar's VWAP is its own typical price.
+    expect(r.vwap[2]).toBeCloseTo(110, 12);
+    expect(r.vwap[4]).toBeCloseTo((110 + 111 + 110) / 3, 12);
+    // 109.5–110.5, 110.5–111.5, 109.5–110.5: only 110.5 is inside all three bars.
+    expect(r.current!.levels!.poc).toBe(110.5);
+    expect(r.previous!.levels!.val).toBeGreaterThanOrEqual(99.5);
+    expect(r.previous!.levels!.vah).toBeLessThanOrEqual(101.5);
+  });
+
+  it('labels the band with its multiplier', () => {
+    expect(sigmaLabel(1, 1)).toBe('+1σ');
+    expect(sigmaLabel(1.5, -1)).toBe('−1.5σ');
+  });
+});
+
+describe('rrBoxes (1:1 RR box on the best setups)', () => {
+  // One session, levels from VWAP / bands only (VAH/VAL/POC and the previous session switched off),
+  // row 0.1 → tolerance 0.2, stop buffer 0.2.
+  const bar = (open: number, high: number, low: number, close: number, k: number): RrBar => ({ start: D0 + k * 60_000, open, high, low, close, volume: 10 });
+  const run = (bars: RrBar[], vwap: number, upper: number, lower: number, rr: Partial<typeof VP_RR_DEFAULTS> = {}) =>
+    rrBoxes(bars, { ids: bars.map(() => 'A'), vwap: bars.map(() => vwap), upper: bars.map(() => upper), lower: bars.map(() => lower) }, 0.1, VWAP_PROFILE_DEFAULTS, {
+      ...VP_RR_DEFAULTS,
+      useVa: false,
+      usePrev: false,
+      ...rr,
+    });
+  const quiet = bar(100.5, 100.6, 100.3, 100.4, 0);
+  // Wicks into VWAP 100 + −σ 99.9 (stacked) and closes up at 101.
+  const longSetup = bar(100.5, 101.1, 99.95, 101, 1);
+
+  const scan = (bars: RrBar[], vwap: number, upper: number, lower: number, rr: Partial<typeof VP_RR_DEFAULTS> = {}, sd?: number) =>
+    rrScan(
+      bars,
+      { ids: bars.map(() => 'A'), vwap: bars.map(() => vwap), upper: bars.map(() => upper), lower: bars.map(() => lower), ...(sd !== undefined ? { sd: bars.map(() => sd) } : {}) },
+      0.1,
+      VWAP_PROFILE_DEFAULTS,
+      { ...VP_RR_DEFAULTS, useVa: false, usePrev: false, ...rr },
+    );
+
+  it('rules checker: every rule passes on an A+ candle, and says which rule fails otherwise', () => {
+    const ok = scan([quiet, longSetup], 100, 110, 99.9).check!;
+    const [long, short] = ok;
+    expect(long.dir).toBe(1);
+    expect(long.ok).toBe(true);
+    expect(long.rules.map((r) => r.id)).toEqual(['side', 'free', 'touch', 'close', 'conf', 'risk', 'room']);
+    expect(short.ok).toBe(false);
+    // Longs switched off: the long side fails only on "side".
+    const off = scan([quiet, longSetup], 100, 110, 99.9, { longs: false }).check![0];
+    expect(off.ok).toBe(false);
+    expect(off.rules.filter((r) => !r.pass).map((r) => r.id)).toEqual(['side']);
+    // A level in the way of the target fails "room"; a 1σ = 0.5 cap fails "risk" (risk 1.3).
+    expect(
+      scan([quiet, longSetup], 100, 102, 99.9)
+        .check![0].rules.filter((r) => !r.pass)
+        .map((r) => r.id),
+    ).toEqual(['room']);
+    expect(
+      scan([quiet, longSetup], 100, 110, 99.9, {}, 0.5)
+        .check![0].rules.filter((r) => !r.pass)
+        .map((r) => r.id),
+    ).toEqual(['risk']);
+    expect(scan([quiet, longSetup], 100, 110, 99.9, {}, 0.5).boxes).toHaveLength(0);
+  });
+
+  it('counts confluence by independent source (VAH = POC on one profile is one level)', () => {
+    // VWAP + −σ = two independent sources; without VWAP the band alone is one source, below the 2 needed.
+    expect(scan([quiet, longSetup], 100, 110, 99.9).boxes[0].levels.sort()).toEqual(['VWAP', '−σ']);
+    expect(scan([quiet, longSetup], 100, 110, 99.9, { useVwap: false }).boxes).toHaveLength(0);
+  });
+
+  it('performance: win rate, net R, profit factor, drawdown, streaks, by side and by levels', () => {
+    const box = (dir: 1 | -1, outcome: 'win' | 'loss' | 'open', end: number, levels = ['VAL', '−σ']) => ({ dir, i: end - 1, end, entry: 0, stop: 0, target: 0, levels, outcome });
+    const st = rrStats([box(1, 'win', 1), box(1, 'loss', 2), box(-1, 'loss', 3, ['VAH']), box(-1, 'win', 4, ['VAH']), box(1, 'win', 5), box(1, 'open', 6)], 1);
+    expect(st.trades).toBe(6);
+    expect(st.open).toBe(1);
+    expect(st.wins).toBe(3);
+    expect(st.losses).toBe(2);
+    expect(st.winRate).toBeCloseTo(0.6, 12);
+    expect(st.netR).toBe(1);
+    expect(st.profitFactor).toBe(1.5);
+    expect(st.avgR).toBeCloseTo(0.2, 12);
+    expect(st.equity).toEqual([1, 0, -1, 0, 1]);
+    expect(st.maxDrawdownR).toBe(2);
+    expect(st.longestWinStreak).toBe(2);
+    expect(st.longestLossStreak).toBe(2);
+    expect(st.bySide.long).toMatchObject({ wins: 2, losses: 1, netR: 1 });
+    expect(st.bySide.short).toMatchObject({ wins: 1, losses: 1, netR: 0 });
+    expect(st.byLevels[0]).toMatchObject({ key: 'VAL + −σ', wins: 2, losses: 1, netR: 1 });
+    expect(rrStats([], 1).winRate).toBeNaN();
+  });
+
+  it('takes a long at stacked support: entry = close, stop beyond the wick, target 1R, then wins', () => {
+    const boxes = run([quiet, longSetup, bar(101, 102.4, 101, 102.2, 2)], 100, 110, 99.9);
+    expect(boxes).toHaveLength(1);
+    const b = boxes[0];
+    expect(b.dir).toBe(1);
+    expect(b.i).toBe(1);
+    expect(b.entry).toBe(101);
+    expect(b.stop).toBeCloseTo(99.7, 10); // min(99.95, 100, 99.9) − 0.2
+    expect(b.target).toBeCloseTo(102.3, 10); // 101 + 1.3
+    expect(b.levels.sort()).toEqual(['VWAP', '−σ']);
+    expect(b.outcome).toBe('win');
+    expect(b.end).toBe(2);
+  });
+
+  it('marks a loss on the stop (stop first when one bar hits both)', () => {
+    expect(run([quiet, longSetup, bar(101, 101.2, 99.6, 99.8, 2)], 100, 110, 99.9)[0].outcome).toBe('loss');
+    expect(run([quiet, longSetup, bar(101, 102.5, 99.6, 101, 2)], 100, 110, 99.9)[0].outcome).toBe('loss');
+    expect(run([quiet, longSetup], 100, 110, 99.9)[0].outcome).toBe('open');
+  });
+
+  it('lets the user switch longs or shorts off', () => {
+    expect(run([quiet, longSetup], 100, 110, 99.9, { longs: false })).toHaveLength(0);
+    expect(run([quiet, longSetup], 100, 110, 99.9, { shorts: false })).toHaveLength(1);
+    // Mirror: wick up into VWAP 100 + +σ 100.1 and close down at 99 → short; switched off → none.
+    const shortSetup = bar(99.5, 100.05, 98.9, 99, 1);
+    const s = run([quiet, shortSetup], 100, 100.1, 90);
+    expect(s).toHaveLength(1);
+    expect(s[0].dir).toBe(-1);
+    expect(s[0].stop).toBeCloseTo(100.3, 10); // max(100.05, 100, 100.1) + 0.2
+    expect(s[0].target).toBeCloseTo(97.7, 10); // 99 − 1.3
+    expect(run([quiet, shortSetup], 100, 100.1, 90, { shorts: false })).toHaveLength(0);
+  });
+
+  it('only the best: needs stacked levels and a clear path to the target', () => {
+    // −σ far below: VWAP alone is one level < 2.
+    expect(run([quiet, longSetup], 100, 110, 95)).toHaveLength(0);
+    expect(run([quiet, longSetup], 100, 110, 95, { minConfluence: 1 })).toHaveLength(1);
+    // +σ at 102 sits between the entry (101) and the target (102.3): skipped unless the room check is off.
+    expect(run([quiet, longSetup], 100, 102, 99.9)).toHaveLength(0);
+    expect(run([quiet, longSetup], 100, 102, 99.9, { requireRoom: false })).toHaveLength(1);
+  });
+
+  it('keeps one box at a time and scales the target with the reward : risk', () => {
+    const again = bar(100.6, 101.1, 99.95, 101, 2);
+    expect(run([quiet, longSetup, again], 100, 110, 99.9)).toHaveLength(1);
+    expect(run([quiet, longSetup], 100, 110, 99.9, { rr: 2 })[0].target).toBeCloseTo(103.6, 10);
+  });
+});

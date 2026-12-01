@@ -45,6 +45,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'Engulfing Bar', match: /^EB (Play|scan) ·/ },
   { name: 'Sweeps & IFVGs', match: /^(Sweeps \+ IFVG|IFVG scan) ·/ },
   { name: 'Key Levels', match: /^Key Levels ·/ },
+  { name: 'VWAP + VP', match: /^VWAP \+ VP ·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
   { name: 'BOE scalp', match: /^BOE (scan )?·/ },

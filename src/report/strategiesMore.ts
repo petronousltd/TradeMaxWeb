@@ -37,6 +37,9 @@ import type { BiasState, ReportStrategy } from './strategies';
 import { analyzeTf, resampleBars } from '../indicators/mtf';
 import { runKeyLevels } from '../indicators/keyLevels';
 import { loadKeyLevelsUi } from '../ui/keyLevelsMount';
+import { rrScan, runVwapProfile, vpSessionSpec } from '../indicators/vwapProfile';
+import { loadVwapProfileUi } from '../ui/vwapProfileMount';
+import type { RunCtx } from './strategies';
 import { eiAtr } from '../ui/erlIrl/types';
 import { amdCycleAdapter } from '../ui/erlIrl/adapters/amdCycle';
 import type { EiAdapter } from '../ui/erlIrl/types';
@@ -265,7 +268,57 @@ export function topDownBias(bars: readonly CrtBar[], tf: number): BiasState {
   return out;
 }
 
+/**
+ * VWAP + Session Profile 1:1 RR boxes over the whole period, with the indicator's saved settings (session, σ, value
+ * area, RR rules). The Report has candles only: the profile spreads each candle's volume over its high–low (volume 1 per
+ * candle when the venue gives none), and the "feed session" is the CME trading day (18:00 New York).
+ */
+function vwapProfileTrades(bars: CrtBar[], symbol: string, venue: string, _tf: number, ctx?: RunCtx): BtTrade[] {
+  if (bars.length < 10) return [];
+  const S = loadVwapProfileUi();
+  const vb = bars.map((b) => {
+    const v = (b as CrtBar & { v?: number }).v;
+    return { start: b.t, open: b.o, high: b.h, low: b.l, close: b.c, volume: v !== undefined && v > 0 ? v : 1 };
+  });
+  // Row guess from the first candle only (a later price would leak the future into every level).
+  const px = bars[0].c;
+  const row = ctx?.tick && ctx.tick > 0 ? ctx.tick : 10 ** (Math.floor(Math.log10(Math.abs(px) || 1)) - 4);
+  const spec = vpSessionSpec(S.session, { tz: 'America/New_York', sessionStart: '18:00' }, { tz: S.customTz, start: S.customStart, hours: S.customHours });
+  const res = runVwapProfile(vb, spec, row, S.p);
+  const { boxes } = rrScan(vb, res, row, S.p, S.rr, vb.length, Infinity);
+  return collect(
+    boxes
+      .filter((b) => b.outcome !== 'open')
+      .map((b) =>
+        trade(bars, symbol, venue, {
+          dir: b.dir,
+          entry: b.entry,
+          stop: b.stop,
+          target: b.target,
+          iFill: b.i,
+          iExit: b.end,
+          r: b.outcome === 'win' ? S.rr.rr : -1,
+          how: `${b.outcome === 'win' ? 'target' : 'stop'} · ${b.levels.join(' + ')}`,
+          draw: [{ k: 'zone', t0: bars[b.i].t, t1: bars[b.end].t, p0: b.entry, p1: b.target, tone: 'bull', label: `${b.dir === 1 ? 'Long' : 'Short'} ${b.levels.join('+')}` }, { k: 'zone', t0: bars[b.i].t, t1: bars[b.end].t, p0: b.entry, p1: b.stop, tone: 'bear' }],
+        }),
+      ),
+  );
+}
+
 export const MORE_STRATEGIES: ReportStrategy[] = [
+  {
+    id: 'vwap-profile-rr',
+    name: 'VWAP + Session Profile (1:1 RR box)',
+    group: 'Sessions',
+    about: () => {
+      const S = loadVwapProfileUi();
+      const sides = S.rr.longs && S.rr.shorts ? 'longs + shorts' : S.rr.longs ? 'longs only' : S.rr.shorts ? 'shorts only' : 'no side switched on';
+      return `Rejection of ${S.rr.minConfluence}+ stacked levels (VAH/VAL/POC, previous session, VWAP, ±σ) → 1:${S.rr.rr} box, ${sides}. Your VWAP + VP settings.`;
+    },
+    defaultTf: 5 * M,
+    tfProblem: (tf) => (tf <= H ? '' : 'needs a timeframe of 1h or below (session profile)'),
+    run: vwapProfileTrades,
+  },
   {
     id: 'key-levels',
     name: 'Key Levels (reject / retest)',
