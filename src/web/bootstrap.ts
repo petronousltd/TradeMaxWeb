@@ -75,6 +75,24 @@ function toLogin(): never {
 }
 
 export async function bootWeb(): Promise<void> {
+  // After an update the server no longer has the code files an already-open page asks for when a button opens a
+  // panel: reload once to get the new version (at most once a minute, so a real outage cannot loop).
+  addEventListener('vite:preloadError', (ev) => {
+    let last = 0;
+    try {
+      last = Number(sessionStorage.getItem('trademax.web.reloadAt')) || 0;
+    } catch {
+      /* storage unavailable */
+    }
+    if (Date.now() - last < 60_000) return;
+    ev.preventDefault();
+    try {
+      sessionStorage.setItem('trademax.web.reloadAt', String(Date.now()));
+    } catch {
+      /* storage unavailable */
+    }
+    location.reload();
+  });
   const base = new URL('./', location.href).pathname;
   let role: WebStatus['role'] = 'tab';
   try {
