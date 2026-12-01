@@ -9,7 +9,7 @@ import { type AfCandle, runAmdFractal } from '../indicators/amdFractal';
 import { type CiSetup, runCrtIrl } from '../indicators/crtIrl';
 import { ENGULF_DEFAULTS, EngulfParams, type EngulfSetup, runEngulf } from '../indicators/engulfingBar';
 import { ICC_DEFAULTS, IccParams, type IccResult, type IccSetup, runIcc } from '../indicators/icc';
-import { type PcLeg, runPoiCisd } from '../indicators/poiCisd';
+import { type PcLeg, poiName, runPoiCisd } from '../indicators/poiCisd';
 import { runSniper, SNIPER_DEFAULTS, SniperParams, type SniperSetup } from '../indicators/sniperDemand';
 import type { IfvgSignal } from '../indicators/sweepsIfvg';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from '../ui/amdFractalMount';
@@ -133,7 +133,7 @@ function poiCisdDraw(bars: Bars, L: PcLeg): SetupDraw[] {
   const tone = toneOf(L.dir);
   const tEnd = tAt(bars, T.iExit);
   const d: SetupDraw[] = [];
-  for (const z of L.pois.slice(0, 2)) d.push({ k: 'zone', t0: z.t, t1: z.failT ?? tEnd, p0: z.top, p1: z.bot, tone, label: z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim' });
+  for (const z of L.pois) d.push({ k: 'zone', t0: z.t, t1: z.failT ?? tEnd, p0: z.top, p1: z.bot, tone, label: z.kind === 'reclaim' ? 'Reclaim' : poiName(z.kind) });
   d.push({ k: 'line', t0: L.origin.t, t1: L.tBosCandle, p0: L.bosLevel, tone, dash: true, label: 'BOS' });
   d.push({ k: 'line', t0: L.dolT, t1: tEnd, p0: L.dol, tone: 'key', dash: true, label: 'DOL' });
   if (L.mh) d.push({ k: 'line', t0: L.mh.t, t1: L.sweep ? tAt(bars, L.sweep.i) : L.mh.t, p0: L.mh.price, tone: 'info', dash: true, label: L.dir === -1 ? 'M high' : 'M low' });

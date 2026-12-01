@@ -41,6 +41,7 @@ export const BASE_INPUTS: StrategyInputs[] = [
           num('htfPivot', 'Structure swing length (candles each side)', 1, 1),
           num('mtfPivot', 'Mitigation high confirmed after (candles)', 0, 1),
           num('maxWait', 'Wait for a mitigation (mitigation candles)', 1, 1),
+          bool('premium', 'Sell POIs only in premium / buy POIs only in discount'),
           num('cisdBars', 'CISD within (bars of the sweep)', 1, 1),
           num('entryBars', 'Limit valid for (bars)', 1, 1),
           num('slBufAtr', 'Stop buffer (× ATR)', 0, 0.05),

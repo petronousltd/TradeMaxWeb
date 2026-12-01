@@ -27,6 +27,8 @@ export interface ChartZone {
   bot: number;
   label: string;
   color: string;
+  /** Start time of the zone (drawn from that candle on); none = the whole width. */
+  t?: number;
 }
 export interface Candle {
   t: number;
@@ -103,6 +105,16 @@ export function priceRange(bars: readonly Candle[], marks: readonly ChartMark[],
   return { lo: lo - pad, hi: hi + pad };
 }
 
+/**
+ * Left edge of a zone starting at time `t` on candles drawn from `left`, `step` px apart: the candle containing `t`
+ * (or the left edge when it starts before the first candle); undefined when it starts after the last candle.
+ */
+export function zoneX0(bars: readonly Candle[], tfMs: number, t: number | undefined, left: number, step: number): number | undefined {
+  if (t === undefined || !bars.length || t < bars[0].t) return left;
+  const k = bars.findIndex((b) => b.t + tfMs > t);
+  return k < 0 ? undefined : left + step * k;
+}
+
 export function renderScanChart(spec: ScanChartSpec, W = 1280, H = 720): string | undefined {
   if (typeof document === 'undefined' || spec.bars.length < 2) return undefined;
   const cv = document.createElement('canvas');
@@ -154,14 +166,16 @@ export function renderScanChart(spec: ScanChartSpec, W = 1280, H = 720): string 
       zoneTags.push({ text: `${b > hi ? '▲' : '▼'} ${z.label} ${fmtP(b)}–${fmtP(t)} (off chart)`, color: z.color, above: b > hi });
       continue;
     }
+    const x0 = zoneX0(bars, spec.tfMs, z.t, L, step);
+    if (x0 === undefined) continue;
     const y1 = y(Math.min(t, hi));
     const y2 = y(Math.max(b, lo));
     g.fillStyle = z.color;
     g.globalAlpha = 0.16;
-    g.fillRect(L, y1, R - L, Math.max(2, y2 - y1));
+    g.fillRect(x0, y1, R - x0, Math.max(2, y2 - y1));
     g.globalAlpha = 1;
     g.fillStyle = z.color;
-    g.fillText(z.label, L + 6, y1 + 9);
+    g.fillText(z.label, x0 + 6, y1 + 9);
   }
 
   // Candles

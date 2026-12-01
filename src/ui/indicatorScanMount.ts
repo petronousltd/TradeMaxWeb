@@ -14,7 +14,7 @@ import type { SymbolInfo } from '../feeds/symbols';
 import type { CrtBar } from '../indicators/crt';
 import { crtIrlScanBars, ScanHit } from '../indicators/crtIrlScan';
 import { parseWatchlist } from '../indicators/iccScan';
-import { PC_SCAN_SHOW, PcScanShow, pcScanShows, poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
+import { PC_SCAN_HTF_CANDLES, PC_SCAN_SHOW, PcScanShow, pcScanShows, poiCisdScanBars, scanStageAlerts } from '../indicators/poiCisdScan';
 import { AF_PAIRS } from '../indicators/amdFractal';
 import { amdFractalScanBars } from '../indicators/amdFractalScan';
 import { afPairLabel, afPairOf, afPairProblem, loadAmdFractalUi } from './amdFractalMount';
@@ -658,9 +658,18 @@ export function mountPoiCisdScan(ctx: { app: OrderflowApp }): void {
       const htf = tfShort(ui.htf);
       return `Your POI·CISD settings apply (${htf} structure → ${tfShort(ui.mtf)} mitigation; right-click the POI·CISD button). Sorted by how far the current leg has progressed. Show: “Point of total liquidity formed” = the mitigation high / low was swept and the extreme since that sweep is set (waiting for the CISD, limit waiting or in trade; the stop sits beyond it). “Extreme OB ${htf} still valid” = the current leg's Extreme OB has never been closed through and the leg is still running (nearest first). “DOL taken” = after the POI mitigation price reached the draw on liquidity — the leg is complete, wait for the next ${htf} break of structure. Closed bars only; nothing is traded.`;
     },
-    run: (bars) => {
+    // Older history for the structure: the mitigation timeframe (up to 1000 candles) and the structure timeframe, so
+    // about PC_SCAN_HTF_CANDLES structure candles exist in front of the scanned bars.
+    htf: () => {
       const ui = loadPoiCisdUi();
-      return poiCisdScanBars(bars, ui.htf, ui.mtf, ui.p);
+      return [
+        { tf: ui.mtf, count: Math.min(1000, Math.max(200, Math.ceil((PC_SCAN_HTF_CANDLES * ui.htf) / ui.mtf))) },
+        { tf: ui.htf, count: PC_SCAN_HTF_CANDLES + 10 },
+      ];
+    },
+    run: (bars, _symbol, _tf, ext) => {
+      const ui = loadPoiCisdUi();
+      return poiCisdScanBars(bars, ui.htf, ui.mtf, ui.p, { mtf: ext?.[ui.mtf], htf: ext?.[ui.htf] });
     },
   });
 }

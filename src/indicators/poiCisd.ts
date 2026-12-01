@@ -7,19 +7,26 @@
  *    swing low is a break of structure (BOS) down and starts a leg (a later BOS either way replaces it).
  *    - Origin: the highest high between the broken swing low and the BOS candle (where the impulse started).
  *    - Draw on liquidity (DOL): the leg's low; it keeps extending while price falls before any POI is mitigated.
- *    - POIs (above the BOS close): the Extreme OB = the last up-close candle among the origin candle and the 3 before
- *      it (zone: its low → the origin high); the Reclaim block = the last up-close candle inside the leg whose low a
- *      later leg candle closed below (zone: its low → high), kept only below the Extreme OB.
+ *    - POIs (above the BOS close): the Extreme OB = the last up-close candle among the origin candle and the 5 before
+ *      it, not before the broken swing (zone: its low → the origin high; none → no Extreme OB); the Reclaim block = the
+ *      last up-close candle inside the leg whose low a later leg candle closed below (zone: its low → high), kept only
+ *      below the Extreme OB; the FVG = the newest bearish fair value gap inside the leg (candle 1 low → candle 3 high).
+ *      A POI price left and then traded back into before the BOS closed is already mitigated and dropped. With
+ *      `premium` on, a POI must sit wholly above 50 % of the dealing range (origin high → the leg's low).
  * 2. Mitigation timeframe (MTF, e.g. 1H, closed candles from the BOS close): a candle trading into a POI and not closing
  *    above it mitigates it (the highest such POI). A close above a POI fails it (a POI further out stays valid; none
  *    left → invalid). The mitigation high = the highest high since, confirmed by mtfPivot later candles without a
  *    higher high (a close above the POI before that fails it and the leg waits again).
  * 3. Chart timeframe (LTF), from the mitigation high's confirmation:
+ *    - The draw on liquidity is fixed from the mitigation on: price reaching it before the CISD (the CISD bar included)
+ *      ends the leg (invalid); the bar that reaches it is recorded (dolHit).
  *    - Sweep: a bar trading above the mitigation high.
  *    - CISD (change in state of delivery): the high since the sweep is the point of total liquidity; a close below the
- *      open of the up-close run that delivered it is the CISD (within cisdBars of the sweep). A close above the POI
- *      first fails it as above.
- *    - Entry: a sell limit at the bottom of the newest bearish FVG formed from the high to the CISD bar, else at the
+ *      open of the up-close run that delivered it is the CISD (within cisdBars of the sweep; the run's last candle lies
+ *      between the bar before the sweep and the high; no up-close candle there → no CISD level yet). A close above the
+ *      POI first fails it as above.
+ *    - Entry: a sell limit at the bottom of the newest bearish FVG formed from the high to the CISD bar that price has
+ *      not traded back into by the CISD close, else at the
  *      CISD level (at market when price is already beyond it). Stop: the high + slBufAtr × ATR 14 (LTF). Target: the
  *      DOL. Taken only with reward : risk ≥ minRR. The limit is cancelled when the DOL trades first or after entryBars.
  *    - A bar touching the stop and the target counts the stop; the target counts from the bar after the fill.
@@ -45,6 +52,8 @@ export interface PoiCisdParams {
   slBufAtr: number;
   minRR: number;
   maxHold: number;
+  /** Sell POIs only in premium / buy POIs only in discount (wholly beyond 50 % of the dealing range). */
+  premium: boolean;
 }
 
 export const POI_CISD_DEFAULTS: PoiCisdParams = {
@@ -56,9 +65,13 @@ export const POI_CISD_DEFAULTS: PoiCisdParams = {
   slBufAtr: 0.1,
   minRR: 2,
   maxHold: 1000,
+  premium: true,
 };
 
-export type PcPoiKind = 'extreme' | 'reclaim';
+export type PcPoiKind = 'extreme' | 'reclaim' | 'fvg';
+/** Display name of a POI kind (short: the results table). */
+export const poiName = (k: PcPoiKind, short = false): string =>
+  k === 'extreme' ? (short ? 'Ext' : 'Extreme OB') : k === 'reclaim' ? (short ? 'Rec' : 'Reclaim block') : 'FVG';
 export interface PcPoi {
   kind: PcPoiKind;
   top: number;
@@ -109,6 +122,8 @@ export interface PcLeg {
   /** Point of total liquidity (the high since the sweep). */
   potl?: { i: number; price: number };
   cisd?: { i: number; t: number; level: number; iRun: number };
+  /** The first bar after the mitigation that reached the draw on liquidity. */
+  dolHit?: { i: number; t: number };
   trade?: PcTrade;
   /** When the leg stopped (traded / replaced / invalid / expired). */
   tEnd?: number;
@@ -176,12 +191,16 @@ const pivLo = (b: readonly { l: number }[], i: number, k: number) => {
   return true;
 };
 
+/** How many candles before the origin the Extreme OB may be. */
+const EXT_BACK = 5;
+
 /** HTF legs: every break of structure with its origin, POIs and initial draw on liquidity. */
 export function htfLegs(H: readonly Agg[], tf: number, p: PoiCisdParams): Array<Omit<PcLeg, 'state'>> {
   const k = Math.max(1, Math.floor(p.htfPivot));
   const lows: Array<{ j: number; price: number; broken: boolean }> = [];
   const highs: Array<{ j: number; price: number; broken: boolean }> = [];
   const legs: Array<Omit<PcLeg, 'state'>> = [];
+  const pd = p.premium !== false;
   const up = (c: Agg) => c.c > c.o;
   const dn = (c: Agg) => c.c < c.o;
   for (let j = 0; j < H.length; j++) {
@@ -198,27 +217,7 @@ export function htfLegs(H: readonly Agg[], tf: number, p: PoiCisdParams): Array<
       let o = s.j;
       for (let x = s.j; x <= j; x++) if (d === -1 ? H[x].h > H[o].h : H[x].l < H[o].l) o = x;
       const originPrice = d === -1 ? H[o].h : H[o].l;
-      // Extreme OB: the last opposite-close candle among the origin and the 3 before it.
-      let ob = o;
-      for (let x = o; x >= Math.max(0, o - 3); x--)
-        if (d === -1 ? up(H[x]) : dn(H[x])) {
-          ob = x;
-          break;
-        }
-      const ext: PcPoi = d === -1 ? { kind: 'extreme', top: originPrice, bot: H[ob].l, t: H[ob].t } : { kind: 'extreme', top: H[ob].h, bot: originPrice, t: H[ob].t };
-      const pois: PcPoi[] = [ext];
-      // Reclaim block: the last opposite-close candle inside the leg that a later leg candle closed through.
-      for (let x = j - 1; x > o; x--) {
-        if (!(d === -1 ? up(H[x]) : dn(H[x]))) continue;
-        let reclaimed = false;
-        for (let y = x + 1; y <= j; y++) if (d === -1 ? H[y].c < H[x].l : H[y].c > H[x].h) reclaimed = true;
-        if (!reclaimed) continue;
-        const z: PcPoi = { kind: 'reclaim', top: H[x].h, bot: H[x].l, t: H[x].t };
-        const clear = d === -1 ? z.top < ext.bot : z.bot > ext.top;
-        const premium = d === -1 ? z.bot > c.c : z.top < c.c;
-        if (clear && premium) pois.unshift(z);
-        break;
-      }
+      const opp = (x: Agg) => (d === -1 ? up(x) : dn(x));
       let dol = d === -1 ? c.l : c.h;
       let dolJ = j;
       for (let x = o; x <= j; x++)
@@ -226,6 +225,59 @@ export function htfLegs(H: readonly Agg[], tf: number, p: PoiCisdParams): Array<
           dol = d === -1 ? H[x].l : H[x].h;
           dolJ = x;
         }
+      // Premium (sells) / discount (buys): wholly beyond 50 % of the dealing range origin → the leg's extreme.
+      const eq = (originPrice + dol) / 2;
+      const inPd = (z: PcPoi) => !pd || (d === -1 ? z.bot >= eq : z.top <= eq);
+      // Unmitigated at the BOS close: price never left the zone and then traded back into it.
+      const fresh = (z: PcPoi, from: number, left0: boolean) => {
+        let left = left0;
+        for (let y = from; y <= j; y++) {
+          if (d === -1 ? H[y].h < z.bot : H[y].l > z.top) left = true;
+          else if (left) return false;
+        }
+        return true;
+      };
+      const pois: PcPoi[] = [];
+      // Extreme OB: the last opposite-close candle among the origin and the EXT_BACK before it (not before the swing).
+      let ob = -1;
+      for (let x = o; x >= Math.max(0, s.j, o - EXT_BACK); x--)
+        if (opp(H[x])) {
+          ob = x;
+          break;
+        }
+      let ext: PcPoi | undefined;
+      if (ob >= 0) {
+        const z: PcPoi = d === -1 ? { kind: 'extreme', top: originPrice, bot: H[ob].l, t: H[ob].t } : { kind: 'extreme', top: H[ob].h, bot: originPrice, t: H[ob].t };
+        if (fresh(z, o + 1, false) && inPd(z)) ext = z;
+      }
+      if (ext) pois.push(ext);
+      // Reclaim block: the last opposite-close candle inside the leg that a later leg candle closed through.
+      for (let x = j - 1; x > o; x--) {
+        if (!opp(H[x])) continue;
+        let reclaimed = false;
+        for (let y = x + 1; y <= j; y++) if (d === -1 ? H[y].c < H[x].l : H[y].c > H[x].h) reclaimed = true;
+        if (!reclaimed) continue;
+        const z: PcPoi = { kind: 'reclaim', top: H[x].h, bot: H[x].l, t: H[x].t };
+        const clear = !ext || (d === -1 ? z.top < ext.bot : z.bot > ext.top);
+        const beyondBos = d === -1 ? z.bot > c.c : z.top < c.c;
+        if (clear && beyondBos && inPd(z) && fresh(z, x + 1, false)) pois.push(z);
+        break;
+      }
+      // FVG: the newest unmitigated fair value gap of the leg (three candles from the origin to the BOS candle).
+      for (let q = j; q >= o + 2; q--) {
+        const z: PcPoi | undefined =
+          d === -1 && H[q].h < H[q - 2].l
+            ? { kind: 'fvg', top: H[q - 2].l, bot: H[q].h, t: H[q - 1].t }
+            : d === 1 && H[q].l > H[q - 2].h
+              ? { kind: 'fvg', top: H[q].l, bot: H[q - 2].h, t: H[q - 1].t }
+              : undefined;
+        if (z && fresh(z, q + 1, true) && inPd(z)) {
+          pois.push(z);
+          break;
+        }
+      }
+      // Nearest the BOS close first.
+      pois.sort((x, y) => (d === -1 ? x.bot - y.bot : y.top - x.top));
       legs.push({ dir: d, tBosCandle: c.t, tBos: tfNextStart(c.t, tf), bosLevel: s.price, iBos: c.i1, origin: { t: H[o].t, price: originPrice }, pois, dol, dolT: H[dolJ].t });
     }
     if (j - k >= 0) {
@@ -236,13 +288,22 @@ export function htfLegs(H: readonly Agg[], tf: number, p: PoiCisdParams): Array<
   return legs;
 }
 
-export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, params: Partial<PoiCisdParams> = {}): PoiCisdResult {
+/**
+ * `ltfStart`: bars before this index are older, coarser history (mitigation / structure timeframe candles, e.g. the
+ * scanner's extra history): they build structure, mitigations and the draw on liquidity, but no sweep / CISD / trade.
+ */
+export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, params: Partial<PoiCisdParams> = {}, opts: { ltfStart?: number } = {}): PoiCisdResult {
   const p: PoiCisdParams = { ...POI_CISD_DEFAULTS, ...params };
   const n = bars.length;
+  const i0 = Math.max(0, Math.min(n, Math.floor(opts.ltfStart ?? 0)));
   const H = aggregate(bars, htf);
   const M = aggregate(bars, mtf);
-  const A = atrOf(bars);
-  const legs: PcLeg[] = htfLegs(H, htf, p).map((x) => ({ ...x, state: 'wait-mitigation' as PcState, pois: x.pois.map((z) => ({ ...z })) }));
+  const A = atrOf(bars.slice(i0));
+  const legs: PcLeg[] = htfLegs(H, htf, p).map((x) =>
+    x.pois.length
+      ? { ...x, state: 'wait-mitigation' as PcState, pois: x.pois.map((z) => ({ ...z })) }
+      : { ...x, state: 'invalid' as PcState, note: 'no valid POI', tEnd: x.tBos, pois: [] },
+  );
   // The MTF candle (and its index) closing at LTF index i.
   const mAt = new Map<number, number>();
   M.forEach((m, q) => mAt.set(m.i1, q));
@@ -255,9 +316,12 @@ export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, par
   const trades: Array<{ leg: PcLeg; t: PcTrade }> = [];
   const terminal = (s: PcState) => s === 'traded' || s === 'invalid' || s === 'expired' || s === 'replaced';
   const mitPoi = (L: PcLeg) => L.pois.find((z) => z.kind === L.mit?.kind);
+  /** Mitigated legs (→ the bar index of the mitigation) watched for price reaching their draw on liquidity. */
+  const watch = new Map<PcLeg, number>();
   /** The mitigated POI failed at time t: wait for a POI further out, or give up. */
   const failMit = (L: PcLeg, t: number) => {
     const z = mitPoi(L);
+    watch.delete(L);
     if (z) z.failT = t;
     L.mit = undefined;
     L.mh = undefined;
@@ -273,7 +337,24 @@ export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, par
 
   for (let i = 0; i < n; i++) {
     const b = bars[i];
-    const a = A[i] > 0 ? A[i] : b.h - b.l;
+    const ltf = i >= i0;
+    const a = ltf && A[i - i0] > 0 ? A[i - i0] : b.h - b.l;
+
+    // The draw on liquidity reached after the mitigation: recorded; before the CISD it ends the leg.
+    for (const [W, mi] of watch) {
+      if (W.state === 'replaced' || W.state === 'invalid' || W.state === 'expired') {
+        watch.delete(W);
+        continue;
+      }
+      if (i <= mi || !(W.dir === -1 ? b.l <= W.dol : b.h >= W.dol)) continue;
+      W.dolHit = { i, t: b.t };
+      watch.delete(W);
+      if (W.state !== 'traded') {
+        W.state = 'invalid';
+        W.note = 'draw on liquidity reached before the CISD';
+        W.tEnd = b.t;
+      }
+    }
 
     // Manage armed / open trades.
     for (const x of trades) {
@@ -314,7 +395,7 @@ export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, par
 
     // LTF: sweep of the mitigation high, then the CISD.
     const L = cur;
-    if (L && (L.state === 'wait-sweep' || L.state === 'wait-cisd')) {
+    if (ltf && L && (L.state === 'wait-sweep' || L.state === 'wait-cisd')) {
       const d = L.dir;
       const z = mitPoi(L)!;
       if (d === -1 ? b.c > z.top : b.c < z.bot) failMit(L, b.t);
@@ -328,24 +409,29 @@ export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, par
         if (d === -1 ? b.h > L.potl.price : b.l < L.potl.price) L.potl = { i, price: d === -1 ? b.h : b.l };
         // The run of opposite-close candles that delivered the point of total liquidity.
         const opp = (x: PcBar) => (d === -1 ? x.c > x.o : x.c < x.o);
+        // Its last candle lies between the bar before the sweep and the point of total liquidity.
+        const kLo = Math.max(0, L.sweep.i - 1);
         let k = L.potl.i;
-        while (k > 0 && k >= L.sweep.i - 1 && !opp(bars[k])) k--;
-        if (!opp(bars[k])) k = L.potl.i;
-        while (k - 1 >= 0 && opp(bars[k - 1])) k--;
+        while (k > kLo && !opp(bars[k])) k--;
+        const hasRun = opp(bars[k]);
+        if (hasRun) while (k - 1 >= 0 && opp(bars[k - 1])) k--;
         const level = bars[k].o;
-        if (i > L.potl.i && (d === -1 ? b.c < level : b.c > level)) {
+        if (hasRun && i > L.potl.i && (d === -1 ? b.c < level : b.c > level)) {
           L.cisd = { i, t: b.t, level, iRun: k };
-          // Entry: the newest FVG of the CISD move, else the CISD level (at market if price is already beyond it).
+          // Entry: the newest FVG of the CISD move price has not traded back into, else the CISD level (at market if
+          // price is already beyond it).
           let fvg: { top: number; bot: number } | undefined;
-          for (let q = i; q >= Math.max(L.potl.i + 2, 2); q--) {
-            if (d === -1 && bars[q].h < bars[q - 2].l) {
-              fvg = { top: bars[q - 2].l, bot: bars[q].h };
-              break;
-            }
-            if (d === 1 && bars[q].l > bars[q - 2].h) {
-              fvg = { top: bars[q].l, bot: bars[q - 2].h };
-              break;
-            }
+          for (let q = i; q >= Math.max(L.potl.i + 2, 2) && !fvg; q--) {
+            const g =
+              d === -1 && bars[q].h < bars[q - 2].l
+                ? { top: bars[q - 2].l, bot: bars[q].h }
+                : d === 1 && bars[q].l > bars[q - 2].h
+                  ? { top: bars[q].l, bot: bars[q - 2].h }
+                  : undefined;
+            if (!g) continue;
+            let filled = false;
+            for (let y = q + 1; y <= i && !filled; y++) if (d === -1 ? bars[y].h >= g.bot : bars[y].l <= g.top) filled = true;
+            if (!filled) fvg = g;
           }
           let entry = fvg ? (d === -1 ? fvg.bot : fvg.top) : level;
           let from: PcTrade['from'] = fvg ? 'fvg' : 'cisd';
@@ -400,6 +486,7 @@ export function runPoiCisd(bars: readonly PcBar[], htf: number, mtf: number, par
           C.mh = { price: d === -1 ? m.h : m.l, t: m.t, tConf: Infinity };
           mhQ = q;
           C.state = 'mitigated';
+          watch.set(C, i);
         } else {
           if (d === -1 ? m.l < C.dol : m.h > C.dol) {
             C.dol = d === -1 ? m.l : m.h;
@@ -480,8 +567,8 @@ export function poiCisdChecklist(L: PcLeg, fmtP: (x: number) => string, fmtT: (t
   const out: Array<[string, boolean]> = [];
   out.push([`${tfH} ${bear ? 'bearish' : 'bullish'}: BOS ${fmtP(L.bosLevel)} at ${fmtT(L.tBos)}`, true]);
   out.push([`Draw on liquidity ${fmtP(L.dol)} (${bear ? 'low' : 'high'})`, true]);
-  out.push([`POI: ${L.pois.map((z) => `${z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'} ${fmtP(z.bot)}–${fmtP(z.top)}${z.failT !== undefined ? ' ✗' : ''}`).join(' · ')}`, true]);
-  out.push([L.mit ? `${tfM}: ${L.mit.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'} mitigated ${fmtT(L.mit.t)}` : `${tfM}: waiting for a POI mitigation`, !!L.mit || !!L.cisd]);
+  out.push([L.pois.length ? `POI: ${L.pois.map((z) => `${poiName(z.kind)} ${fmtP(z.bot)}–${fmtP(z.top)}${z.failT !== undefined ? ' ✗' : ''}`).join(' · ')}` : 'POI: none valid', L.pois.length > 0]);
+  out.push([L.mit ? `${tfM}: ${poiName(L.mit.kind)} mitigated ${fmtT(L.mit.t)}` : `${tfM}: waiting for a POI mitigation`, !!L.mit || !!L.cisd]);
   const conf = !!L.mh && L.mh.tConf !== Infinity;
   out.push([L.mh ? `Mitigation ${bear ? 'high' : 'low'} ${fmtP(L.mh.price)}${conf ? ' confirmed' : ' forming'}` : `Mitigation ${bear ? 'high' : 'low'}`, conf || !!L.cisd]);
   out.push([L.sweep ? `Swept ${fmtP(L.sweep.price)} at ${fmtT(L.sweep.t)}` : `Sweep of the mitigation ${bear ? 'high' : 'low'}`, !!L.sweep]);

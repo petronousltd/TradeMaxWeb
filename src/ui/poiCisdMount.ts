@@ -11,7 +11,7 @@ import type { OrderflowApp } from '../app';
 import { DAY, HOUR } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
 import { perfStats, PerfTrade } from '../indicators/perfStats';
-import { PcLeg, POI_CISD_DEFAULTS, PoiCisdAlert, poiCisdAlertJson, poiCisdChecklist, PoiCisdParams, PoiCisdResult, runPoiCisd } from '../indicators/poiCisd';
+import { PcLeg, POI_CISD_DEFAULTS, PoiCisdAlert, poiCisdAlertJson, poiCisdChecklist, PoiCisdParams, PoiCisdResult, poiName, runPoiCisd } from '../indicators/poiCisd';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
@@ -166,7 +166,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       const events: Array<[string, PoiCisdAlert, number, string]> = [
         ['leg', 'PC_LEG', L.iBos, `${tfShort(S.htf)} ${L.dir === -1 ? 'bearish' : 'bullish'} BOS ${f(L.bosLevel)} · DOL ${f(L.dol)} · ${L.pois.length} POI${L.pois.length === 1 ? '' : 's'}`],
       ];
-      if (L.mit) events.push(['mit', 'PC_MITIGATED', atIdx(L.mit.t + S.mtf - 1), `${L.mit.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'} mitigated on ${tfShort(S.mtf)}`]);
+      if (L.mit) events.push(['mit', 'PC_MITIGATED', atIdx(L.mit.t + S.mtf - 1), `${poiName(L.mit.kind)} mitigated on ${tfShort(S.mtf)}`]);
       if (L.sweep) events.push(['sweep', 'PC_SWEEP', L.sweep.i, `Mitigation ${L.dir === -1 ? 'high' : 'low'} swept ${f(L.sweep.price)} · waiting for the CISD`]);
       if (L.cisd && T && T.status !== 'skipped')
         events.push(['cisd', 'PC_CISD', L.cisd.i, `CISD · ${L.dir === -1 ? 'SELL' : 'BUY'} ${T.from === 'market' ? 'at market' : 'limit'} ${f(T.entry)} · SL ${f(T.sl)} · TP ${f(T.tp)} · ${T.rr.toFixed(1)}R`]);
@@ -229,16 +229,10 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       const isCur = L === r.current;
       const col = L.dir === 1 ? BULL : BEAR;
       const live = L.trade && (L.trade.status === 'open' || L.trade.status === 'pending');
-      // The draw on liquidity ends where price reaches it (after the mitigation / BOS).
-      let xDol = right;
-      let dolTaken = false;
-      const from = L.mit?.t ?? L.tBos;
-      for (let k = 0; k < t.length; k++)
-        if (t[k] >= from && (L.dir === -1 ? c.lo[k] <= L.dol : c.hi[k] >= L.dol)) {
-          xDol = xI(k) + half;
-          dolTaken = true;
-          break;
-        }
+      // The draw on liquidity ends where price reaches it after the mitigation (the engine's dolHit; before the
+      // mitigation the DOL still extends with price, so a new low is not "taken").
+      const dolTaken = !!L.dolHit;
+      let xDol = L.dolHit ? xI(L.dolHit.i) + half : right;
       // Older legs stop shortly after they ended; the current leg's levels stay until its draw on liquidity is taken.
       const xEnd = isCur ? (dolTaken && !live ? Math.min(right, xDol + 6 * step) : right) : L.tEnd !== undefined && !live ? Math.min(right, xT(L.tEnd) + 6 * step) : right;
       xDol = Math.min(xDol, xEnd);
@@ -275,7 +269,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
           g.setLineDash([]);
           if (S.showLabels && yB - yT >= 7) {
             g.fillStyle = rgba(col, fade);
-            g.fillText(`${z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'} ${tfShort(S.htf)}${failed ? ' ✗' : ''}`, Math.max(x0 + 3, 3), (yT + yB) / 2 + 3);
+            g.fillText(`${poiName(z.kind)} ${tfShort(S.htf)}${failed ? ' ✗' : ''}`, Math.max(x0 + 3, 3), (yT + yB) / 2 + 3);
           }
         }
       }
@@ -355,13 +349,8 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       const rows = poiCisdChecklist(r.current, f, when, tfShort(S.htf), tfShort(S.mtf));
       // Once price has reached the draw on liquidity the leg is complete: say so (its levels are no longer drawn).
       const C = r.current;
-      const fromT = C.mit?.t ?? C.tBos;
       const live = C.trade && (C.trade.status === 'open' || C.trade.status === 'pending');
-      for (let k = 0; k < t.length && !live; k++)
-        if (t[k] >= fromT && (C.dir === -1 ? c.lo[k] <= C.dol : c.hi[k] >= C.dol)) {
-          rows.push([`DOL taken ${when(t[k])} · leg complete · waiting for the next ${tfShort(S.htf)} break of structure`, true]);
-          break;
-        }
+      if (C.dolHit && !live) rows.push([`DOL taken ${when(C.dolHit.t)} · leg complete · waiting for the next ${tfShort(S.htf)} break of structure`, true]);
       const head = `TOP-DOWN · ${tfShort(S.htf)} → ${tfShort(S.mtf)} → ${tfShort(c.barMs)}`;
       const lines = rows.map(([s, ok]) => `${ok ? '✓' : '○'} ${s}`);
       const w = Math.min(480, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
@@ -407,7 +396,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       .map((L) => {
         const T = L.trade;
         const res = !T ? `${L.state}${L.note ? `: ${L.note}` : ''}` : T.status === 'closed' ? `${(T.how ?? '').toUpperCase()} ${fR(T.r)}` : T.status === 'skipped' ? `No trade: ${T.skip}` : T.status;
-        return `<tr><td>${esc(when(L.tBos))}</td><td class="${L.dir === 1 ? 'pc-up' : 'pc-dn'}">${L.dir === 1 ? 'Bull' : 'Bear'}</td><td>${f(L.dol)}</td><td>${L.pois.map((z) => `${z.kind === 'extreme' ? 'Ext' : 'Rec'}${z.failT !== undefined ? '✗' : ''}`).join(' ')}</td><td>${L.mit ? (L.mit.kind === 'extreme' ? 'Extreme' : 'Reclaim') : '–'}</td><td>${L.sweep ? '✓' : '–'}</td><td>${L.cisd ? '✓' : '–'}</td><td>${T && T.status !== 'skipped' ? `${f(T.entry)} · ${T.rr.toFixed(1)}R` : '–'}</td><td>${esc(res)}</td></tr>`;
+        return `<tr><td>${esc(when(L.tBos))}</td><td class="${L.dir === 1 ? 'pc-up' : 'pc-dn'}">${L.dir === 1 ? 'Bull' : 'Bear'}</td><td>${f(L.dol)}</td><td>${L.pois.map((z) => `${poiName(z.kind, true)}${z.failT !== undefined ? '✗' : ''}`).join(' ') || '–'}</td><td>${L.mit ? poiName(L.mit.kind) : '–'}</td><td>${L.sweep ? '✓' : '–'}</td><td>${L.cisd ? '✓' : '–'}</td><td>${T && T.status !== 'skipped' ? `${f(T.entry)} · ${T.rr.toFixed(1)}R` : '–'}</td><td>${esc(res)}</td></tr>`;
       })
       .join('');
     const st = c?.r.stats;
@@ -415,10 +404,11 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
 <div class="pc-row"><label><input type="checkbox" data-pc="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-pc="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
 ${perfPanelSettingsHtml('poi-cisd')}
 <div class="pc-row"><button type="button" data-open-scan="poi-cisd-scan">🔎 Open the POI·CISD scanner (many assets)</button></div>
-<div class="pc-note">Top-down: the structure timeframe's last break of structure sets the direction and the draw on liquidity (DOL); its Extreme OB and Reclaim block are the POIs. On the mitigation timeframe price must trade into a POI without closing through it, then on this chart sweep the high (low) that mitigation made and give a change in state of delivery (a close through the open of the up-close run that made the high). Sell from the CISD's fair value gap, stop above the high, target the DOL.</div>
+<div class="pc-note">Top-down: the structure timeframe's last break of structure sets the direction and the draw on liquidity (DOL); its unmitigated Extreme OB, Reclaim block and FVG (in premium for sells / discount for buys) are the POIs; price reaching the DOL before the CISD ends the leg. On the mitigation timeframe price must trade into a POI without closing through it, then on this chart sweep the high (low) that mitigation made and give a change in state of delivery (a close through the open of the up-close run that made the high). Sell from the CISD's fair value gap, stop above the high, target the DOL.</div>
 <div class="pc-row"><span>Structure → mitigation</span><span>${sel('htf', PC_HTFS)} → ${sel('mtf', PC_MTFS)} → this chart</span></div>
 <div class="pc-h">STRUCTURE &amp; MITIGATION</div>
 ${num('htfPivot', 'Structure swing length (candles each side)')}${num('mtfPivot', 'Mitigation high confirmed after (candles)')}${num('maxWait', 'Wait for a mitigation (mitigation candles)')}
+<label class="pc-row"><span>Sell POIs only in premium / buy POIs only in discount (beyond 50 % of the dealing range)</span><input type="checkbox" data-pc="p.premium" ${p.premium !== false ? 'checked' : ''}></label>
 <div class="pc-h">ENTRY (this chart)</div>
 ${num('cisdBars', 'CISD within (bars of the sweep)')}${num('entryBars', 'Limit valid for (bars)')}${num('slBufAtr', 'Stop buffer (× ATR)')}${num('minRR', 'Minimum reward : risk')}${num('maxHold', 'Max bars in trade')}
 <div class="pc-h">DISPLAY</div>
@@ -438,8 +428,9 @@ ${
     const el = e.target as HTMLInputElement;
     const k = el.dataset.pc;
     if (!k) return;
-    if (k.startsWith('p.')) {
-      const pk = k.slice(2) as keyof PoiCisdParams;
+    if (k === 'p.premium') S.p.premium = el.checked;
+    else if (k.startsWith('p.')) {
+      const pk = k.slice(2) as Exclude<keyof PoiCisdParams, 'premium'>;
       const v = Number(el.value);
       if (!(Number.isFinite(v) && v >= 0)) return;
       if ((pk === 'htfPivot' || pk === 'cisdBars' || pk === 'entryBars' || pk === 'maxWait') && v < 1) return;

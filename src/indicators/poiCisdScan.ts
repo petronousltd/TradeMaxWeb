@@ -5,14 +5,37 @@
  */
 import type { CrtBar } from './crt';
 import { fmtFor, ScanHit } from './crtIrlScan';
-import { PoiCisdParams, poiCisdStage, runPoiCisd } from './poiCisd';
+import { PoiCisdParams, poiCisdStage, poiName, runPoiCisd } from './poiCisd';
 
 const fR = (r: number | undefined) => (r === undefined ? '' : `${r >= 0 ? '+' : ''}${r.toFixed(2)}R`);
 
-export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: number, params: Partial<PoiCisdParams> = {}): ScanHit {
-  const price = bars[bars.length - 1]?.c ?? NaN;
-  const f = fmtFor(bars);
-  const r = runPoiCisd(bars, htf, mtf, params);
+/** Structure-timeframe candles wanted before the scanned bars (fetched separately: mitigation + structure history). */
+export const PC_SCAN_HTF_CANDLES = 160;
+
+/**
+ * The scanned bars with older history in front: structure-timeframe candles, then mitigation-timeframe candles, each
+ * ending before the next series starts. `ltfStart` = the index of the first scanned bar (runPoiCisd's ltfStart).
+ */
+export function poiCisdWithHistory(bars: readonly CrtBar[], htf: number, mtf: number, ext: { htf?: readonly CrtBar[]; mtf?: readonly CrtBar[] } = {}): { bars: CrtBar[]; ltfStart: number } {
+  if (!bars.length) return { bars: [], ltfStart: 0 };
+  const mPre = (ext.mtf ?? []).filter((b) => b.t + mtf <= bars[0].t);
+  const first = mPre[0]?.t ?? bars[0].t;
+  const hPre = (ext.htf ?? []).filter((b) => b.t + htf <= first);
+  const pre = [...hPre, ...mPre].sort((a, b) => a.t - b.t);
+  return { bars: [...pre, ...bars], ltfStart: pre.length };
+}
+
+export function poiCisdScanBars(
+  ltfBars: readonly CrtBar[],
+  htf: number,
+  mtf: number,
+  params: Partial<PoiCisdParams> = {},
+  history: { htf?: readonly CrtBar[]; mtf?: readonly CrtBar[] } = {},
+): ScanHit {
+  const price = ltfBars[ltfBars.length - 1]?.c ?? NaN;
+  const f = fmtFor(ltfBars);
+  const { bars, ltfStart } = poiCisdWithHistory(ltfBars, htf, mtf, history);
+  const r = runPoiCisd(bars, htf, mtf, params, { ltfStart });
   const st = r.stats;
   const L = r.current;
   const { stage, rank } = poiCisdStage(L);
@@ -23,7 +46,7 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
   };
   if (!L) return { ...base, stage, rank, lines: [], key: 'none' };
   const t = (i: number | undefined) => (i !== undefined ? bars[Math.min(i, bars.length - 1)]?.t : undefined);
-  const lines = [`DOL ${f(L.dol)} · ${L.pois.map((z) => `${z.kind === 'extreme' ? 'Extreme' : 'Reclaim'} ${f(z.bot)}–${f(z.top)}${z.failT !== undefined ? ' ✗' : ''}`).join(' · ')}`];
+  const lines = [`DOL ${f(L.dol)} · ${L.pois.length ? L.pois.map((z) => `${z.kind === 'fvg' ? 'FVG' : z.kind === 'extreme' ? 'Extreme' : 'Reclaim'} ${f(z.bot)}–${f(z.top)}${z.failT !== undefined ? ' ✗' : ''}`).join(' · ') : 'no valid POI'}`];
   const T = L.trade;
   if (T && T.status !== 'skipped') lines.push(`Entry ${f(T.entry)} · SL ${f(T.sl)} · TP ${f(T.tp)} · ${T.rr.toFixed(1)}R`);
   else if (L.mh) lines.push(`Mitigation ${L.dir === -1 ? 'high' : 'low'} ${f(L.mh.price)}${L.sweep ? ' · swept' : ''}`);
@@ -32,13 +55,7 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
   if (L.potl) lines.push(`Point of total liquidity ${f(L.potl.price)}${L.state === 'wait-cisd' ? ' · waiting for the CISD' : ''}`);
   const live = T?.status === 'open' || T?.status === 'pending';
   // DOL taken: after the POI mitigation, price reached the draw on liquidity (the leg is complete) — as the chart says.
-  let dolT: number | undefined;
-  if (L.mit && !live)
-    for (const b of bars)
-      if (b.t >= L.mit.t && (L.dir === -1 ? b.l <= L.dol : b.h >= L.dol)) {
-        dolT = b.t;
-        break;
-      }
+  const dolT = !live ? L.dolHit?.t : undefined;
   if (dolT !== undefined) lines.push(`DOL ${f(L.dol)} taken · leg complete`);
   // Extreme OB on the structure timeframe, still valid (never closed through) while the leg is still running.
   const ext = L.pois.find((z) => z.kind === 'extreme');
@@ -49,10 +66,10 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
     const tfn = htf >= 86_400_000 ? `${Math.round(htf / 86_400_000)}D` : `${Math.round(htf / 3_600_000)}H`;
     lines.push(`Extreme OB ${tfn} ${f(ext!.bot)}–${f(ext!.top)} valid · ${extDist === 0 ? 'price inside it' : `${extDist.toFixed(2)} % away`}`);
   }
-  // CISD: formed on this leg (the setup is on: limit waiting or in trade), or swept and still waiting for it.
-  const cisdLive = !!L.cisd && legRunning;
-  // The early setup: CISD printed, the limit is waiting — not yet in a trade.
-  const cisdEarly = cisdLive && T?.status !== 'open';
+  // CISD: formed on this leg and the setup is on (limit waiting or in trade); skipped / expired / missed are not.
+  const cisdLive = !!L.cisd && legRunning && live;
+  // Limit waiting: CISD printed, the limit not filled yet (not in a trade).
+  const cisdEarly = cisdLive && T?.status === 'pending';
   const waitCisd = L.state === 'wait-cisd' && legRunning;
   if (L.cisd) lines.push(`CISD ${L.dir === -1 ? 'below' : 'above'} ${f(L.cisd.level)}${cisdLive ? '' : ' · leg over'}`);
   const tags = [
@@ -71,7 +88,8 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
   if (L.potl) marks.push({ price: L.potl.price, label: 'POTL', color: '#ff8a65', dash: true });
   if (L.mh) marks.push({ price: L.mh.price, label: `Mitigation ${L.dir === -1 ? 'high' : 'low'}`, color: '#90a4ae', dash: true });
   if (T && T.status !== 'skipped') marks.push({ price: T.entry, label: 'Entry', color: '#e8ecf4' }, { price: T.sl, label: 'SL', color: '#ef5350' }, { price: T.tp, label: 'TP', color: '#26a69a' });
-  const zones = L.pois.map((z) => ({ top: z.top, bot: z.bot, label: `${z.kind === 'extreme' ? 'Extreme OB' : 'Reclaim block'}${z.failT !== undefined ? ' ✗' : ''}`, color: z.kind === 'extreme' ? '#7c4dff' : '#26c6da' }));
+  // Failed POIs (closed through) are not drawn; each zone starts at its candle.
+  const zones = L.pois.filter((z) => z.failT === undefined).map((z) => ({ top: z.top, bot: z.bot, t: z.t, label: poiName(z.kind), color: z.kind === 'extreme' ? '#7c4dff' : z.kind === 'fvg' ? '#ffb74d' : '#26c6da' }));
   return {
     ...base,
     marks,
@@ -98,7 +116,7 @@ export function poiCisdScanBars(bars: readonly CrtBar[], htf: number, mtf: numbe
 export type PcScanShow = 'any' | 'cisd-early' | 'cisd' | 'wait-cisd' | 'potl' | 'extreme' | 'dol' | 'some';
 export const PC_SCAN_SHOW: Array<[PcScanShow, string]> = [
   ['any', 'Every stage'],
-  ['cisd-early', 'CISD formed · not in trade yet (early setup)'],
+  ['cisd-early', 'CISD formed · limit waiting (not filled yet)'],
   ['cisd', 'CISD formed (limit waiting or in trade)'],
   ['wait-cisd', 'Swept · waiting for the CISD'],
   ['potl', 'Point of total liquidity formed'],
