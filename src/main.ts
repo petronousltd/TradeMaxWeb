@@ -1032,13 +1032,16 @@ mountOfModels({ app, chart });
 lazyMounts.push(import('./ui/ofModelsScanMount').then((m) => m.mountOfModelsScan({ app })));
 import { mountDolModel } from './ui/dolModelMount';
 mountDolModel({ app, chart });
+import { mountSzsModel } from './ui/szsModelMount';
+mountSzsModel({ app, chart });
 import { mountDayCycle } from './ui/dayCycleMount';
 mountDayCycle({ app, chart });
 // Multi-asset alert scanners for Key Levels / VWAP + VP / AMD Cycle and the signal strategies (after their buttons exist).
-import { mountKeyLevelsScan, mountVwapProfileScan, mountDayCycleScan } from './ui/moreScansMount';
+import { mountKeyLevelsScan, mountVwapProfileScan, mountDayCycleScan, mountSzsScan } from './ui/moreScansMount';
 mountKeyLevelsScan({ app });
 mountVwapProfileScan({ app });
 mountDayCycleScan({ app });
+mountSzsScan({ app });
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/signalScansMount')).then((m) => m.mountSignalScans({ app })));
 import { mountCrtIrl } from './ui/crtIrlMount';
 mountCrtIrl({ app, chart });

@@ -8,11 +8,11 @@
  * in Tools → Notifications (src/notify/rules.ts). Signals only; nothing is traded.
  *
  * Usage (main.ts, after the three indicators are mounted): mountKeyLevelsScan({ app }); mountVwapProfileScan({ app });
- * mountDayCycleScan({ app });
+ * mountDayCycleScan({ app }); mountSzsScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
-import { HOUR, DAY } from '../core/timeframes';
+import { HOUR, DAY, TF_WEEK } from '../core/timeframes';
 import type { CrtBar } from '../indicators/crt';
 import type { ScanHit } from '../indicators/crtIrlScan';
 import { dayCycleScanBars } from '../indicators/dayCycleScan';
@@ -25,6 +25,8 @@ import { loadDayCycleUi } from './dayCycleMount';
 import { mountIndicatorScan } from './indicatorScanMount';
 import { keyRefLabel, loadKeyLevelsUi } from './keyLevelsMount';
 import { loadVwapProfileUi } from './vwapProfileMount';
+import { szsScanBars } from '../indicators/szsScan';
+import { loadSzsModelUi } from './szsModelMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -137,5 +139,38 @@ export function mountDayCycleScan(ctx: { app: OrderflowApp }): void {
       const last = bars[bars.length - 1];
       return dayCycleScanBars(bars, ui.p, unit(), Math.max(Date.now(), (last?.t ?? 0) + tf));
     },
+  });
+}
+
+export function mountSzsScan(ctx: { app: OrderflowApp }): void {
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'szs-scan',
+    storeKey: 'trademax.szsScan.v1',
+    title: '🔎 SZS scan — Story · Zone · Strat (bias · daily / 4H zones · range breakout + dip)',
+    anchorBtnId: 'szsModelBtn',
+    btnId: 'szsScanBtn',
+    btnLabel: 'SZS scan',
+    btnTitle: 'SZS Model on many assets: each asset’s session bias (previous daily + 4H candle, mixed → weekly structure), whether a range breakout has closed in a session window and its stop order is waiting for the dip + break, trades in progress, TP / SL, and each asset’s record; auto refresh and alerts',
+    onClass: 'szs-on',
+    defaultTf: 15 * M,
+    bars: 3000,
+    alertName: 'SZS scan',
+    tfOk: (tf) => tf <= 15 * M,
+    htf: () => [
+      { tf: DAY, count: 120 },
+      { tf: 4 * HOUR, count: 300 },
+      { tf: TF_WEEK, count: 60 },
+    ],
+    shows: shows([
+      ['setup', 'Stop order waiting or in trade', (h) => h.rank >= 5],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const ui = loadSzsModelUi();
+      const w = ui.p.windows.filter((x) => x.on).map((x) => x.name).join(' / ') || 'no window';
+      return `Your SZS Model settings apply (${w} windows, target ${ui.p.target === '1r' ? `1:${ui.p.rr}` : ui.p.target === 'level' ? 'next 15m / 1H level' : 'whichever first'}, zone filter ${ui.p.zoneFilter ? 'on' : 'off'}; right-click the SZS Model button). Each asset's real daily, 4H and weekly history is loaded for the bias and zones. Built for 5m / 15m. Closed bars only; nothing is traded.`;
+    },
+    run: (bars, _symbol, _tf, ext) => szsScanBars(bars, loadSzsModelUi().p, { daily: ext?.[DAY], h4: ext?.[4 * HOUR], weekly: ext?.[TF_WEEK] }),
   });
 }
