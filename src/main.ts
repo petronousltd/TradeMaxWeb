@@ -1027,6 +1027,8 @@ import { mountKeyLevels } from './ui/keyLevelsMount';
 mountKeyLevels({ app, chart });
 import { mountVwapProfile } from './ui/vwapProfileMount';
 mountVwapProfile({ app, chart });
+import { mountOfModels } from './ui/ofModelsMount';
+mountOfModels({ app, chart });
 import { mountDayCycle } from './ui/dayCycleMount';
 mountDayCycle({ app, chart });
 import { mountCrtIrl } from './ui/crtIrlMount';
