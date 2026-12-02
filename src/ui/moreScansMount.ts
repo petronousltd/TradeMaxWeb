@@ -30,6 +30,8 @@ import { loadSzsModelUi } from './szsModelMount';
 import { clcScanBars } from '../indicators/clcScan';
 import { dolScanBars } from '../indicators/dolScan';
 import { loadDolModelUi } from './dolModelMount';
+import { amtGradeScanBars } from '../indicators/amtGradeScan';
+import { loadAmtGradeUi } from './amtGradeMount';
 import { driftVwapScanBars } from '../indicators/driftVwapScan';
 import { loadDriftVwapUi } from './driftVwapMount';
 import { clcSpec, loadClcModelUi } from './clcModelMount';
@@ -268,5 +270,34 @@ export function mountDolScan(ctx: { app: OrderflowApp }): void {
       return `Your DOL Model settings apply (right-click the DOL Model button). A scan sees one market at a time, so there is no SMT peer: SMT ${p.smt === 'off' ? 'is off' : 'counts as a bonus only'} here. New York AM session: meant for US index / metal futures and FX. Built for 1m–15m. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => dolScanBars(bars, loadDolModelUi().p),
+  });
+}
+
+/** AMT Grade (value-area reversals graded A+ / A / B / C) on many markets. */
+export function mountAmtGradeScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'amt-grade-scan',
+    storeKey: 'trademax.amtGradeScan.v1',
+    title: '🔎 AMT Grade scan — failed auctions at the previous value area · initiative trigger · A+ / A / B / C',
+    anchorBtnId: 'amtGradeBtn',
+    btnId: 'amtGradeScanBtn',
+    btnLabel: 'AMT Grade scan',
+    btnTitle: 'AMT Grade on many assets: markets holding at or failing beyond the previous session’s value area, graded trades in progress, TP / SL and each asset’s record; auto refresh and alerts',
+    onClass: 'ag-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'AMT Grade scan',
+    tfOk: (tf) => tf <= 15 * M,
+    shows: shows([
+      ['edge', 'At the edge, failed auction or in trade', (h) => h.rank >= 5],
+      ['fa', 'Failed auction or in trade', (h) => h.rank >= 6],
+    ]),
+    note: () => {
+      const p = loadAmtGradeUi().p;
+      return `Your AMT Grade settings apply (lowest grade ${p.minGrade}, 1:${p.rr}, ${p.session === 'ny' ? 'New York cash session' : 'UTC day'}; right-click the AMT Grade button). Candle history has no footprint: the delta is estimated from each candle (exact where the feed gives taker volume), so the trigger grades are weaker than on a live footprint chart. Built for 1m–5m. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => amtGradeScanBars(bars, loadAmtGradeUi().p),
   });
 }
