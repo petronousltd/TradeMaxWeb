@@ -8,7 +8,7 @@
  * in Tools → Notifications (src/notify/rules.ts). Signals only; nothing is traded.
  *
  * Usage (main.ts, after the three indicators are mounted): mountKeyLevelsScan({ app }); mountVwapProfileScan({ app });
- * mountDayCycleScan({ app }); mountSzsScan({ app });
+ * mountDayCycleScan({ app }); mountSzsScan({ app }); mountClcScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
@@ -27,6 +27,8 @@ import { keyRefLabel, loadKeyLevelsUi } from './keyLevelsMount';
 import { loadVwapProfileUi } from './vwapProfileMount';
 import { szsScanBars } from '../indicators/szsScan';
 import { loadSzsModelUi } from './szsModelMount';
+import { clcScanBars } from '../indicators/clcScan';
+import { clcSpec, loadClcModelUi } from './clcModelMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -172,5 +174,36 @@ export function mountSzsScan(ctx: { app: OrderflowApp }): void {
       return `Your SZS Model settings apply (${w} windows, target ${ui.p.target === '1r' ? `1:${ui.p.rr}` : ui.p.target === 'level' ? 'next 15m / 1H level' : 'whichever first'}, zone filter ${ui.p.zoneFilter ? 'on' : 'off'}; right-click the SZS Model button). Each asset's real daily, 4H and weekly history is loaded for the bias and zones. Built for 5m / 15m. Closed bars only; nothing is traded.`;
     },
     run: (bars, _symbol, _tf, ext) => szsScanBars(bars, loadSzsModelUi().p, { daily: ext?.[DAY], h4: ext?.[4 * HOUR], weekly: ext?.[TF_WEEK] }),
+  });
+}
+
+export function mountClcScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'clc-scan',
+    storeKey: 'trademax.clcScan.v1',
+    title: '🔎 CLC scan — Context · Location · Confirmation (balance · value-area edge · delta row break)',
+    anchorBtnId: 'clcModelBtn',
+    btnId: 'clcScanBtn',
+    btnLabel: 'CLC scan',
+    btnTitle: 'CLC Model on many assets: each asset’s session value area and balance, the extreme delta row at each edge, markets sitting at the edge where a close through would trigger, confirmed breaks in trade, TP / SL, and each asset’s record; auto refresh and alerts',
+    onClass: 'clc-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'CLC scan',
+    tfOk: (tf) => tf <= 15 * M,
+    shows: shows([
+      ['edge', 'At the value-area edge or in trade', (h) => h.rank >= 5],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const ui = loadClcModelUi();
+      return `Your CLC Model settings apply (session profile “${ui.session}”, target ${ui.p.target === 'poc' ? 'next earlier POC' : `1:${ui.p.rr}`}, delta row ${ui.p.needDelta ? `≥ ${ui.p.deltaMult}× average` : 'off'}; right-click the CLC Model button). Candle history has no footprint: volume is spread over each candle and the delta is estimated from the candle, so the delta checks are weaker than on a live footprint chart; the stop goes beyond the candle. Built for 1m–15m. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => {
+      const ui = loadClcModelUi();
+      return clcScanBars(bars, ui.p, clcSpec(app, ui));
+    },
   });
 }
