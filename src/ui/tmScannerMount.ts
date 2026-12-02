@@ -10,6 +10,9 @@
  * Each row shows SETUP (a valid trade on the last closed candle), ACTIVE (a setup from the last candles still open:
  * neither stop nor target hit), or WATCH (price at a zone / level, no trigger yet), with entry, stop, target, R:R,
  * the reasons, this asset's own record with the rule, and the out-of-sample test grade. Nothing is traded.
+ * Each scanner has Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts) and alerts each trade once
+ * (SETUP / ACTIVE) as "TM Confluence scan · …", "TM VP Suite scan · …" or "TM Structure scan · …" (Notifications →
+ * Strategies → TM scanners). WATCH is not alerted. Signals only.
  *
  * Usage (main.ts): mountTmScanners({ app });
  */
@@ -17,9 +20,12 @@ import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { FootprintBar, PriceGrid } from '../core/types';
-import { candleToBar, fetchHistoryBars } from '../feeds/history';
+import { candleToBar } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { tmAlert } from '../indicators/scanAlertsC';
+import { alertItemOf, createScanRuntime, planRR, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import { ConfluenceParams, confluenceContext, confluenceSetup, simulateConfluence } from '../indicators/tmConfluence';
 import study from '../indicators/tmConfluenceStudy.json';
 import { categoryOf } from '../setups/quantStudy';
@@ -157,13 +163,17 @@ export function confluenceScan(bars: readonly FootprintBar[], grid: PriceGrid, c
 }
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
   idea?: ScanIdea;
   err?: string;
 }
 
 type Kind = 'conf' | 'vp' | 'sp';
-const SCANNER_NAME: Record<Kind, string> = { conf: '🎯 TM Confluence', vp: '🫧 TM VP Suite', sp: '🧭 TM Structure Pro' };
+/** Alert prefix of each scanner (Notifications → Strategies → TM scanners). */
+const ALERT_NAME: Record<Kind, string> = { conf: 'TM Confluence scan', vp: 'TM VP Suite scan', sp: 'TM Structure scan' };
+const SCANNER_NAME: Record<Kind, string> ={ conf: '🎯 TM Confluence', vp: '🫧 TM VP Suite', sp: '🧭 TM Structure Pro' };
 
 const CSS = `
 .tm-win{display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:0;color:#eadfce}
@@ -352,7 +362,6 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
 
   const make = (which: Kind) => {
     let tfMs = TFS.some(([v]) => v === saved.tf) ? saved.tf! : 900_000;
-    let max = saved.max ?? 40;
     let nBars = saved.bars ?? 1000;
     let showAll = false;
     // "Show" display filter (how far down the rules; remembered per scanner).
@@ -364,9 +373,29 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
     let running: AbortController | undefined;
     let progress = '';
     const bodies = new Set<HTMLElement>();
+    const key = which === 'conf' ? 'tm-confluence-scan' : which === 'sp' ? 'tm-structure-scan' : 'tm-vp-scan';
+    const title = which === 'conf' ? '🎯 TM Confluence scanner — TM XRay + TM Pulse V2 + TM Print Pro' : which === 'sp' ? '🧭 TM Structure scanner — TM Structure Pro signals on every asset' : '🫧 TM VP Suite scanner — pattern callouts on real trades';
+    const alertName = ALERT_NAME[which];
+    const rt = createScanRuntime({
+      app,
+      key,
+      title,
+      storeKey: `trademax.tmscan.${which}.run.v1`,
+      alertName,
+      legacyMax: saved.max ?? 40,
+      chartKind: kindNow,
+      scan: (auto) => void scan(auto),
+      stop: () => {
+        running?.abort();
+        running = undefined;
+      },
+      running: () => !!running,
+      progress: () => progress,
+      changed: () => render(),
+    });
     const save = () => {
       try {
-        localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars }));
+        localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max: rt.S.max, bars: nBars }));
       } catch {
         /* storage unavailable */
       }
@@ -388,7 +417,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         i.tps && i.entry !== undefined && i.stop !== undefined
           ? `<div>entry <b>${fmtP(i.entry)}</b> · SL ${fmtP(i.stop)} · TP1 ${fmtP(i.tps[0])} · TP2 ${fmtP(i.tps[1])} · TP3 ${fmtP(i.tps[2])}</div>`
           : i.entry !== undefined && i.stop !== undefined && i.target !== undefined
-          ? `<div>entry <b>${fmtP(i.entry)}</b> · stop ${fmtP(i.stop)} · target ${fmtP(i.target)} · R:R ${(Math.abs(i.target - i.entry) / Math.abs(i.entry - i.stop)).toFixed(1)}</div>`
+          ? `<div>entry <b>${fmtP(i.entry)}</b> · stop ${fmtP(i.stop)} · target ${fmtP(i.target)}${planRR(i.dir, i.entry, i.stop, i.target) !== undefined ? ` · R:R ${planRR(i.dir, i.entry, i.stop, i.target)!.toFixed(1)}` : ''}</div>`
           : '';
       const why = i.reasons.length ? `<div class="tm-muted">${i.reasons.map(esc).join(' · ')}</div>` : '';
       const own = i.own ? `<div class="tm-muted">This asset with the rule (scanned history, in sample, before costs): ${i.own.n} trades · win ${pct(i.own.win)} · ${rr(i.own.avgR)}</div>` : '';
@@ -407,29 +436,35 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       const shown = show !== 'all' ? sorted.filter((r) => r.idea && showsRow(shows, show, r.idea)) : showAll ? sorted : sorted.filter((r) => r.idea && r.idea.state !== 'none');
       const c = { setup: 0, active: 0, watch: 0 };
       for (const r of rows) if (r.idea && r.idea.state !== 'none') c[r.idea.state]++;
-      const avail = which === 'vp' ? vpScannerAvailable(kind || kindNow()) : undefined;
+      const multi = new Set(rows.map((r) => r.kind)).size > 1;
+      const unavailable = which === 'vp' ? rt.kinds().filter((k) => vpScannerAvailable(k)) : [];
+      const avail =
+        which === 'vp' && unavailable.length
+          ? unavailable.length === rt.kinds().length
+            ? vpScannerAvailable(unavailable[0])
+            : `No real trade history on ${unavailable.map(rt.feedName).join(', ')}: those markets are skipped (TM VP Suite needs real trades).`
+          : undefined;
       const tfL = TFS.find(([v]) => v === tfMs)?.[1];
       const tested = which === 'conf' ? confluenceRuleFor(undefined, tfL).tested : which === 'sp' ? structureTestedNote(tfL) : vpTestedNote();
       for (const body of bodies) {
         body.innerHTML = `<div class="tm-win">
           <div class="tm-bar">
-            <b>${esc(kind || kindNow())}</b>
+            ${rt.barHtml()}
             <select data-tm="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select>
-            <select data-tm="max">${[20, 40, 80, 150].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>Top ${n}</option>`).join('')}</select>
             ${which !== 'vp' ? `<select data-tm="bars" title="Candles of history per asset">${[600, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select>` : ''}
             ${running ? '<button data-tm="stop">■ Stop</button>' : '<button data-tm="scan" class="tm-go">Scan</button>'}
             ${showSelectHtml('tm', shows, show)}
             <label class="tm-chk"><input type="checkbox" data-tm="all"${showAll ? ' checked' : ''}> Show assets with nothing</label>
           </div>
           ${avail ? `<div class="tm-muted" style="color:#ffb74d">${esc(avail)}</div>` : ''}
-          <div class="tm-sum">${esc(progress)}${rows.length && !running ? ` · ${c.setup} SETUP · ${c.active} ACTIVE · ${c.watch} WATCH` : ''}</div>
+          <div class="tm-sum">${esc(progress)}${rows.length && !running ? ` · ${c.setup} SETUP · ${c.active} ACTIVE · ${c.watch} WATCH${rt.autoNote()}` : ''}</div>
           <table class="tm-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Trade</th><th>Grade</th><th></th></tr></thead><tbody>
           ${
             shown.length
               ? shown
                   .map(
                     (r) =>
-                      `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tm-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.idea?.price)}</td><td>${stateCell(r)}</td><td>${detailCell(r)}</td><td>${gradeCell(r)}</td><td><button data-tm="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                      `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tm-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="tm-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.idea?.price)}</td><td>${stateCell(r)}</td><td>${detailCell(r)}</td><td>${gradeCell(r)}</td><td><button data-tm="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                   )
                   .join('')
               : `<tr><td colspan="6" class="tm-muted">${rows.length ? (running ? 'Scanning…' : show !== 'all' ? 'No asset matches — pick another “Show” filter.' : 'No SETUP, ACTIVE or WATCH right now — tick “Show assets with nothing” to see every asset.') : 'Press Scan.'}</td></tr>`
@@ -440,54 +475,63 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       }
     };
 
-    const scanOne = async (r: Row, ac: AbortController) => {
-      const feed = createFeed(kind, r.info.symbol);
+    const scanOne = async (r: Row, tf: number, ac: AbortController) => {
+      if (which === 'vp' && vpScannerAvailable(r.kind)) throw new Error('no real trade history on this feed — TM VP Suite needs real trades');
+      const feed = createFeed(r.kind, r.info.symbol);
       if (!feed) throw new Error('not available');
-      const cat = categoryOf(kind, r.info.symbol);
+      const cat = categoryOf(r.kind, r.info.symbol);
       if (which === 'vp') {
-        r.idea = await vpScanAsset(feed, tfMs, ac.signal, cat);
+        r.idea = await vpScanAsset(feed, tf, ac.signal, cat);
         return;
       }
       const now = Date.now();
-      const raw = (await fetchHistoryBars(feed, tfMs, new PriceGrid(1), nBars, ac.signal)).filter((b) => b.start + tfMs <= now);
+      const raw = (await fetchBarsT(feed, tf, new PriceGrid(1), nBars, ac.signal)).filter((b) => b.start + tf <= now);
       if (which === 'sp') {
         if (raw.length < 200) throw new Error('not enough history');
         r.idea = structureScan(
           raw.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close })),
-          TFS.find(([v]) => v === tfMs)?.[1],
+          TFS.find(([v]) => v === tf)?.[1],
         );
+        r.fp = raw;
         return;
       }
       if (raw.length < 260) throw new Error('not enough history');
       if (raw.filter((b) => b.volume > 0).length < 0.9 * raw.length) throw new Error('no volume on this feed (TM XRay / TM Pulse V2 need volume)');
       const { bars, grid } = regrid(raw);
-      r.idea = confluenceScan(bars, grid, cat, TFS.find(([v]) => v === tfMs)?.[1]);
+      r.idea = confluenceScan(bars, grid, cat, TFS.find(([v]) => v === tf)?.[1]);
+      r.fp = raw;
     };
 
-    const scan = async () => {
+    const scan = async (auto = false) => {
       running?.abort();
       const ac = new AbortController();
       running = ac;
-      kind = kindNow();
-      rows = [];
-      progress = 'Loading symbols…';
+      rt.started();
+      kind = rt.kinds().join(', ');
+      const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+      if (!auto) rows = [];
+      progress = auto ? 'Refreshing…' : 'Loading symbols…';
       render();
       try {
-        const avail = which === 'vp' ? vpScannerAvailable(kind) : undefined;
-        if (avail) throw new Error(avail);
-        const list = await fetchSymbols(kind);
-        rows = list.symbols.slice(0, max).map((info) => ({ info }));
+        const kinds = rt.kinds();
+        if (which === 'vp' && kinds.every((k) => vpScannerAvailable(k))) throw new Error(vpScannerAvailable(kinds[0]) ?? 'no real trade history');
+        const uni = await rt.universe();
+        rows = uni.markets.map(({ kind: k, info }) => (auto ? (prev.get(marketKey(k, info.symbol)) ?? { kind: k, info }) : { kind: k, info }));
+        const tf = tfMs;
         let done = 0;
         let next = 0;
         const worker = async () => {
           while (!ac.signal.aborted && next < rows.length) {
-            const r = rows[next++];
+            const idx = next++;
+            const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
             try {
-              await scanOne(r, ac);
+              await scanOne(r, tf, ac);
             } catch (e) {
               if (ac.signal.aborted) return;
               r.err = String((e as Error)?.message ?? e).slice(0, 80);
             }
+            rows[idx] = r;
+            rt.tick();
             done++;
             progress = `${done}/${rows.length}`;
             render();
@@ -495,7 +539,16 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
           }
         };
         await Promise.all(which === 'vp' ? [worker(), worker()] : [worker(), worker(), worker()]);
-        progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${TFS.find(([v]) => v === tfMs)?.[1]}`;
+        const tfName = TFS.find(([v]) => v === tf)?.[1] ?? `${tf / 60_000}m`;
+        if (!ac.signal.aborted) {
+          const items: ScanAlertItem[] = rows
+            .filter((r) => r.idea)
+            .map((r) => alertItemOf(alertName, marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfName, tmAlert(r.idea), r.fp, r.idea ? `grade ${r.idea.grade === 'unproven' ? 'UNPROVEN' : r.idea.grade}` : undefined));
+          rt.finished(items);
+        }
+        const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+        const nf = rt.kinds().length;
+        progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfName}${bad}`;
       } catch (e) {
         progress = `${String((e as Error)?.message ?? e).slice(0, 160)}`;
       }
@@ -503,18 +556,14 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
       render();
     };
 
-    const view = (symbol: string) => {
+    const view = (k: string, symbol: string) => {
       // The scanner's indicators on, and its plan drawn while this market is on the chart.
       enableIndicators(SCANNER_INDICATORS[which]);
       if (which === 'sp') enableStructurePro();
-      const row = rows.find((r) => r.info.symbol === symbol);
-      plan = row?.idea && row.idea.state !== 'none' ? { which, kind, symbol, tfMs, idea: row.idea } : undefined;
+      const row = rows.find((r) => r.kind === k && r.info.symbol === symbol);
+      plan = row?.idea && row.idea.state !== 'none' ? { which, kind: k, symbol, tfMs, idea: row.idea } : undefined;
       app.dirty = true;
-      const fs = feedSel();
-      if (fs && fs.value !== kind) {
-        fs.value = kind;
-        fs.dispatchEvent(new Event('change', { bubbles: true }));
-      }
+      selectChartFeed(k);
       const tf = tfSel();
       if (tf) {
         if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
@@ -535,11 +584,15 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
 
     const onWin = (e: Event) => {
       const t = e.target as HTMLElement;
+      if (rt.handle(e)) {
+        save();
+        render();
+        return;
+      }
       const act = t.closest<HTMLElement>('[data-tm]')?.dataset.tm;
       if (!act) return;
       if (e.type === 'change') {
         if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
-        else if (act === 'max') max = Number((t as HTMLSelectElement).value);
         else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
         else if (act === 'all') showAll = (t as HTMLInputElement).checked;
         else if (act === 'show') {
@@ -552,20 +605,37 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         render();
         return;
       }
-      if (act === 'scan') void scan();
+      if (act === 'scan') void scan(false);
       else if (act === 'stop') {
         running?.abort();
         running = undefined;
         render();
-      } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+      } else if (act === 'view') {
+        const b = t.closest<HTMLElement>('[data-sym]')!;
+        view(b.dataset.kind || kindNow(), b.dataset.sym!);
+      }
     };
 
-    const key = which === 'conf' ? 'tm-confluence-scan' : which === 'sp' ? 'tm-structure-scan' : 'tm-vp-scan';
+    // Follow the chart's feed while idle, when no feed is ticked.
+    let shownKind = kindNow();
+    setInterval(() => {
+      const k = kindNow();
+      if (!running && k !== shownKind && !rt.S.feeds?.length) {
+        shownKind = k;
+        if (k !== kind) {
+          kind = '';
+          rows = [];
+          progress = '';
+        }
+        render();
+      }
+    }, 1000);
+
     document.dispatchEvent(
       new CustomEvent('trademax:mini-register', {
         detail: {
           key,
-          title: which === 'conf' ? '🎯 TM Confluence scanner — TM XRay + TM Pulse V2 + TM Print Pro' : which === 'sp' ? '🧭 TM Structure scanner — TM Structure Pro signals on every asset' : '🫧 TM VP Suite scanner — pattern callouts on real trades',
+          title,
           build: (body: HTMLElement) => {
             bodies.add(body);
             body.addEventListener('click', onWin);

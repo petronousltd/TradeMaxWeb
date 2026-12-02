@@ -1009,7 +1009,13 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#msnrChartBtn');
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
-    perfRibbonBtn = group.querySelector<HTMLButtonElement>('#msnrPerfBtn');
+    if (onBtn) onBtn.title = 'MSNR on chart (right-click: settings)';
+    // Right-click on the ribbon button: the MSNR settings window.
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'msnr' } }));
+    });
+    perfRibbonBtn =group.querySelector<HTMLButtonElement>('#msnrPerfBtn');
     perfRibbonBtn?.classList.toggle('ms-on', S.showPerf);
     perfRibbonBtn?.addEventListener('click', () => setPerf(!S.showPerf));
     group.querySelector('#msnrSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'msnr' } })));

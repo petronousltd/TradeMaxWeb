@@ -482,6 +482,11 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
       '<div class="rcap">5-Step OTE</div>'; // no ':' — ribbon dropdown titles are split on it
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#ote5ChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ote5-scan' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
     group.querySelector('#ote5ScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ote5-scan' } })));
   }

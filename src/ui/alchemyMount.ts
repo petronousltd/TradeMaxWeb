@@ -20,7 +20,7 @@ import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.alchemy.v1';
 
-interface AxUi {
+export interface AxUi {
   al: boolean;
   fam: AlFamily;
   p: AlParams;
@@ -78,16 +78,19 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const fx = (v: number | undefined, d = 2) => (v !== undefined && Number.isFinite(v) ? v.toFixed(d) : '–');
 const fR = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}R` : '–');
 
+/** The saved Alchemy settings (family + its params, Alchemist params); also read by the Alchemy alert scanners. */
+export function loadAlchemyUi(): AxUi {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AxUi>;
+    return { ...DEF, ...raw, p: { ...AL_DEFAULTS, ...(raw.p ?? {}) }, q: { ...ALC_DEFAULTS, ...(raw.q ?? {}) } };
+  } catch {
+    return { ...DEF, p: { ...AL_DEFAULTS }, q: { ...ALC_DEFAULTS } };
+  }
+}
+
 export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const load = (): AxUi => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AxUi>;
-      return { ...DEF, ...raw, p: { ...AL_DEFAULTS, ...(raw.p ?? {}) }, q: { ...ALC_DEFAULTS, ...(raw.q ?? {}) } };
-    } catch {
-      return { ...DEF, p: { ...AL_DEFAULTS }, q: { ...ALC_DEFAULTS } };
-    }
-  };
+  const load = loadAlchemyUi;
   const S: AxUi = load();
   const save = () => {
     try {
@@ -493,6 +496,15 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     pane.append(group);
     btnAl = group.querySelector('#alxStratBtn');
     btnAc = group.querySelector('#alxSmcBtn');
+    // Right-click = that model's settings window (saved; shared with the chart and its alert scanner).
+    btnAl?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      open('alchemy-strategies');
+    });
+    btnAc?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      open('alchemist-smc');
+    });
     // Click = on (and open its window); click again = off.
     btnAl?.addEventListener('click', () => {
       S.al = !S.al;

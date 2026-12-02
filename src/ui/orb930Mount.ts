@@ -486,6 +486,11 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
       '<div class="rcap">9.30 Opening Range</div>'; // no ':' — ribbon dropdown titles are split on it
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#orb930ChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'orb930-scan' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
     group.querySelector('#orb930ScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'orb930-scan' } })));
   }

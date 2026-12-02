@@ -452,18 +452,21 @@ const HTF_TFS: Array<[number, string, keyof CdxSettings]> = [
   [86_400_000, '1D', 'use1D'],
 ];
 
+/** The saved CDX settings (v2, else the v1 settings without the old engine field); also read by the CDX alert scanner. */
+export function loadCdxSettings(): CdxSettings {
+  try {
+    const v2 = localStorage.getItem(KEY);
+    if (v2) return { ...CDX_UI_DEFAULTS, ...(JSON.parse(v2) as Partial<CdxSettings>) };
+    const { engine: _oldEngine, ...v1 } = JSON.parse(localStorage.getItem(KEY_V1) ?? '{}') as Partial<CdxSettings>;
+    return { ...CDX_UI_DEFAULTS, ...v1 };
+  } catch {
+    return { ...CDX_UI_DEFAULTS };
+  }
+}
+
 export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S: CdxSettings = (() => {
-    try {
-      const v2 = localStorage.getItem(KEY);
-      if (v2) return { ...CDX_UI_DEFAULTS, ...(JSON.parse(v2) as Partial<CdxSettings>) };
-      const { engine: _oldEngine, ...v1 } = JSON.parse(localStorage.getItem(KEY_V1) ?? '{}') as Partial<CdxSettings>;
-      return { ...CDX_UI_DEFAULTS, ...v1 };
-    } catch {
-      return { ...CDX_UI_DEFAULTS };
-    }
-  })();
+  const S: CdxSettings = loadCdxSettings();
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -1285,6 +1288,11 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       '<div class="rcap">CDX</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#cdxChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'cdx' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
     group.querySelector('#cdxSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'cdx' } })));
     group.querySelector('#cdxScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'cdx-scan' } })));

@@ -1,0 +1,141 @@
+/**
+ * Multi-asset scanners for Key Levels, VWAP + Session Profile and AMD Cycle, on the generic scanner window
+ * (src/ui/indicatorScanMount.ts: feeds picker, All markets, Continuous / Auto refresh, per-market timeouts, the
+ * Notifications panel's Strategy scanners, one alert per setup per stage with that market's chart picture). Each
+ * scan row comes from a pure adapter that runs the chart's own engine (src/indicators/keyLevelsScan.ts,
+ * vwapProfileScan.ts, dayCycleScan.ts) with the indicator's saved settings (right-click its ribbon button). Alerts:
+ * "Key Levels scan · …", "VWAP + VP scan · …", "AMD Cycle scan · …" — counted as Key Levels / VWAP + VP / AMD Cycle
+ * in Tools → Notifications (src/notify/rules.ts). Signals only; nothing is traded.
+ *
+ * Usage (main.ts, after the three indicators are mounted): mountKeyLevelsScan({ app }); mountVwapProfileScan({ app });
+ * mountDayCycleScan({ app });
+ */
+import type { OrderflowApp } from '../app';
+import type { FootprintBar } from '../core/types';
+import { HOUR, DAY } from '../core/timeframes';
+import type { CrtBar } from '../indicators/crt';
+import type { ScanHit } from '../indicators/crtIrlScan';
+import { dayCycleScanBars } from '../indicators/dayCycleScan';
+import { keyLevelsScanBars } from '../indicators/keyLevelsScan';
+import { DEFAULT_LEVELS, sessionLevels } from '../indicators/marketplaceSuite';
+import { barVol } from '../indicators/scanPlanLine';
+import { vpSessionSpec } from '../indicators/vwapProfile';
+import { vwapProfileScanBars } from '../indicators/vwapProfileScan';
+import { loadDayCycleUi } from './dayCycleMount';
+import { mountIndicatorScan } from './indicatorScanMount';
+import { keyRefLabel, loadKeyLevelsUi } from './keyLevelsMount';
+import { loadVwapProfileUi } from './vwapProfileMount';
+
+const M = 60_000;
+type ShowFn = (h: ScanHit) => boolean;
+/** "Show" choices: [key, label, test] — live setups by stage, then by side. */
+const shows = (steps: Array<[string, string, ShowFn]>) => (): Array<[string, string, ShowFn]> => [
+  ...steps,
+  ['long', 'Long setups (live)', (h) => h.dir === 1 && h.rank >= 4],
+  ['short', 'Short setups (live)', (h) => h.dir === -1 && h.rank >= 4],
+];
+const isExit = (h: ScanHit) => /^(TP|SL) hit/.test(h.stage);
+
+export function mountKeyLevelsScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'key-levels-scan',
+    storeKey: 'trademax.keyLevelsScan.v1',
+    title: '🔎 Key Levels scan — rejects · breaks · retests at the strongest zones',
+    anchorBtnId: 'keyLevelsBtn',
+    btnId: 'keyLevelsScanBtn',
+    btnLabel: 'Key Levels scan',
+    btnTitle: 'Key Levels on many assets: the newest reject / break / retest at a drawn support or resistance zone, with entry (that candle’s close), stop beyond the zone and the next zone as target, the zones and each asset’s record; auto refresh and alerts',
+    onClass: 'kl-on',
+    defaultTf: 15 * M,
+    bars: 2000,
+    alertName: 'Key Levels scan',
+    tfOk: (tf) => tf <= DAY,
+    shows: shows([
+      ['open', 'Reaction at a zone · still open', (h) => h.rank >= 4 && !isExit(h)],
+      ['exit', 'TP / SL hit on the last candles', (h) => h.rank >= 4 && isExit(h)],
+    ]),
+    note: () =>
+      'Your Key Levels settings apply (right-click the Key Levels button). Setup = the newest reject / break / retest at a drawn zone: entry at that candle’s close, stop beyond the zone (+0.1 ATR), target the next drawn zone the other way (2R when none). Live = on the last 3 candles and still open, or TP / SL hit there. Closed bars only; nothing is traded.',
+    run: (bars) => {
+      const ui = loadKeyLevelsUi();
+      let refs: Array<{ label: string; price: number }> = [];
+      if (ui.confluence)
+        try {
+          // The chart's confluence levels (PDH/PDL, PWH/PWL, the opens) from the same candles, on the app's trading day.
+          const fp = bars.map((b) => ({ start: b.t, open: b.o, high: b.h, low: b.l, close: b.c, volume: barVol(b) })) as unknown as FootprintBar[];
+          const day = { tz: app.cfg.strategy.tz, sessionStart: app.cfg.strategy.sessionStart };
+          refs = sessionLevels(fp, { ...DEFAULT_LEVELS, day, sessions: [], adrDays: 0 }, Date.now()).levels.map((l) => ({ label: keyRefLabel(l.label), price: l.price }));
+        } catch {
+          refs = [];
+        }
+      return keyLevelsScanBars(bars, ui.p, refs);
+    },
+  });
+}
+
+export function mountVwapProfileScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'vwap-profile-scan',
+    storeKey: 'trademax.vwapProfileScan.v1',
+    title: '🔎 VWAP + VP scan — session VWAP · value area rejection setups',
+    anchorBtnId: 'vwapProfileBtn',
+    btnId: 'vwapProfileScanBtn',
+    btnLabel: 'VWAP + VP scan',
+    btnTitle: 'VWAP + Session Profile on many assets: the RR setups the indicator draws (limit orders waiting at stacked VWAP / value-area levels, trades open, TP / SL), with entry, stop, target, R:R, the session VWAP and value area, and each asset’s record; auto refresh and alerts',
+    onClass: 'vpw-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'VWAP + VP scan',
+    tfOk: (tf) => tf <= HOUR,
+    shows: shows([
+      ['limit', 'All rules · limit waiting or in trade', (h) => h.rank >= 5],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const ui = loadVwapProfileUi();
+      return `Your VWAP + VP settings apply (session “${ui.session}”, ${ui.rr.mode} mode, 1:${ui.rr.rr}, last ${ui.rrSessions} sessions; right-click the VWAP + VP button). Candle history has no footprint, so each candle's volume is spread over its range and the row size comes from the market's ATR — levels can differ slightly from a live footprint chart. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => {
+      const ui = loadVwapProfileUi();
+      const spec = vpSessionSpec(ui.session, { tz: app.cfg.strategy.tz, sessionStart: app.cfg.strategy.sessionStart }, { tz: ui.customTz, start: ui.customStart, hours: ui.customHours });
+      if (!bars.some((b) => barVol(b) > 0)) throw new Error('no volume on this feed');
+      return vwapProfileScanBars(bars, spec, { p: ui.p, rr: ui.rr, sessions: ui.rrSessions });
+    },
+  });
+}
+
+export function mountDayCycleScan(ctx: { app: OrderflowApp }): void {
+  const unit = () => (loadDayCycleUi().mode === '4h' ? '4h' : 'day');
+  mountIndicatorScan({
+    app: ctx.app,
+    key: 'day-cycle-scan',
+    storeKey: 'trademax.dayCycleScan.v1',
+    title: '🔎 AMD Cycle scan — Judas sweep · bias · displacement',
+    anchorBtnId: 'dayCycleBtn',
+    btnId: 'dayCycleScanBtn',
+    btnLabel: 'AMD Cycle scan',
+    btnTitle: 'AMD Cycle (Power of 3) on many assets: where each asset’s current day / 4H cycle is — sweep waiting for the close back inside, bias set waiting for displacement, displacement triggered, TP / SL — with entry, stop at the sweep extreme, target at the far range extreme, and each asset’s record; auto refresh and alerts',
+    onClass: 'dc-on',
+    defaultTf: 15 * M,
+    bars: 2000,
+    alertName: 'AMD Cycle scan',
+    tfOk: (tf) => tf <= HOUR,
+    shows: shows([
+      ['bias', 'Bias set · waiting for displacement or later', (h) => h.rank >= 5],
+      ['trade', 'Displacement triggered', (h) => h.rank >= 6],
+    ]),
+    note: () => {
+      const u = unit();
+      return `Your AMD Cycle settings apply (${u === 'day' ? 'day cycle: Asia → London → NY' : '4H cycle'}${loadDayCycleUi().mode === 'both' ? '; “Both” scans the day cycle' : ''}; right-click the AMD Cycle button). Setup = the Judas sweep closed back inside (bias): limit at the ${u === 'day' ? 'midnight' : '4H'} open, stop at the sweep extreme, target the far range extreme; triggered = the displacement candle's close. Closed bars only; nothing is traded.`;
+    },
+    run: (bars, _symbol, tf) => {
+      const ui = loadDayCycleUi();
+      const last = bars[bars.length - 1];
+      return dayCycleScanBars(bars, ui.p, unit(), Math.max(Date.now(), (last?.t ?? 0) + tf));
+    },
+  });
+}

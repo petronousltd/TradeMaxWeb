@@ -6,14 +6,20 @@
  * DRT grades as targets) and the agreed trades' record; the performance panel sums the agreed CDX trades of every
  * scanned asset next to CDX alone. 📈 opens the chart with CDX and the DRT Predictor on. Nothing is traded.
  *
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): scans the ticked feeds, refreshes on its own,
+ * and alerts each ★★ / ★★★ agreement once per stage (limit waiting / signal → in trade → TP / SL) as
+ * "DRT × CDX scan · …" (Notifications → Strategies → DRT × CDX). Signals only.
+ *
  * Usage (main.ts): mountDrtCdxScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { drtCdxAlert } from '../indicators/scanAlertsB';
+import { alertItemOf, createScanRuntime, planRR, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import { CdxBar, cdxBias, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
 import { DrtCdxAgreement, drtCdxAgree, drtCdxPerformance, DrtCdxStats, readCdx, readDrt, sumStats } from '../indicators/drtCdx';
 import { DEFAULT_PRED, PredParams, runDrtPredictor } from '../indicators/drtPredictor';
@@ -60,7 +66,11 @@ function drtParams(): PredParams {
 }
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
+  /** Closed candle times (alert keys). */
+  times?: number[];
   price?: number;
   ag?: DrtCdxAgreement;
   perf?: { stats: DrtCdxStats; all: DrtCdxStats };
@@ -94,6 +104,24 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const rt = createScanRuntime({
+    app,
+    key: 'drt-cdx-scan',
+    title: '🤝 DRT × CDX scan',
+    storeKey: 'trademax.drtCdxScan.run.v1',
+    alertName: 'DRT × CDX scan',
+    indicator: { btnId: 'cdxChartBtn', onClass: 'cdx-on' },
+    legacyMax: S.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
   const tfLabel = (ms: number) => TFS.find(([v]) => v === ms)?.[1] ?? `${ms / 60_000}m`;
   const toBars = (bs: readonly FootprintBar[]): CdxBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
   const side = (d: number) => (d === 1 ? '<b class="dc-buy">LONG</b>' : '<b class="dc-sell">SHORT</b>');
@@ -122,7 +150,8 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     const p = a.plan;
     if (!p) return '<span class="dc-muted">—</span>';
     const tg = p.targets.length ? p.targets.map((t) => `${esc(t.name)} ${fmtP(t.p)}`).join(' · ') : 'no DRT grade beyond the entry';
-    return `${p.from === 'price' ? 'price' : 'entry'} ${fmtP(p.entry)}${p.stop !== undefined ? ` · SL ${fmtP(p.stop)}` : ''}<div class="dc-muted">${esc(p.from)} · TP ${tg}</div>`;
+    const rr = a.dir ? planRR(a.dir as 1 | -1, p.entry, p.stop, p.targets[0]?.p) : undefined;
+    return `${p.from === 'price' ? 'price' : 'entry'} ${fmtP(p.entry)}${p.stop !== undefined ? ` · SL ${fmtP(p.stop)}` : ''}${rr !== undefined ? ` · R:R ${rr.toFixed(1)}` : ''}<div class="dc-muted">${esc(p.from)} · TP ${tg}</div>`;
   };
   const recCell = (r: Row): string => {
     const s = r.perf?.stats;
@@ -147,16 +176,16 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     const agreed = sumStats(rows.filter((r) => r.perf).map((r) => r.perf!.stats));
     const all = sumStats(rows.filter((r) => r.perf).map((r) => r.perf!.all));
     const cdxS = cdxSettings();
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     const html = `<div class="dc-win">
       <div class="dc-bar">
-        <b>${esc(scanKind || kindNow())}</b>
+        ${rt.barHtml()}
         <select data-dc="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <select data-dc="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
         <label>Show <select data-dc="show">${DC_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === S.show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <select data-dc="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-dc="stop">■ Stop</button>' : '<button data-dc="scan" class="dc-go">Scan</button>'}
       </div>
-      <div class="dc-sum">${esc(progress)}${done.length && !running ? ` · ${n[3]} ★★★ both firing · ${n[2]} ★★ setup + bias · ${n[1]} ★ bias only · ${n[0]} disagree` : ''}</div>
+      <div class="dc-sum">${esc(progress)}${done.length && !running ? ` · ${n[3]} ★★★ both firing · ${n[2]} ★★ setup + bias · ${n[1]} ★ bias only · ${n[0]} disagree${rt.autoNote()}` : ''}</div>
       <div class="dc-perfrow">
         ${panel('DRT × CDX', agreed, true)}
         ${panel('CDX alone', all, false)}
@@ -173,7 +202,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map((r) => {
                 const a = r.ag!;
-                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dc-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${a.tier ? `${side(a.dir)} <span class="dc-stars">${STARS[a.tier]}</span><div class="dc-muted">${TIER_TXT[a.tier]}</div>` : '<span class="dc-muted">disagree</span>'}</td><td>${drtCell(a)}</td><td>${cdxCell(a)}</td><td>${planCell(a)}</td><td>${recCell(r)}</td><td><button data-dc="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CDX and the DRT Predictor on">📈</button></td></tr>`;
+                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="dc-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="dc-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${a.tier ? `${side(a.dir)} <span class="dc-stars">${STARS[a.tier]}</span><div class="dc-muted">${TIER_TXT[a.tier]}</div>` : '<span class="dc-muted">disagree</span>'}</td><td>${drtCell(a)}</td><td>${cdxCell(a)}</td><td>${planCell(a)}</td><td>${recCell(r)}</td><td><button data-dc="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with CDX and the DRT Predictor on">📈</button></td></tr>`;
               })
               .join('')
           : `<tr><td colspan="8" class="dc-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice or change the timeframe.') : 'Press Scan.'}</td></tr>`
@@ -183,17 +212,19 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     for (const b of bodies) b.innerHTML = html;
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    scanKind = kindNow();
-    rows = [];
-    progress = 'Loading…';
+    rt.started();
+    scanKind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      const list = await fetchSymbols(scanKind);
-      rows = list.symbols.slice(0, S.max).map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
@@ -204,16 +235,17 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
       const structTF = cs.structAlign ? cs.structTF : 0;
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
-            const feed = createFeed(scanKind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
-            const fp = await fetchHistoryBars(feed, tf, grid, 700, ac.signal);
+            const fp = await fetchBarsT(feed, tf, grid, 700, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 120) throw new Error('not enough history');
             let structBiasAt: ((t: number) => number) | undefined;
             if (structTF) {
-              const hb = toBars(await fetchHistoryBars(feed, structTF, grid, 400, ac.signal));
+              const hb = toBars(await fetchBarsT(feed, structTF, grid, 400, ac.signal));
               const hbias = cdxBias(hb);
               if (hb.length) structBiasAt = (t) => htfBiasAt(hb, hbias, t);
             }
@@ -223,10 +255,14 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
             r.ag = drtCdxAgree(readDrt(drt, bars.length, recent), readCdx(cdxStatus(cdx, bars, recent), recent), r.price);
             const perf = drtCdxPerformance(bars, cdx, drtP, { recent, minTier: perfTier });
             r.perf = { stats: perf.stats, all: perf.all };
+            r.fp = fp;
+            r.times = bars.map((b) => b.t);
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -234,8 +270,21 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        const items: ScanAlertItem[] = rows
+          .filter((r) => r.ag && r.times)
+          .map((r) => {
+            const ts = r.times!;
+            const core = drtCdxAlert(r.ag, (i) => ts[i], ts.length);
+            const tier = r.ag!.tier;
+            return alertItemOf('DRT × CDX scan', marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfLabel(tf), core, r.fp, tier ? `${STARS[tier]} ${TIER_TXT[tier]}` : undefined);
+          });
+        rt.finished(items);
+      }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}`;
+      const nf = rt.kinds().length;
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -243,12 +292,8 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     render();
   };
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -275,6 +320,12 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
     const act = t.closest<HTMLElement>('[data-dc]')?.dataset.dc;
+    if (rt.handle(e)) {
+      S.max = rt.S.max;
+      save();
+      render();
+      return;
+    }
     if (e.type === 'change') {
       if (act === 'show') {
         S.show = showKey(DC_SCAN_SHOW, (t as HTMLSelectElement).value, 'every'); // display only: no rescan
@@ -286,7 +337,6 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
       if (act === 'tf') S.tf = v;
       else if (act === 'recent') S.recent = v || 3;
       else if (act === 'perfTier') S.perfTier = v === 3 ? 3 : 2;
-      else if (act === 'max') S.max = v;
       else return;
       // These change what was computed: scan again.
       if (act === 'tf' || act === 'recent' || act === 'perfTier') {
@@ -297,12 +347,15 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
 
   if (!document.getElementById('dc-style')) {
@@ -345,7 +398,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

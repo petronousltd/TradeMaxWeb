@@ -5,15 +5,21 @@
  * state) and a mini long / short box. "Show" lists the assets with a fresh setup from any tool, from a group, or
  * from one tool; sorted by freshness. 📈 opens the chart with that tool on. Math: src/indicators/toolScan.ts.
  * GUNNER24 here sizes its square with 1 ATR per bar (the chart uses its screen scale). Nothing is traded.
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): each tool's setup alerts once per stage
+ * (setup → in trade → TP / SL) as "Pristine scan · …", "Harmonics scan · …" … (Notifications → Strategies → Option
+ * tactics / Book patterns), with the "Long + short" choice applied. Signals only.
  *
  * Usage (main.ts, after mountOptionTactics and mountBookPatterns): mountToolScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { TOOL_PREFIX, toolAlert, toolScanItems } from '../indicators/scanAlertsC';
+import type { ScanAlertMemory } from './scanRuntime';
+import { alertItemOf, createScanRuntime, planRR } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import type { SpPattern } from '../indicators/sevenPatterns';
 import { scanTools, TOOL_IDS, TOOL_NAMES, ToolId, ToolScanOpts, ToolSummary } from '../indicators/toolScan';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -47,7 +53,11 @@ interface ScanSettings {
 const DEFAULTS: ScanSettings = { tf: H, recent: 3, show: 'any', dir: 'both', max: 80, showAll: false, stage: 'any' };
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
+  /** Start time of each closed candle scanned (event time = times[last - age]). */
+  times?: number[];
   price?: number;
   res?: Partial<Record<ToolId, ToolSummary>>;
   err?: string;
@@ -82,6 +92,26 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  /** Each tool's own alert memory (a market can have a setup from several tools). */
+  const toolMem = new Map<string, ScanAlertMemory>();
+  const rt = createScanRuntime({
+    app,
+    key: 'tool-scan',
+    title: '🔎 Tool scan',
+    strategy: 'Option tactics / Book patterns',
+    storeKey: 'trademax.toolScan.run.v1',
+    alertName: 'Tool scan',
+    legacyMax: S.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
 
   /** The tools' own saved settings (the chart tools' settings windows). */
   const optsOf = (tf: number): ToolScanOpts => {
@@ -121,7 +151,9 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
     if (!x.dir && !x.lines.length) return `<span class="tsc-muted">${esc(x.head)}</span>`;
     const cls = x.dir === 1 ? 'tsc-buy' : x.dir === -1 ? 'tsc-sell' : '';
     const fresh = x.fresh && dirOk(x);
-    return `<div class="tsc-cell${fresh ? '' : ' tsc-stale'}">${x.box ? boxSvg(x.box, x.dir) : ''}<div><b class="${cls}">${esc(x.head)}</b>${x.state ? ` · <span class="tsc-state">${esc(x.state)}</span>` : ''}${x.lines.map((l) => `<div class="tsc-muted">${esc(l)}</div>`).join('')}</div></div>`;
+    const rr = x.box && x.dir ? planRR(x.dir > 0 ? 1 : -1, x.box.entry, x.box.stop, x.box.target) : undefined;
+    const plan = x.box ? `<div class="tsc-muted">entry ${fmtP(x.box.entry)} · SL ${fmtP(x.box.stop)} · TP ${fmtP(x.box.target)}${rr !== undefined ? ` · R:R ${rr.toFixed(1)}` : ''}</div>` : '';
+    return `<div class="tsc-cell${fresh ? '' : ' tsc-stale'}">${x.box ? boxSvg(x.box, x.dir) : ''}<div><b class="${cls}">${esc(x.head)}</b>${x.state ? ` · <span class="tsc-state">${esc(x.state)}</span>` : ''}${plan}${x.lines.map((l) => `<div class="tsc-muted">${esc(l)}</div>`).join('')}</div></div>`;
   };
 
   const render = () => {
@@ -131,19 +163,19 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
     const shown = (staged ? done.filter((r) => toolScanStageShows(freshTools(r).map((t) => r.res?.[t]), S.stage)) : S.showAll ? [...done] : done.filter((r) => freshTools(r).length > 0)).sort((a, b) => rankOf(a) - rankOf(b));
     if (S.showAll && !staged) shown.push(...rows.filter((r) => r.err));
     const counts = tools.map((t) => `${TOOL_NAMES[t]} ${done.filter((r) => r.res?.[t]?.fresh && dirOk(r.res[t])).length}`).join(' · ');
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     const html = `<div class="tsc-win">
       <div class="tsc-bar">
-        <b>${esc(scanKind || kindNow())}</b>
+        ${rt.barHtml()}
         <select data-tsc="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <label>Show <select data-tsc="show">${SHOWS.map(([v, l]) => `<option value="${v}"${v === S.show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <label title="Display filter: how far down its rules a listed tool's newest setup has got (no rescan)">Stage <select data-tsc="stage"><option value="any"${S.stage === 'any' ? ' selected' : ''}>Every fresh setup</option>${TOOL_SCAN_STAGES.map(([v, l]) => `<option value="${v}"${v === S.stage ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         <select data-tsc="dir"><option value="both"${S.dir === 'both' ? ' selected' : ''}>Long + short</option><option value="long"${S.dir === 'long' ? ' selected' : ''}>Long / bullish only</option><option value="short"${S.dir === 'short' ? ' selected' : ''}>Short / bearish only</option></select>
         <select data-tsc="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>fresh = last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
-        <select data-tsc="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-tsc="stop">■ Stop</button>' : '<button data-tsc="scan" class="tsc-go">Scan</button>'}
         <label class="tsc-chk"><input type="checkbox" data-tsc="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="tsc-sum">${esc(progress)}${done.length && !running ? ` · fresh: ${esc(counts)} · ${shown.length} shown` : ''}</div>
+      <div class="tsc-sum">${esc(progress)}${done.length && !running ? ` · fresh: ${esc(counts)} · ${shown.length} shown${rt.autoNote()}` : ''}</div>
       <div class="tsc-note">Each tool with its own saved settings (the chart tools' settings windows). Fresh = a setup within the fresh window, an open or waiting trade; Elliott = a valid wave count now; Harmonics = a pattern forming (PRZ ahead) or a fresh PRZ entry; GUNNER24 = a fresh signal, a time line now, or price in the 3rd / 5th double arc (its square here = 1 ATR per bar; the chart uses the screen scale). Box: target green, stop red, entry gold (dashed until filled). Closed candles only; nothing is traded.</div>
       <table class="tsc-table"><thead><tr><th>Asset</th><th>Price</th>${tools.map((t) => `<th>${esc(TOOL_NAMES[t])}</th>`).join('')}<th></th></tr></thead><tbody>
       ${
@@ -152,7 +184,7 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
               .map((r) => {
                 const ft = freshTools(r);
                 const tool = ft[0] ?? tools[0];
-                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tsc-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td>${tools.map((t) => `<td>${cell(r, t)}</td>`).join('')}<td><button data-tsc="view" data-sym="${esc(r.info.symbol)}" data-tool="${tool}" title="Open the chart with ${esc(TOOL_NAMES[tool])} on">📈</button></td></tr>`;
+                return `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="tsc-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="tsc-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.price)}</td>${tools.map((t) => `<td>${cell(r, t)}</td>`).join('')}<td><button data-tsc="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" data-tool="${tool}" title="Open the chart with ${esc(TOOL_NAMES[tool])} on">📈</button></td></tr>`;
               })
               .join('')
           : `<tr><td colspan="${tools.length + 3}" class="tsc-muted">${rows.length ? (running ? 'Scanning…' : S.stage !== 'any' ? 'No asset matches — pick another Stage / Show.' : 'Nothing fresh — change Show / the fresh window, or tick All.') : 'Press Scan.'}</td></tr>`
@@ -162,17 +194,19 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
     for (const b of bodies) b.innerHTML = html;
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    scanKind = kindNow();
-    rows = [];
-    progress = 'Loading…';
+    rt.started();
+    scanKind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      const list = await fetchSymbols(scanKind);
-      rows = list.symbols.slice(0, S.max).map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
@@ -180,19 +214,24 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
       const opts = optsOf(tf);
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
-            const feed = createFeed(scanKind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
-            const fp = await fetchHistoryBars(feed, tf, grid, 700, ac.signal);
+            const fp = await fetchBarsT(feed, tf, grid, 700, ac.signal);
             const bars = (fp.slice(0, -1) as FootprintBar[]).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
             if (bars.length < 80) throw new Error('not enough history');
             r.res = scanTools(bars, opts);
             r.price = fp[fp.length - 1]?.close ?? bars[bars.length - 1].c;
+            r.fp = fp;
+            r.times = bars.map((b) => b.t);
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -200,8 +239,28 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        // One item per tool setup (the "Long + short" choice applies); each tool has its own memory.
+        const perMarket = rows
+          .filter((r) => r.res && r.times)
+          .map((r) => {
+            const market = marketKey(r.kind, r.info.symbol);
+            const items = TOOL_IDS.flatMap((tool) => {
+              const x = r.res?.[tool];
+              if (!x || !dirOk(x)) return [];
+              const t = r.times![r.times!.length - 1 - Math.min(x.age, r.times!.length - 1)];
+              const core = toolAlert(tool, x, x.age < r.times!.length ? t : undefined);
+              if (!core) return [];
+              return [{ ...alertItemOf(`${TOOL_PREFIX[tool]} scan`, market, r.info.symbol, tf, tfLabel(tf), core, r.fp), tool }];
+            });
+            return { market, items };
+          });
+        rt.finished(toolScanItems(toolMem, perMarket));
+      }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}`;
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      const nf = rt.kinds().length;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -209,12 +268,8 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
     render();
   };
 
-  const view = (symbol: string, tool: ToolId) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string, tool: ToolId) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -237,6 +292,12 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
 
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
+    if (rt.handle(e)) {
+      S.max = rt.S.max;
+      save();
+      render();
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-tsc]')?.dataset.tsc;
     if (e.type === 'change') {
       const v = (t as HTMLSelectElement).value;
@@ -251,21 +312,20 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
         S.recent = Number(v) || 3;
         rows = [];
         progress = 'Fresh window changed — press Scan.';
-      } else if (act === 'max') S.max = Number(v);
-      else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
+      } else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
       save();
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
     } else if (act === 'view') {
       const el = t.closest<HTMLElement>('[data-sym]')!;
-      view(el.dataset.sym!, el.dataset.tool as ToolId);
+      view(el.dataset.kind || kindNow(), el.dataset.sym!, el.dataset.tool as ToolId);
     }
   };
 
@@ -305,7 +365,7 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

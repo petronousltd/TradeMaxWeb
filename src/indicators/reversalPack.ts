@@ -275,6 +275,9 @@ export interface ReversalStatus {
   /** How the last signal ended. */
   outcome?: 'target' | 'stop' | 'open';
   price: number;
+  /** Time of the last signal candle and its close (the entry), for scanner alerts. */
+  signalT?: number;
+  entry?: number;
 }
 
 /** Summary of the last candle for a scanner row (uses only the given candles). */
@@ -308,8 +311,9 @@ export function reversalStatus(d: Ohlcv, o: SeriesOut = reversalConfirm(d), rece
         }
       }
   }
-  if (Number.isFinite(o.stop[L])) return { kind: 'active', dir, stop: o.stop[L], target: o.target[L], barsAgo: L - last, outcome: 'open', price };
+  const sig = last >= 0 ? { signalT: d.time[last], entry: d.close[last] } : {};
+  if (Number.isFinite(o.stop[L])) return { kind: 'active', dir, stop: o.stop[L], target: o.target[L], barsAgo: L - last, outcome: 'open', price, ...sig };
   if (Number.isFinite(o.watch[L])) return { kind: 'setup', dir: o.watchDir[L] < 0 ? -1 : 1, level: o.watch[L], price };
-  if (last >= 0 && L - last <= recentBars) return { kind: 'recent', dir, stop, target, barsAgo: L - last, outcome, price };
+  if (last >= 0 && L - last <= recentBars) return { kind: 'recent', dir, stop, target, barsAgo: L - last, outcome, price, ...sig };
   return { kind: 'none', dir, barsAgo: last >= 0 ? L - last : undefined, outcome, price };
 }

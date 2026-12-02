@@ -430,6 +430,11 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
       '<div class="rcap">1m HA Doji Scalper</div>'; // no ':' — ribbon dropdown titles are split on it
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#hdChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'hadoji-scan' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
     group.querySelector('#hdScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'hadoji-scan' } })));
   }

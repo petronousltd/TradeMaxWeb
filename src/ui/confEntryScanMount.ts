@@ -5,14 +5,20 @@
  * its state (waiting / touched / in trade / closed), its plan (entry, stop, target, RR) and the distance to the entry,
  * and the asset's last 20 setups. 📈 opens the chart with the indicator on. Nothing is traded.
  *
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): scans the ticked feeds, refreshes on its own,
+ * and alerts each APA setup once per stage (limit waiting → in trade → TP / SL) as "Conf. entry scan · …"
+ * (Notifications → Strategies → Conf. entry). Signals only.
+ *
  * Usage (main.ts, after mountConfEntry): mountConfEntryScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { confEntryAlert } from '../indicators/scanAlertsB';
+import { alertItemOf, createScanRuntime, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import { CeBar, CeLeg, ceLegPos, CeOB, runConfEntry } from '../indicators/confEntry';
 import { ApaAol, ApaLe, runApa } from '../indicators/apa';
 import { apaBiasTf, apaParamsOf, ceParamsOf, loadConfEntrySettings } from './confEntryMount';
@@ -37,7 +43,11 @@ interface ScanSettings {
 const DEFAULTS: ScanSettings = { tf: 15 * M, near: 1, recent: 3, filter: 'every', max: 80 };
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
+  /** Closed candle times (alert keys). */
+  times?: number[];
   price?: number;
   atr?: number;
   trend?: number;
@@ -95,6 +105,24 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const rt = createScanRuntime({
+    app,
+    key: 'conf-entry-scan',
+    title: '🔎 APA scan',
+    storeKey: 'trademax.confEntryScan.run.v1',
+    alertName: 'Conf. entry scan',
+    indicator: { btnId: 'ceChartBtn', onClass: 'ce-on' },
+    legacyMax: S.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
   const toBars = (bs: readonly FootprintBar[]): CeBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
 
   /** LE filters show the row's LE setup; the others its newest APA setup. */
@@ -160,24 +188,24 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     const rk = (r: Row) => (leMode() ? leRank(r) : (r.rank ?? 1e9));
     const shown = done.filter(pass).sort((a, b) => rk(a) - rk(b));
     if (S.filter === 'every') shown.push(...rows.filter((r) => r.err));
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     const nW = done.filter(waiting).length, nT = done.filter(inTrade).length, nN = done.filter((r) => waiting(r) && (distOf(r) ?? 99) <= S.near).length;
     const html = `<div class="ces-win">
       <div class="ces-bar">
-        <b>${esc(scanKind || kindNow())}</b>
+        ${rt.barHtml()}
         <select data-ces="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select>
         <label>Show <select data-ces="filter">${CE_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <select data-ces="near">${[0.5, 1, 2].map((v) => `<option value="${v}"${v === S.near ? ' selected' : ''}>near = ≤ ${v} ATR</option>`).join('')}</select>
         <select data-ces="recent">${[1, 3, 5, 10].map((v) => `<option value="${v}"${v === S.recent ? ' selected' : ''}>touched in the last ${v} bar${v > 1 ? 's' : ''}</option>`).join('')}</select>
-        <select data-ces="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-ces="stop">■ Stop</button>' : '<button data-ces="scan" class="ces-go">Scan</button>'}
       </div>
-      <div class="ces-sum">${esc(progress)}${done.length && !running ? ` · ${nW} ${leMode() ? 'LE setups' : 'setups'} waiting (${nN} near the entry) · ${nT} in trade · ${shown.length} shown` : ''}</div>
+      <div class="ces-sum">${esc(progress)}${done.length && !running ? ` · ${nW} ${leMode() ? 'LE setups' : 'setups'} waiting (${nN} near the entry) · ${nT} in trade · ${shown.length} shown${rt.autoNote()}` : ''}</div>
       <div class="ces-note">Your APA settings: the modules you ticked (OB shift entry in the premium / discount, areas of liquidity types 1–3, liquidity engineering), gated by the higher timeframe when coordination is on; entry on the return, stop beyond the zone / FMD, target Fib 0. "Last 20" = the asset's own past setups on this timeframe (before costs). Closed candles only; nothing is traded.</div>
       <table class="ces-table"><thead><tr><th>Asset</th><th>Price</th><th>Trend · in the leg</th><th>Fib</th><th>Newest APA setup</th><th>Plan</th><th>Last 20</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
-              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ces-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${trendCell(r)}</td><td>${fibCell(r)}</td><td>${obCell(r)}</td><td>${planCell(r)}</td><td>${statCell(r)}</td><td><button data-ces="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with APA on">📈</button></td></tr>`)
+              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="ces-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="ces-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${trendCell(r)}</td><td>${fibCell(r)}</td><td>${obCell(r)}</td><td>${planCell(r)}</td><td>${statCell(r)}</td><td><button data-ces="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with APA on">📈</button></td></tr>`)
               .join('')
           : `<tr><td colspan="8" class="ces-muted">${rows.length ? (running ? 'Scanning…' : 'Nothing matches — pick another “Show” choice.') : 'Press Scan.'}</td></tr>`
       }
@@ -186,17 +214,19 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     for (const b of bodies) b.innerHTML = html;
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    scanKind = kindNow();
-    rows = [];
-    progress = 'Loading…';
+    rt.started();
+    scanKind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      const list = await fetchSymbols(scanKind);
-      rows = list.symbols.slice(0, S.max).map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
@@ -207,18 +237,19 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
       const tf = S.tf;
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
-            const feed = createFeed(scanKind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
-            const fp = await fetchHistoryBars(feed, tf, grid, 800, ac.signal);
+            const fp = await fetchBarsT(feed, tf, grid, 800, ac.signal);
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 80) throw new Error('not enough history');
             // Timeframe coordination: the higher timeframe's structure from its closed candles.
             let htfAt: ((t: number) => number) | undefined;
             if (ap.coordination) {
               const htfTf = apaBiasTf(cs, tf);
-              const hb = toBars((await fetchHistoryBars(feed, htfTf, grid, 300, ac.signal).catch(() => [] as FootprintBar[])).slice(0, -1));
+              const hb = toBars((await fetchBarsT(feed, htfTf, grid, 300, ac.signal).catch(() => [] as FootprintBar[])).slice(0, -1));
               if (hb.length >= 30) {
                 const ht = runConfEntry(hb, p).trend;
                 htfAt = (t: number) => {
@@ -268,10 +299,14 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
             const outs = res.setups.filter((o) => o.outcome).slice(-20).map((o) => o.outcome!.r);
             r.stats = { n: outs.length, win: outs.length ? outs.filter((x) => x > 0).length / outs.length : 0, avg: outs.length ? outs.reduce((s, x) => s + x, 0) / outs.length : 0 };
             r.rank = inTrade(r) ? (r.touchedAgo ?? 0) : waiting(r) ? 100 + (r.dist ?? 50) : 1000 + (r.pos !== undefined ? Math.abs(0.5 - r.pos) : 1);
+            r.fp = fp;
+            r.times = bars.map((b) => b.t);
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -279,8 +314,21 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        // The newest live APA setup of each market (any module, LE included), whatever the Show field displays.
+        const items: ScanAlertItem[] = rows
+          .filter((r) => r.times)
+          .map((r) => {
+            const ts = r.times!;
+            const o = r.ob;
+            return alertItemOf('Conf. entry scan', marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfLabel(tf), confEntryAlert(o, (i) => ts[i]), r.fp, o ? ((o.module ?? 'OB') === 'OB' ? 'OB shift' : (o.tag ?? o.module)) : undefined);
+          });
+        rt.finished(items);
+      }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}`;
+      const nf = rt.kinds().length;
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -288,12 +336,8 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
     render();
   };
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.tf)) {
@@ -317,13 +361,18 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
     const act = t.closest<HTMLElement>('[data-ces]')?.dataset.ces;
+    if (rt.handle(e)) {
+      S.max = rt.S.max;
+      save();
+      render();
+      return;
+    }
     if (e.type === 'change') {
       const v = (t as HTMLSelectElement).value;
       if (act === 'tf') S.tf = Number(v);
       else if (act === 'filter') S.filter = showKey(CE_SCAN_SHOW, v, 'every');
       else if (act === 'near') S.near = Number(v) || 1;
       else if (act === 'recent') S.recent = Number(v) || 3;
-      else if (act === 'max') S.max = Number(v);
       else return;
       if (act === 'tf') {
         rows = [];
@@ -333,12 +382,15 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
 
   if (!document.getElementById('ces-style')) {
@@ -376,7 +428,7 @@ export function mountConfEntryScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

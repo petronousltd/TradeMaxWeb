@@ -273,7 +273,8 @@ export function mountNotify({ app, chart, setups }: { app: OrderflowApp; chart?:
     const scanRow = (c: ScannerControl) => {
       const v = c.settings();
       const k = esc(c.key);
-      const on = s.strategies.all || s.strategies.list.includes(c.strategy);
+      // "Option tactics / Book patterns": a scanner whose alerts go out under several strategies is on when any is ticked.
+      const on = s.strategies.all || c.strategy.split(' / ').some((n) => s.strategies.list.includes(n));
       const fsel = new Set(v.feeds ?? []);
       const choices = c.feedChoices();
       const fsum = fsel.size ? (fsel.size === 1 ? (choices.find(([x]) => fsel.has(x))?.[1] ?? [...fsel][0]) : `${fsel.size} feeds`) : 'the chart’s feed';

@@ -28,7 +28,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'Option tactics', match: /^(Pristine|Elliott options) ·/ },
   { name: 'Book patterns', match: /^(7 Patterns|Harmonics|GUNNER24|BS Trading) ·/ },
   { name: 'ICC', match: /^ICC (scan )?·/ },
-  { name: 'CDX', match: /^CDX (LONG|SHORT)\b/ },
+  { name: 'CDX', match: /^CDX ((LONG|SHORT)\b|scan ·)/ },
   { name: 'CRT·IRL', match: /^CRT·IRL (scan )?·/ },
   { name: 'CRT lessons', match: /^CRT·Loc (scan )?·/ },
   { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·)/ },
@@ -54,6 +54,26 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'ERL/IRL versions', match: /^ERL\/IRL ·/ },
   { name: 'Alchemy', match: /^Alchem(y|ist) ·/ },
   { name: 'TradMax', match: /^\W{0,3}\s*TRADMAX ·/i },
+  // Scanners with their own window (src/ui/scanRuntime.ts) whose strategy has no chart alerts of its own.
+  { name: 'Reversal', match: /^Reversal scan ·/ },
+  { name: 'Conf. entry', match: /^Conf\. entry scan ·/ },
+  { name: 'Liquidity', match: /^Liquidity scan ·/ },
+  { name: 'TM scanners', match: /^TM (Confluence|VP Suite|Structure) scan ·/ },
+  { name: 'DRT × CDX', match: /^DRT × CDX scan ·/ },
+];
+
+/**
+ * "<Strategy> scan · …" — a multi-asset scanner's alert counts as its strategy's (e.g. "MSNR scan ·" → MSNR,
+ * "Key Levels scan ·" → Key Levels) when no rule above names the scanner itself.
+ */
+const scanAlias = (t: string): string => t.replace(/^(\W{0,3}\s*[^·]+?) scan ·/, '$1 ·');
+
+/** Stages of the scanner alert lines "<Name> scan · SYMBOL TF · [LONG |SHORT ]<stage> · entry … · SL … · TP …". */
+const scanStage = (words: string) => new RegExp(`^[^·]*·[^·]*· (?:LONG |SHORT )?(?:${words})\\b`, 'i');
+export const SCAN_STAGES: StrategyEventDef[] = [
+  { id: 'setup', label: 'Setup / waiting for the entry', match: scanStage('setup|forming|waiting|watch|armed|plan|signal|limit|confirmed|unconfirmed|fresh|retest|rejection|break|swept') },
+  { id: 'entry', label: 'Entry / in trade', match: scanStage('in trade|entry hit|entry|triggered|filled|open|active|now') },
+  { id: 'exit', label: 'TP / SL', match: scanStage('TP\\d?(?: hit)?|SL(?: hit)?|target hit|stopped|won|lost') },
 ];
 
 export interface StrategyEventDef {
@@ -72,6 +92,9 @@ export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
     { id: 'exit', label: 'TP / SL', match: /"event":"PC_(TP|SL)"/ },
   ],
 };
+/** Strategies whose scanner writes the stage words of SCAN_STAGES (Notifications: pick setup / entry / TP-SL). */
+export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA'];
+for (const n of SCAN_STAGED) STRATEGY_EVENTS[n] ??= SCAN_STAGES;
 /** Default stages per strategy (POI·CISD: only when the CISD shows). */
 export const DEFAULT_STRATEGY_EVENTS: Record<string, string[]> = { 'POI·CISD': ['cisd'] };
 /** Which of the strategy's stages this alert text is (undefined = no stages for this strategy, or none matched). */
@@ -82,7 +105,8 @@ export function eventOfText(strategy: string, text: string): string | undefined 
 /** The ribbon strategy that wrote this event text (undefined = not a chart strategy alert). */
 export function strategyOfText(text: string): string | undefined {
   const t = text.trimStart();
-  return STRATEGIES.find((s) => s.match.test(t))?.name;
+  const a = scanAlias(t);
+  return (STRATEGIES.find((s) => s.match.test(t)) ?? (a !== t ? STRATEGIES.find((s) => s.match.test(a)) : undefined))?.name;
 }
 
 // ── Rules checker board ──

@@ -629,6 +629,12 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#crtChartBtn');
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
+    if (onBtn) onBtn.title = 'CRT on chart (right-click: settings)';
+    // Right-click on the ribbon button: the CRT settings window.
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'crt' } }));
+    });
     group.querySelector('#crtSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'crt' } })));
   }
   changed();

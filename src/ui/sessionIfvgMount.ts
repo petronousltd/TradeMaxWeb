@@ -457,6 +457,11 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
       '<div class="rcap">Session Liquidity IFVG</div>'; // no ':' — ribbon dropdown titles are split on it
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#sliChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'sli-scan' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
     group.querySelector('#sliScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'sli-scan' } })));
   }

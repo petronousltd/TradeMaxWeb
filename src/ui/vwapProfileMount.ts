@@ -662,7 +662,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
     const vw = c && c.r.current ? c.r.vwap[c.r.current.i1] : NaN;
     const sd = c && c.r.current ? c.r.sd[c.r.current.i1] : NaN;
     const html = `<div class="vpw-win">
-<div class="vpw-row"><label><input type="checkbox" data-vpw="on" ${S.on ? 'checked' : ''}> Show on the chart</label></div>
+<div class="vpw-row"><label><input type="checkbox" data-vpw="on" ${S.on ? 'checked' : ''}> Show on the chart</label><button type="button" data-open-scan="vwap-profile-scan">🔎 Open the VWAP + VP scanner (many assets)</button></div>
 <div class="vpw-note">Session VWAP with one ±σ band, plus the value area of the current session (VAH / VAL blue, POC red) and the previous session (pVAH / pVAL / pPOC, dashed). Every line runs to the live bar with its label at the end.</div>
 <div class="vpw-h">SESSION</div>
 <label class="vpw-row"><span>Session</span><select data-vpw="session">${VP_SESSION_MODES.map((m) => `<option value="${m.id}" ${S.session === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>

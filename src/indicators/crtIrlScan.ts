@@ -28,7 +28,7 @@ export interface ScanHit {
   /** POI·CISD: the live point of total liquidity. */
   potl?: number;
   /** Alert chart image (src/notify/scanChart.ts): the setup's price lines and zones. */
-  marks?: Array<{ price: number; label: string; color: string; dash?: boolean }>;
+  marks?: Array<{ price: number; label: string; color: string; dash?: boolean; t?: number }>;
   zones?: Array<{ top: number; bot: number; label: string; color: string; t?: number }>;
   /** POI·CISD: the still-valid Extreme OB and how far price is from it (0 = inside). */
   extreme?: { bot: number; top: number; distPct?: number };

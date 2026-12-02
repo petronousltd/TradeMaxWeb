@@ -611,6 +611,12 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
     }
     onBtn = host.querySelector<HTMLButtonElement>('#drtPredChartBtn');
     onBtn?.addEventListener('click', () => setEnabled(!S.enabled));
+    // Right-click: the settings (swing, target, 9 AM, chart layers — trademax.drtPredictor.v1) live in the Predictor window.
+    if (onBtn) onBtn.title = 'DRT Predictor on the chart (right-click: settings)';
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-pred-scan' } }));
+    });
     host.querySelector('#drtPredScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-pred-scan' } })));
   }
   setEnabled(S.enabled);

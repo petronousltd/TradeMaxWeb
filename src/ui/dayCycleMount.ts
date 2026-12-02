@@ -494,6 +494,7 @@ ${run.h4 ? `<div class="dc-h">LAST 4H CYCLES</div><table class="dc-t"><tr><th>4H
     ];
     const html = `<div class="dc-win">
 <div class="dc-row"><label><input type="checkbox" data-dc="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-dc="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
+<div class="dc-row"><button type="button" data-open-scan="day-cycle-scan">🔎 Open the AMD Cycle scanner (many assets)</button></div>
 <div class="dc-note">Power of 3: price ranges (Accumulation), fakes out one side to take the stops there (Manipulation / Judas swing), then expands the other way (Distribution) and retraces or reverses. Day: Asia range → London sweep → NY expansion. 4H: the prior 4H candle's range → a sweep in the first hour against the 4H open → expansion → retrace in the last hour. A sweep that closes back inside the range sets the bias; a large-bodied candle through the open is the displacement.</div>
 <label class="dc-row"><span>Cycles</span><select data-dc="mode">${modes.map(([v, l]) => `<option value="${v}" ${S.mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
 <div class="dc-h">DAY PHASES</div>

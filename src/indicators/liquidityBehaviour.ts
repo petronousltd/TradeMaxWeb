@@ -124,7 +124,7 @@ export interface NextAction {
   opp?: number;
   /** Reward : risk of an open plan. */
   rr?: number;
-  /** Armed: candles left before it expires, and the time of the event that armed it. */
+  /** Armed: candles left before it expires, and the time of the event that armed it (also set on the open plan). */
   left?: number;
   armedAt?: number;
 }
@@ -250,7 +250,7 @@ export function suggestNextAction(c: ActionContext): NextAction {
     if (tested) steps.push(tested);
     if (expNote) steps.push(expNote);
     steps.push('Paper trade it first; past behaviour can change.');
-    return { kind: 'plan', stage: 'open', headline: `${side} on the sweep of ${oppTxt}`, steps, dir: pl.dir, entry: pl.entry, stop: pl.stop, target: pl.target, opp: opp.price, rr };
+    return { kind: 'plan', stage: 'open', headline: `${side} on the sweep of ${oppTxt}`, steps, dir: pl.dir, entry: pl.entry, stop: pl.stop, target: pl.target, opp: opp.price, rr, armedAt: pl.eventT };
   }
 
   // 1. Liquidity was just taken: what did THIS market do next, historically?

@@ -44,6 +44,10 @@ const rgba = (hex: string, a: number) => {
 };
 const BUY = '#26a69a', SELL = '#ef5350';
 
+/** The rules the chart uses (the Double RSI pane's inputs, else the defaults); also read by the alert scanner. */
+let currentParams: (() => DrsiParams) | undefined;
+export const doubleRsiParams = (): DrsiParams => currentParams?.() ?? { ...DRSI_DEFAULTS };
+
 export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indicators: IndicatorManager }): void {
   const { app, chart, indicators } = ctx;
   const S: DrsiUi = (() => {
@@ -66,6 +70,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
     const i = inst();
     return i ? drsiParamsFromInputs(i.inputs as Record<string, number | string | boolean>) : { ...DRSI_DEFAULTS };
   };
+  currentParams = params;
 
   type Cache = { key: string; bars: DrsiBar[]; res: DrsiResult; p: DrsiParams };
   let cache: Cache | undefined;
@@ -323,6 +328,11 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
       '<div class="rcap">DOUBLE RSI</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#drsiBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'double-rsi' } }));
+    });
     onBtn?.classList.toggle('drsi-on', S.enabled);
     onBtn?.addEventListener('click', toggle);
     group.querySelector('#drsiSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'double-rsi' } })));

@@ -5,15 +5,20 @@
  * setup — Unconfirmed (the forming candle swept and is back inside), Confirmed, Entry hit, TP1, TP2 (All: every asset,
  * recent TP3 / SL and Waiting too) — with CRL / CRH, TP1–TP3, the SL, the entry zones still waiting for a fill and how
  * far price is from them (ATR), and the asset's own TP rates. 📈 opens the chart with CRT on. Nothing is traded.
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): scans the ticked feeds, refreshes on its own and
+ * alerts each CRT once per state (unconfirmed → confirmed → entry hit → TP1 / TP2 / TP3 / SL) as "CRT scan · …"
+ * (Notifications → Strategies → CRT).
  *
  * Usage (main.ts, after mountCrt): mountCrtScan({ app });
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { crtPlan, crtScanAlert } from '../indicators/scanAlertsA';
+import { alertItemOf, createScanRuntime, planRR, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import { CrtBar, CrtEntry, CrtSetup, crtState, CrtState, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import { CRT_UI_DEFAULTS, crtParamsOf, CrtSettings } from './crtMount';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -43,7 +48,9 @@ interface ScanSettings {
 const DEFAULTS: ScanSettings = { tf: H, entryTf: 15 * M, max: 80, showAll: false, filter: 'live' };
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
   price?: number;
   state?: CrtState;
   setup?: CrtSetup;
@@ -102,6 +109,24 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
   let progress = '';
   const bodies = new Set<HTMLElement>();
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const rt = createScanRuntime({
+    app,
+    key: 'crt-scan',
+    title: '🔎 CRT scan',
+    storeKey: 'trademax.crtScan.run.v1',
+    alertName: 'CRT scan',
+    indicator: { btnId: 'crtChartBtn', onClass: 'crt-on' },
+    legacyMax: S.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
   const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
   const live = (r: Row) => r.state !== undefined && RANK[r.state] <= RANK.TP2;
 
@@ -124,7 +149,9 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     const s = r.setup;
     if (!s) return '<span class="crs-muted">—</span>';
     const tick = (k: 'tp1' | 'tp2' | 'tp3') => (s.hit[k] !== undefined ? ' ✔' : '');
-    return `TP1 ${fmtP(s.tp1)}${tick('tp1')} · TP2 ${fmtP(s.tp2)}${tick('tp2')} · TP3 ${fmtP(s.tp3)}${tick('tp3')}<div class="crs-muted">SL ${fmtP(s.sl)}</div>`;
+    const p = crtPlan(s);
+    const rr = planRR(s.dir, p.entry, p.stop, p.target);
+    return `TP1 ${fmtP(s.tp1)}${tick('tp1')} · TP2 ${fmtP(s.tp2)}${tick('tp2')} · TP3 ${fmtP(s.tp3)}${tick('tp3')}<div class="crs-muted">entry ${fmtP(p.entry)} · SL ${fmtP(s.sl)}${rr !== undefined ? ` · R:R ${rr.toFixed(1)} (TP2)` : ''}</div>`;
   };
   const zonesCell = (r: Row): string => {
     if (!r.zones?.length) return '<span class="crs-muted">—</span>';
@@ -152,24 +179,24 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     const shown = S.showAll ? [...sorted, ...rows.filter((r) => r.err)] : sorted.filter(pass);
     const n: Partial<Record<CrtState, number>> = {};
     for (const r of done) n[r.state!] = (n[r.state!] ?? 0) + 1;
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     const html = `<div class="crs-win">
       <div class="crs-bar">
-        <b>${esc(scanKind || kindNow())}</b>
+        ${rt.barHtml()}
         <label>CRT <select data-crs="tf">${CRT_TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>entries on <select data-crs="entryTf">${ENTRY_TFS.map(([v, l]) => `<option value="${v}"${v === S.entryTf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
         <label>Signal <select data-crs="filter" title="Which setups to list (All overrides it)">${FILTERS.map(([v, l]) => `<option value="${v}"${v === S.filter ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <select data-crs="max">${[30, 80, 150, 400].map((v) => `<option value="${v}"${v === S.max ? ' selected' : ''}>${v === 400 ? 'All' : `Top ${v}`}</option>`).join('')}</select>
         ${running ? '<button data-crs="stop">■ Stop</button>' : '<button data-crs="scan" class="crs-go">Scan</button>'}
         <label class="crs-chk"><input type="checkbox" data-crs="all"${S.showAll ? ' checked' : ''}> All</label>
       </div>
-      <div class="crs-sum">${esc(progress)}${done.length && !running ? ` · ${n.Unconfirmed ?? 0} unconfirmed · ${done.filter(confirmed).length} confirmed (${done.filter((r) => confirmed(r) && r.confAgo === 0).length} new: ${n.Confirmed ?? 0} waiting for an entry, ${n['Entry hit'] ?? 0} entry hit, ${(n.TP1 ?? 0) + (n.TP2 ?? 0)} at TP1 / TP2) · ${shown.length} shown` : ''}</div>
+      <div class="crs-sum">${esc(progress)}${done.length && !running ? ` · ${n.Unconfirmed ?? 0} unconfirmed · ${done.filter(confirmed).length} confirmed (${done.filter((r) => confirmed(r) && r.confAgo === 0).length} new: ${n.Confirmed ?? 0} waiting for an entry, ${n['Entry hit'] ?? 0} entry hit, ${(n.TP1 ?? 0) + (n.TP2 ?? 0)} at TP1 / TP2) · ${shown.length} shown${rt.autoNote()}` : ''}</div>
       ${S.entryTf >= S.tf ? '<div class="crs-warn">Entries must be on a lower timeframe than the CRT: pick a smaller "entries on".</div>' : ''}
       <div class="crs-note">Your CRT settings (quality filter ${crtSettings().quality ? 'on' : 'off'}, TP2 at ${(crtSettings().tp2Lvl * 100).toFixed(0)} %). Unconfirmed = the forming ${esc(tfLabel(S.tf))} candle swept the last one and is back inside (not confirmed until it closes). Entry zones = limit orders still waiting, nearest first; TP rates = this asset's own confirmed CRTs that reached TP1 / TP2 / TP3 before the SL. Tested after costs, every CRT entry model lost on 84 markets — paper trade it. Closed candles only; nothing is traded.</div>
       <table class="crs-table"><thead><tr><th>Asset</th><th>Price</th><th>CRT ${esc(tfLabel(S.tf))}</th><th>Levels</th><th>Entry zones (${esc(tfLabel(S.entryTf))})</th><th>TP1 / TP2 / TP3</th><th></th></tr></thead><tbody>
       ${
         shown.length
           ? shown
-              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="crs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${crtCell(r)}</td><td>${levelsCell(r)}</td><td>${zonesCell(r)}</td><td>${ratesCell(r)}</td><td><button data-crs="view" data-sym="${esc(r.info.symbol)}" title="Open the chart with CRT on">📈</button></td></tr>`)
+              .map((r) => `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="crs-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="crs-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.price)}</td><td>${crtCell(r)}</td><td>${levelsCell(r)}</td><td>${zonesCell(r)}</td><td>${ratesCell(r)}</td><td><button data-crs="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open the chart with CRT on">📈</button></td></tr>`)
               .join('')
           : `<tr><td colspan="7" class="crs-muted">${rows.length ? (running ? 'Scanning…' : S.filter === 'live' ? 'No live CRT — tick All to see every asset.' : `Nothing matches "${esc(FILTERS.find(([v]) => v === S.filter)?.[1] ?? '')}" — pick another signal filter or tick All.`) : 'Press Scan.'}</td></tr>`
       }
@@ -178,17 +205,19 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     for (const b of bodies) b.innerHTML = html;
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    scanKind = kindNow();
-    rows = [];
-    progress = 'Loading…';
+    rt.started();
+    scanKind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      const list = await fetchSymbols(scanKind);
-      rows = list.symbols.slice(0, S.max).map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
@@ -199,18 +228,20 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       const entryTf = S.entryTf < tf ? S.entryTf : ([...ENTRY_TFS].reverse().find(([v]) => v < tf)?.[0] ?? M);
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
             if (entryTf >= tf) throw new Error('entry timeframe must be below the CRT timeframe');
-            const feed = createFeed(scanKind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
-            const fp = await fetchHistoryBars(feed, entryTf, grid, 700, ac.signal);
+            const fp = await fetchBarsT(feed, entryTf, grid, 700, ac.signal);
+            r.fp = fp;
             const bars = toBars(fp.slice(0, -1));
             if (bars.length < 60) throw new Error('not enough history');
             // CRT candles: the venue's own (closed), else resampled from the entry candles.
             let tfBars: CrtBar[] = [];
             try {
-              tfBars = toBars(await fetchHistoryBars(feed, tf, grid, 300, ac.signal));
+              tfBars = toBars(await fetchBarsT(feed, tf, grid, 300, ac.signal));
             } catch {
               tfBars = [];
             }
@@ -238,6 +269,8 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -245,8 +278,17 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      if (!ac.signal.aborted) {
+        // Alerts name the CRT candle's timeframe; the picture shows the entry-timeframe candles.
+        const items: ScanAlertItem[] = rows
+          .filter((r) => r.state)
+          .map((r) => alertItemOf('CRT scan', marketKey(r.kind, r.info.symbol), r.info.symbol, entryTf, `${tfLabel(tf)} CRT`, crtScanAlert(r.state, r.setup), r.fp));
+        rt.finished(items);
+      }
       const failed = rows.filter((r) => r.err).length;
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · CRT ${tfLabel(tf)} · entries ${tfLabel(entryTf)}${failed ? ` · ${failed} without data` : ''}`;
+      const nf = rt.kinds().length;
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · CRT ${tfLabel(tf)} · entries ${tfLabel(entryTf)}${failed ? ` · ${failed} without data` : ''}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -254,12 +296,8 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
     render();
   };
 
-  const view = (symbol: string) => {
-    const fs = document.getElementById('feed') as HTMLSelectElement | null;
-    if (fs && scanKind && fs.value !== scanKind) {
-      fs.value = scanKind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (kind: string, symbol: string) => {
+    selectChartFeed(kind);
     const tfSel = document.getElementById('tf') as HTMLSelectElement | null;
     if (tfSel) {
       if (!Array.from(tfSel.options).some((o) => Number(o.value) === S.entryTf)) {
@@ -283,11 +321,16 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
     const act = t.closest<HTMLElement>('[data-crs]')?.dataset.crs;
+    if (rt.handle(e)) {
+      S.max = rt.S.max;
+      save();
+      render();
+      return;
+    }
     if (e.type === 'change') {
       const v = Number((t as HTMLSelectElement).value);
       if (act === 'tf') S.tf = v;
       else if (act === 'entryTf') S.entryTf = v;
-      else if (act === 'max') S.max = v;
       else if (act === 'filter') S.filter = crtScanShowOf((t as HTMLSelectElement).value);
       else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;
       else return;
@@ -299,12 +342,15 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
 
   if (!document.getElementById('crs-style')) {
@@ -342,7 +388,7 @@ export function mountCrtScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
       shownKind = k;
       if (k !== scanKind) {
         scanKind = '';

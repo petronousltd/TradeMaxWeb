@@ -358,6 +358,11 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       '<div class="rcap">NY 9AM FVG scalp</div>'; // no ':' — ribbon dropdown titles are split on it
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#nyOrbChartBtn');
+    // Right-click = this strategy's settings window (the settings are saved and shared with the chart and its scanners).
+    onBtn?.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ny-orb-scan' } }));
+    });
     onBtn?.addEventListener('click', () => setEnabled(!s.enabled));
     group.querySelector('#nyOrbScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'ny-orb-scan' } })));
   }

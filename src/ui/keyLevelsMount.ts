@@ -268,6 +268,7 @@ export function mountKeyLevels(ctx: { app: OrderflowApp; chart: ChartView }): vo
     const st = c?.r.stats;
     const html = `<div class="kl-win">
 <div class="kl-row"><label><input type="checkbox" data-kl="on" ${S.on ? 'checked' : ''}> Show on the chart</label><label><input type="checkbox" data-kl="alerts" ${S.alerts ? 'checked' : ''}> Alerts</label></div>
+<div class="kl-row"><button type="button" data-open-scan="key-levels-scan">🔎 Open the Key Levels scanner (many assets)</button></div>
 <div class="kl-note">Zones where the market turned more than once: swing highs and lows close to each other join one zone. Green = support (price above), red = resistance. A wick into a zone that closes back out is a reject (▲ / ▼); a close through it is a break (✕) and the zone flips role; a reject from the other side soon after is a retest (RT). Dashed = broken before. More ★ = more swings, rejects, flips, higher-timeframe swings, volume and confluence.</div>
 <div class="kl-h">ZONES</div>
 ${num('pivot', 'Swing length (bars each side)')}${num('zoneAtr', 'Zone width (× ATR)')}${num('maxZoneAtr', 'Max zone width (× ATR)')}${num('atrLen', 'ATR length')}

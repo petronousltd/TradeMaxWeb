@@ -5,14 +5,20 @@
  *
  * History comes from each venue's public candle endpoint (fetchHistoryBars) — no feed is started while scanning;
  * three requests at a time with a short pause, so public rate limits are respected.
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): scans the ticked feeds, refreshes on its own,
+ * and alerts each trade idea once per stage — ARMED (waiting for the opposing sweep) and PLAN (entered on it) — as
+ * "Liquidity scan · …" (Notifications → Strategies → Liquidity). WATCH / WAIT are not alerted. Signals only.
  *
  * Usage (main.ts, before mountRibbonDropdowns): mountLiquidityScan({ app });
  */
 import type { OrderflowApp } from '../app';
+import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { liquidityAlert } from '../indicators/scanAlertsC';
+import { alertItemOf, createScanRuntime, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import type { ExpBar } from '../indicators/expansion';
 import { analyzeMarket, MarketAnalysis, planTestedNote, rate } from '../indicators/liquidityBehaviour';
 import type { DrawModel } from '../indicators/liquidityMap';
@@ -27,7 +33,9 @@ const MODELS = (study as unknown as { classes: Record<string, { model: DrawModel
 const RANK = { plan: 0, watch: 1, wait: 2 } as const;
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
+  fp?: readonly FootprintBar[];
   a?: MarketAnalysis;
   /** Asset class (for the plan rule's tested result). */
   cat?: string;
@@ -57,7 +65,6 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     }
   })();
   let tfMs = saved.tf ?? (TFS.some(([v]) => v === app.cfg.timeframeMs) ? app.cfg.timeframeMs : 900_000);
-  let max = saved.max ?? 80;
   let nBars = saved.bars ?? 1000;
   // Show (display only): the old "Show WAIT too" tick → Every asset / At liquidity or later; unknown → Every asset.
   let show: LiqScanShow = saved.show !== undefined ? showKey(LIQ_SCAN_SHOW, saved.show, 'every') : saved.showAll === false ? 'watch' : 'every';
@@ -66,9 +73,26 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
   let running: AbortController | undefined;
   let progress = '';
   const bodies = new Set<HTMLElement>();
+  const rt = createScanRuntime({
+    app,
+    key: 'liquidity-scan',
+    title: '🔎 Liquidity scan',
+    storeKey: 'trademax.liqscan.run.v1',
+    alertName: 'Liquidity scan',
+    legacyMax: saved.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, bars: nBars, show }));
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max: rt.S.max, bars: nBars, show }));
     } catch {
       /* storage unavailable */
     }
@@ -108,24 +132,24 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     const shown = sorted.filter((r) => liqScanShows(r.a, show)); // display only: no rescan
     const counts = { plan: 0, armed: 0, watch: 0, wait: 0 };
     for (const r of rows) if (r.a) counts[r.a.action.stage === 'armed' ? 'armed' : r.a.action.kind]++;
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     for (const body of bodies) {
       body.innerHTML = `<div class="rs-win">
         <div class="rs-bar">
-          <b>${esc(kind || kindNow())}</b>
+          ${rt.barHtml()}
           <label><select data-ls="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-          <label><select data-ls="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All assets' : `Top ${n}`}</option>`).join('')}</select></label>
           <label title="Candles of history per asset (more = more sweeps / breaks to judge, slower)"><select data-ls="bars">${[500, 1000, 2000].map((n) => `<option value="${n}"${n === nBars ? ' selected' : ''}>${n} candles</option>`).join('')}</select></label>
           ${running ? '<button data-ls="stop">■ Stop</button>' : '<button data-ls="scan" class="rs-go">Scan</button>'}
           <label>Show <select data-ls="show">${LIQ_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         </div>
-        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.armed} ARMED · ${counts.watch} WATCH · ${counts.wait} WAIT` : ''}</div>
+        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.plan} PLAN · ${counts.armed} ARMED · ${counts.watch} WATCH · ${counts.wait} WAIT${rt.autoNote()}` : ''}</div>
         <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Now</th><th>Why</th><th></th></tr></thead><tbody>
         ${
           shown.length
             ? shown
                 .map(
                   (r) =>
-                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.a?.price)}</td><td>${kindCell(r)}</td><td>${detailCell(r)}</td><td><button data-ls="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="rs-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.a?.price)}</td><td>${kindCell(r)}</td><td>${detailCell(r)}</td><td><button data-ls="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                 )
                 .join('')
             : `<tr><td colspan="5" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice (Every asset lists them all).') : 'Press Scan.'}</td></tr>`
@@ -136,39 +160,45 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     }
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    kind = kindNow();
-    rows = [];
-    progress = 'Loading symbols…';
+    rt.started();
+    kind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading symbols…';
     render();
     try {
-      const list = await fetchSymbols(kind);
-      rows = list.symbols.slice(0, max).map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind: k, info }) => (auto ? (prev.get(marketKey(k, info.symbol)) ?? { kind: k, info }) : { kind: k, info }));
+      const tf = tfMs;
       let done = 0;
       let next = 0;
       const grid = new PriceGrid(1);
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
-            const feed = createFeed(kind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
             const now = Date.now();
-            const bars: ExpBar[] = (await fetchHistoryBars(feed, tfMs, grid, nBars, ac.signal))
-              .map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }))
-              .filter((b) => b.t + tfMs <= now);
+            const fp = (await fetchBarsT(feed, tf, grid, nBars, ac.signal)).filter((b) => b.start + tf <= now);
+            const bars: ExpBar[] = fp.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
             if (bars.length < 150) throw new Error('not enough history');
-            const cat = categoryOf(kind, r.info.symbol);
+            const cat = categoryOf(r.kind, r.info.symbol);
             r.cat = cat;
-            r.a = analyzeMarket(bars, tfMs, cat ? MODELS[cat]?.model : undefined, fmtP, cat);
+            r.a = analyzeMarket(bars, tf, cat ? MODELS[cat]?.model : undefined, fmtP, cat);
             if (!r.a) throw new Error('no liquidity picture yet');
+            r.fp = fp;
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -176,7 +206,16 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
         }
       };
       await Promise.all([worker(), worker(), worker()]);
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets · ${TFS.find(([v]) => v === tfMs)?.[1]}`;
+      const tfName = TFS.find(([v]) => v === tf)?.[1] ?? `${tf / 60_000}m`;
+      if (!ac.signal.aborted) {
+        const items: ScanAlertItem[] = rows
+          .filter((r) => r.a)
+          .map((r) => alertItemOf('Liquidity scan', marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfName, liquidityAlert(r.a?.action), r.fp));
+        rt.finished(items);
+      }
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      const nf = rt.kinds().length;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfName}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -184,12 +223,8 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     render();
   };
 
-  const view = (symbol: string) => {
-    const fs = feedSel();
-    if (fs && fs.value !== kind) {
-      fs.value = kind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (k: string, symbol: string) => {
+    selectChartFeed(k);
     const tf = tfSel();
     if (tf) {
       if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
@@ -210,11 +245,15 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
 
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
+    if (rt.handle(e)) {
+      save();
+      render();
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-ls]')?.dataset.ls;
     if (!act) return;
     if (e.type === 'change') {
       if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
-      else if (act === 'max') max = Number((t as HTMLSelectElement).value);
       else if (act === 'bars') nBars = Number((t as HTMLSelectElement).value);
       else if (act === 'show') show = showKey(LIQ_SCAN_SHOW, (t as HTMLSelectElement).value, 'every');
       else return;
@@ -222,13 +261,31 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
+
+  // Follow the chart's feed while idle, when no feed is ticked.
+  let shownKind = kindNow();
+  setInterval(() => {
+    const k = kindNow();
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
+      shownKind = k;
+      if (k !== kind) {
+        kind = '';
+        rows = [];
+        progress = '';
+      }
+      render();
+    }
+  }, 1000);
 
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {

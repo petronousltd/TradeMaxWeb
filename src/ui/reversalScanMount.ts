@@ -5,12 +5,18 @@
  * Connect controls the legend picker uses.
  *
  * History comes from each venue's public candle endpoint (fetchHistoryBars) — no feed is started while scanning.
+ * Feeds / All markets / Auto refresh / Alerts (src/ui/scanRuntime.ts): scans the ticked feeds, refreshes on its own,
+ * and alerts each setup once per stage (retest waiting → in trade → TP / SL) as "Reversal scan · …" (Notifications →
+ * Strategies → Reversal). Signals only.
  */
 import type { OrderflowApp } from '../app';
+import type { FootprintBar } from '../core/types';
 import { PriceGrid } from '../core/types';
-import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
+import type { SymbolInfo } from '../feeds/symbols';
+import { reversalAlert } from '../indicators/scanAlerts';
+import { alertItemOf, createScanRuntime, planRR, type ScanAlertItem } from './scanRuntime';
+import { fetchBarsT, marketKey, selectChartFeed } from './scanFeeds';
 import { toOhlcv } from '../indicators/library';
 import { reversalStatus, ReversalStatus } from '../indicators/reversalPack';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -20,8 +26,10 @@ const KEY = 'trademax.revscan.v1';
 const TFS = TIMEFRAMES; // every timeframe, 1s … 1M (core/timeframes)
 
 interface Row {
+  kind: string;
   info: SymbolInfo;
   st?: ReversalStatus;
+  fp?: readonly FootprintBar[];
   err?: string;
 }
 
@@ -43,7 +51,6 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     }
   })();
   let tfMs = saved.tf ?? (app.cfg.timeframeMs || 300_000);
-  let max = saved.max ?? 80;
   // Show (display only): the old "All" tick → Every asset / Anything in play; unknown → Every asset.
   let show: RevScanShow = saved.show !== undefined ? showKey(REV_SCAN_SHOW, saved.show, 'every') : saved.showAll === false ? 'signals' : 'every';
   let rows: Row[] = [];
@@ -51,9 +58,26 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
   let running: AbortController | undefined;
   let progress = '';
   const bodies = new Set<HTMLElement>();
+  const rt = createScanRuntime({
+    app,
+    key: 'reversal-scan',
+    title: '🔎 Reversal scan',
+    storeKey: 'trademax.revscan.run.v1',
+    alertName: 'Reversal scan',
+    legacyMax: saved.max,
+    chartKind: kindNow,
+    scan: (auto) => void scan(auto),
+    stop: () => {
+      running?.abort();
+      running = undefined;
+    },
+    running: () => !!running,
+    progress: () => progress,
+    changed: () => render(),
+  });
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max, show }));
+      localStorage.setItem(KEY, JSON.stringify({ tf: tfMs, max: rt.S.max, show }));
     } catch {
       /* storage unavailable */
     }
@@ -65,7 +89,8 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     if (!s) return '<span class="rs-muted">…</span>';
     const side = s.dir === -1 ? 'SELL' : 'BUY';
     const cls = s.dir === -1 ? 'rs-sell' : 'rs-buy';
-    if (s.kind === 'active') return `<b class="${cls}">${side}</b> SL ${fmtP(s.stop)} · TP ${fmtP(s.target)}`;
+    const rr = planRR(s.dir, s.entry, s.stop, s.target);
+    if (s.kind === 'active') return `<b class="${cls}">${side}</b>${s.entry !== undefined ? ` @ ${fmtP(s.entry)}` : ''} · SL ${fmtP(s.stop)} · TP ${fmtP(s.target)}${rr !== undefined ? ` <span class="rs-muted">R:R ${rr.toFixed(1)}</span>` : ''}`;
     if (s.kind === 'setup') return `<b class="rs-setup">${side} setup</b> · retest ${fmtP(s.level)}`;
     if (s.kind === 'recent')
       return s.barsAgo === 0
@@ -79,23 +104,23 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     const shown = sorted.filter((r) => revScanShows(r.st, show)); // display only: no rescan
     const counts = { active: 0, setup: 0, recent: 0 };
     for (const r of rows) if (r.st && r.st.kind !== 'none') counts[r.st.kind]++;
+    const multi = new Set(rows.map((r) => r.kind)).size > 1;
     for (const body of bodies) {
       body.innerHTML = `<div class="rs-win">
         <div class="rs-bar">
-          <b>${esc(kind || kindNow())}</b>
+          ${rt.barHtml()}
           <label><select data-rs="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === tfMs ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-          <label><select data-rs="max">${[30, 80, 150, 400].map((n) => `<option value="${n}"${n === max ? ' selected' : ''}>${n === 400 ? 'All' : `Top ${n}`}</option>`).join('')}</select></label>
           ${running ? '<button data-rs="stop">■ Stop</button>' : '<button data-rs="scan" class="rs-go">Scan</button>'}
           <label>Show <select data-rs="show">${REV_SCAN_SHOW.map(([v, l]) => `<option value="${v}"${v === show ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
         </div>
-        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.active} active · ${counts.setup} setups · ${counts.recent} recent` : ''}</div>
+        <div class="rs-sum">${esc(progress)}${rows.length && !running ? ` · ${counts.active} active · ${counts.setup} setups · ${counts.recent} recent${rt.autoNote()}` : ''}</div>
         <table class="rs-table"><thead><tr><th>Asset</th><th>Price</th><th>Signal</th><th></th></tr></thead><tbody>
         ${
           shown.length
             ? shown
                 .map(
                   (r) =>
-                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}</td><td>${fmtP(r.st?.price)}</td><td>${statusCell(r)}</td><td><button data-rs="view" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
+                    `<tr><td><b>${esc(r.info.symbol)}</b>${r.info.name ? `<div class="rs-muted">${esc(r.info.name)}</div>` : ''}${multi ? `<div class="rs-muted">${esc(rt.feedName(r.kind))}</div>` : ''}</td><td>${fmtP(r.st?.price)}</td><td>${statusCell(r)}</td><td><button data-rs="view" data-kind="${esc(r.kind)}" data-sym="${esc(r.info.symbol)}" title="Open chart">📈</button></td></tr>`,
                 )
                 .join('')
             : `<tr><td colspan="4" class="rs-muted">${rows.length ? (running ? 'Scanning…' : 'No asset matches — pick another “Show” choice.') : 'Press Scan.'}</td></tr>`
@@ -105,34 +130,40 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     }
   };
 
-  const scan = async () => {
+  const scan = async (auto = false) => {
     running?.abort();
     const ac = new AbortController();
     running = ac;
-    kind = kindNow();
-    rows = [];
-    progress = 'Loading…';
+    rt.started();
+    kind = rt.kinds().join(', ');
+    const prev = new Map(rows.map((r) => [marketKey(r.kind, r.info.symbol), r]));
+    if (!auto) rows = [];
+    progress = auto ? 'Refreshing…' : 'Loading…';
     render();
     try {
-      const list = await fetchSymbols(kind);
-      const syms = list.symbols.slice(0, max);
-      rows = syms.map((info) => ({ info }));
+      const uni = await rt.universe();
+      rows = uni.markets.map(({ kind: k, info }) => (auto ? (prev.get(marketKey(k, info.symbol)) ?? { kind: k, info }) : { kind: k, info }));
+      const tf = tfMs;
       let done = 0;
       const grid = new PriceGrid(1);
       let next = 0;
       const worker = async () => {
         while (!ac.signal.aborted && next < rows.length) {
-          const r = rows[next++];
+          const idx = next++;
+          const r: Row = { kind: rows[idx].kind, info: rows[idx].info };
           try {
-            const feed = createFeed(kind, r.info.symbol);
+            const feed = createFeed(r.kind, r.info.symbol);
             if (!feed) throw new Error('not available');
-            const bars = await fetchHistoryBars(feed, tfMs, grid, 700, ac.signal);
+            const bars = await fetchBarsT(feed, tf, grid, 700, ac.signal);
             if (bars.length < 120) throw new Error('no data');
             r.st = reversalStatus(toOhlcv(bars));
+            r.fp = bars;
           } catch (e) {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          rows[idx] = r;
+          rt.tick();
           done++;
           progress = `${done}/${rows.length}`;
           render();
@@ -140,7 +171,16 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
-      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets`;
+      if (!ac.signal.aborted) {
+        const tfName = TFS.find(([v]) => v === tf)?.[1] ?? `${tf / 60_000}m`;
+        const items: ScanAlertItem[] = rows
+          .filter((r) => r.st)
+          .map((r) => alertItemOf('Reversal scan', marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfName, reversalAlert(r.st), r.fp));
+        rt.finished(items);
+      }
+      const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
+      const nf = rt.kinds().length;
+      progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''}${bad}`;
     } catch (e) {
       progress = `Failed: ${String((e as Error)?.message ?? e).slice(0, 60)}`;
     }
@@ -148,12 +188,8 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
     render();
   };
 
-  const view = (symbol: string) => {
-    const fs = feedSel();
-    if (fs && fs.value !== kind) {
-      fs.value = kind;
-      fs.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+  const view = (k: string, symbol: string) => {
+    selectChartFeed(k);
     const tf = tfSel();
     if (tf) {
       if (!Array.from(tf.options).some((o) => Number(o.value) === tfMs)) {
@@ -175,21 +211,28 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
   const onWin = (e: Event) => {
     const t = e.target as HTMLElement;
     const act = t.closest<HTMLElement>('[data-rs]')?.dataset.rs;
+    if (rt.handle(e)) {
+      save();
+      render();
+      return;
+    }
     if (e.type === 'change') {
       if (act === 'tf') tfMs = Number((t as HTMLSelectElement).value);
-      else if (act === 'max') max = Number((t as HTMLSelectElement).value);
       else if (act === 'show') show = showKey(REV_SCAN_SHOW, (t as HTMLSelectElement).value, 'every');
       else return;
       save();
       render();
       return;
     }
-    if (act === 'scan') void scan();
+    if (act === 'scan') void scan(false);
     else if (act === 'stop') {
       running?.abort();
       running = undefined;
       render();
-    } else if (act === 'view') view(t.closest<HTMLElement>('[data-sym]')!.dataset.sym!);
+    } else if (act === 'view') {
+      const b = t.closest<HTMLElement>('[data-sym]')!;
+      view(b.dataset.kind || kindNow(), b.dataset.sym!);
+    }
   };
 
   if (!document.getElementById('rs-style')) {
@@ -237,7 +280,7 @@ export function mountReversalScan(ctx: { app: OrderflowApp }): void {
   let shownKind = kindNow();
   setInterval(() => {
     const k = kindNow();
-    if (!running && k !== shownKind) {
+    if (!running && k !== shownKind && !rt.S.feeds?.length) {
       shownKind = k;
       if (k !== kind) {
         kind = '';

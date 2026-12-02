@@ -146,7 +146,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   ensureScanFeedsStyle();
   const feedName = (k: string) => scanFeedChoices().find(([v]) => v === k)?.[1] ?? k;
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
-  const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
+  // `v` (volume) rides along for scanners that need it (VWAP + VP, Key Levels: src/indicators/scanPlanLine.ts barVol).
+  const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
   const reset = (why: string) => {
     rows = [];
     seen = new Map();
