@@ -35,6 +35,8 @@ import { loadAmtGradeUi } from './amtGradeMount';
 import { driftVwapScanBars } from '../indicators/driftVwapScan';
 import { loadDriftVwapUi } from './driftVwapMount';
 import { clcSpec, loadClcModelUi } from './clcModelMount';
+import { hurstRotationScanBars } from '../indicators/hurstRotationScan';
+import { loadHurstRotationUi } from './hurstRotationMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -299,5 +301,34 @@ export function mountAmtGradeScan(ctx: { app: OrderflowApp }): void {
       return `Your AMT Grade settings apply (lowest grade ${p.minGrade}, 1:${p.rr}, ${p.session === 'ny' ? 'New York cash session' : 'UTC day'}; right-click the AMT Grade button). Candle history has no footprint: the delta is estimated from each candle (exact where the feed gives taker volume), so the trigger grades are weaker than on a live footprint chart. Built for 1m–5m. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => amtGradeScanBars(bars, loadAmtGradeUi().p),
+  });
+}
+
+/** Hurst Rotation (persistent trend · rotation · 5-bar breakout) on many markets. */
+export function mountHurstRotationScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'hurst-rotation-scan',
+    storeKey: 'trademax.hurstRotationScan.v1',
+    title: '🔎 Hurst Rotation scan — Hurst > 50 · autocorrelation ≤ −0.1 · 5-bar breakout · ATR exits',
+    anchorBtnId: 'hurstRotationBtn',
+    btnId: 'hurstRotationScanBtn',
+    btnLabel: 'Hurst Rotation scan',
+    btnTitle: 'Hurst Rotation on many assets: markets in a persistent trend with a rotation inside (waiting for the 5-bar breakout), fresh breakouts, trades in progress, TP / trailing stop hits and each asset’s record; auto refresh and alerts',
+    onClass: 'hr-on',
+    defaultTf: 15 * M,
+    bars: 3000,
+    alertName: 'Hurst Rotation scan',
+    tfOk: (tf) => tf >= 5 * M && tf <= 4 * HOUR,
+    shows: shows([
+      ['setup', 'Persistent + rotation, or in trade', (h) => h.rank >= 5],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const p = loadHurstRotationUi().p;
+      return `Your Hurst Rotation settings apply (Hurst > ${p.hurstMin} over ${p.hurstLen} bars, autocorrelation lag ${p.acLag} over ${p.acLen} bars ≤ ${p.acMax}, close beyond the previous ${p.brkLen}-bar ${p.sides === 'short' ? 'low' : p.sides === 'long' ? 'high' : 'high / low'}, target ${p.tpAtr} ATR, ${p.trail ? 'trailing ' : ''}stop ${p.slAtr} ATR; right-click the Hurst Rotation button). Built for 15m (works 5m–4h), any market. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => hurstRotationScanBars(bars, loadHurstRotationUi().p),
   });
 }
