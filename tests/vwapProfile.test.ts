@@ -7,6 +7,7 @@ import {
   rrBoxes,
   rrScan,
   rrStats,
+  vpEma,
   runVwapProfile,
   sessionProfile,
   vpSessionIds,
@@ -16,7 +17,7 @@ import {
   type RrBar,
   type VpBar,
 } from '../src/indicators/vwapProfile';
-import { sigmaLabel } from '../src/ui/vwapProfileMount';
+import { loadVwapProfileUi, sigmaLabel } from '../src/ui/vwapProfileMount';
 
 const H = 3_600_000;
 const D0 = Date.UTC(2026, 10, 2); // Mon 2 Nov 2026 00:00 UTC
@@ -323,5 +324,52 @@ describe('rrBoxes (1:1 RR box on the best setups)', () => {
     const again = bar(100.6, 101.1, 99.95, 101, 2);
     expect(run([quiet, longSetup, again], 100, 110, 99.9)).toHaveLength(1);
     expect(run([quiet, longSetup], 100, 110, 99.9, { rr: 2 })[0].target).toBeCloseTo(103.6, 10);
+  });
+});
+
+describe('EMA 9 / 20 lines', () => {
+  const closes = (xs: number[]) => xs.map((close) => ({ close }));
+
+  it('seeds with the SMA of the first closes, then α = 2 / (len + 1)', () => {
+    // 1..10, EMA 3: SMA(1,2,3) = 2 at index 2, then 0.5·x + 0.5·prev = 3, 4, … 9.
+    const e = vpEma(closes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 3);
+    expect(e[0]).toBeNaN();
+    expect(e[1]).toBeNaN();
+    expect(e.slice(2)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it('matches the textbook recursion for 9 and 20', () => {
+    let x = 7;
+    const px = Array.from({ length: 80 }, () => 100 + ((x = (x * 48271) % 2147483647) / 2147483647) * 10);
+    for (const len of [9, 20]) {
+      const e = vpEma(closes(px), len);
+      const a = 2 / (len + 1);
+      let ref = px.slice(0, len).reduce((s, v) => s + v, 0) / len;
+      expect(e[len - 2]).toBeNaN();
+      expect(e[len - 1]).toBeCloseTo(ref, 10);
+      for (let i = len; i < px.length; i++) {
+        ref = a * px[i] + (1 - a) * ref;
+        expect(e[i]).toBeCloseTo(ref, 10);
+      }
+    }
+  });
+
+  it('a period below 1 gives no line', () => {
+    expect(vpEma(closes([1, 2, 3]), 0).every(Number.isNaN)).toBe(true);
+  });
+
+  it('settings saved before the EMAs existed still load, with EMA 9 / 20 on', () => {
+    const g = globalThis as unknown as { localStorage?: unknown };
+    const prev = g.localStorage;
+    g.localStorage = { getItem: () => JSON.stringify({ on: true, p: { mult: 2, valueAreaPct: 70, rowsPerBin: 1 }, vwapColor: '#123456' }), setItem: () => {} };
+    try {
+      const s = loadVwapProfileUi();
+      expect(s.on).toBe(true);
+      expect(s.p.mult).toBe(2);
+      expect(s.vwapColor).toBe('#123456');
+      expect([s.ema1On, s.ema1Len, s.ema2On, s.ema2Len]).toEqual([true, 9, true, 20]);
+    } finally {
+      g.localStorage = prev;
+    }
   });
 });

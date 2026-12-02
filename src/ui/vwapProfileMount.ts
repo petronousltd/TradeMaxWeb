@@ -28,6 +28,7 @@ import {
   rrStats,
   type RrSideCheck,
   runVwapProfile,
+  vpEma,
   vpSessionSpec,
   VP_RR_DEFAULTS,
   VP_SESSION_MODES,
@@ -82,6 +83,14 @@ export interface VwapProfileUi {
   rrSessions: number;
   /** The rules checker on the chart. */
   showChecklist: boolean;
+  /** EMA lines of the close (chart timeframe), each with an end label. */
+  ema1On: boolean;
+  ema1Len: number;
+  ema1Color: string;
+  ema2On: boolean;
+  ema2Len: number;
+  ema2Color: string;
+  emaWidth: number;
 }
 const DEF: VwapProfileUi = {
   on: false,
@@ -116,6 +125,13 @@ const DEF: VwapProfileUi = {
   rrLossColor: '#f23645',
   rrSessions: 10,
   showChecklist: true,
+  ema1On: true,
+  ema1Len: 9,
+  ema1Color: '#26c6da',
+  ema2On: true,
+  ema2Len: 20,
+  ema2Color: '#ab47bc',
+  emaWidth: 1.5,
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -181,6 +197,9 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
         boxes: RrBox[];
         /** Rules checker of the latest closed candle (long, short). */
         check?: [RrSideCheck, RrSideCheck];
+        /** EMA lines (NaN-filled when switched off). */
+        ema1: number[];
+        ema2: number[];
       }
     | undefined;
   /** Setup detection on closed bars only (recomputed when a bar closes, not on every tick). */
@@ -199,7 +218,8 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
     const firstRun = !cache;
     const r = runVwapProfile(bars, sp, rowSize, S.p);
     const rr = S.rrOn ? liveBoxes(bars, r, rowSize, `${sp.tz}|${sp.start}|${sp.minutes}`) : { boxes: [] };
-    cache = { key, bars, r, rowSize, ...rr };
+    const off = () => bars.map(() => NaN);
+    cache = { key, bars, r, rowSize, ...rr, ema1: S.ema1On ? vpEma(bars, S.ema1Len) : off(), ema2: S.ema2On ? vpEma(bars, S.ema2Len) : off() };
     if (firstRun) queueMicrotask(render);
     else scheduleRender();
     return cache;
@@ -331,6 +351,30 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
         }
       }
     }
+
+    // ── EMA lines ──
+    const emaLine = (ys: number[], color: string, name: string) => {
+      g.strokeStyle = color;
+      g.lineWidth = S.emaWidth;
+      g.beginPath();
+      let pen = false;
+      for (let i = i0; i <= li; i++) {
+        const y = ys[i];
+        if (!Number.isFinite(y)) {
+          pen = false;
+          continue;
+        }
+        const x = i === li ? Math.min(endX, xOf(i)) : xOf(i);
+        if (pen) g.lineTo(x, tr.pToY(y));
+        else g.moveTo(x, tr.pToY(y));
+        pen = true;
+      }
+      g.stroke();
+      tag(name, ys[li], color);
+    };
+    const emas = cache;
+    if (emas && S.ema1On) emaLine(emas.ema1, S.ema1Color, `EMA ${Math.floor(S.ema1Len)}`);
+    if (emas && S.ema2On) emaLine(emas.ema2, S.ema2Color, `EMA ${Math.floor(S.ema2Len)}`);
 
     // ── Session profile levels: horizontal from the session start to the live bar ──
     const level = (s: VpSession, price: number, color: string, style: VpLineStyle, width: number) => {
@@ -568,6 +612,8 @@ ${
 ${num('mult', 'Deviation multiplier (σ)', '0.1', '0')}${num('valueAreaPct', 'Value area (%)', '1', '1')}${num('rowsPerBin', `Profile row size (× ${rowSize ?? 'feed row'})`, '1', '1')}
 <div class="vpw-h">DISPLAY</div>
 <div class="vpw-row vpw-chips">${chk('showVwap', 'VWAP')}${chk('showBands', '±σ band')}${chk('bandFill', 'Band fill')}${chk('showCurrent', 'Current session')}${chk('showPrevious', 'Previous session')}${chk('showLabels', 'Labels')}${chk('labelPrices', 'Prices in labels')}</div>
+<div class="vpw-grid2"><div class="vpw-row">${chk('ema1On', 'EMA')}<input type="number" step="1" min="1" max="500" data-vpw="ema1Len" value="${S.ema1Len}">${col('ema1Color', '')}</div><div class="vpw-row">${chk('ema2On', 'EMA')}<input type="number" step="1" min="1" max="500" data-vpw="ema2Len" value="${S.ema2Len}">${col('ema2Color', '')}</div>
+<label class="vpw-row"><span>EMA width</span><input type="number" step="0.5" min="0.5" max="6" data-vpw="emaWidth" value="${S.emaWidth}"></label></div>
 <div class="vpw-row vpw-chips">${col('vwapColor', 'VWAP')}${col('bandColor', 'Band')}${col('vaColor', 'VAH / VAL')}${col('pocColor', 'POC')}${col('prevVaColor', 'pVAH / pVAL')}${col('prevPocColor', 'pPOC')}</div>
 <div class="vpw-grid2">${sty('vwapStyle', 'VWAP line')}${sty('bandStyle', 'Band lines')}${sty('curStyle', 'Current levels')}${sty('prevStyle', 'Previous levels')}
 <label class="vpw-row"><span>VWAP width</span><input type="number" step="0.5" min="0.5" max="6" data-vpw="vwapWidth" value="${S.vwapWidth}"></label>
@@ -664,7 +710,7 @@ ${boxes.length ? `<table class="vpw-t"><tr><th>Side</th><th>Levels</th><th>Entry
     else if (el instanceof HTMLInputElement && el.type === 'number') {
       const v = Number(el.value);
       if (!(Number.isFinite(v) && v > 0)) return;
-      R[k] = k === 'rrSessions' ? Math.max(1, Math.min(200, Math.floor(v))) : v;
+      R[k] = k === 'rrSessions' ? Math.max(1, Math.min(200, Math.floor(v))) : k === 'ema1Len' || k === 'ema2Len' ? Math.max(1, Math.min(500, Math.floor(v))) : v;
     } else R[k] = el.value;
     save();
     cache = undefined;

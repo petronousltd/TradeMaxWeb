@@ -13,7 +13,7 @@
 import type { LevelVolume } from '../core/types';
 import { sessionKey, inWindow, type SessionConfig } from '../core/session';
 import { VolumeProfile, valueArea } from '../core/volumeProfile';
-import { sessionVwap } from './library';
+import { ema, sessionVwap } from './library';
 
 export type VpSessionMode = 'feed' | 'utc' | 'cme' | 'rth' | 'custom';
 export const VP_SESSION_MODES: ReadonlyArray<{
@@ -192,6 +192,19 @@ export interface VwapProfileResult {
   previous?: VpSession;
   /** True when the newest bar is inside `current` (false e.g. after the RTH close). */
   live: boolean;
+}
+
+/**
+ * EMA of the close on the chart timeframe (the library's ta.ema: the first value is the SMA of the first `len` closes,
+ * NaN before; not reset by sessions). A period below 1 gives an all-NaN line.
+ */
+export function vpEma(bars: ReadonlyArray<{ close: number }>, len: number): number[] {
+  const n = Math.floor(len);
+  if (!(n >= 1)) return bars.map(() => NaN);
+  return ema(
+    bars.map((b) => b.close),
+    n,
+  );
 }
 
 export function runVwapProfile(bars: readonly VpBar[], spec: VpSessionSpec, rowSize: number, p: VwapProfileParams = VWAP_PROFILE_DEFAULTS): VwapProfileResult {
