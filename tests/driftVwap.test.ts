@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { strategyOfText } from '../src/notify/rules';
-import { DV_DEFAULTS, dvPropSim, runDriftVwap, type DvBar } from '../src/indicators/driftVwap';
+import { DV_DEFAULTS, dvMaxDrawdown, dvPropSim, dvYardstick, runDriftVwap, type DvBar, type DvTrade } from '../src/indicators/driftVwap';
 import { driftVwapScanBars } from '../src/indicators/driftVwapScan';
 import { dolScanBars } from '../src/indicators/dolScan';
 import { DV_CLAIM, loadDriftVwapUi } from '../src/ui/driftVwapMount';
@@ -83,6 +83,43 @@ describe('Drift VWAP engine', () => {
     expect(runDriftVwap(bars.slice(0, 16), {}).trades[0]).toMatchObject({ status: 'pending', iSignal: 15 });
   });
 
+  it('daily loss limit: losses in the day, or (option) losses in a row', () => {
+    // Climb 0.1 a bar; a red pullback candle at each signal; `crash` bars fall 0.6 (stop hit) — loss, win, loss, then more signals.
+    const crash = new Set([16, 31, 46]);
+    const reds = new Set([15, 22, 30, 45, 55, 62]);
+    const bars: DvBar[] = [];
+    let c = 100;
+    for (let k = 0; k < 78; k++) {
+      const o = c;
+      c = crash.has(k) ? o - 0.6 : reds.has(k) ? o - 0.05 : o + 0.1;
+      bars.push({ t: OPEN + k * 5 * M, o, h: Math.max(o, c) + 0.025, l: Math.min(o, c) - 0.025, c, v: 1000 });
+    }
+    const all = runDriftVwap(bars, { maxTrades: 10, maxLosses: 99 }).trades.map((t) => t.status);
+    expect(all.slice(0, 3)).toEqual(['loss', 'win', 'loss']);
+    expect(all.length).toBeGreaterThan(3);
+    const day = runDriftVwap(bars, { maxTrades: 10, maxLosses: 2 });
+    expect(day.trades).toHaveLength(3);
+    expect(day.now.blocked).toBe('2 losses today');
+    const row = runDriftVwap(bars, { maxTrades: 10, maxLosses: 2, lossesInRow: true });
+    expect(row.trades.length).toBeGreaterThan(3);
+  });
+
+  it('drawdown yardstick: percentiles of resampled n-trade drawdowns, and a breach flag', () => {
+    const mk = (pnl: number): DvTrade => ({ ...runDriftVwap(session(0.1, [15]), {}).trades[0], status: pnl > 0 ? 'win' : 'loss', pnl });
+    const o = { pointValue: 1, contracts: 1, costPerTrade: 0, sims: 2000, seed: 3, n: 10 };
+    expect(dvMaxDrawdown([100, -50, -70, 30, -40])).toBe(130);
+    expect(dvYardstick([mk(1), mk(1)], o)).toBeUndefined();
+    const allWin = dvYardstick(Array.from({ length: 20 }, () => mk(100)), o)!;
+    expect(allWin).toMatchObject({ p95: 0, p99: 0, current: 0, breach: false });
+    // 2 wins of 100 for every loss of 100; the last 10 trades are all losses → 1000, far beyond the 95 % line.
+    const hist = [...Array.from({ length: 30 }, (_, k) => mk(k % 3 === 2 ? -100 : 100)), ...Array.from({ length: 10 }, () => mk(-100))];
+    const y = dvYardstick(hist, o)!;
+    expect(y.p95).toBeGreaterThan(0);
+    expect(y.p99).toBeGreaterThanOrEqual(y.p95);
+    expect(y.current).toBe(1000);
+    expect(y.breach).toBe(true);
+  });
+
   it('prop simulation: all winners pass, all losers fail', () => {
     const win = runDriftVwap(session(0.1, [15, 20, 25, 30]), { unit: 'points', stop: 1, tpLong: 0.05 });
     const o = { pointValue: 20000, contracts: 1, costPerTrade: 0, target: 3000, maxDd: 2000, maxDays: 20, sims: 200, seed: 1 };
@@ -119,5 +156,7 @@ describe('Drift VWAP scan + settings', () => {
   it('loads the defaults', () => {
     expect(loadDriftVwapUi().p).toEqual(DV_DEFAULTS);
     expect(DV_CLAIM.pass1).toBe('49.8 %');
+    expect([DV_CLAIM.pass2, DV_CLAIM.pass3, DV_CLAIM.days]).toEqual(['74.8 %', '87.3 %', '3.4']);
+    expect(loadDriftVwapUi().ddTrades).toBe(10);
   });
 });

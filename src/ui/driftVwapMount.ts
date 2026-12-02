@@ -10,7 +10,7 @@
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
-import { DV_DEFAULTS, DV_NQ_POINTS, DV_PROP_DEFAULTS, dvPropSim, runDriftVwap, type DvBar, type DvParams, type DvPropOpts, type DvPropResult, type DvResult, type DvTrade, type DvUnit } from '../indicators/driftVwap';
+import { DV_DEFAULTS, DV_NQ_POINTS, DV_PROP_DEFAULTS, dvPropSim, dvYardstick, runDriftVwap, type DvBar, type DvParams, type DvPropOpts, type DvPropResult, type DvResult, type DvTrade, type DvUnit, type DvYardstick } from '../indicators/driftVwap';
 import { perfStats } from '../indicators/perfStats';
 import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
@@ -24,6 +24,8 @@ export interface DriftVwapUi {
   on: boolean;
   p: DvParams;
   prop: DvPropOpts;
+  /** Trades per window of the Monte Carlo drawdown yardstick. */
+  ddTrades: number;
   showVwap: boolean;
   showCrosses: boolean;
   showWindow: boolean;
@@ -37,6 +39,7 @@ const DEF: DriftVwapUi = {
   on: false,
   p: { ...DV_DEFAULTS },
   prop: { ...DV_PROP_DEFAULTS },
+  ddTrades: 10,
   showVwap: true,
   showCrosses: true,
   showWindow: true,
@@ -47,7 +50,17 @@ const DEF: DriftVwapUi = {
   flatColor: '#f5a623',
 };
 /** What the video claims (shown next to the measured results). */
-export const DV_CLAIM = { win: '64 %', pass1: '49.8 %', pass4: '93.6 %', text: '64 % win · 49.8 % pass one challenge · 93.6 % within 4' };
+export const DV_CLAIM = {
+  win: '64 %',
+  pass1: '49.8 %',
+  pass2: '74.8 %',
+  pass3: '87.3 %',
+  pass4: '93.6 %',
+  days: '3.4',
+  avgWin: '$866',
+  avgLoss: '$1 300',
+  text: '64 % win · avg win $866 / loss $1 300 (1 NQ) · pass 49.8 % in one challenge, 74.8 % / 87.3 % / 93.6 % within 2 / 3 / 4 · 3.4 days to pass · 20 000 simulations',
+};
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const rgba = (hex: string, a: number) => {
@@ -100,7 +113,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
   const toDv = (b: FootprintBar): DvBar => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume });
 
   // ── Engine: rerun when a bar closes ──
-  let cache: { key: string; bars: FootprintBar[]; res: DvResult; closed: number; prop?: DvPropResult; propKey?: string } | undefined;
+  let cache: { key: string; bars: FootprintBar[]; res: DvResult; closed: number; prop?: DvPropResult; propKey?: string; dd?: DvYardstick; ddKey?: string } | undefined;
   let alerted: Set<string> | undefined;
   const result = () => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
@@ -124,6 +137,15 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
       c.propKey = k;
     }
     return c.prop;
+  };
+  /** The Monte Carlo drawdown yardstick (cached like the prop simulation). */
+  const ddOf = (c: NonNullable<typeof cache>) => {
+    const k = `${c.key}|${JSON.stringify(S.prop)}|${S.ddTrades}`;
+    if (c.ddKey !== k) {
+      c.dd = dvYardstick(c.res.trades, { ...S.prop, n: S.ddTrades });
+      c.ddKey = k;
+    }
+    return c.dd;
   };
   /** A pullback signal on the bar that just closed (live only); the first run only records. */
   const fireAlerts = (trades: DvTrade[], bars: FootprintBar[], closed: number) => {
@@ -389,7 +411,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
     out.push({ t: s ? `VWAP ${s.rising ? 'rising' : s.falling ? 'falling' : 'flat'} over the last 15 minutes` : 'VWAP slope: –', ok: !!s && (wantUp ? s.rising : s.falling) });
     out.push({ t: s ? `Price ${s.chg >= 0 ? '+' : ''}${s.chg.toFixed(2)}% over the past hour (needs ${wantUp ? '≥ +' : '≤ −'}${P.minMovePct}%)` : '1h move: –', ok: !!s && Math.abs(s.chg) >= P.minMovePct });
     out.push({ t: `Window ${fmtMin(P.openMin + P.noTradeMin)}–${fmtMin(P.lastEntryMin)} NY (flat ${fmtMin(P.flatMin)}) · ${n.inWindow ? 'open' : 'closed'}`, ok: n.inWindow });
-    out.push({ t: `Today: ${n.tradesToday}/${P.maxTrades} trades · ${n.lossesToday}/${P.maxLosses} losses${n.blocked ? ' · done for today' : ''}`, ok: !n.blocked });
+    out.push({ t: `Today: ${n.tradesToday}/${P.maxTrades} trades · ${P.lossesInRow ? `${n.lossRun}/${P.maxLosses} losses in a row` : `${n.lossesToday}/${P.maxLosses} losses`}${n.blocked ? ' · done for today' : ''}`, ok: !n.blocked });
     const last = res.trades[res.trades.length - 1];
     if (last) out.push({ t: `Last: ${last.dir === 1 ? 'BUY' : 'SELL'} ${last.entry.toFixed(d)} · SL ${last.stop.toFixed(d)} · TP ${last.target.toFixed(d)} · ${STATUS_TXT[last.status]}${last.status === 'win' || last.status === 'loss' || last.status === 'flat' ? ` (${last.pnl >= 0 ? '+' : ''}${last.pnl.toFixed(d)})` : ''}`, ok: last.status === 'open' || last.status === 'pending' || last.pnl > 0 });
     out.push({ t: `Stage: ${res.stage}`, ok: /^(Signal|In trade|Up drift|Down drift)/.test(res.stage) });
@@ -460,9 +482,14 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
     const avgL = nT - won ? closed.filter((t) => t.pnl <= 0).reduce((a, t) => a + t.pnl, 0) / (nT - won) : NaN;
     const prop = c && nT ? propOf(c) : undefined;
     const pct = (x: number | undefined) => (x === undefined || !Number.isFinite(x) ? '–' : `${(x * 100).toFixed(1)}%`);
-    const resultsTable = `<table class="dv-t"><tr><th></th><th>Trades</th><th>Win</th><th>Avg win</th><th>Avg loss</th><th>Net (price)</th><th>Pass 1</th><th>Pass ≤ 4</th></tr>
-<tr><td>Measured</td><td>${nT}</td><td>${nT ? `${((won / nT) * 100).toFixed(1)}%` : '–'}</td><td>${Number.isFinite(avgW) ? avgW.toFixed(d) : '–'}</td><td>${Number.isFinite(avgL) ? avgL.toFixed(d) : '–'}</td><td class="${net >= 0 ? 'dv-up' : 'dv-dn'}">${nT ? `${net >= 0 ? '+' : ''}${net.toFixed(d)}` : '–'}</td><td>${pct(prop?.pass)}</td><td>${pct(prop?.attempts[3])}</td></tr>
-<tr class="dv-muted"><td>Claimed</td><td>4 000+</td><td>${DV_CLAIM.win}</td><td></td><td></td><td></td><td>${DV_CLAIM.pass1}</td><td>${DV_CLAIM.pass4}</td></tr></table>`;
+    const resultsTable = `<table class="dv-t"><tr><th></th><th>Trades</th><th>Win</th><th>Avg win</th><th>Avg loss</th><th>Net (price)</th><th>Pass 1</th><th>≤ 2</th><th>≤ 3</th><th>≤ 4</th><th>Days to pass</th></tr>
+<tr><td>Measured</td><td>${nT}</td><td>${nT ? `${((won / nT) * 100).toFixed(1)}%` : '–'}</td><td>${Number.isFinite(avgW) ? avgW.toFixed(d) : '–'}</td><td>${Number.isFinite(avgL) ? avgL.toFixed(d) : '–'}</td><td class="${net >= 0 ? 'dv-up' : 'dv-dn'}">${nT ? `${net >= 0 ? '+' : ''}${net.toFixed(d)}` : '–'}</td><td>${pct(prop?.pass)}</td><td>${pct(prop?.attempts[1])}</td><td>${pct(prop?.attempts[2])}</td><td>${pct(prop?.attempts[3])}</td><td>${prop && Number.isFinite(prop.avgDaysToPass) ? prop.avgDaysToPass.toFixed(1) : '–'}</td></tr>
+<tr class="dv-muted"><td>Claimed</td><td>4 000+</td><td>${DV_CLAIM.win}</td><td>${DV_CLAIM.avgWin}</td><td>${DV_CLAIM.avgLoss}</td><td></td><td>${DV_CLAIM.pass1}</td><td>${DV_CLAIM.pass2}</td><td>${DV_CLAIM.pass3}</td><td>${DV_CLAIM.pass4}</td><td>${DV_CLAIM.days}</td></tr></table>`;
+    const dd = c && nT ? ddOf(c) : undefined;
+    const usd = (x: number) => `$${Math.round(x).toLocaleString('en-US')}`;
+    const ddTxt = dd
+      ? `Over ${dd.n} trades, 95 % of ${S.prop.sims} resampled sequences lose at most ${usd(dd.p95)} from a peak (99 %: ${usd(dd.p99)}). Your last ${dd.n} trades: ${Number.isFinite(dd.current) ? `${usd(dd.current)}${dd.breach ? ' — beyond the 95 % line: stop the strategy and check what changed' : ' — inside the expected range'}` : 'not enough trades yet'}. From ${dd.trades} closed trades at ${S.prop.contracts} × $${S.prop.pointValue} per point, after costs.`
+      : 'Needs at least 5 closed trades on the loaded history.';
     const propTxt = prop
       ? `Pass one challenge ${pct(prop.pass)} (failed ${pct(prop.fail)}, out of time ${pct(prop.timeout)}) · avg ${Number.isFinite(prop.avgDaysToPass) ? prop.avgDaysToPass.toFixed(1) : '–'} days to pass · at least one of 2 / 3 / 4 attempts: ${prop.attempts
           .slice(1)
@@ -484,10 +511,11 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
 <div class="dv-grid2">${pnum('minMovePct', 'Min move over the lookback (%)', '0.01', '0')}${pnum('lookbackMin', 'Lookback (minutes)', '15', '15')}${ptime('openMin', 'Session open (NY)')}${pnum('noTradeMin', 'No trades after the open (min)', '15', '0')}${ptime('lastEntryMin', 'No new entries after (NY)')}${ptime('flatMin', 'Flat at (NY)')}</div>
 <div class="dv-row dv-chips"><label><input type="checkbox" data-dv="p.freshPullback" ${P.freshPullback ? 'checked' : ''}> Only the first candle of each pullback</label></div>
 <div class="dv-h">EXITS &amp; GUARDRAILS</div>
-<div class="dv-grid2"><label class="dv-row"><span>Stop / target in</span><select data-dv="p.unit">${UNITS.map(([u, l]) => `<option value="${u}" ${P.unit === u ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>${pnum('stop', 'Stop', '0.01', '0')}${pnum('tpLong', 'Target long', '0.01', '0')}${pnum('tpShort', 'Target short', '0.01', '0')}${pnum('maxTrades', 'Max trades a day', '1', '1')}${pnum('maxLosses', 'Max losses a day', '1', '1')}</div>
+<div class="dv-grid2"><label class="dv-row"><span>Stop / target in</span><select data-dv="p.unit">${UNITS.map(([u, l]) => `<option value="${u}" ${P.unit === u ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>${pnum('stop', 'Stop', '0.01', '0')}${pnum('tpLong', 'Target long', '0.01', '0')}${pnum('tpShort', 'Target short', '0.01', '0')}${pnum('maxTrades', 'Max trades a day', '1', '1')}${pnum('maxLosses', P.lossesInRow ? 'Max losses in a row' : 'Max losses a day', '1', '1')}</div>
+<div class="dv-row dv-chips"><label><input type="checkbox" data-dv="p.lossesInRow" ${P.lossesInRow ? 'checked' : ''}> Count losses in a row (a win resets it) instead of losses in the day</label></div>
 <div class="dv-row"><button type="button" data-dv-preset="nq">NQ video numbers: 80 / 40 / 45 points</button><button type="button" data-dv-preset="pct">Default: 0.32 / 0.16 / 0.18 %</button></div>
 <div class="dv-h">PROP-FIRM CHALLENGE SIMULATION</div>
-<div class="dv-grid2">${prn('pointValue', '$ per point per contract (NQ 20 · MNQ 2 · ES 50 · GC 100)', '0.5')}${prn('contracts', 'Contracts', '1')}${prn('costPerTrade', 'Costs per contract, round turn ($)', '0.5')}${prn('target', 'Profit target ($)', '100')}${prn('maxDd', 'Trailing max drawdown ($)', '100')}${prn('maxDays', 'Max trading days', '1')}${prn('sims', 'Simulations', '500')}</div>
+<div class="dv-grid2">${prn('pointValue', '$ per point per contract (NQ 20 · MNQ 2 · ES 50 · GC 100)', '0.5')}${prn('contracts', 'Contracts', '1')}${prn('costPerTrade', 'Costs per contract, round turn ($)', '0.5')}${prn('target', 'Profit target ($)', '100')}${prn('maxDd', 'Trailing max drawdown ($)', '100')}${prn('maxDays', 'Max trading days', '1')}${prn('sims', 'Simulations', '500')}<label class="dv-row"><span>Drawdown yardstick: trades per window</span><input type="number" step="1" min="2" data-dv="ddTrades" value="${S.ddTrades}"></label></div>
 <div class="dv-h">DISPLAY</div>
 <div class="dv-row dv-chips">${chk('showVwap', '15m VWAP')}${chk('showCrosses', 'Drift ×')}${chk('showWindow', 'No-trade times')}${chk('showChecklist', 'Rules checker')}${col('upColor', 'Up drift')}${col('dnColor', 'Down drift')}${col('flatColor', 'No drift')}</div>
 <div class="dv-row"><button type="button" data-open-scan="drift-vwap-scan">🔎 Scan many markets</button></div>
@@ -499,6 +527,8 @@ ${
         .join('')}
 <div class="dv-h">RESULTS · loaded history (${c.closed} bars, ${res.days.length} sessions, gross)</div>${resultsTable}
 <div class="dv-note">${esc(propTxt)}</div>
+<div class="dv-h">DRAWDOWN YARDSTICK · Monte Carlo</div>
+<div class="${dd?.breach ? 'dv-dn' : 'dv-note'}">${esc(ddTxt)}</div>
 ${recent ? `<table class="dv-t"><tr><th>Day</th><th>Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Result</th></tr>${recent}</table>` : '<div class="dv-note">No trade on the loaded history yet.</div>'}`
     : `<div class="dv-note">${S.on ? 'Connect a chart to run the model.' : 'Tick “Show on the chart” to run the model on the current chart.'}</div>`
 }
@@ -530,6 +560,10 @@ ${recent ? `<table class="dv-t"><tr><th>Day</th><th>Side</th><th>Entry</th><th>S
       if (!Number.isFinite(v) || v < 0) return;
       const pk = k.slice(5) as keyof DvPropOpts;
       (S.prop as unknown as Record<string, unknown>)[pk] = pk === 'sims' || pk === 'maxDays' || pk === 'contracts' ? Math.max(1, Math.floor(v)) : v;
+    } else if (k === 'ddTrades') {
+      const v = Number(el.value);
+      if (!Number.isFinite(v)) return;
+      S.ddTrades = Math.max(2, Math.min(500, Math.floor(v)));
     } else if (el instanceof HTMLInputElement && el.type === 'checkbox') R[k] = el.checked;
     else R[k] = el.value;
     changed();

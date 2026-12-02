@@ -47,6 +47,8 @@ export interface DvParams {
   tpShort: number;
   maxTrades: number;
   maxLosses: number;
+  /** Count the loss limit as losses in a row (a win resets it) instead of losses in the day. */
+  lossesInRow: boolean;
   /** Only the first candle of each pullback (the previous candle had the drift's colour). */
   freshPullback: boolean;
 }
@@ -65,6 +67,7 @@ export const DV_DEFAULTS: DvParams = {
   tpShort: 0.18,
   maxTrades: 4,
   maxLosses: 2,
+  lossesInRow: false,
   freshPullback: true,
 };
 /** The exact video numbers for NQ (points). */
@@ -121,6 +124,8 @@ export interface DvNow {
   day?: string;
   tradesToday: number;
   lossesToday: number;
+  /** Losses in a row (a win resets it). */
+  lossRun: number;
   blocked?: string;
 }
 export interface DvResult {
@@ -156,7 +161,7 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
   const states: DvState[] = [];
   const days: string[] = [];
   if (unsupported || n < 2)
-    return { trades, states, vwap: vwapA, days, now: { dir: 0, inWindow: false, tradesToday: 0, lossesToday: 0 }, stage: unsupported ? 'Use a 1m / 3m / 5m / 15m chart' : 'No data', barMs, unsupported, noVolume };
+    return { trades, states, vwap: vwapA, days, now: { dir: 0, inWindow: false, tradesToday: 0, lossesToday: 0, lossRun: 0 }, stage: unsupported ? 'Use a 1m / 3m / 5m / 15m chart' : 'No data', barMs, unsupported, noVolume };
 
   // ATR(14) for the 'atr' unit.
   const atr = new Float64Array(n);
@@ -187,6 +192,7 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
   let curVwap = NaN;
   let tradesToday = 0;
   let lossesToday = 0;
+  let lossRun = 0;
   let open: DvTrade | undefined;
   let pending: DvTrade | undefined;
 
@@ -196,7 +202,10 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
     tr.status = status;
     tr.pnl = tr.dir * (px - tr.entry);
     tr.r = tr.pnl / Math.abs(tr.entry - tr.stop) || 0;
-    if (tr.pnl < 0) lossesToday++;
+    if (tr.pnl < 0) {
+      lossesToday++;
+      lossRun++;
+    } else lossRun = 0;
     open = undefined;
   };
 
@@ -217,7 +226,7 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
       curVwap = NaN;
       state = undefined;
       bk = undefined;
-      tradesToday = lossesToday = 0;
+      tradesToday = lossesToday = lossRun = 0;
     }
     // Out of the session with a position (gap in the data): flat at the last close.
     if (!inRth && open && i > 0) exit(open, i - 1, bars[i - 1].c, 'flat');
@@ -281,7 +290,7 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
     if (!inRth || open || pending || !state || state.dir === 0) continue;
     const endMin = ny.min + barMs / 60_000;
     if (ny.min < P.openMin + P.noTradeMin || endMin > P.lastEntryMin) continue;
-    if (tradesToday >= P.maxTrades || lossesToday >= P.maxLosses) continue;
+    if (tradesToday >= P.maxTrades || (P.lossesInRow ? lossRun : lossesToday) >= P.maxLosses) continue;
     const d = state.dir;
     if (!(d === 1 ? b.c < b.o : b.c > b.o)) continue;
     if (P.freshPullback && i > 0) {
@@ -306,8 +315,8 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
   const inSess = ny.min >= P.openMin && ny.min < P.closeMin && ny.day === sessDay;
   const endMin = ny.min + barMs / 60_000;
   const inWindow = inSess && ny.min >= P.openMin + P.noTradeMin && endMin <= P.lastEntryMin;
-  const blocked = tradesToday >= P.maxTrades ? `${P.maxTrades} trades today` : lossesToday >= P.maxLosses ? `${P.maxLosses} losses today` : undefined;
-  const now: DvNow = { dir: inSess ? (state?.dir ?? 0) : 0, state: inSess ? state : undefined, inWindow, day: sessDay, tradesToday: inSess ? tradesToday : 0, lossesToday: inSess ? lossesToday : 0, blocked: inSess ? blocked : undefined };
+  const blocked = tradesToday >= P.maxTrades ? `${P.maxTrades} trades today` : (P.lossesInRow ? lossRun : lossesToday) >= P.maxLosses ? `${P.maxLosses} losses ${P.lossesInRow ? 'in a row' : 'today'}` : undefined;
+  const now: DvNow = { dir: inSess ? (state?.dir ?? 0) : 0, state: inSess ? state : undefined, inWindow, day: sessDay, tradesToday: inSess ? tradesToday : 0, lossesToday: inSess ? lossesToday : 0, lossRun: inSess ? lossRun : 0, blocked: inSess ? blocked : undefined };
   let stage: string;
   if (pending) stage = `Signal · market ${pending.dir === 1 ? 'buy' : 'sell'} at the next open`;
   else if (open) stage = `In trade · ${open.dir === 1 ? 'long' : 'short'} from ${Number(open.entry.toPrecision(10))}`;
@@ -402,4 +411,61 @@ export function dvPropSim(trades: readonly DvTrade[], days: readonly string[], o
     attempts: [1, 2, 3, 4].map((k) => 1 - Math.pow(1 - p, k)),
     daysUsed: pool.length,
   };
+}
+
+// ── Monte Carlo drawdown yardstick ──
+export interface DvYardstick {
+  /** Trades per window. */
+  n: number;
+  /** Drawdown ($) that 95 % / 99 % of the resampled n-trade windows stay within. */
+  p95: number;
+  p99: number;
+  /** Worst drawdown ($) inside the last n closed trades (NaN with fewer trades). */
+  current: number;
+  /** current > p95: outside the expected range, the video's cue to stop the strategy and check it. */
+  breach: boolean;
+  trades: number;
+}
+
+/** Worst peak-to-trough drop of a running sum, starting at 0. */
+export function dvMaxDrawdown(xs: readonly number[]): number {
+  let eq = 0;
+  let peak = 0;
+  let dd = 0;
+  for (const x of xs) {
+    eq += x;
+    peak = Math.max(peak, eq);
+    dd = Math.max(dd, peak - eq);
+  }
+  return dd;
+}
+
+/**
+ * Resample n closed trades (with replacement) many times; the 95th / 99th percentile of the worst drawdown over n
+ * trades is the expected range. A live drawdown beyond it says something changed (or the backtest was overfit),
+ * not ordinary variance.
+ */
+export function dvYardstick(trades: readonly DvTrade[], o: Partial<DvPropOpts> & { n?: number } = {}): DvYardstick | undefined {
+  const O: DvPropOpts = { ...DV_PROP_DEFAULTS, ...o };
+  const n = Math.max(2, Math.floor(o.n ?? 10));
+  const usd = trades.filter((t) => t.status !== 'open' && t.status !== 'pending').map((t) => t.pnl * O.pointValue * O.contracts - O.costPerTrade * O.contracts);
+  if (usd.length < 5 || !(O.sims >= 1)) return undefined;
+  let seed = O.seed >>> 0 || 1;
+  const rnd = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296;
+  };
+  const dds = new Float64Array(O.sims);
+  const w = new Array<number>(n);
+  for (let s = 0; s < O.sims; s++) {
+    for (let k = 0; k < n; k++) w[k] = usd[Math.floor(rnd() * usd.length)];
+    dds[s] = dvMaxDrawdown(w);
+  }
+  dds.sort();
+  const q = (p: number) => dds[Math.min(dds.length - 1, Math.floor(p * dds.length))];
+  const current = usd.length >= n ? dvMaxDrawdown(usd.slice(-n)) : NaN;
+  const p95 = q(0.95);
+  return { n, p95, p99: q(0.99), current, breach: current > p95, trades: usd.length };
 }
