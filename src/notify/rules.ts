@@ -47,6 +47,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'Key Levels', match: /^Key Levels ·/ },
   { name: 'VWAP + VP', match: /^VWAP \+ VP ·/ },
   { name: 'OF Models', match: /^OF Models (scan )?·/ },
+  { name: 'DOL Model', match: /^DOL Model ·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
   { name: 'BOE scalp', match: /^BOE (scan )?·/ },

@@ -1030,6 +1030,8 @@ mountVwapProfile({ app, chart });
 import { mountOfModels } from './ui/ofModelsMount';
 mountOfModels({ app, chart });
 lazyMounts.push(import('./ui/ofModelsScanMount').then((m) => m.mountOfModelsScan({ app })));
+import { mountDolModel } from './ui/dolModelMount';
+mountDolModel({ app, chart });
 import { mountDayCycle } from './ui/dayCycleMount';
 mountDayCycle({ app, chart });
 // Multi-asset alert scanners for Key Levels / VWAP + VP / AMD Cycle and the signal strategies (after their buttons exist).
