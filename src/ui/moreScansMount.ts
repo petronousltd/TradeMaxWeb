@@ -41,6 +41,8 @@ import { pbdRangesScanBars } from '../indicators/pbdRangesScan';
 import { loadPbdRangesUi } from './pbdRangesMount';
 import { reopenScalpScanBars } from '../indicators/reopenScalpScan';
 import { loadReopenScalpUi } from './reopenScalpMount';
+import { stepNr4ScanBars } from '../indicators/stepNr4Scan';
+import { loadStepNr4Ui } from './stepNr4Mount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -394,5 +396,35 @@ export function mountReopenScalpScan(ctx: { app: OrderflowApp }): void {
       return `Your Reopen Scalp settings apply (reopen ${String(Math.floor(p.openMin / 60)).padStart(2, '0')}:${String(p.openMin % 60).padStart(2, '0')} ${p.tz}${p.needBreak ? ` after a ${p.breakMin}-min break` : ''}, ${p.triggerTicks} ticks of travel to enter, cut ${p.cutTicks}, add every ${p.addTicks}, exit on ${p.giveTicks} back or ${p.maxHoldSec} s, tick size ${p.tickSize}; right-click the Reopen Scalp button). Built for gold; the tick sizes only fit markets priced like it. 1-minute candles: the path inside the reopen minute is a guess. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => reopenScalpScanBars(bars, loadReopenScalpUi().p),
+  });
+}
+
+/** Step NR4 scan: compressions waiting for the breakout, fresh breakouts, trades riding the volatility trail. */
+export function mountStepNr4Scan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'step-nr4-scan',
+    storeKey: 'trademax.stepNr4Scan.v1',
+    title: '🔎 Step NR4 scan — 4 shrinking candles · one-and-done breakout · volatility trail · scale-outs',
+    anchorBtnId: 'stepNr4Btn',
+    btnId: 'stepNr4ScanBtn',
+    btnLabel: 'Step NR4 scan',
+    btnTitle: 'Step NR4 on many assets (built for ES / NQ, 1-hour): compressions forming, buy-stop / sell-stop levels armed, breakouts in progress, TP / SL hits and each asset’s record; auto refresh and alerts',
+    onClass: 'sn-on',
+    defaultTf: HOUR,
+    bars: 3000,
+    alertName: 'Step NR4 scan',
+    tfOk: (tf) => tf >= 5 * M && tf <= 24 * HOUR,
+    shows: shows([
+      ['setup', 'Compression forming, armed or in trade', (h) => h.rank >= 5],
+      ['armed', 'Levels armed, or in trade', (h) => h.rank >= 6],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const p = loadStepNr4Ui().p;
+      return `Your Step NR4 settings apply (${p.steps} candles each ${p.strict ? 'smaller than' : 'no larger than'} the one before, entry ${p.entryTicks} tick(s) of ${p.tickSize} beyond the last one, levels expire after ${p.expiryBars} bars, ${p.onePerDay ? 'one trade a day, ' : ''}trail ${p.trailAtr} × ATR(${p.atrLen}), pieces at ${p.scale1R}R / ${p.scale2R}R; right-click the Step NR4 button). Built for ES / NQ on 1h; the tick size must fit the market. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => stepNr4ScanBars(bars, loadStepNr4Ui().p),
   });
 }
