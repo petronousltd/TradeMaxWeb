@@ -39,6 +39,8 @@ import { hurstRotationScanBars } from '../indicators/hurstRotationScan';
 import { loadHurstRotationUi } from './hurstRotationMount';
 import { pbdRangesScanBars } from '../indicators/pbdRangesScan';
 import { loadPbdRangesUi } from './pbdRangesMount';
+import { reopenScalpScanBars } from '../indicators/reopenScalpScan';
+import { loadReopenScalpUi } from './reopenScalpMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -362,5 +364,35 @@ export function mountPbdRangesScan(ctx: { app: OrderflowApp }): void {
       return `Your P·b·D Ranges settings apply (≥ ${p.minBars} bars within ${p.maxWidthAtr} ATR, ${p.touches} touches, RR ≥ ${p.minRr} for breakouts / false breaks and ≥ ${p.minRrRange} for range trades, entries ${String(Math.floor(p.tradeFrom / 60)).padStart(2, '0')}:00–${String(Math.floor(p.tradeTo / 60)).padStart(2, '0')}:00 ${p.tz}, a break after ${p.maxLossesDay} losses a day; right-click the P·b·D Ranges button). Built for 15m (works 5m–4h), any market. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => pbdRangesScanBars(bars, loadPbdRangesUi().p),
+  });
+}
+
+/** Reopen Scalp scan: markets about to reopen after the daily break, inside the reopen window, in a scalp, just done. */
+export function mountReopenScalpScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'reopen-scalp-scan',
+    storeKey: 'trademax.reopenScalpScan.v1',
+    title: '🔎 Reopen Scalp scan — 18:00 New York reopen · first tick travel · add · flip · exit all',
+    anchorBtnId: 'reopenScalpBtn',
+    btnId: 'reopenScalpScanBtn',
+    btnLabel: 'Reopen Scalp scan',
+    btnTitle: 'Reopen Scalp on many assets (built for gold): the reopen coming up after the daily break, the reopen window waiting for tick travel, scalps in progress, today’s result and each asset’s record; auto refresh and alerts',
+    onClass: 'rs-on',
+    defaultTf: M,
+    bars: 3000,
+    alertName: 'Reopen Scalp scan',
+    tfOk: (tf) => tf <= M,
+    shows: shows([
+      ['setup', 'Reopen coming, window open or in trade', (h) => h.rank >= 5],
+      ['armed', 'Window open or in trade', (h) => h.rank >= 6],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const p = loadReopenScalpUi().p;
+      return `Your Reopen Scalp settings apply (reopen ${String(Math.floor(p.openMin / 60)).padStart(2, '0')}:${String(p.openMin % 60).padStart(2, '0')} ${p.tz}${p.needBreak ? ` after a ${p.breakMin}-min break` : ''}, ${p.triggerTicks} ticks of travel to enter, cut ${p.cutTicks}, add every ${p.addTicks}, exit on ${p.giveTicks} back or ${p.maxHoldSec} s, tick size ${p.tickSize}; right-click the Reopen Scalp button). Built for gold; the tick sizes only fit markets priced like it. 1-minute candles: the path inside the reopen minute is a guess. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => reopenScalpScanBars(bars, loadReopenScalpUi().p),
   });
 }
