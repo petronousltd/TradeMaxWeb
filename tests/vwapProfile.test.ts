@@ -6,8 +6,8 @@ import {
   profileLevels,
   rrBoxes,
   rrScan,
-  rrStats,
   vpEma,
+  rrStats,
   runVwapProfile,
   sessionProfile,
   vpSessionIds,
@@ -209,6 +209,8 @@ describe('rrBoxes (1:1 RR box on the best setups)', () => {
   const run = (bars: RrBar[], vwap: number, upper: number, lower: number, rr: Partial<typeof VP_RR_DEFAULTS> = {}) =>
     rrBoxes(bars, { ids: bars.map(() => 'A'), vwap: bars.map(() => vwap), upper: bars.map(() => upper), lower: bars.map(() => lower) }, 0.1, VWAP_PROFILE_DEFAULTS, {
       ...VP_RR_DEFAULTS,
+      mode: 'rejection',
+      minConfluence: 2,
       useVa: false,
       usePrev: false,
       ...rr,
@@ -223,7 +225,7 @@ describe('rrBoxes (1:1 RR box on the best setups)', () => {
       { ids: bars.map(() => 'A'), vwap: bars.map(() => vwap), upper: bars.map(() => upper), lower: bars.map(() => lower), ...(sd !== undefined ? { sd: bars.map(() => sd) } : {}) },
       0.1,
       VWAP_PROFILE_DEFAULTS,
-      { ...VP_RR_DEFAULTS, useVa: false, usePrev: false, ...rr },
+      { ...VP_RR_DEFAULTS, mode: 'rejection', minConfluence: 2, useVa: false, usePrev: false, ...rr },
     );
 
   it('rules checker: every rule passes on an A+ candle, and says which rule fails otherwise', () => {
@@ -324,6 +326,80 @@ describe('rrBoxes (1:1 RR box on the best setups)', () => {
     const again = bar(100.6, 101.1, 99.95, 101, 2);
     expect(run([quiet, longSetup, again], 100, 110, 99.9)).toHaveLength(1);
     expect(run([quiet, longSetup], 100, 110, 99.9, { rr: 2 })[0].target).toBeCloseTo(103.6, 10);
+  });
+});
+
+describe('rrScan limit mode (the volume-profile retest: limit at the level → next level, 1:1)', () => {
+  // The chart: levels −σ 4096.5 (the "POC" the order rests at), VWAP 4101.5 above, +σ 4106.5; row 0.1.
+  const bar = (open: number, high: number, low: number, close: number, k: number): RrBar => ({ start: D0 + k * 60_000, open, high, low, close, volume: 10 });
+  const scan = (bars: RrBar[], rr: Partial<typeof VP_RR_DEFAULTS> = {}) =>
+    rrScan(bars, { ids: bars.map(() => 'A'), vwap: bars.map(() => 4101.5), upper: bars.map(() => 4106.5), lower: bars.map(() => 4096.5) }, 0.1, VWAP_PROFILE_DEFAULTS, {
+      ...VP_RR_DEFAULTS,
+      useVa: false,
+      usePrev: false,
+      ...rr,
+    });
+  const above = bar(4104, 4104.5, 4102.5, 4103, 0); // closes above every level below it: the longs are armed
+  // Opens under VWAP (no fill there), trades down into −σ 4096.5: the buy limit fills.
+  const pullback = bar(4100, 4100.5, 4096.4, 4098, 1);
+
+  it('defaults to the limit mode', () => {
+    expect(VP_RR_DEFAULTS.mode).toBe('limit');
+  });
+
+  it('long: buy limit at the level, TP one row in front of the next level, SL mirrored (the chart’s 4096.5 / 4101.4 / 4091.6)', () => {
+    const boxes = scan([above, pullback, bar(4098, 4101.6, 4097, 4101, 2)]).boxes;
+    expect(boxes).toHaveLength(1);
+    const b = boxes[0];
+    expect(b.kind).toBe('limit');
+    expect(b.dir).toBe(1);
+    expect(b.i).toBe(1);
+    expect(b.entry).toBe(4096.5);
+    expect(b.target).toBeCloseTo(4101.4, 9);
+    expect(b.stop).toBeCloseTo(4091.6, 9);
+    expect(b.levels).toEqual(['−σ']);
+    expect(b.targetLevel).toBe('VWAP');
+    expect(b.outcome).toBe('win');
+    expect(b.end).toBe(2);
+  });
+
+  it('needs price on the far side first, and the fill bar touching the stop is a loss', () => {
+    // The previous close is below −σ: no long armed there.
+    expect(scan([bar(4095, 4096, 4094, 4095, 0), bar(4096.8, 4097, 4096.4, 4096.9, 1)], { shorts: false }).boxes).toHaveLength(0);
+    // Fills at 4096.5 and the same bar runs to 4091.5 (≤ SL 4091.6).
+    const b = scan([above, bar(4100, 4100.5, 4091.5, 4092, 1)]).boxes[0];
+    expect(b.outcome).toBe('loss');
+    expect(b.end).toBe(1);
+  });
+
+  it('short: sell limit at the level from below, TP in front of the next level down; switched off → none', () => {
+    const below = bar(4099, 4100, 4098.5, 4099.5, 0); // under VWAP 4101.5
+    const rally = bar(4100.5, 4101.6, 4100.2, 4101, 1); // trades up into VWAP
+    const s = scan([below, rally, bar(4101, 4101.2, 4096.5, 4097, 2)], { longs: false }).boxes;
+    expect(s).toHaveLength(1);
+    expect(s[0].dir).toBe(-1);
+    expect(s[0].entry).toBe(4101.5);
+    expect(s[0].target).toBeCloseTo(4096.6, 9); // −σ 4096.5 + 1 row
+    expect(s[0].stop).toBeCloseTo(4106.4, 9);
+    expect(s[0].outcome).toBe('win');
+    expect(scan([below, rally], { shorts: false }).boxes).toHaveLength(0);
+  });
+
+  it('rules checker shows the order to rest now (both sides) and why one is not A+', () => {
+    const [long, short] = scan([above]).check!;
+    // Close 4103: the nearest level below is VWAP 4101.5 → TP 4106.4 (in front of +σ), SL 4096.6.
+    expect(long.ok).toBe(true);
+    expect(long.plan).toMatchObject({ entry: 4101.5, level: 'VWAP', targetLevel: '+σ' });
+    expect(long.plan!.target).toBeCloseTo(4106.4, 9);
+    expect(long.plan!.stop).toBeCloseTo(4096.6, 9);
+    expect(long.rules.map((r) => r.id)).toEqual(['side', 'free', 'armed', 'conf', 'target', 'zone', 'risk']);
+    // Above the price: +σ 4106.5, next level down VWAP → TP 4101.6, SL 4111.4.
+    expect(short.ok).toBe(true);
+    expect(short.plan).toMatchObject({ entry: 4106.5, level: '+σ', targetLevel: 'VWAP' });
+    // A target closer than the minimum distance fails "target".
+    const near = scan([above], { minRewardRows: 100 }).check![0];
+    expect(near.ok).toBe(false);
+    expect(near.rules.filter((r) => !r.pass).map((r) => r.id)).toEqual(['target']);
   });
 });
 

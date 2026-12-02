@@ -3,7 +3,7 @@ import { ALC_DEFAULTS, ALC_ENTRY_NAMES, AlcEntry } from '../indicators/alchemist
 import { DAY_CYCLE_DEFAULTS } from '../indicators/dayCycle';
 import { HB_DEFAULTS } from '../indicators/harmonicBook';
 import { KEY_LEVELS_DEFAULTS } from '../indicators/keyLevels';
-import { VP_RR_DEFAULTS, VP_SESSION_MODES, VWAP_PROFILE_DEFAULTS } from '../indicators/vwapProfile';
+import { VP_RR_DEFAULTS, VP_RR_MODES, VP_SESSION_MODES, VWAP_PROFILE_DEFAULTS } from '../indicators/vwapProfile';
 import { SP_NAMES, SP_PATTERNS } from '../indicators/sevenPatterns';
 import { AL_DEFAULTS, AL_FAMILIES, AlFamily } from '../indicators/tradingAlchemy';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -57,6 +57,10 @@ const VP_RR: StoreGroup = {
   path: 'rr',
   defaults: () => ({ ...VP_RR_DEFAULTS }),
   fields: [
+    { k: 'mode', label: 'Entry', type: 'select', opts: VP_RR_MODES.map((m): [string, string] => [m.id, m.label]) },
+    num('targetFrontRows', 'Limit: target in front of next level (rows)', 0, 100, 1),
+    num('minRewardRows', 'Limit: min distance to target (rows)', 0, 1000, 1),
+    num('minRiskAtr', 'Limit: min stop (× ATR 14, 0 = off)', 0, 10, 0.25),
     bool('longs', 'Longs'),
     bool('shorts', 'Shorts'),
     num('rr', 'Reward : risk (1 = 1:1)', 0.25, 10, 0.25),

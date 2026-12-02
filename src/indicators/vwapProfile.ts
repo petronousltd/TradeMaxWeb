@@ -247,9 +247,32 @@ export function runVwapProfile(bars: readonly VpBar[], spec: VpSessionSpec, rowS
 
 // ── 1:1 RR box: only the best rejection setups at stacked levels ─────────────
 
+/**
+ * How a box is entered:
+ *  - 'limit' (default, the volume-profile retest): price has been on the far side of a level and comes back to it; a
+ *    limit order resting AT the level fills on the touch. Target = the next level in the trade's direction (front-run
+ *    by `targetFrontRows`), stop = the same distance on the other side ÷ rr (a 1:1 box by default).
+ *    E.g. long: buy limit at POC, TP just under VWAP above, SL mirrored under VAL; or buy the PD VAL retest, TP under
+ *    PD POC.
+ *  - 'rejection': a candle trades into stacked levels and closes back away from them; entry at that close.
+ */
+export type VpRrMode = 'limit' | 'rejection';
+export const VP_RR_MODES: ReadonlyArray<{ id: VpRrMode; label: string }> = [
+  { id: 'limit', label: 'Limit at the level (retest → next level)' },
+  { id: 'rejection', label: 'Rejection candle close' },
+];
+
 export interface VpRrParams {
+  mode: VpRrMode;
   /** Reward : risk (1 = 1:1). */
   rr: number;
+  /** Limit mode: the target sits this many rows in front of the next level. */
+  targetFrontRows: number;
+  /** Limit mode: smallest distance to the target, in rows (no tiny boxes). */
+  minRewardRows: number;
+  /** Limit mode: smallest stop, in × the average candle range (ATR 14 of closed bars; 0 = off): a box tighter than
+   *  one candle's noise is stopped by the fill candle itself. */
+  minRiskAtr: number;
   /** Stop beyond the rejection wick, in feed rows. */
   stopRows: number;
   /** Levels within this many rows count as one stacked zone. */
@@ -273,10 +296,14 @@ export interface VpRrParams {
   useBands: boolean;
 }
 export const VP_RR_DEFAULTS: VpRrParams = {
+  mode: 'limit',
   rr: 1,
+  targetFrontRows: 1,
+  minRewardRows: 4,
+  minRiskAtr: 1,
   stopRows: 2,
   tolRows: 2,
-  minConfluence: 2,
+  minConfluence: 1,
   maxRiskSd: 1,
   requireRoom: true,
   minSessionBars: 6,
@@ -291,8 +318,12 @@ export const VP_RR_DEFAULTS: VpRrParams = {
 export type RrOutcome = 'open' | 'win' | 'loss';
 export interface RrBox {
   dir: 1 | -1;
-  /** Index of the rejection bar (entry at its close). */
+  /** Index of the entry bar (limit: the bar that touched the level; rejection: entry at its close). */
   i: number;
+  /** How it was entered. */
+  kind?: VpRrMode;
+  /** Limit mode: the level the target sits in front of. */
+  targetLevel?: string;
   entry: number;
   stop: number;
   target: number;
@@ -335,7 +366,13 @@ export function rrScan(
   sessions = 2,
 ): { boxes: RrBox[]; check?: [RrSideCheck, RrSideCheck] } {
   const { ids } = res;
-  let last: { i: number; lv: NamedLevel[]; maxRisk: number; busy: boolean } | undefined;
+  let last: { i: number; lv: NamedLevel[]; maxRisk: number; minRisk: number; busy: boolean } | undefined;
+  /** Limit mode: the levels as of the previous bar's close (the orders resting while the next bar trades). */
+  let prevCtx: { id: string; i: number; lv: NamedLevel[]; maxRisk: number; minRisk: number; close: number } | undefined;
+  /** Ranges of the latest 14 evaluated closed bars (ATR for the smallest stop). */
+  const rng: number[] = [];
+  let rngSum = 0;
+  const limit = p.mode !== 'rejection';
   const n = Math.min(closedCount, bars.length);
   // Session starts, newest first; one extra older session supplies the first evaluated session's "previous" levels.
   const starts: number[] = [];
@@ -371,7 +408,7 @@ export function rrScan(
     nIn++;
     const isLast = i === n - 1;
     const busy = i <= busyUntil;
-    if (i < evalFrom || (busy && !isLast)) continue;
+    if (i < evalFrom || (!limit && busy && !isLast)) continue;
     const lv: NamedLevel[] = [];
     if (p.useVa && nIn >= p.minSessionBars) {
       const cur = profileLevels(prof!, rowSize, vp.rowsPerBin, pct);
@@ -383,8 +420,27 @@ export function rrScan(
       lv.push({ name: '+σ', price: res.upper[i], src: 'band' }, { name: '−σ', price: res.lower[i], src: 'band' });
     }
     const sd = res.sd?.[i];
+    rng.push(bars[i].high - bars[i].low);
+    rngSum += bars[i].high - bars[i].low;
+    if (rng.length > 14) rngSum -= rng.shift()!;
+    const minRisk = p.minRiskAtr > 0 && rng.length ? (p.minRiskAtr * rngSum) / rng.length : 0;
     const maxRisk = p.maxRiskSd > 0 && sd !== undefined && Number.isFinite(sd) && sd > 0 ? p.maxRiskSd * sd : Infinity;
-    if (isLast) last = { i, lv, maxRisk, busy };
+    if (isLast) last = { i, lv, maxRisk, minRisk, busy };
+    if (limit) {
+      const before = prevCtx && prevCtx.id === id && prevCtx.i === i - 1 ? prevCtx : undefined;
+      prevCtx = { id, i, lv, maxRisk, minRisk, close: bars[i].close };
+      if (busy || !before?.lv.length) continue;
+      const box = limitFill(before, bars[i], i, tol, p, rowSize);
+      if (!box) continue;
+      // The fill bar also reaching the stop counts as a loss (its path after the touch is unknown).
+      if (box.dir === 1 ? bars[i].low <= box.stop : bars[i].high >= box.stop) {
+        box.outcome = 'loss';
+        box.end = i;
+      } else resolveBox(box, bars, i + 1, n - 1);
+      out.push(box);
+      busyUntil = box.outcome === 'open' ? Infinity : box.end;
+      continue;
+    }
     if (busy || !lv.length) continue;
     const box = bestSetup(bars[i], i, lv, tol, buf, p, maxRisk);
     if (!box) continue;
@@ -392,7 +448,12 @@ export function rrScan(
     out.push(box);
     busyUntil = box.outcome === 'open' ? Infinity : box.end;
   }
-  const check = last ? (([1, -1] as const).map((dir) => sideCheck(bars[last!.i], last!.i, last!.lv, dir, tol, buf, p, last!.maxRisk, last!.busy, rowSize)) as [RrSideCheck, RrSideCheck]) : undefined;
+  const L = last;
+  const check = L
+    ? (([1, -1] as const).map((dir) =>
+        limit ? limitCheck(bars[L.i].close, L.lv, dir, tol, p, L.maxRisk, L.busy, rowSize, L.minRisk) : sideCheck(bars[L.i], L.i, L.lv, dir, tol, buf, p, L.maxRisk, L.busy, rowSize),
+      ) as [RrSideCheck, RrSideCheck])
+    : undefined;
   return { boxes: out, check };
 }
 
@@ -411,7 +472,7 @@ export function rrBoxes(
 
 // ── Rules: one evaluator for the boxes and the rules checker ─────────────────
 
-export type RrRuleId = 'side' | 'free' | 'touch' | 'close' | 'conf' | 'risk' | 'room';
+export type RrRuleId = 'side' | 'free' | 'touch' | 'close' | 'conf' | 'risk' | 'room' | 'armed' | 'target' | 'zone';
 export interface RrRule {
   id: RrRuleId;
   label: string;
@@ -423,8 +484,10 @@ export interface RrSideCheck {
   /** The level the check was made against (the best candidate), if any. */
   level?: string;
   rules: RrRule[];
-  /** Every rule passes: an A+ setup on this bar. */
+  /** Every rule passes: an A+ setup on this bar (limit mode: the order to rest now). */
   ok: boolean;
+  /** Limit mode: the resting order the rules were checked for. */
+  plan?: { entry: number; stop: number; target: number; level: string; targetLevel: string };
 }
 
 interface Candidate {
@@ -441,9 +504,102 @@ const RULE_LABEL: Record<RrRuleId, string> = {
   touch: 'Wick into the level',
   close: 'Rejection close',
   conf: 'Stacked levels',
-  risk: 'Stop within max',
+  risk: 'Stop size within limits',
   room: 'Clear path to target',
+  armed: 'Price on the far side',
+  target: 'Next level as target',
+  zone: 'Stop beyond the level zone',
 };
+
+// ── Limit mode: the order resting at a level, target the next level, 1:1 stop ──
+
+interface LimitPlan {
+  rules: RrRule[];
+  ok: boolean;
+  entry: number;
+  stop: number;
+  target: number;
+  stack: NamedLevel[];
+  targetLevel?: NamedLevel;
+}
+
+function limitPlan(L: NamedLevel, lv: NamedLevel[], dir: 1 | -1, refClose: number, tol: number, p: VpRrParams, maxRisk: number, rowSize: number, minRisk = 0): LimitPlan {
+  const d = decimals(rowSize);
+  const f = (x: number) => x.toFixed(d);
+  const rule = (id: RrRuleId, pass: boolean, detail: string): RrRule => ({ id, label: RULE_LABEL[id], pass, detail });
+  const entry = L.price;
+  const stack = lv.filter((o) => Math.abs(o.price - entry) <= tol);
+  const srcs = new Set(stack.map((o) => o.src)).size;
+  // The nearest level beyond the entry zone in the trade's direction.
+  let next: NamedLevel | undefined;
+  for (const o of lv) if ((o.price - entry) * dir > tol && (!next || (o.price - next.price) * dir < 0)) next = o;
+  const target = next ? next.price - dir * Math.max(0, p.targetFrontRows) * rowSize : NaN;
+  const reward = next ? (target - entry) * dir : 0;
+  const risk = reward / Math.max(0.01, p.rr);
+  const stop = entry - dir * risk;
+  const edge = dir === 1 ? Math.min(...stack.map((o) => o.price)) : Math.max(...stack.map((o) => o.price));
+  const minReward = Math.max(0, p.minRewardRows) * rowSize;
+  const where = dir === 1 ? 'above' : 'below';
+  const rules = [
+    rule('armed', (refClose - entry) * dir > tol, `close ${f(refClose)} ${where} ${L.name} ${f(entry)}`),
+    rule('conf', srcs >= p.minConfluence, `${srcs} / ${p.minConfluence} · ${[...new Set(stack.map((o) => o.name))].join(' + ')}`),
+    rule('target', !!next && reward >= minReward && reward > 0, next ? `${next.name} ${f(next.price)} → TP ${f(target)} (${f(reward)})` : `no level ${dir === 1 ? 'above' : 'below'}`),
+    rule('zone', !!next && (edge - stop) * dir > 0, next ? `SL ${f(stop)} ${dir === 1 ? 'under' : 'over'} ${f(edge)}` : '–'),
+    rule(
+      'risk',
+      !!next && risk > 0 && risk >= minRisk && risk <= maxRisk,
+      `risk ${f(Math.max(0, risk))}${minRisk > 0 ? ` ≥ ${f(minRisk)} (ATR)` : ''}${Number.isFinite(maxRisk) ? ` ≤ ${f(maxRisk)}` : ''}`,
+    ),
+  ];
+  return { rules, ok: rules.every((r) => r.pass), entry, stop, target, stack, targetLevel: next };
+}
+
+/** The level a resting limit order fills at on bar `b` (the one nearest the open first), with its plan. */
+function limitFill(before: { lv: NamedLevel[]; maxRisk: number; minRisk: number; close: number }, b: RrBar, i: number, tol: number, p: VpRrParams, rowSize: number): RrBox | undefined {
+  const touched: Array<{ L: NamedLevel; dir: 1 | -1 }> = [];
+  for (const L of before.lv) {
+    if (p.longs && b.open > L.price && b.low <= L.price) touched.push({ L, dir: 1 });
+    if (p.shorts && b.open < L.price && b.high >= L.price) touched.push({ L, dir: -1 });
+  }
+  touched.sort((a, c) => Math.abs(b.open - a.L.price) - Math.abs(b.open - c.L.price));
+  for (const { L, dir } of touched) {
+    const pl = limitPlan(L, before.lv, dir, before.close, tol, p, before.maxRisk, rowSize, before.minRisk);
+    if (!pl.ok) continue;
+    return {
+      dir,
+      i,
+      kind: 'limit',
+      entry: pl.entry,
+      stop: pl.stop,
+      target: pl.target,
+      levels: [...new Set(pl.stack.map((o) => o.name))],
+      targetLevel: pl.targetLevel?.name,
+      end: i,
+      outcome: 'open',
+    };
+  }
+  return undefined;
+}
+
+/** Rules checker in limit mode: the order to rest now on this side (the nearest level that passes, else the nearest). */
+function limitCheck(close: number, lv: NamedLevel[], dir: 1 | -1, tol: number, p: VpRrParams, maxRisk: number, busy: boolean, rowSize: number, minRisk = 0): RrSideCheck {
+  const head: RrRule[] = [
+    { id: 'side', label: RULE_LABEL.side, pass: dir === 1 ? p.longs : p.shorts, detail: dir === 1 ? 'Longs' : 'Shorts' },
+    { id: 'free', label: RULE_LABEL.free, pass: !busy, detail: busy ? 'waiting for the open box' : 'ready' },
+  ];
+  const cands = lv.filter((o) => (close - o.price) * dir > tol).sort((a, b) => Math.abs(close - a.price) - Math.abs(close - b.price));
+  const plans = cands.map((L) => ({ L, pl: limitPlan(L, lv, dir, close, tol, p, maxRisk, rowSize, minRisk) }));
+  const pick = plans.find((x) => x.pl.ok) ?? plans[0];
+  if (!pick) return { dir, rules: [...head, { id: 'armed', label: RULE_LABEL.armed, pass: false, detail: `no level ${dir === 1 ? 'below' : 'above'} the price` }], ok: false };
+  const rules = [...head, ...pick.pl.rules];
+  return {
+    dir,
+    level: pick.L.name,
+    rules,
+    ok: rules.every((r) => r.pass),
+    plan: { entry: pick.pl.entry, stop: pick.pl.stop, target: pick.pl.target, level: pick.L.name, targetLevel: pick.pl.targetLevel?.name ?? '' },
+  };
+}
 
 function candidate(b: RrBar, i: number, L: NamedLevel, lv: NamedLevel[], dir: 1 | -1, tol: number, buf: number, p: VpRrParams, maxRisk: number, d: number): Candidate {
   const f = (x: number) => x.toFixed(d);

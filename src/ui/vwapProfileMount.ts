@@ -31,6 +31,7 @@ import {
   vpEma,
   vpSessionSpec,
   VP_RR_DEFAULTS,
+  VP_RR_MODES,
   VP_SESSION_MODES,
   VWAP_PROFILE_DEFAULTS,
   type RrBox,
@@ -154,7 +155,7 @@ export function loadVwapProfileUi(): VwapProfileUi {
       ...DEF,
       ...raw,
       p: { ...VWAP_PROFILE_DEFAULTS, ...(raw.p ?? {}) },
-      rr: { ...VP_RR_DEFAULTS, ...(raw.rr ?? {}) },
+      rr: raw.rr && raw.rr.mode !== undefined ? { ...VP_RR_DEFAULTS, ...raw.rr } : { ...VP_RR_DEFAULTS },
     };
     if (!VP_SESSION_MODES.some((m) => m.id === s.session)) s.session = DEF.session;
     for (const k of ['vwapStyle', 'bandStyle', 'curStyle', 'prevStyle'] as const) if (!isStyle(s[k])) s[k] = DEF[k];
@@ -233,6 +234,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
     if (rrCache?.key !== rk) {
       rrCache = { key: rk, ...rrScan(bars, r, rowSize, S.p, S.rr, li, sessions) };
       fireAlerts(rrCache.boxes, bars, li);
+      firePlanAlerts(rrCache.check, r.current?.id ?? '');
     }
     return { boxes: rrCache.boxes.map((b) => (b.outcome === 'open' ? resolveBox({ ...b }, bars, li, li) : b)), check: rrCache.check };
   };
@@ -250,6 +252,35 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
         ts: Date.now(),
         level: 'signal',
         text: signalLine('VWAP + VP', app.feed?.symbol ?? '', b.dir, b.entry, b.stop, b.target, `${rrText()} · ${b.levels.join(' + ')}`),
+      });
+    }
+  };
+
+  /** The A+ limit order to rest now (limit mode, live only): once per side, level and session; first run only records. */
+  let planned: Set<string> | undefined;
+  const firePlanAlerts = (check: [RrSideCheck, RrSideCheck] | undefined, session: string) => {
+    if (S.rr.mode !== 'limit' || !check) return;
+    const first = !planned;
+    planned ??= new Set();
+    for (const sc of check) {
+      if (!sc.ok || !sc.plan) continue;
+      const id = `${session}|${sc.dir}|${sc.plan.level}`;
+      if (planned.has(id)) continue;
+      planned.add(id);
+      if (first || !S.rrAlerts || app.replaying || app.status.state !== 'live') continue;
+      const pl = sc.plan;
+      app.pushEvent({
+        ts: Date.now(),
+        level: 'signal',
+        text: signalLine(
+          'VWAP + VP',
+          app.feed?.symbol ?? '',
+          sc.dir,
+          pl.entry,
+          pl.stop,
+          pl.target,
+          `${sc.dir === 1 ? 'buy' : 'sell'} limit at ${pl.level} → ${pl.targetLevel} · ${rrText()} · pending`,
+        ),
       });
     }
   };
@@ -441,7 +472,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
         g.stroke();
         // Tag on the target side of the box.
         const res = b.outcome === 'win' ? ' ✓' : b.outcome === 'loss' ? ' ✕' : '';
-        const txt = `${b.dir === 1 ? '▲ Long' : '▼ Short'} ${rrText()} · ${b.levels.join('+')}${res}`;
+        const txt = `${b.dir === 1 ? '▲ Long' : '▼ Short'} ${rrText()} · ${b.levels.join('+')}${b.targetLevel ? ` → ${b.targetLevel}` : ''}${res}`;
         const w = g.measureText(txt).width + 8;
         const ty = b.dir === 1 ? Math.min(yE, yT) - 14 : Math.max(yE, yT) + 2;
         g.fillStyle = LABEL_BG;
@@ -456,6 +487,32 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
           tag('TP', b.target, S.rrWinColor);
           tag('Entry', b.entry, '#e6eaf2');
           tag('SL', b.stop, S.rrLossColor);
+        }
+      }
+      const check = cache?.check;
+      if (S.rr.mode === 'limit' && check && !boxes.some((b) => b.outcome === 'open')) {
+        for (const sc of check) {
+          const pl = sc.plan;
+          if (!sc.ok || !pl) continue;
+          const x0 = Math.max(0, xOf(li) - 8 * half);
+          const x1 = endX;
+          if (x1 - x0 < 4) continue;
+          const yE = tr.pToY(pl.entry);
+          const yT = tr.pToY(pl.target);
+          const yS = tr.pToY(pl.stop);
+          g.setLineDash([4, 3]);
+          g.fillStyle = rgba(S.rrWinColor, 0.08);
+          g.fillRect(x0, Math.min(yE, yT), x1 - x0, Math.abs(yT - yE));
+          g.fillStyle = rgba(S.rrLossColor, 0.08);
+          g.fillRect(x0, Math.min(yE, yS), x1 - x0, Math.abs(yS - yE));
+          g.strokeStyle = rgba(S.rrWinColor, 0.8);
+          g.strokeRect(x0 + 0.5, Math.min(yE, yT) + 0.5, x1 - x0 - 1, Math.abs(yT - yE));
+          g.strokeStyle = rgba(S.rrLossColor, 0.8);
+          g.strokeRect(x0 + 0.5, Math.min(yE, yS) + 0.5, x1 - x0 - 1, Math.abs(yS - yE));
+          g.setLineDash([]);
+          tag(sc.dir === 1 ? 'Buy limit' : 'Sell limit', pl.entry, '#e6eaf2');
+          tag(`TP ${pl.targetLevel}`, pl.target, S.rrWinColor);
+          tag('SL', pl.stop, S.rrLossColor);
         }
       }
     }
@@ -504,6 +561,16 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
 
   /** "✓ Wick into the level — low 19801 vs VAL 19802" lines of one side. */
   const ruleLines = (sc: RrSideCheck) => sc.rules.map((r) => `${r.pass ? '✓' : '✕'} ${r.label} — ${r.detail}`);
+  const sideHead = (sc: RrSideCheck) => {
+    const side = sc.dir === 1 ? '▲ LONG' : '▼ SHORT';
+    if (sc.plan && !Number.isFinite(sc.plan.target)) return `${side} · ${sc.dir === 1 ? 'buy' : 'sell'} limit at ${sc.plan.level} · no level ${sc.dir === 1 ? 'above' : 'below'} to target`;
+    if (sc.plan) {
+      const d = Math.max(0, Math.min(8, -Math.floor(Math.log10(app.grid?.rowSize || 0.01))));
+      const pl = sc.plan;
+      return `${side} · ${sc.dir === 1 ? 'buy' : 'sell'} limit ${pl.entry.toFixed(d)} at ${pl.level} → TP ${pl.target.toFixed(d)} (${pl.targetLevel}) · SL ${pl.stop.toFixed(d)}${sc.ok ? ' — A+' : ''}`;
+    }
+    return `${side}${sc.level ? ` at ${sc.level}` : ''}${sc.ok ? ' — A+ setup' : ''}`;
+  };
   const rulesHead = (check: [RrSideCheck, RrSideCheck]) => {
     const ready = check.filter((c) => c.ok).map((c) => (c.dir === 1 ? 'LONG' : 'SHORT'));
     return `VWAP + VP · ${rrText()} RR · ${ready.length ? `${ready.join(' + ')} READY` : 'waiting for an A+ setup'}`;
@@ -518,7 +585,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
       const head = rulesHead(check);
       const lines: Array<{ t: string; ok?: boolean; head?: boolean; dir?: 1 | -1 }> = [];
       for (const sc of sides) {
-        lines.push({ t: `${sc.dir === 1 ? '▲ LONG' : '▼ SHORT'}${sc.level ? ` at ${sc.level}` : ''}${sc.ok ? ' — A+ setup' : ''}`, head: true, dir: sc.dir, ok: sc.ok });
+        lines.push({ t: sideHead(sc), head: true, dir: sc.dir, ok: sc.ok });
         for (const r of sc.rules) lines.push({ t: `${r.pass ? '✓' : '✕'} ${r.label} — ${r.detail}`, ok: r.pass });
       }
       if (!sides.length) lines.push({ t: 'Longs and shorts are both switched off', ok: false });
@@ -622,7 +689,14 @@ ${num('mult', 'Deviation multiplier (σ)', '0.1', '0')}${num('valueAreaPct', 'Va
 <div class="vpw-row vpw-chips">${chk('rrOn', 'Show RR box')}${rchk('longs', 'Longs')}${rchk('shorts', 'Shorts')}${chk('rrAlerts', 'Alerts')}${rchk('requireRoom', 'Clear path to target')}${chk('showChecklist', 'Rules checker')}</div>
 <label class="vpw-row"><span>Boxes &amp; performance over (sessions)</span><input type="number" step="1" min="1" max="200" data-vpw="rrSessions" value="${S.rrSessions}"></label>
 ${perfPanelSettingsHtml('vwap-profile')}
-<div class="vpw-note">Drawn when a closed candle trades into ${S.rr.minConfluence}+ independent levels stacked together (session value area, previous session, VWAP, σ band — each counts once) and closes back away from them in its own direction, with the stop no wider than the max. Entry = that close, stop = beyond the wick, target = ${esc(rrText())}. One box at a time.</div>
+<label class="vpw-row"><span>Entry</span><select data-vpw="rr.mode">${VP_RR_MODES.map((m) => `<option value="${m.id}" ${S.rr.mode === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
+${
+  S.rr.mode === 'limit'
+    ? `<div class="vpw-note">Price has been on the far side of a level and comes back to it: a limit order rests AT the level (POC, VAL, PD VAL, VWAP…). Target = the next level in the trade's direction, ${S.rr.targetFrontRows} row(s) in front of it; stop = the same distance on the other side (${esc(rrText())}). The order to rest now is drawn dashed at the live bar. One box at a time.</div>
+<div class="vpw-grid2">${rnum('targetFrontRows', 'Target in front of next level (rows)', '1', '0')}${rnum('minRewardRows', 'Min distance to target (rows)', '1', '0')}${rnum('minRiskAtr', 'Min stop (× ATR 14, 0 = off)', '0.25', '0')}</div>`
+    : ''
+}
+<div class="vpw-note"${S.rr.mode === 'limit' ? ' style="display:none"' : ''}>Drawn when a closed candle trades into ${S.rr.minConfluence}+ independent levels stacked together (session value area, previous session, VWAP, σ band — each counts once) and closes back away from them in its own direction, with the stop no wider than the max. Entry = that close, stop = beyond the wick, target = ${esc(rrText())}. One box at a time.</div>
 <div class="vpw-grid2">${rnum('rr', 'Reward : risk (1 = 1:1)', '0.25', '0.25')}${rnum('minConfluence', 'Independent levels stacked', '1', '1')}${rnum('maxRiskSd', 'Max stop (× σ, 0 = no limit)', '0.25', '0')}${rnum('tolRows', 'Stack / touch tolerance (rows)', '1', '0')}${rnum('stopRows', 'Stop beyond wick (rows)', '1', '0')}${rnum('minSessionBars', 'Session bars before VA counts', '1', '1')}</div>
 <div class="vpw-row vpw-chips">${rchk('useVa', 'VAH / VAL / POC')}${rchk('usePrev', 'pVAH / pVAL / pPOC')}${rchk('useVwap', 'VWAP')}${rchk('useBands', '±σ')}${col('rrWinColor', 'Target')}${col('rrLossColor', 'Stop')}</div>
 ${
@@ -679,7 +753,7 @@ ${boxes.length ? `<table class="vpw-t"><tr><th>Side</th><th>Levels</th><th>Entry
   const rulesHtml = (check: [RrSideCheck, RrSideCheck] | undefined) => {
     if (!S.rrOn || !check) return '';
     const col = (sc: RrSideCheck) =>
-      `<div class="vpw-rules"><div class="${sc.dir === 1 ? 'vpw-up' : 'vpw-dn'}"><b>${sc.dir === 1 ? '▲ LONG' : '▼ SHORT'}${sc.level ? ` at ${esc(sc.level)}` : ''}</b>${sc.ok ? ' <span class="vpw-ready">A+ READY</span>' : ''}</div>${sc.rules
+      `<div class="vpw-rules"><div class="${sc.dir === 1 ? 'vpw-up' : 'vpw-dn'}"><b>${esc(sideHead(sc).replace(/ — A\+( setup)?$/, ''))}</b>${sc.ok ? ' <span class="vpw-ready">A+ READY</span>' : ''}</div>${sc.rules
         .map((r) => `<div class="${r.pass ? 'vpw-pass' : 'vpw-fail'}">${r.pass ? '✓' : '✕'} ${esc(r.label)} <span class="vpw-muted">${esc(r.detail)}</span></div>`)
         .join('')}</div>`;
     return `<div class="vpw-h">RULES CHECK · latest closed candle</div><div class="vpw-grid2">${col(check[0])}${col(check[1])}</div>`;
@@ -700,11 +774,12 @@ ${boxes.length ? `<table class="vpw-t"><tr><th>Side</th><th>Levels</th><th>Entry
       const rk = k.slice(3) as keyof VpRrParams;
       const RR = S.rr as unknown as Record<string, unknown>;
       if (el instanceof HTMLInputElement && el.type === 'checkbox') RR[rk] = el.checked;
+      else if (rk === 'mode') RR[rk] = el.value === 'rejection' ? 'rejection' : 'limit';
       else {
         const v = Number(el.value);
         if (!Number.isFinite(v) || v < 0) return;
         if ((rk === 'rr' && v <= 0) || ((rk === 'minConfluence' || rk === 'minSessionBars') && v < 1)) return;
-        RR[rk] = rk === 'rr' || rk === 'maxRiskSd' ? v : Math.floor(v);
+        RR[rk] = rk === 'rr' || rk === 'maxRiskSd' || rk === 'minRiskAtr' ? v : Math.floor(v);
       }
     } else if (el instanceof HTMLInputElement && el.type === 'checkbox') R[k] = el.checked;
     else if (el instanceof HTMLInputElement && el.type === 'number') {

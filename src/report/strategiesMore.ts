@@ -313,7 +313,8 @@ export const MORE_STRATEGIES: ReportStrategy[] = [
     about: () => {
       const S = loadVwapProfileUi();
       const sides = S.rr.longs && S.rr.shorts ? 'longs + shorts' : S.rr.longs ? 'longs only' : S.rr.shorts ? 'shorts only' : 'no side switched on';
-      return `Rejection of ${S.rr.minConfluence}+ stacked levels (VAH/VAL/POC, previous session, VWAP, ±σ) → 1:${S.rr.rr} box, ${sides}. Your VWAP + VP settings.`;
+      const how = S.rr.mode === 'rejection' ? `Rejection of ${S.rr.minConfluence}+ stacked levels` : 'Limit at the level on the retest, target the next level';
+      return `${how} (VAH/VAL/POC, previous session, VWAP, ±σ) → 1:${S.rr.rr} box, ${sides}. Your VWAP + VP settings.`;
     },
     defaultTf: 5 * M,
     tfProblem: (tf) => (tf <= H ? '' : 'needs a timeframe of 1h or below (session profile)'),
