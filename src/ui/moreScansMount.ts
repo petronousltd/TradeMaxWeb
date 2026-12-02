@@ -28,6 +28,10 @@ import { loadVwapProfileUi } from './vwapProfileMount';
 import { szsScanBars } from '../indicators/szsScan';
 import { loadSzsModelUi } from './szsModelMount';
 import { clcScanBars } from '../indicators/clcScan';
+import { dolScanBars } from '../indicators/dolScan';
+import { loadDolModelUi } from './dolModelMount';
+import { driftVwapScanBars } from '../indicators/driftVwapScan';
+import { loadDriftVwapUi } from './driftVwapMount';
 import { clcSpec, loadClcModelUi } from './clcModelMount';
 
 const M = 60_000;
@@ -205,5 +209,64 @@ export function mountClcScan(ctx: { app: OrderflowApp }): void {
       const ui = loadClcModelUi();
       return clcScanBars(bars, ui.p, clcSpec(app, ui));
     },
+  });
+}
+
+/** Drift VWAP Pullback on many markets (New York session: US index / metal futures and US stocks). */
+export function mountDriftVwapScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'drift-vwap-scan',
+    storeKey: 'trademax.driftVwapScan.v1',
+    title: '🔎 Drift VWAP scan — 15m VWAP drift · first pullback candle · market at the next open',
+    anchorBtnId: 'driftVwapBtn',
+    btnId: 'driftVwapScanBtn',
+    btnLabel: 'Drift VWAP scan',
+    btnTitle: 'Drift VWAP Pullback on many assets: markets in an up / down drift waiting for the first pullback candle, fresh signals (market order at the next open), trades in progress, TP / SL and each asset’s record; auto refresh and alerts',
+    onClass: 'dv-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'Drift VWAP scan',
+    tfOk: (tf) => tf <= 15 * M,
+    shows: shows([
+      ['drift', 'In a drift, a signal or in trade', (h) => h.rank >= 5],
+      ['signal', 'Signal or in trade', (h) => h.rank >= 6],
+    ]),
+    note: () => {
+      const p = loadDriftVwapUi().p;
+      const u = p.unit === 'pct' ? '%' : p.unit === 'points' ? ' points' : '× ATR';
+      return `Your Drift VWAP settings apply (drift ≥ ${p.minMovePct}% over ${p.lookbackMin} min, stop ${p.stop}${u}, targets ${p.tpLong} / ${p.tpShort}${u}, ${p.maxTrades} trades / ${p.maxLosses} losses a day; right-click the Drift VWAP button). New York session times (09:30 VWAP anchor): meant for US index / metal futures and US stocks — 24 h crypto is scanned in the same NY hours. Built for 1m–15m. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => driftVwapScanBars(bars, loadDriftVwapUi().p),
+  });
+}
+
+/** DOL Model (NY AM draw on liquidity) on many markets. */
+export function mountDolScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'dol-scan',
+    storeKey: 'trademax.dolScan.v1',
+    title: '🔎 DOL scan — NY AM draw on liquidity · manipulation · IFVG · first FVG in discount',
+    anchorBtnId: 'dolModelBtn',
+    btnId: 'dolScanBtn',
+    btnLabel: 'DOL scan',
+    btnTitle: 'DOL Model on many assets: each asset’s draw on liquidity, manipulation legs, IFVGs, armed first-FVG entries, trades in progress, TP / SL and each asset’s record; auto refresh and alerts',
+    onClass: 'dol-on',
+    defaultTf: 5 * M,
+    bars: 3000,
+    alertName: 'DOL scan',
+    tfOk: (tf) => tf <= 15 * M,
+    shows: shows([
+      ['setup', 'Setup building, armed or in trade', (h) => h.rank >= 5],
+      ['armed', 'Armed or in trade', (h) => h.rank >= 6],
+    ]),
+    note: () => {
+      const p = loadDolModelUi().p;
+      return `Your DOL Model settings apply (right-click the DOL Model button). A scan sees one market at a time, so there is no SMT peer: SMT ${p.smt === 'off' ? 'is off' : 'counts as a bonus only'} here. New York AM session: meant for US index / metal futures and FX. Built for 1m–15m. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => dolScanBars(bars, loadDolModelUi().p),
   });
 }
