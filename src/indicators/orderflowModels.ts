@@ -121,6 +121,10 @@ export interface OfStatus {
   /** The model could trigger on the next candle. */
   ready: boolean;
   text: string;
+  /** The side of the forming setup (the trade's direction), when one is forming. */
+  dir?: 1 | -1;
+  /** Index of the bar the forming setup started on (poke / zone touch / close beyond the band): a stable key. */
+  at?: number;
 }
 
 export interface OfResult {
@@ -525,7 +529,7 @@ export function runOfModels(
       ready = pk.back === li;
       text = `poke ${side === -1 ? `above pVAH ${f(pL.vah)}` : `below pVAL ${f(pL.val)}`} to ${f(pk.ext)} · CVD divergence ${pk.div ? '✓' : '✕'} · ${pk.back !== undefined ? 'closed back inside — next candle confirms' : 'waiting for a close back inside'}`;
     } else text = `waiting for a poke above pVAH ${f(pL.vah)} or below pVAL ${f(pL.val)}`;
-    status.push({ model: 'm1', ready, text });
+    status.push({ model: 'm1', ready, text, ...(pk ? { dir: side as 1 | -1, at: pk.start } : {}) });
   }
   if (p.m2) {
     const trend = touch[1] ? 1 : -1;
@@ -535,21 +539,24 @@ export function runOfModels(
     else if (t) text = `${t.name} ${f(t.z)} reached · counter candles ${t.counter}/2 · CVD ${(trend === 1 ? cvd[li] < t.cvd0 : cvd[li] > t.cvd0) ? 'turning ✓' : 'not turning yet'}`;
     else if (p.gate && dayBias === 0) text = offText('not a directional day');
     else text = `${dayBias === 1 ? 'up' : dayBias === -1 ? 'down' : 'no'} day · waiting for a zone (psych every ${step}${pL ? ', previous-session levels' : ''})`;
-    status.push({ model: 'm2', ready: !!t && t.counter === 1, text });
+    status.push({ model: 'm2', ready: !!t && t.counter === 1, text, ...(t ? { dir: (trend === 1 ? -1 : 1) as 1 | -1, at: t.i } : {}) });
   }
   if (p.m3) {
     let text: string;
     let ready = false;
+    let m3dir: 1 | -1 | undefined;
     if (p.gate && cond.kind !== 'balance') text = offText(`${cond.text}; balance only`);
     else if (li >= 0 && busy.m3 >= li) text = 'a box is open';
     else if (li >= 0 && bars[li].close > up2[li]) {
       ready = true;
+      m3dir = -1;
       text = `closed above +${p.m3Sd}σ ${f(up2[li])} — next candle must reverse with sellers`;
     } else if (li >= 0 && bars[li].close < lo2[li]) {
       ready = true;
+      m3dir = 1;
       text = `closed below −${p.m3Sd}σ ${f(lo2[li])} — next candle must reverse with buyers`;
     } else text = `waiting for a close outside ±${p.m3Sd}σ`;
-    status.push({ model: 'm3', ready, text });
+    status.push({ model: 'm3', ready, text, ...(m3dir ? { dir: m3dir, at: li } : {}) });
   }
   const lastCond = sess.length ? condOf(sess.length - 1) : { kind: 'unknown' as const, sessions: 0, text: 'Condition: no session yet' };
   return { setups, delta, cvd, approxShare: n ? approx / n : 0, condition: lastCond, psychStep: step, up2, lo2, up1, lo1, status };

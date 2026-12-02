@@ -477,12 +477,12 @@ export function mountOfModels(ctx: { app: OrderflowApp; chart: ChartView }): voi
       )
       .join('');
     const html = `<div class="ofm-win">
-<div class="ofm-row"><label><input type="checkbox" data-ofm="on" ${S.on ? 'checked' : ''}> Show on the chart</label>${chk('alerts', 'Alerts')}</div>
+<div class="ofm-row"><label><input type="checkbox" data-ofm="on" ${S.on ? 'checked' : ''}> Show on the chart</label>${chk('alerts', 'Alerts')}<button data-ofm-act="scan" title="Scan many markets with these settings">🔎 OF Models scan</button></div>
 <div class="ofm-note">Three order-flow models gated by the market condition. <b>Balance</b> (the last sessions' value areas overlap): M1 failed auction at the previous value area → POC; M3 close beyond ±${S.of.m3Sd}σ → ±${S.of.m3TargetSd}σ. <b>Directional day</b> (beyond the previous value with VWAP sloping, or value trending): M2 sweep of a business zone, counter-trend to the nearest swing.</div>
 <div class="ofm-note">Liquidity: psychological levels${of ? ` (every ${of.psychStep})` : ''} and the previous session's levels stand in for resting liquidity — the order-book heatmap keeps no history, so it cannot be detected or tested on. Δ / CVD: from the footprint where the feed has one, else estimated from each bar${of ? ` (${Math.round(of.approxShare * 100)} % of bars now)` : ''}.</div>
 <div class="ofm-h">MODELS</div>
 <div class="ofm-row ofm-chips">${ochk('m1', 'M1 Failed auction')}${ochk('m2', 'M2 Liquidity sweep')}${ochk('m3', 'M3 2σ fade')}${ochk('gate', 'Market-condition gate')}${ochk('m1Divergence', 'M1 needs CVD divergence')}</div>
-<div class="ofm-grid2">${onum('m1MinRR', 'M1 min R:R to POC', '0.1', '0')}<label class="ofm-row"><span>M1 stop</span><select data-ofm="of.m1Stop"><option value="conservative" ${S.of.m1Stop === 'conservative' ? 'selected' : ''}>Beyond the poke</option><option value="aggressive" ${S.of.m1Stop === 'aggressive' ? 'selected' : ''}>Close-back candle</option></select></label>${onum('m2MinRR', 'M2 min R:R', '0.5', '0')}${onum('m2StopAtr', 'M2 stop beyond zone (× ATR)', '0.05', '0')}${onum('m2Window', 'M2 bars to the 2nd counter candle', '1', '2')}${onum('m3Sd', 'M3 entry band (σ)', '0.25', '0.5')}${onum('m3TargetSd', 'M3 target band (σ)', '0.25', '0')}${onum('m3StopPct', 'M3 stop beyond wick (% of candle)', '5', '0')}${onum('m3MinRR', 'M3 min R:R', '0.1', '0')}</div>
+<div class="ofm-grid2">${onum('m1MinRR', 'M1 min R:R to POC', '0.1', '0')}<label class="ofm-row"><span>M1 stop</span><select data-ofm="of.m1Stop"><option value="conservative" ${S.of.m1Stop === 'conservative' ? 'selected' : ''}>Beyond the poke</option><option value="aggressive" ${S.of.m1Stop === 'aggressive' ? 'selected' : ''}>Close-back candle</option></select></label>${onum('m2MinRR', 'M2 min R:R', '0.5', '0')}${onum('m2StopAtr', 'M2 stop beyond zone (× ATR)', '0.05', '0')}${onum('m2Window', 'M2 bars to the 2nd counter candle', '1', '2')}${onum('m3Sd', 'M3 entry band (σ)', '0.25', '0.5')}${onum('m3TargetSd', 'M3 target band (σ)', '0.25', '0')}${onum('m3StopPct', 'M3 stop beyond wick (% of candle)', '5', '0')}${onum('m3MinRR', 'M3 min R:R', '0.1', '0')}${onum('m1Window', 'M1 CVD look-back (bars)', '1', '2')}${onum('m1MaxPoke', 'M1 poke accepted after (bars)', '1', '1')}${onum('pivot', 'M2 swing pivot (bars each side)', '1', '1')}${onum('tolRows', 'Touch tolerance (rows)', '1', '0')}</div>
 <div class="ofm-h">MARKET CONDITION &amp; LEVELS</div>
 <label class="ofm-row"><span>Session</span><select data-ofm="session">${VP_SESSION_MODES.map((m) => `<option value="${m.id}" ${S.session === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
 ${
@@ -490,7 +490,8 @@ ${
     ? `<label class="ofm-row"><span>Time zone (IANA)</span><input type="text" data-ofm="customTz" value="${esc(S.customTz)}"></label><label class="ofm-row"><span>Start (HH:MM)</span><input type="text" data-ofm="customStart" value="${esc(S.customStart)}"></label><label class="ofm-row"><span>Length (hours)</span><input type="number" step="0.5" min="0.5" max="24" data-ofm="customHours" value="${S.customHours}"></label>`
     : ''
 }
-<div class="ofm-grid2">${onum('conditionSessions', 'Sessions compared', '1', '2')}${onum('overlapMin', 'Value areas overlap by (0–1)', '0.05', '0')}${onum('psychStep', 'Psych step (0 = auto)', 'any', '0')}<label class="ofm-row"><span>Value area (%)</span><input type="number" step="1" min="1" max="100" data-ofm="p.valueAreaPct" value="${S.p.valueAreaPct}"></label></div>
+<div class="ofm-grid2">${onum('conditionSessions', 'Sessions compared', '1', '2')}${onum('overlapMin', 'Value areas overlap by (0–1)', '0.05', '0')}${onum('psychStep', 'Psych step (0 = auto)', 'any', '0')}<label class="ofm-row"><span>Value area (%)</span><input type="number" step="1" min="1" max="100" data-ofm="p.valueAreaPct" value="${S.p.valueAreaPct}"></label><label class="ofm-row"><span>Profile row size (× chart row)</span><input type="number" step="1" min="1" data-ofm="p.rowsPerBin" value="${S.p.rowsPerBin}"></label></div>
+<div class="ofm-note">The indicator runs on the chart's timeframe; the scanner has its own timeframe (🔎 OF scan).</div>
 <div class="ofm-h">DISPLAY</div>
 <div class="ofm-row ofm-chips">${chk('showBands', 'VWAP ±σ bands')}${chk('showValue', 'Previous value area')}${chk('showPsych', 'Psych levels')}${chk('showCondition', 'Condition badge')}${chk('showChecklist', 'Rules checker')}</div>
 <div class="ofm-row ofm-chips">${col('winColor', 'Target')}${col('lossColor', 'Stop')}${col('bandColor', 'Bands')}${col('valueColor', 'Value area')}</div>
@@ -506,6 +507,10 @@ ${recent ? `<table class="ofm-t"><tr><th>Model</th><th>Side</th><th>Entry</th><t
 <div class="ofm-note">Entries are decided on closed candles only (no repaint). A stop and a target touched by the same candle count as a loss. Signals only.</div></div>`;
     for (const b of bodies) b.innerHTML = html;
   };
+  const onClick = (e: Event) => {
+    if ((e.target as HTMLElement).closest<HTMLElement>('[data-ofm-act]')?.dataset.ofmAct === 'scan')
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'of-models-scan' } }));
+  };
   const onWin = (e: Event) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const k = el.dataset.ofm;
@@ -519,12 +524,17 @@ ${recent ? `<table class="ofm-t"><tr><th>Model</th><th>Side</th><th>Entry</th><t
       else {
         const v = Number(el.value);
         if (!Number.isFinite(v) || v < 0) return;
-        O[ok] = ok === 'conditionSessions' ? Math.max(2, Math.floor(v)) : ok === 'm2Window' ? Math.max(2, Math.floor(v)) : v;
+        O[ok] = ok === 'conditionSessions' || ok === 'm2Window' || ok === 'm1Window' ? Math.max(2, Math.floor(v)) : ok === 'pivot' || ok === 'm1MaxPoke' ? Math.max(1, Math.floor(v)) : v;
       }
     } else if (k.startsWith('p.')) {
       const v = Number(el.value);
-      if (!(Number.isFinite(v) && v >= 1 && v <= 100)) return;
-      S.p.valueAreaPct = v;
+      if (k === 'p.rowsPerBin') {
+        if (!(Number.isFinite(v) && v >= 1)) return;
+        S.p.rowsPerBin = Math.floor(v);
+      } else {
+        if (!(Number.isFinite(v) && v >= 1 && v <= 100)) return;
+        S.p.valueAreaPct = v;
+      }
     } else if (el instanceof HTMLInputElement && el.type === 'checkbox') R[k] = el.checked;
     else if (el instanceof HTMLInputElement && el.type === 'number') {
       const v = Number(el.value);
@@ -569,9 +579,11 @@ ${recent ? `<table class="ofm-t"><tr><th>Model</th><th>Side</th><th>Entry</th><t
           bodies.add(body);
           render();
           body.addEventListener('change', onWin);
+          body.addEventListener('click', onClick);
           return () => {
             bodies.delete(body);
             body.removeEventListener('change', onWin);
+            body.removeEventListener('click', onClick);
           };
         },
       },

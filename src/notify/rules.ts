@@ -46,7 +46,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'Sweeps & IFVGs', match: /^(Sweeps \+ IFVG|IFVG scan) ·/ },
   { name: 'Key Levels', match: /^Key Levels ·/ },
   { name: 'VWAP + VP', match: /^VWAP \+ VP ·/ },
-  { name: 'OF Models', match: /^OF Models ·/ },
+  { name: 'OF Models', match: /^OF Models (scan )?·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
   { name: 'BOE scalp', match: /^BOE (scan )?·/ },
@@ -83,6 +83,10 @@ export interface StrategyEventDef {
 }
 /** Strategies whose alerts have stages the user can pick (Monitor tab chips under the strategy). */
 export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
+  'OF Models': [
+    { id: 'pending', label: 'Setup forming (not in trade yet)', match: /· PENDING ·/ },
+    { id: 'live', label: 'Entry triggered', match: /· (BUY|SELL) @ / },
+  ],
   'POI·CISD': [
     { id: 'leg', label: 'HTF break of structure', match: /"event":"PC_LEG"/ },
     { id: 'mit', label: 'POI mitigated', match: /"event":"PC_MITIGATED"/ },
