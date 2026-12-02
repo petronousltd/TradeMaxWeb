@@ -343,6 +343,7 @@ export const BASE_INPUTS: StrategyInputs[] = [
           bool('asia', 'Asia session'),
           num('pivot', 'Swing size (bars each side)', 1, 1),
           num('stopBuf', 'Stop buffer (× ATR)', 0, 0.05),
+          num('minRR', 'Minimum reward : risk (target ÷ stop distance)', 0, 0.1),
           num('maxWait', 'Wait for the continuation (phase-TF bars)', 1, 1),
           num('maxHold', 'Max bars in trade', 1, 1),
         ],

@@ -223,8 +223,8 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
       }
     }
     // Card: the trend alignment and the newest setup's phase.
-    const last = r.setups[r.setups.length - 1];
-    const live = last && (last.phase === 'indication' || last.phase === 'correction' || last.phase === 'open') ? last : undefined;
+    // The newest setup that is still live (an older one may still be running after a newer one finished).
+    const live = [...r.setups].reverse().find((x) => x.phase === 'indication' || x.phase === 'correction' || x.phase === 'open');
     const sess = iccSession(t[li]);
     const lines = [
       `ICC · ${Math.round(S.p.htfMs / 3_600_000)}H ${trendTxt(r.trend.htf[li])} · ${Math.round(S.p.structMs / 3_600_000)}H ${trendTxt(r.trend.struct[li])} · 15m ${trendTxt(r.trend.m15[li])} · chart ${trendTxt(r.trend.base[li])}`,
@@ -280,7 +280,7 @@ ${num('partialPct', 'Part off at halfway, %', p.partialPct)}
 ${chk('news', 'No entries around high-impact USD news', S.news)}
 ${num('newsMin', 'News window ± minutes', S.newsMin)}
 <details><summary class="icc-h">Chosen settings (the video gives no numbers)</summary>
-${num('pivot', 'Swing size (bars each side)', p.pivot)}${num('stopBuf', 'Stop buffer (× ATR)', p.stopBuf)}${num('maxWait', 'Wait for the continuation (phase-TF bars)', p.maxWait)}${num('maxHold', 'Max bars in trade', p.maxHold)}</details>
+${num('pivot', 'Swing size (bars each side)', p.pivot)}${num('stopBuf', 'Stop buffer (× ATR)', p.stopBuf)}${num('minRR', 'Minimum reward : risk (target ÷ stop distance)', p.minRR)}${num('maxWait', 'Wait for the continuation (phase-TF bars)', p.maxWait)}${num('maxHold', 'Max bars in trade', p.maxHold)}</details>
 ${
   c
     ? `<div class="icc-h">Results on ${c.t.length} closed bars</div>

@@ -31,6 +31,8 @@ export interface IccParams {
   entry: 'break' | 'close';
   stop: 'swing' | 'half';
   stopBuf: number;
+  /** Minimum reward : risk (target distance / stop distance) for a continuation entry; below it the setup is skipped. */
+  minRR: number;
   partial: boolean;
   partialPct: number;
   london: boolean;
@@ -54,6 +56,7 @@ export const ICC_DEFAULTS: IccParams = {
   entry: 'break',
   stop: 'swing',
   stopBuf: 0.1,
+  minRR: 1,
   partial: true,
   partialPct: 50,
   london: true,
@@ -90,6 +93,12 @@ export interface IccSetup {
   exitPx?: number;
   r?: number;
   partialDone?: boolean;
+  /**
+   * The entry bar also reached beyond the correction extreme: 'before' = it opened beyond the stop, so the dip came
+   * first (part of the correction; the stop moved past it); 'after' = the order inside the bar is unknown, counted as
+   * stopped on the entry bar (conservative).
+   */
+  dip?: 'before' | 'after';
   phase: IccPhase;
   note?: string;
 }
@@ -100,6 +109,8 @@ export interface IccResult {
   /** Trend per base bar (+1 / −1 / 0) on the HTF, struct TF, 15m and base TF (closed bars only). */
   trend: { htf: number[]; struct: number[]; m15: number[]; base: number[] };
   baseMs: number;
+  /** ATR 14 of the base bars (the stop buffer uses it). */
+  atr: number[];
   stats: { setups: number; trades: number; wins: number; losses: number; winRate: number; avgR: number; totalR: number };
 }
 
@@ -151,6 +162,24 @@ export function trendAt(sw: { hi: ReadonlyArray<{ conf: number; p: number }>; lo
   if (h2 < h1 && l2 < l1) return -1;
   return 0;
 }
+/**
+ * trendAt for a non-decreasing series of TF bar indices, in one pass (swings are ordered by confirmation, so two
+ * pointers replace the per-bar filtering): same result as ks.map((k) => trendAt(sw, k)).
+ */
+export function trendSeries(sw: { hi: ReadonlyArray<{ conf: number; p: number }>; lo: ReadonlyArray<{ conf: number; p: number }> }, ks: readonly number[]): number[] {
+  const out = new Array<number>(ks.length).fill(0);
+  let a = 0;
+  let z = 0;
+  for (let i = 0; i < ks.length; i++) {
+    const k = ks[i];
+    while (a < sw.hi.length && sw.hi[a].conf <= k) a++;
+    while (z < sw.lo.length && sw.lo[z].conf <= k) z++;
+    if (a < 2 || z < 2) continue;
+    const h2 = sw.hi[a - 1].p, h1 = sw.hi[a - 2].p, l2 = sw.lo[z - 1].p, l1 = sw.lo[z - 2].p;
+    out[i] = h2 > h1 && l2 > l1 ? 1 : h2 < h1 && l2 < l1 ? -1 : 0;
+  }
+  return out;
+}
 
 function atr14(b: readonly AlcBar[]): number[] {
   const out: number[] = [];
@@ -178,13 +207,17 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
   };
   const S = tf(P.structMs), Hh = tf(P.htfMs), M = tf(900_000);
   const baseSw = swings(b, P.pivot);
-  const trend = { htf: new Array<number>(n).fill(0), struct: new Array<number>(n).fill(0), m15: new Array<number>(n).fill(0), base: new Array<number>(n).fill(0) };
-  for (let i = 0; i < n; i++) {
-    trend.htf[i] = trendAt(Hh.sw, Hh.of[i] - 1);
-    trend.struct[i] = trendAt(S.sw, S.of[i] - 1);
-    trend.m15[i] = trendAt(M.sw, M.of[i] - 1);
-    trend.base[i] = trendAt(baseSw, i - 1);
-  }
+  // Trend per base bar from the swings confirmed by the last closed bar of each TF (one pass each, O(bars + swings)).
+  const prevOf = (of: readonly number[]) => of.map((x) => x - 1);
+  const trend = {
+    htf: trendSeries(Hh.sw, prevOf(Hh.of)),
+    struct: trendSeries(S.sw, prevOf(S.of)),
+    m15: trendSeries(M.sw, prevOf(M.of)),
+    base: trendSeries(
+      baseSw,
+      b.map((_, i) => i - 1),
+    ),
+  };
   const lvl = (s: Swing) => (P.level === 'body' ? s.body : s.p);
   const inSession = (t: number) => {
     const s = iccSession(t);
@@ -204,10 +237,12 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
   };
 
   const setups: IccSetup[] = [];
+  // Every indication (both directions) first; then one setup at a time in indication order (a shared busy flag:
+  // a long and a short are never live together).
+  const found: IccSetup[] = [];
   for (const dir of [1, -1] as const) {
     const breaks = dir === 1 ? S.sw.hi : S.sw.lo; // H1 for longs (L1 for shorts): the swing that gets broken
     const bases = dir === 1 ? S.sw.lo : S.sw.hi; // L1 for longs: the swing before it
-    let busyUntil = -1;
     for (const h1 of breaks) {
       const l1 = [...bases].reverse().find((x) => x.i < h1.i);
       if (!l1) continue;
@@ -227,11 +262,16 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
       for (let j = h1.i + 1; j <= k; j++) guard = dir === 1 ? Math.min(guard, S.bars[j].l) : Math.max(guard, S.bars[j].h);
       if (!(dir === 1 ? guard > l1.p : guard < l1.p)) continue;
       const iInd = firstBaseOf(k);
-      if (iInd >= n || iInd <= busyUntil) continue;
-      const su: IccSetup = { dir, s1: { i: l1.i, p: l1.p }, s2: { i: h1.i, p: h1.p }, guard, loi, iInd, extreme: dir === 1 ? S.bars[k].h : S.bars[k].l, phase: 'indication' };
-      busyUntil = simulate(su);
-      setups.push(su);
+      if (iInd >= n) continue;
+      found.push({ dir, s1: { i: l1.i, p: l1.p }, s2: { i: h1.i, p: h1.p }, guard, loi, iInd, extreme: dir === 1 ? S.bars[k].h : S.bars[k].l, phase: 'indication' });
     }
+  }
+  found.sort((a, z) => a.iInd - z.iInd || a.s2.i - z.s2.i || z.dir - a.dir);
+  let busyUntil = -1;
+  for (const su of found) {
+    if (su.iInd <= busyUntil) continue;
+    busyUntil = simulate(su);
+    setups.push(su);
   }
 
   function simulate(su: IccSetup): number {
@@ -287,23 +327,52 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
             su.iExit = i;
             return i;
           }
-          const swingStop = su.corrExtreme! - d * P.stopBuf * atr[i];
-          const stop = P.stop === 'swing' ? swingStop : (fill + swingStop) / 2;
-          if (d * (fill - stop) > 0) {
+          const stopOf = (cx: number) => {
+            const sw = cx - d * P.stopBuf * atr[i];
+            return P.stop === 'swing' ? sw : (fill + sw) / 2;
+          };
+          let stop = stopOf(su.corrExtreme!);
+          // Entry-bar dip convention (break entries): the entry bar also reaches the stop. Inside one OHLC bar the order
+          // of the dip and the break is unknown, so it counts as stopped (conservative) — unless the bar OPENED at or
+          // beyond the stop: then the dip provably came first, it is part of the correction, and the stop moves past it.
+          let dip: IccSetup['dip'];
+          if (P.entry === 'break' && (d === 1 ? x.l <= stop : x.h >= stop)) {
+            if (d === 1 ? x.o <= stop : x.o >= stop) {
+              dip = 'before';
+              su.corrExtreme = d === 1 ? Math.min(su.corrExtreme!, x.l) : Math.max(su.corrExtreme!, x.h);
+              stop = stopOf(su.corrExtreme);
+            } else dip = 'after';
+          }
+          const risk = d * (fill - stop);
+          if (risk > 0 && (d * (su.extreme - fill)) / risk < P.minRR) {
+            su.phase = 'missed';
+            su.note = `reward : risk ${((d * (su.extreme - fill)) / risk).toFixed(2)} < ${P.minRR}`;
+            su.iExit = i;
+            return i;
+          }
+          if (risk > 0) {
             su.iEntry = i;
             su.entry = fill;
             su.stop = stop;
             su.target = su.extreme;
             su.half = (fill + su.extreme) / 2;
             su.phase = 'open';
-            // Conservative: a stop entry whose own bar also reaches the stop is a loss.
-            if (P.entry === 'break' && (d === 1 ? x.l <= stop : x.h >= stop)) return finish(su, i, stop, 'loss');
+            if (dip) su.dip = dip;
+            if (dip === 'before') su.note = 'entry bar opened below the correction low: stop moved past its low';
+            if (dip === 'after') {
+              su.note = 'entry bar also reached the stop (order inside the bar unknown): counted as stopped';
+              return finish(su, i, stop, 'loss');
+            }
             continue;
           }
         }
-        // Track the correction extreme (the stop) and the small-TF break of structure.
-        su.corrExtreme = d === 1 ? Math.min(su.corrExtreme!, x.l) : Math.max(su.corrExtreme!, x.h);
-        if (P.ltfConfirm && su.iShift === undefined) {
+        // Track the correction extreme (the stop) and the small-TF break of structure; a new correction extreme
+        // cancels an earlier shift (a new one must form after it).
+        const cx = d === 1 ? Math.min(su.corrExtreme!, x.l) : Math.max(su.corrExtreme!, x.h);
+        const newX = cx !== su.corrExtreme;
+        if (newX) su.iShift = undefined;
+        su.corrExtreme = cx;
+        if (P.ltfConfirm && su.iShift === undefined && !newX) {
           // The latest base swing against the trend that formed after the correction began (a lower high in a pullback).
           const opp = d === 1 ? baseSw.hi : baseSw.lo;
           let sh: Swing | undefined;
@@ -348,6 +417,7 @@ export function runIcc(b: readonly AlcBar[], params: Partial<IccParams> = {}): I
     struct: S.bars,
     trend,
     baseMs,
+    atr,
     stats: { setups: setups.length, trades: done.length, wins, losses: done.length - wins, winRate: done.length ? (100 * wins) / done.length : NaN, avgR: done.length ? totalR / done.length : NaN, totalR },
   };
 }

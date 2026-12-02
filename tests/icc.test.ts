@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AlcBar } from '../src/indicators/alchemist';
-import { iccSession, runIcc, trendAt } from '../src/indicators/icc';
+import { ICC_DEFAULTS, iccSession, runIcc, trendAt, trendSeries } from '../src/indicators/icc';
+import { iccScanBars } from '../src/indicators/iccScan';
 
 const H1 = 3_600_000;
 const T0 = Date.UTC(2026, 0, 5, 13);
@@ -121,5 +122,86 @@ describe('ICC — Indication · Correction · Continuation', () => {
     expect(trendAt(up, 3)).toBe(0); // only one low known yet
     const dn = { hi: [{ conf: 1, p: 12 }, { conf: 3, p: 10 }], lo: [{ conf: 2, p: 9 }, { conf: 4, p: 8 }] };
     expect(trendAt(dn, 4)).toBe(-1);
+  });
+});
+
+describe('ICC — audit fixes', () => {
+  const walk = (seed: number, n = 3000): AlcBar[] => {
+    let s = seed;
+    const rnd = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const out: AlcBar[] = [];
+    let px = 100;
+    for (let i = 0; i < n; i++) {
+      const o = px, c = o + (rnd() - 0.5) * 0.6;
+      out.push({ t: Date.UTC(2026, 0, 5) + i * 300_000, o, h: Math.max(o, c) + rnd() * 0.25, l: Math.min(o, c) - rnd() * 0.25, c });
+      px = c;
+    }
+    return out;
+  };
+
+  it('1. a new correction low after the shift cancels it: a new shift must form before the entry', () => {
+    const rows = ROWS.map((x) => [...x] as [number, number, number, number]);
+    rows.splice(21, 0, [103.85, 103.9, 101.4, 101.5], [101.5, 102.0, 101.3, 101.9]); // new low 101.3 (> HL 101.2) after the bar-20 shift
+    const s = runIcc(mk(rows), OPEN).setups.find((x) => x.dir === 1)!;
+    expect(s.iShift).toBe(23); // the old code kept the stale bar-20 shift and entered on bar 23
+    expect(s.iEntry).toBeUndefined();
+    expect(s.note).toBe('reward : risk 0.80 < 1'); // the fresh break (bar 24) is too close to the target now
+  });
+
+  it('2. minimum reward : risk: a continuation below it is skipped (default 1.0)', () => {
+    expect(ICC_DEFAULTS.minRR).toBe(1);
+    const s = runIcc(mk(ROWS), { ...OPEN, minRR: 2 }).setups.find((x) => x.dir === 1)!; // 3 / 1.84 = 1.63R
+    expect(s).toMatchObject({ phase: 'missed', note: 'reward : risk 1.63 < 2' });
+    expect(s.iEntry).toBeUndefined();
+  });
+
+  it('3. one setup at a time: a long and a short are never live together', () => {
+    const r = runIcc(walk(7), { align: 'off', asia: true });
+    expect(r.setups.length).toBeGreaterThan(5);
+    const end = (x: (typeof r.setups)[number]) => x.iExit ?? Infinity;
+    for (const a of r.setups) for (const z of r.setups) if (a !== z) expect(a.iInd > end(z) || z.iInd > end(a)).toBe(true); // the old code had 4 overlaps here
+  });
+
+  it('4. entry-bar dip: stopped when the order inside the bar is unknown, flagged; moved past the dip when it opened below', () => {
+    const after = ROWS.map((x) => [...x] as [number, number, number, number]);
+    after[21] = [103.85, 104.6, 102.0, 104.4]; // opens above the stop, dips below it, breaks the LOI
+    const a = runIcc(mk(after), OPEN).setups.find((x) => x.dir === 1)!;
+    expect(a).toMatchObject({ phase: 'loss', iEntry: 21, iExit: 21, dip: 'after', r: -1 });
+    expect(a.note).toMatch(/counted as stopped/);
+    const before = ROWS.map((x) => [...x] as [number, number, number, number]);
+    before[21] = [102.0, 104.6, 101.8, 104.4]; // opens below the stop: the dip came first
+    const b = runIcc(mk(before), OPEN).setups.find((x) => x.dir === 1)!;
+    expect(b).toMatchObject({ phase: 'win', iEntry: 21, dip: 'before' }); // the old code booked a −1R loss here
+    expect(b.stop!).toBeLessThan(101.8);
+  });
+
+  it('5. scan row: the LOI and the higher low as alert-image marks from the broken swing, the planned stop on the engine ATR', () => {
+    const h = iccScanBars(mk(ROWS).slice(0, 20), OPEN); // in the correction
+    const r = runIcc(mk(ROWS).slice(0, 20), OPEN);
+    const t0 = r.struct[h.setup!.s2.i].t;
+    expect(h.dir).toBe(1);
+    expect(h.marks).toEqual([
+      { price: 104, label: 'LOI', color: '#f2a93b', t: t0 },
+      { price: 101.2, label: 'HL (must hold)', color: '#cfd6e4', dash: true, t: t0 },
+    ]);
+    expect(h.plan!.stop!).toBeCloseTo(h.setup!.corrExtreme! - ICC_DEFAULTS.stopBuf * r.atr[19], 12);
+  });
+
+  it('6. the incremental trend equals the per-bar trend', () => {
+    const b = walk(11, 1500);
+    const r = runIcc(b);
+    const sw = { hi: [] as Array<{ conf: number; p: number }>, lo: [] as Array<{ conf: number; p: number }> };
+    for (let i = 2; i < b.length - 2; i++) {
+      let H = true, L = true;
+      for (let j = 1; j <= 2; j++) {
+        if (b[i - j].h > b[i].h || b[i + j].h >= b[i].h) H = false;
+        if (b[i - j].l < b[i].l || b[i + j].l <= b[i].l) L = false;
+      }
+      if (H) sw.hi.push({ conf: i + 2, p: b[i].h });
+      if (L) sw.lo.push({ conf: i + 2, p: b[i].l });
+    }
+    const ks = b.map((_, i) => i - 1);
+    expect(trendSeries(sw, ks)).toEqual(ks.map((k) => trendAt(sw, k)));
+    expect(r.trend.base).toEqual(ks.map((k) => trendAt(sw, k)));
   });
 });

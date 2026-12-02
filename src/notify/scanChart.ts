@@ -21,6 +21,8 @@ export interface ChartMark {
   label: string;
   color: string;
   dash?: boolean;
+  /** Start time of the line (drawn from that candle on); none = the whole width. */
+  t?: number;
 }
 export interface ChartZone {
   top: number;
@@ -209,11 +211,12 @@ export function renderScanChart(spec: ScanChartSpec, W = 1280, H = 720): string 
       continue;
     }
     const yy = Math.round(y(m.price)) + 0.5;
+    const mx0 = zoneX0(bars, spec.tfMs, m.t, L, step) ?? L;
     g.strokeStyle = m.color;
     g.setLineDash(m.dash ? [6, 5] : []);
     g.lineWidth = m.dash ? 1 : 1.5;
     g.beginPath();
-    g.moveTo(L, yy);
+    g.moveTo(mx0, yy);
     g.lineTo(R, yy);
     g.stroke();
     g.setLineDash([]);

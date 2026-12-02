@@ -36,6 +36,9 @@ export interface IccScanHit {
   /** HTF and phase-TF trend on the last bar (+1 / −1 / 0). */
   trend: { htf: number; struct: number };
   stats: IccResult['stats'];
+  /** Side of the listed setup and, for the alert's chart image, its level of interest and higher low / lower high. */
+  dir?: 1 | -1;
+  marks?: Array<{ price: number; label: string; color: string; dash?: boolean; t?: number }>;
 }
 
 const LIVE: ReadonlyArray<IccSetup['phase']> = ['indication', 'correction', 'open'];
@@ -62,7 +65,8 @@ export function iccScanBars(bars: readonly AlcBar[], params: Partial<IccParams> 
   const r = runIcc(bars, P);
   const li = bars.length - 1;
   const price = bars[li]?.c ?? NaN;
-  const atr = lastAtr(bars);
+  // The engine's own ATR on the last closed bar (the stop buffer of a continuation on the next bar uses the same series).
+  const atr = r.atr[li] ?? lastAtr(bars);
   const base = { price, trend: { htf: r.trend.htf[li] ?? 0, struct: r.trend.struct[li] ?? 0 }, stats: r.stats };
   const rank = (s: IccSetup) => ICC_STAGE_RANK[stageOf(s)];
   const live = r.setups.filter((s) => LIVE.includes(s.phase));
@@ -79,8 +83,16 @@ export function iccScanBars(bars: readonly AlcBar[], params: Partial<IccParams> 
     const stop = swing === undefined ? undefined : P.stop === 'swing' ? swing : (pick.loi + swing) / 2;
     plan = { entry: pick.loi, stop, half: (pick.loi + pick.extreme) / 2, target: pick.extreme, planned: true };
   }
+  // Chart image marks: the level of interest and the higher low (lower high), from the broken swing's candle.
+  const t0 = r.struct[pick.s2.i]?.t;
+  const marks: NonNullable<IccScanHit['marks']> = [
+    { price: pick.loi, label: 'LOI', color: '#f2a93b', t: t0 },
+    { price: pick.guard, label: d === 1 ? 'HL (must hold)' : 'LH (must hold)', color: '#cfd6e4', dash: true, t: t0 },
+  ];
   return {
     ...base,
+    dir: d,
+    marks,
     stage,
     setup: pick,
     at,
