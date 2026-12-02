@@ -37,6 +37,8 @@ import { loadDriftVwapUi } from './driftVwapMount';
 import { clcSpec, loadClcModelUi } from './clcModelMount';
 import { hurstRotationScanBars } from '../indicators/hurstRotationScan';
 import { loadHurstRotationUi } from './hurstRotationMount';
+import { pbdRangesScanBars } from '../indicators/pbdRangesScan';
+import { loadPbdRangesUi } from './pbdRangesMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -330,5 +332,35 @@ export function mountHurstRotationScan(ctx: { app: OrderflowApp }): void {
       return `Your Hurst Rotation settings apply (Hurst > ${p.hurstMin} over ${p.hurstLen} bars, autocorrelation lag ${p.acLag} over ${p.acLen} bars ≤ ${p.acMax}, close beyond the previous ${p.brkLen}-bar ${p.sides === 'short' ? 'low' : p.sides === 'long' ? 'high' : 'high / low'}, target ${p.tpAtr} ATR, ${p.trail ? 'trailing ' : ''}stop ${p.slAtr} ATR; right-click the Hurst Rotation button). Built for 15m (works 5m–4h), any market. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => hurstRotationScanBars(bars, loadHurstRotationUi().p),
+  });
+}
+
+/** P·b·D Ranges scan: confirmed zones (range trades at the edges), breakouts waiting for the pullback / confirmation, trades. */
+export function mountPbdRangesScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'pbd-ranges-scan',
+    storeKey: 'trademax.pbdRangesScan.v1',
+    title: '🔎 P·b·D Ranges scan — 3-touch zones · range trades · confirmed breakouts · false breaks · RR ≥ 3',
+    anchorBtnId: 'pbdRangesBtn',
+    btnId: 'pbdRangesScanBtn',
+    btnLabel: 'P·b·D Ranges scan',
+    btnTitle: 'P·b·D Ranges on many assets: confirmed zones with price inside (range trades at the edges), zones broken and pulled back (waiting for the confirmation close), trades in progress, TP / SL hits and each asset’s record; auto refresh and alerts',
+    onClass: 'pbd-on',
+    defaultTf: 15 * M,
+    bars: 3000,
+    alertName: 'PbD Ranges scan',
+    tfOk: (tf) => tf >= 5 * M && tf <= 4 * HOUR,
+    shows: shows([
+      ['setup', 'Zone, breakout or in trade', (h) => h.rank >= 5],
+      ['armed', 'Breakout pulled back, or in trade', (h) => h.rank >= 6],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const p = loadPbdRangesUi().p;
+      return `Your P·b·D Ranges settings apply (≥ ${p.minBars} bars within ${p.maxWidthAtr} ATR, ${p.touches} touches, RR ≥ ${p.minRr} for breakouts / false breaks and ≥ ${p.minRrRange} for range trades, entries ${String(Math.floor(p.tradeFrom / 60)).padStart(2, '0')}:00–${String(Math.floor(p.tradeTo / 60)).padStart(2, '0')}:00 ${p.tz}, a break after ${p.maxLossesDay} losses a day; right-click the P·b·D Ranges button). Built for 15m (works 5m–4h), any market. Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => pbdRangesScanBars(bars, loadPbdRangesUi().p),
   });
 }

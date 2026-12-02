@@ -53,6 +53,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'Drift VWAP', match: /^Drift VWAP (scan )?·/ },
   { name: 'AMT Grade', match: /^AMT Grade (scan )?·/ },
   { name: 'Hurst Rotation', match: /^Hurst Rotation (scan )?·/ },
+  { name: 'PbD Ranges', match: /^PbD Ranges (scan )?·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
   { name: 'BOE scalp', match: /^BOE (scan )?·/ },
@@ -103,7 +104,7 @@ export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
   ],
 };
 /** Strategies whose scanner writes the stage words of SCAN_STAGES (Notifications: pick setup / entry / TP-SL). */
-export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA', 'SZS Model', 'CLC Model', 'Drift VWAP', 'DOL Model', 'AMT Grade', 'Hurst Rotation'];
+export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA', 'SZS Model', 'CLC Model', 'Drift VWAP', 'DOL Model', 'AMT Grade', 'Hurst Rotation', 'PbD Ranges'];
 for (const n of SCAN_STAGED) STRATEGY_EVENTS[n] ??= SCAN_STAGES;
 /** Default stages per strategy (POI·CISD: only when the CISD shows). */
 export const DEFAULT_STRATEGY_EVENTS: Record<string, string[]> = { 'POI·CISD': ['cisd'] };
