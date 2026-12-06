@@ -1010,6 +1010,8 @@ import { mountMtf } from './ui/mtfMount';
 mountMtf({ app, chart });
 import { mountKumoAi } from './ui/kumoAiMount';
 mountKumoAi({ app, chart, flow: () => quantumFlow.history() });
+import { mountKumoPlan } from './ui/kumoPlanMount';
+mountKumoPlan({ app, chart });
 lazyMounts.push(import('./ui/iccScanMount').then((m) => m.mountIccScan({ app })));
 import { mountSniperDemand } from './ui/sniperDemandMount';
 mountSniperDemand({ app, chart });

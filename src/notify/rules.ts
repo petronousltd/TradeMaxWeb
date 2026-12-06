@@ -56,6 +56,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'PbD Ranges', match: /^PbD Ranges (scan )?·/ },
   { name: 'Reopen Scalp', match: /^Reopen Scalp (scan )?·/ },
   { name: 'Step NR4', match: /^Step NR4 (scan )?·/ },
+  { name: 'Kumo Plan', match: /^Kumo Plan ·/ },
   { name: 'AMD Cycle', match: /^AMD Cycle ·/ },
   { name: 'POI·CISD', match: /^POI·CISD (scan )?·/ },
   { name: 'BOE scalp', match: /^BOE (scan )?·/ },
@@ -135,6 +136,13 @@ export const RULES_FRESH_MS = 10 * 60_000;
 /** Called where a strategy draws its rules checker. Cheap: only stores the strings. */
 export function publishRules(strategy: string, head: string, lines: readonly string[], now = Date.now()): void {
   board.set(strategy, { head, lines: lines.slice(0, 14).map((l) => l.slice(0, 220)), at: now });
+}
+/** Every strategy whose rules checker was drawn recently (what is active on the chart), newest first. */
+export function activeRules(now = Date.now()): Array<{ strategy: string } & RulesSnapshot> {
+  return [...board.entries()]
+    .filter(([, r]) => now - r.at <= RULES_FRESH_MS)
+    .sort((a, b) => b[1].at - a[1].at)
+    .map(([strategy, r]) => ({ strategy, ...r }));
 }
 /** The strategy's rules checker as last drawn (undefined when it is not drawn or too old). */
 export function rulesFor(strategy: string, now = Date.now()): RulesSnapshot | undefined {
