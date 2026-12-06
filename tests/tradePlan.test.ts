@@ -128,6 +128,27 @@ describe('Kumo Plan engine', () => {
     expect(buildTradePlan(twoDays(), ROW, { noMissed: true })!.missed).toBeUndefined();
   });
 
+  it('indicator levels drawn on the chart join the confluence under their own names', () => {
+    const bars = twoDays();
+    const base = buildTradePlan(bars, ROW)!;
+    // Two indicator levels just under a lone Kumo level (more than 0.1 ATR from any Kumo level) stack into its zone.
+    const own = base.levels.map((l) => l.price);
+    const lone = base.zones.filter((z) => z.hi < base.price - base.atr && z.score < 3 && !own.some((o) => o < z.lo - 0.15 * base.atr && o > z.lo - 0.65 * base.atr)).sort((a, b) => b.mid - a.mid)[0];
+    expect(lone).toBeDefined();
+    const extra = [
+      { price: lone.lo - 0.3 * base.atr, label: 'Bullish OB', w: 1.5 },
+      { price: lone.lo - 0.5 * base.atr, label: 'MSNR support', w: 1.5 },
+    ];
+    const p = buildTradePlan(bars, ROW, { extra, p: { aPlusOnly: false } })!;
+    const z = p.zones.find((x) => x.members.some((m) => m.label === 'Bullish OB'))!;
+    expect(z.members.some((m) => m.label === 'MSNR support')).toBe(true);
+    // Two 1.5 levels would add 3; indicator levels add at most IND_CAP (2).
+    expect(z.score).toBeCloseTo(lone.score + 2, 9);
+    // A copy of a Kumo level adds nothing; a level far from price is ignored.
+    const dup = buildTradePlan(bars, ROW, { extra: [{ price: base.vwap, label: 'VWAP', w: 2 }, { price: base.price * 3, label: 'far', w: 2 }] })!;
+    expect(dup.levels.filter((l) => l.kind === 'ind')).toHaveLength(0);
+  });
+
   it('needs at least 20 candles', () => {
     expect(buildTradePlan(twoDays().slice(0, 10), ROW)).toBeUndefined();
   });

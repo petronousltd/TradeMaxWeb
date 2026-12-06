@@ -1,8 +1,9 @@
 /**
  * Kumo Plan on the chart — 🧭 button on the chart (top right) and Indicators → Institutional → 🧭 Kumo trade plan.
  *
- * Kumo reads what is on the chart (every indicator layer switched on and the rules checker each one draws), measures
- * the market's key levels (src/ai/tradePlan.ts: prior day's value area, VWAP ± σ, day high / low, POC, swings), finds
+ * Kumo reads what is on the chart (every indicator layer switched on and the rules checker each one draws), reads
+ * back the levels, labels and markers those indicators draw (src/ui/chartLevelCapture.ts) and adds them to the
+ * confluence next to its own key levels (src/ai/tradePlan.ts: prior day's value area, VWAP ± σ, day high / low, POC, swings), finds
  * where they stack up and keeps only the A+ entries. The plan is drawn like a desk trader's marked-up chart:
  *   - a title bar with the bias ("BULLISH — buy pullbacks, don't chase");
  *   - A+ entry zones (green) in the space right of price, each with its stop (red) and its targets;
@@ -20,13 +21,14 @@ import type { OrderflowApp } from '../app';
 import { fetchCalendar, type CalendarEvent } from '../analysis/calendar';
 import { assetCurrencies, isSynthetic } from '../analysis/newsImpact';
 import { knowledgeFor } from '../ai/indicatorKnowledge';
-import { buildTradePlan, planNarrative, planPrompt, TP_DEFAULTS, tpFmt, type TpParams, type TpPlan, type TpSetup } from '../ai/tradePlan';
+import { buildTradePlan, memberName, planNarrative, planPrompt, TP_DEFAULTS, tpFmt, type TpParams, type TpPlan, type TpSetup } from '../ai/tradePlan';
 import { backtestPlans, btPlanStats, type BtPlanStats, type BtPlanTrade } from '../ai/tradePlanBacktest';
 import { tfLabel } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
 import { activeRules, signalLine } from '../notify/rules';
 import { mdLite } from '../report/ai';
 import type { ChartTransform, ChartView } from './chart';
+import { levelsFromCapture, startCapture, startTextCapture, type CapturedText, type ChartLevel, type ChartMarker } from './chartLevelCapture';
 import { chartLayers, registerChartLayer } from './chartLayers';
 
 const KEY = 'trademax.kumoPlan.v2';
@@ -106,6 +108,10 @@ export function mountKumoPlan(ctx: { app: OrderflowApp; chart: ChartView }): voi
     return out;
   };
 
+  // What the indicators on the chart draw (read each frame; the plan is rebuilt when it changes).
+  let chartLv: ChartLevel[] = [];
+  let chartMk: ChartMarker[] = [];
+  let lvSig = '';
   let cache: { key: string; plan?: TpPlan; bars: FootprintBar[]; closed: number; tfMs: number } | undefined;
   const plan = () => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
@@ -115,12 +121,12 @@ export function mountKumoPlan(ctx: { app: OrderflowApp; chart: ChartView }): voi
     // Volumes change when tick history backfills the same candles: include their total so the plan is rebuilt.
     let vol = 0;
     for (let i = 0; i < closed; i++) vol += all[i].volume;
-    const key = `${JSON.stringify(S.p)}|${sym()}|${closed}|${all[0].start}|${last.start}|${last.close}|${vol}|${events.length}`;
+    const key = `${JSON.stringify(S.p)}|${sym()}|${closed}|${all[0].start}|${last.start}|${last.close}|${vol}|${events.length}|${lvSig}`;
     if (cache?.key === key) return cache;
     loadEvents();
     const bars = all.slice(0, closed);
     const s = sym();
-    const p = buildTradePlan(bars, app.grid?.rowSize ?? 0, { p: S.p, events, currencies: assetCurrencies(s).map((c) => c.cur), synthetic: isSynthetic(s), now: Date.now() });
+    const p = buildTradePlan(bars, app.grid?.rowSize ?? 0, { p: S.p, events, currencies: assetCurrencies(s).map((c) => c.cur), synthetic: isSynthetic(s), now: Date.now(), extra: chartLv });
     cache = { key, plan: p, bars: all, closed, tfMs: all.length > 2 ? all[all.length - 1].start - all[all.length - 2].start : 60_000 };
     if (p) fireAlerts(p);
     scheduleRender();
@@ -263,14 +269,77 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
       app.dirty = true;
     }
   };
-  chart.overlay = (g, tr) => {
-    prevO?.(g, tr);
-    ensureRoom(tr);
-    if (!S.on || tr.priceBased) return;
-    if (S.showBt) drawBacktest(g, tr);
-    const c = plan();
-    if (c?.plan) draw(g, tr, c.plan, c.bars, c.tfMs);
+  // Kumo draws last, over the whole overlay chain: while the indicators draw it reads back their levels, labels and
+  // markers, then plans with them. Modules that chain on later are wrapped again (checked every 2 s).
+  void prevO;
+  let busy0 = false;
+  let installed: typeof chart.overlay;
+  const install = () => {
+    if (installed && chart.overlay === installed) return;
+    const inner = chart.overlay;
+    chart.overlay = (g, tr) => {
+      if (busy0) return inner?.(g, tr);
+      busy0 = true;
+      try {
+        const on = S.on && !tr.priceBased;
+        const cap = on ? startCapture(g, tr) : undefined;
+        let got: ReturnType<NonNullable<typeof cap>['stop']> | undefined;
+        try {
+          inner?.(g, tr);
+        } finally {
+          got = cap?.stop();
+        }
+        if (got) {
+          let extra: Array<{ price: number; label: string }> = [];
+          try {
+            extra = (chart.extraLines?.() ?? []).map((l) => ({ price: l.price, label: l.label }));
+          } catch {
+            /* a broken provider must not stop the plan */
+          }
+          // Price-axis pills drawn last frame (pVAH 3050.0, VWAP 3107.0…) are read as text at their own height.
+          const r = levelsFromCapture({ ...got, texts: [...got.texts, ...axisTexts] }, tr, extra);
+          const sig = r.levels.map((l) => `${l.label}@${l.price.toPrecision(8)}`).join('|');
+          chartMk = r.markers;
+          if (sig !== lvSig) {
+            lvSig = sig;
+            chartLv = r.levels;
+          }
+        }
+        ensureRoom(tr);
+        if (!on) return;
+        if (S.showBt) drawBacktest(g, tr);
+        const c = plan();
+        if (c?.plan) draw(g, tr, c.plan, c.bars, c.tfMs);
+      } finally {
+        busy0 = false;
+      }
+    };
+    installed = chart.overlay;
   };
+  // The price-axis layer (after the overlays): its pills are levels too.
+  let axisTexts: CapturedText[] = [];
+  let axisInstalled: typeof chart.axisLayer;
+  let busyAx = false;
+  const installAxis = () => {
+    if (axisInstalled && chart.axisLayer === axisInstalled) return;
+    const innerAx = chart.axisLayer;
+    chart.axisLayer = (g, tr, x, w) => {
+      if (busyAx || !S.on) return innerAx?.(g, tr, x, w);
+      busyAx = true;
+      const cap = startTextCapture(g);
+      try {
+        innerAx?.(g, tr, x, w);
+      } finally {
+        axisTexts = cap.stop();
+        busyAx = false;
+      }
+    };
+    axisInstalled = chart.axisLayer;
+  };
+  install();
+  installAxis();
+  setTimeout(() => (install(), installAxis()), 0);
+  setInterval(() => (install(), installAxis()), 2000);
 
   const pill = (g: CanvasRenderingContext2D, tr: ChartTransform, x: number, y: number, txt: string, fg: string, bg: string, border?: string, font = '600 11px Inter, system-ui, sans-serif', align: 'left' | 'right' | 'center' = 'left') => {
     g.font = font;
@@ -353,7 +422,8 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
         const title = `A+ ${s.dir === 1 ? 'LONG' : 'SHORT'} ${tpFmt(s.zone.lo)}-${tpFmt(s.zone.hi)}${s.status === 'in zone' ? ' · IN ZONE' : ''}`;
         pill(g, tr, x0 + (x1 - x0) * 0.6, yb + h / 2, title, '#04120a', col, undefined, '800 13px Inter, system-ui, sans-serif', 'center');
         // What stacks here: on the left, past the stop line (the STOP label sits on the right).
-        const sub = `${[...new Set(s.zone.members.map((m) => m.kind))].filter((k) => k !== 'round').join(' + ')} ${s.dir === 1 ? 'retest' : 'rally'} · ${s.rr.toFixed(1)}R to T2`;
+        const names = [...new Set(s.zone.members.map(memberName))].filter((k) => k !== 'round');
+        const sub = `${names.slice(0, 4).join(' + ')}${names.length > 4 ? ` +${names.length - 4}` : ''} ${s.dir === 1 ? 'retest' : 'rally'} · ${s.rr.toFixed(1)}R to T2`;
         pill(g, tr, x0 + 4, s.dir === 1 ? Math.max(yb + h + 12, y(s.stop) + 13) : Math.min(yb - 12, y(s.stop) - 13), sub, rgba(col, 0.95), C.panel, undefined, '600 11px Inter, system-ui, sans-serif');
       }
       if (s !== shown[0]) continue;
@@ -523,7 +593,7 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
     busy = true;
     render();
     const act = active().map((x) => ({ ...x, meaning: knowledgeFor(x.name) }));
-    const pr = planPrompt(c.plan, { symbol: sym(), tf: tfLabel(c.tfMs), active: act });
+    const pr = planPrompt(c.plan, { symbol: sym(), tf: tfLabel(c.tfMs), active: act, chart: { levels: chartLv.map((l) => ({ label: l.label, price: l.price })), markers: chartMk.map((m) => m.text) } });
     try {
       const r = await a.forecast({ ...pr, maxTokens: 1800 });
       ai = { ...r, at: Date.now(), sym: sym() };
@@ -551,6 +621,23 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
           })
           .join('')}</ul>`
       : '<div class="kp-note">No other indicator is switched on. Kumo still uses its own levels (value area, VWAP bands, day high / low, POC, swings).</div>';
+    const lvHtml = (pl: TpPlan) => {
+      if (!chartLv.length && !chartMk.length) return '<div class="kp-note">No indicator levels on screen yet: switch on indicators (VP Suite, MSNR, key levels, liquidity…) and keep their lines in view.</div>';
+      const key = (label: string, price: number) => `${label.toLowerCase()}@${price.toPrecision(8)}`;
+      const inZone = new Set(pl.setups.flatMap((s) => s.zone.members.filter((m) => m.kind === 'ind').map((m) => key(m.label, m.price))));
+      const used = new Set(pl.levels.filter((l) => l.kind === 'ind').map((l) => key(l.label, l.price)));
+      const rows = chartLv
+        .slice()
+        .sort((a, b) => Math.abs(a.price - pl.price) - Math.abs(b.price - pl.price))
+        .slice(0, 24)
+        .map((l) => {
+          const k = key(l.label, Number(l.price.toPrecision(10)));
+          const st = inZone.has(k) ? '<b class="kp-a">in the A+ zone</b>' : used.has(k) ? 'used' : '<span class="kp-muted">same as a Kumo level / out of reach</span>';
+          return `<tr><td>${esc(l.label)}</td><td>${tpFmt(l.price)}</td><td>${l.w}</td><td>${st}</td></tr>`;
+        })
+        .join('');
+      return `${rows ? `<table class="kp-t"><tr><th>Indicator level</th><th>Price</th><th>Weight</th><th>In the plan</th></tr>${rows}</table>` : ''}${chartMk.length ? `<div class="kp-muted">Markers on the chart: ${chartMk.map((m) => esc(m.text)).join(' · ')}</div>` : ''}`;
+    };
     const html = `<div class="kp">
 <div class="kp-bar"><button class="kp-btn ${S.on ? 'kp-on' : ''}" data-kp-act="toggle">${S.on ? '✓ Plan on chart' : 'Draw plan on chart'}</button><button class="kp-btn kp-ai" data-kp-act="ai" ${busy ? 'disabled' : ''}>${busy ? 'Kumo is thinking…' : '🧠 Ask Kumo AI'}</button>${chk('alerts', 'Alert when price enters an A+ zone')}</div>
 ${hasKey === false ? '<div class="kp-note">Add your NVIDIA key in 🔮 TM Kumo AI forecast to get Kumo’s written analysis. The plan below works without it.</div>' : ''}
@@ -564,6 +651,7 @@ ${p.missed ? `<div class="kp-miss">Missed today: ${p.missed.dir === 1 ? 'long' :
 <div class="kp-note">${esc(p.invalidation)}</div>
 <div class="kp-h">FUNDAMENTALS</div><div class="kp-note">${esc(p.news.text)}</div>
 <div class="kp-h">INDICATORS KUMO SEES ON THIS CHART (${act.length})</div>${actHtml}
+<div class="kp-h">LEVELS READ FROM THE INDICATORS’ DRAWINGS (${chartLv.length})</div>${lvHtml(p)}
 <div class="kp-h">KUMO AI ANALYSIS</div>${ai.error ? `<div class="kp-err">${esc(ai.error)}</div>` : ai.text && ai.sym === sym() ? `<div class="kp-ai-out">${mdLite(ai.text)}</div><div class="kp-muted">${esc(ai.model ?? '')} · ${new Date(ai.at ?? 0).toLocaleTimeString()}</div>` : `<div class="kp-note">${planNarrative(p, act.map((a) => a.name)).map(esc).join('<br>')}</div>`}`
     : '<div class="kp-note">Load a chart with at least a day of candles to build the plan.</div>'
 }

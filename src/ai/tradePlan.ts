@@ -44,8 +44,8 @@ export interface TpParams {
 }
 export const TP_DEFAULTS: TpParams = { minScore: 3, clusterAtr: 1, stopAtr: 0.75, minRr: 2, chaseSigma: 1.5, maxZoneAtr: 10, atrLen: 14, swingLen: 3, newsMin: 30, aPlusOnly: true };
 
-export type TpKind = 'pVAH' | 'pVAL' | 'pPOC' | 'PDH' | 'PDL' | 'PDC' | 'dPOC' | 'HOD' | 'LOD' | 'VWAP' | '+1σ' | '−1σ' | '+2σ' | '−2σ' | 'swing high' | 'swing low' | 'round';
-const WEIGHT: Record<TpKind, number> = { pVAH: 2, pVAL: 2, pPOC: 2, VWAP: 2, PDH: 1.5, PDL: 1.5, dPOC: 1.5, HOD: 1.5, LOD: 1.5, PDC: 1, '+1σ': 1, '−1σ': 1, '+2σ': 1, '−2σ': 1, 'swing high': 1, 'swing low': 1, round: 0.5 };
+export type TpKind = 'pVAH' | 'pVAL' | 'pPOC' | 'PDH' | 'PDL' | 'PDC' | 'dPOC' | 'HOD' | 'LOD' | 'VWAP' | '+1σ' | '−1σ' | '+2σ' | '−2σ' | 'swing high' | 'swing low' | 'round' | 'ind';
+const WEIGHT: Record<TpKind, number> = { pVAH: 2, pVAL: 2, pPOC: 2, VWAP: 2, PDH: 1.5, PDL: 1.5, dPOC: 1.5, HOD: 1.5, LOD: 1.5, PDC: 1, '+1σ': 1, '−1σ': 1, '+2σ': 1, '−2σ': 1, 'swing high': 1, 'swing low': 1, round: 0.5, ind: 1 };
 const NAME: Record<TpKind, string> = {
   pVAH: 'prior value-area high',
   pVAL: 'prior value-area low',
@@ -64,10 +64,17 @@ const NAME: Record<TpKind, string> = {
   'swing high': 'swing high',
   'swing low': 'swing low',
   round: 'round number',
+  ind: 'indicator level',
 };
 /** Levels known since the session opened (used for the missed-setup replay without look-ahead). */
 const STATIC: ReadonlySet<TpKind> = new Set<TpKind>(['pVAH', 'pVAL', 'pPOC', 'PDH', 'PDL', 'PDC']);
 
+/** A level read from an indicator drawn on the chart (its label and price), weighted by what it is. */
+export interface TpExtLevel {
+  price: number;
+  label: string;
+  w: number;
+}
 export interface TpLevel {
   price: number;
   kind: TpKind;
@@ -208,22 +215,33 @@ export function clusterLevels(levels: readonly TpLevel[], tol: number): TpZone[]
     } else out.push({ lo: l.price, hi: l.price, mid: l.price, score: 0, members: [l] });
   }
   for (const z of out) {
-    const kinds = new Map<TpKind, number>();
-    for (const m of z.members) kinds.set(m.kind, Math.max(kinds.get(m.kind) ?? 0, m.w));
-    z.score = [...kinds.values()].reduce((a, b) => a + b, 0);
+    const kinds = new Map<string, number>();
+    for (const m of z.members) kinds.set(lvKey(m), Math.max(kinds.get(lvKey(m)) ?? 0, m.w));
+    // Indicator levels confirm Kumo's map; together they add at most IND_CAP to a zone (40 lines in one place
+    // are still one place).
+    let core = 0;
+    let ind = 0;
+    for (const [k, w] of kinds) k.startsWith('ind:') ? (ind += w) : (core += w);
+    z.score = core + Math.min(ind, IND_CAP);
     z.mid = (z.lo + z.hi) / 2;
   }
   return out;
 }
-const distinct = (z: TpZone) => new Set(z.members.map((m) => m.kind)).size;
-/** "pPOC + PDC + pVAH + −1σ" (round numbers left out: they only round a zone off). */
+/** Most the indicators' own levels add to one zone's score. */
+export const IND_CAP = 2;
+/** Each Kumo kind counts once in a zone; each distinct indicator level counts once too. */
+const lvKey = (m: TpLevel) => (m.kind === 'ind' ? `ind:${m.label.toLowerCase()}` : m.kind);
+/** Short name of a zone member: the kind, or the indicator's own label. */
+export const memberName = (m: TpLevel): string => (m.kind === 'ind' ? m.label : m.kind);
+const distinct = (z: TpZone) => new Set(z.members.map(lvKey)).size;
+/** "pPOC + PDC + pVAH + −1σ + Bullish OB" (round numbers left out: they only round a zone off). */
 const kindsOf = (z: TpZone) => {
-  const k = [...new Set(z.members.map((m) => m.kind))];
+  const k = [...new Set(z.members.map(memberName))];
   const named = k.filter((x) => x !== 'round');
   return (named.length ? named : k).join(' + ');
 };
 
-export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, opts: { p?: Partial<TpParams>; events?: readonly CalendarEvent[]; currencies?: readonly string[]; synthetic?: boolean; now?: number; noMissed?: boolean } = {}): TpPlan | undefined {
+export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, opts: { p?: Partial<TpParams>; events?: readonly CalendarEvent[]; currencies?: readonly string[]; synthetic?: boolean; now?: number; noMissed?: boolean; extra?: readonly TpExtLevel[] } = {}): TpPlan | undefined {
   const P: TpParams = { ...TP_DEFAULTS, ...(opts.p ?? {}) };
   const n = bars.length;
   if (n < 20) return undefined;
@@ -293,6 +311,15 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
   const step = roundStep(price, atr);
   for (let k = -2; k <= 2; k++) add((Math.round(price / step) + k) * step, 'round');
 
+  // Levels the indicators on the chart draw (VP Suite, MSNR, order blocks, sweeps…). A copy of a level Kumo already
+  // has (same price within 0.1 ATR) adds nothing; only those within reach of price are used.
+  const reach = Math.max(P.maxZoneAtr * atr, 3 * sigma);
+  const own = levels.map((l) => l.price);
+  const ext = (opts.extra ?? [])
+    .filter((e) => Number.isFinite(e.price) && Math.abs(e.price - price) <= reach && !own.some((o) => Math.abs(o - e.price) <= 0.1 * atr))
+    .sort((a, b) => Math.abs(a.price - price) - Math.abs(b.price - price))
+    .slice(0, 40);
+  for (const e of ext) levels.push({ price: r6(e.price), kind: 'ind', label: e.label, w: e.w });
   const zones = clusterLevels(levels, tol);
 
   // ── Bias ──
@@ -446,7 +473,7 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
           }
           if (!won) continue;
           const achievedR = (dir * (tg.price - entry)) / risk;
-          if (!missed || achievedR >= missed.achievedR) missed = { dir, i, entry: r6(entry), stop: r6(stop), target: tg.price, targetLabel: tg.kind, achievedR, members: [...new Set(z.members.map((m) => m.kind))].filter((x) => x !== 'round') };
+          if (!missed || achievedR >= missed.achievedR) missed = { dir, i, entry: r6(entry), stop: r6(stop), target: tg.price, targetLabel: tg.kind, achievedR, members: [...new Set(z.members.map(memberName))].filter((x) => x !== 'round') };
         }
     }
 
@@ -519,7 +546,13 @@ export function planNarrative(p: TpPlan, active: readonly string[]): string[] {
 /** System + user prompt for the Kumo AI chat model: it explains and grades, using only these numbers. */
 export function planPrompt(
   p: TpPlan,
-  ctx: { symbol: string; tf: string; active: ReadonlyArray<{ name: string; head?: string; lines?: readonly string[]; meaning?: { measures: string; read: string; implies: string; confirms: string; fails: string } }> },
+  ctx: {
+    symbol: string;
+    tf: string;
+    active: ReadonlyArray<{ name: string; head?: string; lines?: readonly string[]; meaning?: { measures: string; read: string; implies: string; confirms: string; fails: string } }>;
+    /** Levels and markers the indicators draw on the chart (read back from the chart). */
+    chart?: { levels: ReadonlyArray<{ label: string; price: number }>; markers: readonly string[] };
+  },
 ): { system: string; user: string } {
   const system = [
     'You are Kumo, a senior institutional trader writing a pre-trade plan for one market.',
@@ -529,6 +562,7 @@ export function planPrompt(
     'The levels, zones, grades, stops and targets were computed by code: confirm them or downgrade them with a reason; never upgrade a B+ to A+ unless every A+ rule is met.',
     'Answer in Markdown, at most 380 words, with exactly these headings: ## Bias, ## Technical read, ## Fundamental read, ## A+ plan, ## Risks & invalidation.',
     'In ## A+ plan give for each setup: grade, side, entry zone, stop, T1/T2/T3, R:R, the trigger to wait for (e.g. a rejection candle or a reclaim inside the zone), and when to skip it.',
+    'chart_indicator_levels are the levels the trader’s own indicators draw on the chart right now, and chart_markers the signals / labels they show (e.g. CISD, sweep, BOS): name them when they agree with a zone or warn against it. A zone member that is not a Kumo kind is one of these indicator levels.',
     'Plain, direct desk language. One short line that this is not financial advice; nothing is traded automatically.',
   ].join('\n');
   const z = (s: TpSetup) => ({
@@ -558,6 +592,8 @@ export function planPrompt(
     missed_today: p.missed ? { side: p.missed.dir === 1 ? 'long' : 'short', entry: p.missed.entry, stop: p.missed.stop, target: `${p.missed.targetLabel} ${fmt(p.missed.target)} (reached)`, r: Number(p.missed.achievedR.toFixed(1)), confluence: p.missed.members } : null,
     invalidation: p.invalidation,
     fundamentals: p.news.text,
+    chart_indicator_levels: (ctx.chart?.levels ?? []).slice(0, 40).map((l) => `${l.label} ${fmt(l.price)}`),
+    chart_markers: (ctx.chart?.markers ?? []).slice(0, 15),
     active_indicators: ctx.active.map((a) => ({ name: a.name, ...(a.head ? { header: a.head } : {}), ...(a.lines?.length ? { checklist: a.lines } : {}), ...(a.meaning ? { meaning: a.meaning } : {}) })),
     kumo_levels_meaning: 'pVAH / pVAL / pPOC = prior day value area high / low / point of control; PDH / PDL / PDC = prior day high / low / close; dPOC = today’s point of control; HOD / LOD = today’s high / low; VWAP ± σ = session VWAP bands. A zone = several of these within about 1 ATR; its score adds their weights (value area / VWAP 2, PDH / PDL / dPOC / HOD / LOD 1.5, the rest 1). A+ needs the score, the bias, 2R to T2 and no news.',
   };
