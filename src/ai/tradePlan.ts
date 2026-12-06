@@ -6,17 +6,18 @@
  *   - Levels: prior day's value area (pVAH / pPOC / pVAL, footprint volume profile, UTC day), prior day's high, low
  *     and close, today's developing POC, high and low, the session VWAP with ±1σ / ±2σ bands, recent swing highs /
  *     lows and round numbers. Each has a weight (value area and VWAP count most).
- *   - Zones: levels closer than `clusterAtr` × ATR merge into one zone; its score is the sum of its distinct kinds.
- *   - Bias: price vs VWAP, the VWAP slope, price vs the prior day's value, today's POC and the swing structure
- *     (higher highs and higher lows, or lower ones). Bullish or bearish needs at least 2 more points one way.
+ *   - Zones: levels closer than `clusterAtr` × ATR (or 0.2 σ) merge into one zone; its score is the sum of the weights of
+ *     its distinct kinds (value area / VWAP 2, prior high / low, today's POC, day extremes 1.5, σ bands / PDC / swings 1).
+ *   - Bias: price vs VWAP (1), the VWAP slope (1), price vs the prior day's value (1.5), today's POC (0.5) and the
+ *     swing structure (higher highs and higher lows, or lower ones: 0.5). Bullish or bearish needs a score of ±2.
  *   - Stretch: (price − VWAP) ÷ σ. At or beyond `chaseSigma` the plan says "no chase": wait for a pullback.
  *   - Setups: pullback zones on the bias side (supports below for longs, resistances above for shorts). Entry at the
  *     zone's near edge, stop `stopAtr` × ATR beyond its far edge, targets T1 = the day's extreme or the next zone,
- *     T2 = the ±2σ band, T3 = the next zone beyond (or 3R). A+ = ≥ `minConfluence` distinct levels, with the bias,
+ *     T2 = the ±2σ band, T3 = the next zone beyond (or 3R). A+ = confluence score ≥ `minScore`, with the bias,
  *     ≥ `minRr` to T2, no high-impact news inside `newsMin`. B+ = ≥ 2 levels and ≥ 1.5R. A range day (neutral bias)
  *     caps at B+ and fades the value edges.
- *   - Missed: today's best retest of a zone of the prior day's levels (known since the open, no look-ahead) that
- *     then ran ≥ 3R — shown so the trader sees what the plan looks like when it works.
+ *   - Missed: today's retest of an A+ zone holding prior-day levels, scored to the first level ≥ 2R away when price
+ *     got there before the stop — shown so the trader sees what the plan looks like when it works.
  *   - Invalidation: two closes beyond the A+ zone and the VWAP flip the bias; the next zone becomes the target.
  * No order is ever placed: these are levels to watch.
  */
@@ -25,7 +26,9 @@ import type { CalendarEvent } from '../analysis/calendar';
 import { sessionVps } from '../indicators/vpSuite';
 
 export interface TpParams {
-  minConfluence: number;
+  /** Confluence score an A+ zone needs: the sum of the weights of its distinct levels (pVAH 2 + VWAP +1σ 1 = 3). */
+  minScore: number;
+  /** Levels closer than this many ATR (or 0.2 σ of the VWAP bands, whichever is wider) merge into one zone. */
   clusterAtr: number;
   stopAtr: number;
   minRr: number;
@@ -39,7 +42,7 @@ export interface TpParams {
   /** Keep only A+ setups (B+ are computed but dropped). */
   aPlusOnly: boolean;
 }
-export const TP_DEFAULTS: TpParams = { minConfluence: 3, clusterAtr: 0.35, stopAtr: 0.35, minRr: 2, chaseSigma: 1.5, maxZoneAtr: 8, atrLen: 14, swingLen: 3, newsMin: 30, aPlusOnly: true };
+export const TP_DEFAULTS: TpParams = { minScore: 3, clusterAtr: 1, stopAtr: 0.75, minRr: 2, chaseSigma: 1.5, maxZoneAtr: 10, atrLen: 14, swingLen: 3, newsMin: 30, aPlusOnly: true };
 
 export type TpKind = 'pVAH' | 'pVAL' | 'pPOC' | 'PDH' | 'PDL' | 'PDC' | 'dPOC' | 'HOD' | 'LOD' | 'VWAP' | '+1σ' | '−1σ' | '+2σ' | '−2σ' | 'swing high' | 'swing low' | 'round';
 const WEIGHT: Record<TpKind, number> = { pVAH: 2, pVAL: 2, pPOC: 2, VWAP: 2, PDH: 1.5, PDL: 1.5, dPOC: 1.5, HOD: 1.5, LOD: 1.5, PDC: 1, '+1σ': 1, '−1σ': 1, '+2σ': 1, '−2σ': 1, 'swing high': 1, 'swing low': 1, round: 0.5 };
@@ -82,6 +85,9 @@ export type TpGrade = 'A+' | 'B+';
 export interface TpTarget {
   label: string;
   price: number;
+  /** The target's zone when it is one (drawn as a box). */
+  lo?: number;
+  hi?: number;
 }
 export interface TpSetup {
   grade: TpGrade;
@@ -102,9 +108,17 @@ export interface TpMissed {
   i: number;
   entry: number;
   stop: number;
+  /** The level the plan would have targeted (the first one ≥ 2R away), reached before the stop. */
   target: number;
+  targetLabel: string;
   achievedR: number;
   members: string[];
+}
+/** One line of today's story pinned under / over the day's extreme, e.g. "Sell-off stalls at pVAL → base at pPOC". */
+export interface TpStory {
+  i: number;
+  price: number;
+  text: string;
 }
 export type TpBias = 'bullish' | 'bearish' | 'neutral';
 export interface TpPlan {
@@ -123,6 +137,10 @@ export interface TpPlan {
   setups: TpSetup[];
   missed?: TpMissed;
   invalidation: string;
+  /** Short chart form of the invalidation, pinned at `invalidAt`: "If 2 closes < 3086 AND < VWAP → target 3050". */
+  invalidShort?: string;
+  invalidAt?: number;
+  story?: TpStory;
   /** Scenario path from price: into the A+ zone, a higher low / lower high, then T3 (prices only). */
   path?: number[];
   news: { next?: CalendarEvent; blocking: boolean; text: string };
@@ -174,13 +192,17 @@ function roundStep(price: number, atr: number): number {
   return p10 * 10;
 }
 
-/** Levels closer than `tol` merge (sorted by price); score = sum of the weights of distinct kinds. */
+/**
+ * Levels merge when each is within `tol` of the previous one and the zone stays at most 1.5 × `tol` wide (sorted by
+ * price); score = sum of the weights of distinct kinds. Chaining lets pVAH 3086 and VWAP 3089.7 meet even when a
+ * round number at 3080 opened the zone.
+ */
 export function clusterLevels(levels: readonly TpLevel[], tol: number): TpZone[] {
   const s = [...levels].sort((a, b) => a.price - b.price);
   const out: TpZone[] = [];
   for (const l of s) {
     const z = out[out.length - 1];
-    if (z && l.price - z.lo <= tol) {
+    if (z && l.price - z.hi <= tol && l.price - z.lo <= 1.5 * tol) {
       z.hi = l.price;
       z.members.push(l);
     } else out.push({ lo: l.price, hi: l.price, mid: l.price, score: 0, members: [l] });
@@ -194,15 +216,20 @@ export function clusterLevels(levels: readonly TpLevel[], tol: number): TpZone[]
   return out;
 }
 const distinct = (z: TpZone) => new Set(z.members.map((m) => m.kind)).size;
+/** "pPOC + PDC + pVAH + −1σ" (round numbers left out: they only round a zone off). */
+const kindsOf = (z: TpZone) => {
+  const k = [...new Set(z.members.map((m) => m.kind))];
+  const named = k.filter((x) => x !== 'round');
+  return (named.length ? named : k).join(' + ');
+};
 
-export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, opts: { p?: Partial<TpParams>; events?: readonly CalendarEvent[]; currencies?: readonly string[]; synthetic?: boolean; now?: number } = {}): TpPlan | undefined {
+export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, opts: { p?: Partial<TpParams>; events?: readonly CalendarEvent[]; currencies?: readonly string[]; synthetic?: boolean; now?: number; noMissed?: boolean } = {}): TpPlan | undefined {
   const P: TpParams = { ...TP_DEFAULTS, ...(opts.p ?? {}) };
   const n = bars.length;
   if (n < 20) return undefined;
   const L = n - 1;
   const price = bars[L].close;
   const atr = atrOf(bars, Math.max(1, Math.floor(P.atrLen))) || Math.abs(price) * 1e-3;
-  const tol = P.clusterAtr * atr;
   const sess = sessionVps(bars, rowSize > 0 ? rowSize : atr / 20, 'daily');
   const today = sess[sess.length - 1];
   const prev = sess.length > 1 ? sess[sess.length - 2] : undefined;
@@ -240,6 +267,8 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
   const vb = vwapBands(bars, vFrom);
   const vwap = vb.vwap[vb.vwap.length - 1];
   const sigma = vb.sigma[vb.sigma.length - 1] || atr;
+  // A desk trader's "zone" is a few points wide: at least clusterAtr × ATR, wider on days whose VWAP bands are wide.
+  const tol = Math.max(P.clusterAtr * atr, 0.2 * sigma);
   add(vwap, 'VWAP');
   add(vwap + sigma, '+1σ');
   add(vwap - sigma, '−1σ');
@@ -275,19 +304,21 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
   if (vb.vwap.length > 6 && vwap > vPast + 0.05 * atr) (score++, why.push('VWAP rising'));
   else if (vb.vwap.length > 6 && vwap < vPast - 0.05 * atr) (score--, why.push('VWAP falling'));
   if (prev?.va) {
-    if (price > prev.va.vah) (score++, why.push('accepted above the prior value area'));
-    else if (price < prev.va.val) (score--, why.push('accepted below the prior value area'));
+    // Where the day trades against yesterday's value is the strongest read (1.5); intraday swings and today's POC
+    // only lean (0.5 each), so one lower high on a pullback does not flip a trend day to neutral.
+    if (price > prev.va.vah) ((score += 1.5), why.push('accepted above the prior value area'));
+    else if (price < prev.va.val) ((score -= 1.5), why.push('accepted below the prior value area'));
     else why.push('inside the prior value area');
   }
   if (today.va && L - iDay >= 5) {
-    if (price > today.va.poc + 0.25 * atr) (score++, why.push('above today’s POC'));
-    else if (price < today.va.poc - 0.25 * atr) (score--, why.push('below today’s POC'));
+    if (price > today.va.poc + 0.25 * atr) ((score += 0.5), why.push('above today’s POC'));
+    else if (price < today.va.poc - 0.25 * atr) ((score -= 0.5), why.push('below today’s POC'));
   }
   const h2 = swH.slice(-2);
   const l2 = swL.slice(-2);
   if (h2.length === 2 && l2.length === 2) {
-    if (h2[1].p > h2[0].p && l2[1].p > l2[0].p) (score++, why.push('higher highs and higher lows'));
-    else if (h2[1].p < h2[0].p && l2[1].p < l2[0].p) (score--, why.push('lower highs and lower lows'));
+    if (h2[1].p > h2[0].p && l2[1].p > l2[0].p) ((score += 0.5), why.push('higher highs and higher lows'));
+    else if (h2[1].p < h2[0].p && l2[1].p < l2[0].p) ((score -= 0.5), why.push('lower highs and lower lows'));
   }
   const bias: TpBias = score >= 2 ? 'bullish' : score <= -2 ? 'bearish' : 'neutral';
   const stretch = sigma > 0 ? (price - vwap) / sigma : 0;
@@ -323,22 +354,25 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
     const ext = dir === 1 ? hod : lod;
     const ref = dir === 1 ? Math.max(price, entry) : Math.min(price, entry);
     const beyond = beyondOf(dir, ref);
+    const zt = (b: TpZone): TpTarget => ({ label: kindsOf(b), price: r6(dir === 1 ? b.lo : b.hi), lo: r6(b.lo), hi: r6(b.hi) });
     if (dir * (ext - entry) > 0.5 * risk) targets.push({ label: dir === 1 ? 'HOD' : 'LOD', price: r6(ext) });
-    else if (beyond[0]) targets.push({ label: 'next zone', price: r6(dir === 1 ? beyond[0].lo : beyond[0].hi) });
+    else if (beyond[0]) targets.push(zt(beyond[0]));
     const band = vwap + dir * 2 * sigma;
     if (dir * (band - entry) > 0 && (!targets[0] || dir * (band - targets[0].price) > 0.1 * risk)) targets.push({ label: dir === 1 ? '+2σ' : '−2σ', price: r6(band) });
     const lastT = targets[targets.length - 1]?.price ?? entry;
     const far = beyond.find((b) => dir * ((dir === 1 ? b.lo : b.hi) - lastT) > 0.5 * risk);
-    if (far) targets.push({ label: 'next zone', price: r6(dir === 1 ? far.lo : far.hi) });
+    if (far) targets.push(zt(far));
     else {
       const ext3 = entry + dir * 3 * risk;
-      targets.push({ label: '3R extension', price: r6(dir === 1 ? Math.max(lastT + 0.5 * risk, ext3) : Math.min(lastT - 0.5 * risk, ext3)) });
+      const t3 = dir === 1 ? Math.max(lastT + 0.5 * risk, ext3) : Math.min(lastT - 0.5 * risk, ext3);
+      // The extension is an area, not a tick: half an ATR beyond.
+      targets.push({ label: '3R extension', price: r6(t3), lo: r6(dir === 1 ? t3 : t3 - 0.5 * atr), hi: r6(dir === 1 ? t3 + 0.5 * atr : t3) });
     }
     const t2 = targets[Math.min(1, targets.length - 1)].price;
     const rr = (dir * (t2 - entry)) / risk;
-    const why = [`${members} levels stacked: ${[...new Set(z.members.map((m) => m.label))].join(' + ')}`];
+    const why = [`${members} levels stacked (score ${z.score.toFixed(1)}): ${[...new Set(z.members.map((m) => m.label))].join(' + ')}`];
     const down: string[] = [];
-    if (members < P.minConfluence) down.push(`only ${members} levels (A+ needs ${P.minConfluence})`);
+    if (z.score < P.minScore) down.push(`confluence score ${z.score.toFixed(1)} (A+ needs ${P.minScore})`);
     if (bias === 'neutral') down.push('no trend: range day, A+ needs a bias');
     if (rr < P.minRr) down.push(`${rr.toFixed(1)}R to T2 (A+ needs ${P.minRr}R)`);
     if (blocking) down.push('high-impact news inside the window');
@@ -349,7 +383,8 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
     else if (dir * (price - stop) < 0) status = 'stopped';
     return { grade: down.length ? 'B+' : 'A+', dir, zone: z, entry: r6(entry), stop: r6(stop), targets, rr, status, why, downgrade: down };
   };
-  const near = (z: TpZone) => Math.abs(z.mid - price) <= P.maxZoneAtr * atr;
+  // A pullback to the A+ zone can be a long way when price has run: also look out to 1.5 σ of the VWAP bands (deeper is no longer a pullback).
+  const near = (z: TpZone) => Math.abs(z.mid - price) <= Math.max(P.maxZoneAtr * atr, 1.5 * sigma);
   const lowEdge = (z: TpZone) => z.members.some((m) => m.kind === 'pVAL' || m.kind === 'LOD' || m.kind === 'PDL' || m.kind === '−2σ' || m.kind === '−1σ');
   const highEdge = (z: TpZone) => z.members.some((m) => m.kind === 'pVAH' || m.kind === 'HOD' || m.kind === 'PDH' || m.kind === '+2σ' || m.kind === '+1σ');
   if (bias !== 'bearish')
@@ -367,50 +402,96 @@ export function buildTradePlan(bars: readonly FootprintBar[], rowSize: number, o
   const kept: TpSetup[] = [];
   for (const s of setups) if ((!P.aPlusOnly || s.grade === 'A+') && kept.filter((k) => k.dir === s.dir).length < 2) kept.push(s);
 
-  // ── Missed: today's retest of a prior-day zone that ran ≥ 3R ──
+  // ── Missed: today's retest of an A+ zone that holds prior-day levels, scored to the level the plan would target ──
+  // At each candle the zone is rebuilt from what was known then (prior-day levels + the VWAP bands so far); the target
+  // is the first level at least 2R away, and it counts only when price got there before the stop.
   let missed: TpMissed | undefined;
-  const statics = clusterLevels(
-    levels.filter((l) => STATIC.has(l.kind)),
-    tol,
-  ).filter((z) => distinct(z) >= 2 || z.members.some((m) => m.kind === 'pPOC' || m.kind === 'pVAH' || m.kind === 'pVAL'));
+  const staticLv = levels.filter((l) => STATIC.has(l.kind));
   const dirs: Array<1 | -1> = bias === 'bearish' ? [-1] : bias === 'bullish' ? [1] : [1, -1];
-  for (const dir of dirs) {
+  if (!opts.noMissed)
     for (let i = iDay; i < L - 2; i++) {
       const b = bars[i];
-      for (const z of statics) {
-        const touched = dir === 1 ? b.low <= z.hi + 0.1 * atr && b.low >= z.lo - P.stopAtr * atr && b.close > z.lo : b.high >= z.lo - 0.1 * atr && b.high <= z.hi + P.stopAtr * atr && b.close < z.hi;
-        if (!touched) continue;
-        const entry = dir === 1 ? z.hi : z.lo;
-        const stop = dir === 1 ? z.lo - P.stopAtr * atr : z.hi + P.stopAtr * atr;
-        const risk = Math.abs(entry - stop);
-        let best = entry;
-        let hitStop = false;
-        for (let k = i + 1; k <= L && !hitStop; k++) {
-          if (dir * ((dir === 1 ? bars[k].low : bars[k].high) - stop) <= 0) hitStop = true;
-          else best = dir === 1 ? Math.max(best, bars[k].high) : Math.min(best, bars[k].low);
+      const lv: TpLevel[] = [...staticLv];
+      const k = i - vFrom;
+      if (i - iDay >= 5 && k >= 0 && k < vb.vwap.length) {
+        const vw = vb.vwap[k];
+        const sg = vb.sigma[k];
+        const at = (p: number, kind: TpKind) => lv.push({ price: r6(p), kind, label: NAME[kind], w: WEIGHT[kind] });
+        at(vw, 'VWAP');
+        if (sg > 0) {
+          at(vw + sg, '+1σ');
+          at(vw - sg, '−1σ');
+          at(vw + 2 * sg, '+2σ');
+          at(vw - 2 * sg, '−2σ');
         }
-        const achievedR = (dir * (best - entry)) / risk;
-        if (achievedR >= 3 && (!missed || achievedR > missed.achievedR)) missed = { dir, i, entry: r6(entry), stop: r6(stop), target: r6(best), achievedR, members: [...new Set(z.members.map((m) => m.kind))] };
       }
+      const zs = clusterLevels(lv, tol).filter((z) => z.score >= P.minScore && z.members.some((m) => STATIC.has(m.kind)));
+      for (const dir of dirs)
+        for (const z of zs) {
+          const touched = dir === 1 ? b.low <= z.hi + 0.1 * atr && b.low >= z.lo - P.stopAtr * atr && b.close > z.lo : b.high >= z.lo - 0.1 * atr && b.high <= z.hi + P.stopAtr * atr && b.close < z.hi;
+          if (!touched) continue;
+          const entry = dir === 1 ? z.hi : z.lo;
+          const stop = dir === 1 ? z.lo - P.stopAtr * atr : z.hi + P.stopAtr * atr;
+          const risk = Math.abs(entry - stop);
+          if (!(risk > 0)) continue;
+          const tg = lv.filter((l) => dir * (l.price - entry) >= 2 * risk).sort((x, y) => dir * (x.price - y.price))[0];
+          if (!tg) continue;
+          let won = false;
+          for (let j = i + 1; j <= L; j++) {
+            if (dir * ((dir === 1 ? bars[j].low : bars[j].high) - stop) <= 0) break;
+            if (dir * ((dir === 1 ? bars[j].high : bars[j].low) - tg.price) >= 0) {
+              won = true;
+              break;
+            }
+          }
+          if (!won) continue;
+          const achievedR = (dir * (tg.price - entry)) / risk;
+          if (!missed || achievedR >= missed.achievedR) missed = { dir, i, entry: r6(entry), stop: r6(stop), target: tg.price, targetLabel: tg.kind, achievedR, members: [...new Set(z.members.map((m) => m.kind))].filter((x) => x !== 'round') };
+        }
     }
-  }
 
-  // ── Headline, invalidation, scenario path ──
+  // ── Headline, invalidation, scenario path, today's story ──
   const a = kept.find((s) => s.grade === 'A+') ?? kept[0];
   const headline = bias === 'neutral' ? 'NEUTRAL — range day: fade the value edges, no trend trades' : `${bias.toUpperCase()} — ${bias === 'bullish' ? 'buy pullbacks' : 'sell rallies'}${noChase ? ', don’t chase' : ''}`;
   let invalidation = 'No setup to invalidate.';
+  let invalidShort: string | undefined;
+  let invalidAt: number | undefined;
   let path: number[] | undefined;
   if (a) {
     const edge = a.dir === 1 ? a.zone.lo : a.zone.hi;
-    const after = zones.filter((z) => (a.dir === 1 ? z.hi < edge - 0.5 * atr : z.lo > edge + 0.5 * atr) && distinct(z) >= 2).sort((x, y) => a.dir * (y.mid - x.mid))[0];
-    invalidation = `If 2 candles close ${a.dir === 1 ? 'below' : 'above'} ${fmt(edge)} and ${a.dir === 1 ? 'below' : 'above'} VWAP → the ${a.dir === 1 ? 'long' : 'short'} idea is off${after ? `; next ${a.dir === 1 ? 'support' : 'resistance'} ${fmt(after.mid)} (${[...new Set(after.members.map((m) => m.kind))].join(' + ')})` : ''}.`;
+    const after = zones.filter((z) => (a.dir === 1 ? z.hi < edge - 0.5 * atr : z.lo > edge + 0.5 * atr) && z.score >= 2).sort((x, y) => a.dir * (y.mid - x.mid))[0];
+    const cmp = a.dir === 1 ? '<' : '>';
+    invalidation = `If 2 candles close ${a.dir === 1 ? 'below' : 'above'} ${fmt(edge)} and ${a.dir === 1 ? 'below' : 'above'} VWAP → the ${a.dir === 1 ? 'long' : 'short'} idea is off${after ? `; next ${a.dir === 1 ? 'support' : 'resistance'} ${fmt(after.mid)} (${kindsOf(after)})` : ''}.`;
+    invalidShort = `If 2 closes ${cmp} ${fmt(edge)} AND ${cmp} VWAP → ${after ? `target ${fmt(after.mid)}` : 'plan off'}`;
+    invalidAt = after ? after.mid : a.stop;
+    const t3 = a.targets[a.targets.length - 1].price;
     if (a.status === 'waiting') {
-      const t3 = a.targets[a.targets.length - 1].price;
+      // Into the zone, a bounce, a higher low (lower high) above the zone, then the last target.
       const sw = price - a.entry;
-      path = [price, a.entry, a.entry + 0.5 * sw, a.entry + 0.2 * sw, t3].map(r6);
+      const lift = a.dir * Math.max(Math.abs(sw) * 0.25, 0.6 * atr);
+      path = [price, a.entry, a.entry + 0.5 * sw, a.entry + lift, t3].map(r6);
+    } else if (a.status === 'in zone') {
+      const t1 = a.targets[0].price;
+      path = [price, price + 0.45 * (t1 - price), price + 0.2 * (t1 - price), t1, t3].map(r6);
     }
   }
-  return { bias, biasScore: score, biasWhy: why, headline, price, vwap, sigma, stretch, atr, noChase, levels, zones, setups: kept, missed, invalidation, path, news: { next, blocking, text: newsText }, iDay };
+  let story: TpStory | undefined;
+  if (bias !== 'neutral' && prev?.va && L - iDay >= 12) {
+    const dir = bias === 'bullish' ? 1 : -1;
+    let ie = iDay;
+    for (let i = iDay; i <= L; i++) if (dir === 1 ? bars[i].low < bars[ie].low : bars[i].high > bars[ie].high) ie = i;
+    const ext = dir === 1 ? bars[ie].low : bars[ie].high;
+    const held = staticLv.filter((l) => Math.abs(l.price - ext) <= 1.2 * atr).sort((x, y) => Math.abs(x.price - ext) - Math.abs(y.price - ext))[0];
+    const parts: string[] = [];
+    if (held && ie < L - 3) parts.push(`${dir === 1 ? 'Sell-off stalls' : 'Rally stalls'} at ${held.kind}`);
+    if (missed && missed.dir === dir && missed.i > ie) {
+      const base = missed.members.filter((m) => STATIC.has(m as TpKind));
+      if (base.length) parts.push(`${dir === 1 ? 'base' : 'top'} at ${base.join(' + ')}`);
+    }
+    if (dir === 1 ? price > prev.va.vah : price < prev.va.val) parts.push(dir === 1 ? 'breaks out above pVAH' : 'breaks down below pVAL');
+    if (parts.length >= 2) story = { i: ie, price: ext, text: parts.join(' → ') };
+  }
+  return { bias, biasScore: score, biasWhy: why, headline, price, vwap, sigma, stretch, atr, noChase, levels, zones, setups: kept, missed, invalidation, invalidShort, invalidAt, story, path, news: { next, blocking, text: newsText }, iDay };
 }
 
 function fmt(p: number): string {
@@ -429,7 +510,7 @@ export function planNarrative(p: TpPlan, active: readonly string[]): string[] {
       `${s.grade} ${s.dir === 1 ? 'LONG' : 'SHORT'} ${fmt(s.zone.lo)}–${fmt(s.zone.hi)} · stop ${fmt(s.stop)} · ${s.targets.map((t, k) => `T${k + 1} ${fmt(t.price)}`).join(' · ')} · ${s.rr.toFixed(1)}R to T2 · ${s.why[0]}${s.downgrade.length ? ` · not A+: ${s.downgrade.join('; ')}` : ''}.`,
     );
   if (!p.setups.length) out.push('No A+ setup near price: stay flat and wait for price to come to a level where several levels stack up.');
-  if (p.missed) out.push(`Missed today: ${p.missed.dir === 1 ? 'long' : 'short'} retest of ${p.missed.members.join(' + ')} at ${fmt(p.missed.entry)}, stop ${fmt(p.missed.stop)}, ran to ${fmt(p.missed.target)} (≈ ${p.missed.achievedR.toFixed(1)}R).`);
+  if (p.missed) out.push(`Missed today: ${p.missed.dir === 1 ? 'long' : 'short'} retest of ${p.missed.members.join(' + ')} at ${fmt(p.missed.entry)}, stop ${fmt(p.missed.stop)}, target ${p.missed.targetLabel} ${fmt(p.missed.target)} reached (≈ ${p.missed.achievedR.toFixed(1)}R).`);
   out.push(p.invalidation);
   out.push(`Fundamentals: ${p.news.text}`);
   return out;
@@ -474,11 +555,11 @@ export function planPrompt(
     atr: Number(p.atr.toFixed(6)),
     key_levels: p.levels.filter((l) => l.kind !== 'round').map((l) => `${l.label} ${fmt(l.price)}`),
     setups: p.setups.map(z),
-    missed_today: p.missed ? { side: p.missed.dir === 1 ? 'long' : 'short', entry: p.missed.entry, stop: p.missed.stop, ran_to: p.missed.target, r: Number(p.missed.achievedR.toFixed(1)), confluence: p.missed.members } : null,
+    missed_today: p.missed ? { side: p.missed.dir === 1 ? 'long' : 'short', entry: p.missed.entry, stop: p.missed.stop, target: `${p.missed.targetLabel} ${fmt(p.missed.target)} (reached)`, r: Number(p.missed.achievedR.toFixed(1)), confluence: p.missed.members } : null,
     invalidation: p.invalidation,
     fundamentals: p.news.text,
     active_indicators: ctx.active.map((a) => ({ name: a.name, ...(a.head ? { header: a.head } : {}), ...(a.lines?.length ? { checklist: a.lines } : {}), ...(a.meaning ? { meaning: a.meaning } : {}) })),
-    kumo_levels_meaning: 'pVAH / pVAL / pPOC = prior day value area high / low / point of control; PDH / PDL / PDC = prior day high / low / close; dPOC = today’s point of control; HOD / LOD = today’s high / low; VWAP ± σ = session VWAP bands. A zone = several of these within 0.35 ATR.',
+    kumo_levels_meaning: 'pVAH / pVAL / pPOC = prior day value area high / low / point of control; PDH / PDL / PDC = prior day high / low / close; dPOC = today’s point of control; HOD / LOD = today’s high / low; VWAP ± σ = session VWAP bands. A zone = several of these within about 1 ATR; its score adds their weights (value area / VWAP 2, PDH / PDL / dPOC / HOD / LOD 1.5, the rest 1). A+ needs the score, the bias, 2R to T2 and no news.',
   };
   return { system, user: `Write the trade plan for this chart.\n\n${JSON.stringify(data, null, 1)}` };
 }

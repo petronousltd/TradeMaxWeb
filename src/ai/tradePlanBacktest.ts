@@ -121,7 +121,7 @@ export function backtestPlans(bars: readonly FootprintBar[], rowSize: number, op
     if ((i - B.warmupBars) % step) continue;
     const from = dayStart[i];
     if (i - from < 20) continue;
-    const plan = buildTradePlan(bars.slice(from, i + 1), rowSize, { p: opts.p, synthetic: opts.synthetic });
+    const plan = buildTradePlan(bars.slice(from, i + 1), rowSize, { p: opts.p, synthetic: opts.synthetic, noMissed: true });
     if (!plan) continue;
     for (const s of plan.setups) {
       if (!B.grades.includes(s.grade) || s.status !== 'waiting') continue;

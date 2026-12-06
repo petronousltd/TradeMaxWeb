@@ -52,6 +52,13 @@ describe('Kumo Plan levels', () => {
     expect(z[1].members.map((m) => m.kind)).toEqual(['PDH']);
   });
 
+  it('chains neighbours (round 3080, pVAH 3086, VWAP 3089.7) but caps the zone at 1.5 × tol', () => {
+    const L = (price: number, kind: TpLevel['kind'], w: number): TpLevel => ({ price, kind, label: kind, w });
+    const z = clusterLevels([L(3080, 'round', 0.5), L(3086.1, 'pVAH', 2), L(3089.7, 'VWAP', 2), L(3095, '+1σ', 1)], 7.8);
+    expect(z.map((x) => x.score)).toEqual([4.5, 1]);
+    expect([z[0].lo, z[0].hi]).toEqual([3080, 3089.7]);
+  });
+
   it('VWAP of equal-volume candles is the mean typical price', () => {
     const bars = [fb(0, 10, 11, 9, 10), fb(M5, 10, 13, 11, 12)];
     const v = vwapBands(bars, 0);
@@ -73,7 +80,7 @@ describe('Kumo Plan engine', () => {
       expect(s.zone.lo).toBeLessThanOrEqual(p.price);
       expect(s.stop).toBeLessThan(s.zone.lo);
       expect(s.rr).toBeGreaterThanOrEqual(2);
-      expect(new Set(s.zone.members.map((m) => m.kind)).size).toBeGreaterThanOrEqual(3);
+      expect(s.zone.score).toBeGreaterThanOrEqual(3);
       for (let k = 1; k < s.targets.length; k++) expect(s.targets[k].price).toBeGreaterThan(s.targets[k - 1].price);
       expect(s.targets[0].price).toBeGreaterThan(s.entry);
     }
@@ -92,9 +99,9 @@ describe('Kumo Plan engine', () => {
   });
 
   it('A+ only by default; B+ appear only when asked for', () => {
-    const all = buildTradePlan(twoDays(), ROW, { p: { aPlusOnly: false, minConfluence: 6 } })!;
+    const all = buildTradePlan(twoDays(), ROW, { p: { aPlusOnly: false, minScore: 20 } })!;
     expect(all.setups.every((s) => s.grade === 'B+')).toBe(true);
-    expect(buildTradePlan(twoDays(), ROW, { p: { minConfluence: 6 } })!.setups).toHaveLength(0);
+    expect(buildTradePlan(twoDays(), ROW, { p: { minScore: 20 } })!.setups).toHaveLength(0);
   });
 
   it('fundamentals: synthetic indices are technicals only; a high-impact release in the window blocks A+', () => {
@@ -107,6 +114,18 @@ describe('Kumo Plan engine', () => {
     expect(p.news.text).toMatch(/CPI m\/m in 10 min/);
     expect(p.setups.length).toBeGreaterThan(0);
     expect(p.setups.every((s) => s.grade === 'B+' && s.downgrade.some((d) => /news/.test(d)))).toBe(true);
+  });
+
+  it('a missed A+ is scored to a level the plan would have targeted, reached before the stop', () => {
+    const p = buildTradePlan(twoDays(), ROW)!;
+    if (p.missed) {
+      const m = p.missed;
+      expect(m.achievedR).toBeGreaterThanOrEqual(2);
+      expect(m.achievedR).toBeCloseTo((m.dir * (m.target - m.entry)) / Math.abs(m.entry - m.stop), 6);
+      expect(m.targetLabel.length).toBeGreaterThan(0);
+      expect(m.members.some((k) => ['pVAH', 'pVAL', 'pPOC', 'PDH', 'PDL', 'PDC'].includes(k))).toBe(true);
+    }
+    expect(buildTradePlan(twoDays(), ROW, { noMissed: true })!.missed).toBeUndefined();
   });
 
   it('needs at least 20 candles', () => {

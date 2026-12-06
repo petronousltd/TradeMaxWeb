@@ -29,7 +29,7 @@ import { mdLite } from '../report/ai';
 import type { ChartTransform, ChartView } from './chart';
 import { chartLayers, registerChartLayer } from './chartLayers';
 
-const KEY = 'trademax.kumoPlan.v1';
+const KEY = 'trademax.kumoPlan.v2';
 interface Ui {
   on: boolean;
   alerts: boolean;
@@ -42,7 +42,7 @@ interface Ui {
   btBe: boolean;
   showBt: boolean;
 }
-const DEF: Ui = { on: false, alerts: true, showPath: true, showMissed: true, p: { ...TP_DEFAULTS }, btExit: 2, btExpiry: 36, btBe: true, showBt: true };
+const DEF: Ui = { on: false, alerts: true, showPath: true, showMissed: true, p: { ...TP_DEFAULTS }, btExit: 2, btExpiry: 36, btBe: true, showBt: false };
 export function loadKumoPlanUi(): Ui {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Ui>;
@@ -112,7 +112,10 @@ export function mountKumoPlan(ctx: { app: OrderflowApp; chart: ChartView }): voi
     if (all.length < 22) return undefined;
     const closed = all.length - 1;
     const last = all[closed - 1];
-    const key = `${JSON.stringify(S.p)}|${sym()}|${closed}|${all[0].start}|${last.start}|${last.close}|${events.length}`;
+    // Volumes change when tick history backfills the same candles: include their total so the plan is rebuilt.
+    let vol = 0;
+    for (let i = 0; i < closed; i++) vol += all[i].volume;
+    const key = `${JSON.stringify(S.p)}|${sym()}|${closed}|${all[0].start}|${last.start}|${last.close}|${vol}|${events.length}`;
     if (cache?.key === key) return cache;
     loadEvents();
     const bars = all.slice(0, closed);
@@ -161,6 +164,9 @@ export function mountKumoPlan(ctx: { app: OrderflowApp; chart: ChartView }): voi
         bt: { grades: ['A+'], exitAt: S.btExit, expiryBars: S.btExpiry, beAfterT1: S.btBe, stepBars: bars.length > 4000 ? 2 : 1 },
       });
       bt = { trades, stats: btPlanStats(trades), sym: sym(), first: bars[0].start, bars, ms: performance.now() - t0 };
+      // Asked for: show the replayed setups on the chart (untick to hide them).
+      S.showBt = true;
+      save();
       btBusy = false;
       app.dirty = true;
       render();
@@ -237,8 +243,29 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
 
   // ── Drawing ──
   const prevO = chart.overlay;
+  // Room for the plan: while it is on, keep about a third of the chart empty right of the live candle (like a desk
+  // trader's chart); the user's own future-space setting comes back when it is switched off.
+  let savedFuture: number | undefined;
+  const ensureRoom = (tr?: ChartTransform) => {
+    if (!S.on) {
+      if (savedFuture !== undefined) {
+        chart.futureBars = savedFuture;
+        savedFuture = undefined;
+        app.dirty = true;
+      }
+      return;
+    }
+    if (!tr?.barW) return;
+    const want = Math.max(30, Math.ceil((tr.plotRight / tr.barW) * 0.35));
+    if (chart.futureBars < want) {
+      if (savedFuture === undefined) savedFuture = chart.futureBars;
+      chart.futureBars = want;
+      app.dirty = true;
+    }
+  };
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
+    ensureRoom(tr);
     if (!S.on || tr.priceBased) return;
     if (S.showBt) drawBacktest(g, tr);
     const c = plan();
@@ -285,60 +312,91 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
     g.rect(0, top, right, bottom - top);
     g.clip();
 
-    // Setups: zone box, label, stop, targets.
-    const shown = p.setups.filter((s) => s.grade === 'A+');
+    // Setups: zone box, label, stop, targets (the reference layout: plan boxes in the space right of price).
+    // The forward plan belongs to the live candle: when the chart is scrolled back in history it is not drawn.
+    const live = xLast <= right - 40;
+    const shown = live ? p.setups.filter((s) => s.grade === 'A+') : [];
+    const tPill = '700 12px Inter, system-ui, sans-serif';
+    const hline = (v: number, col: string, w: number, dash: number[]) => {
+      const yy = Math.round(y(v)) + 0.5;
+      g.strokeStyle = col;
+      g.lineWidth = w;
+      g.setLineDash(dash);
+      g.beginPath();
+      g.moveTo(x0, yy);
+      g.lineTo(x1, yy);
+      g.stroke();
+      g.setLineDash([]);
+      return yy;
+    };
+    /** Right-aligned text on a line: above it, or below it when `below` (the stop of a long sits under its zone). */
+    const label = (txt: string, xr: number, yy: number, col: string, font = tPill, below = false) => {
+      g.font = font;
+      g.fillStyle = col;
+      g.textBaseline = below ? 'top' : 'bottom';
+      const w = g.measureText(txt).width;
+      g.fillText(txt, xr - w, below ? yy + 3 : yy - 2);
+      tr.labels?.reserve({ x: xr - w, y: below ? yy + 2 : yy - 16, w, h: 16 });
+    };
     for (const s of shown) {
-      const col = s.grade === 'A+' ? C.aplus : C.bplus;
+      const col = C.aplus;
       const yh = y(s.zone.hi);
       const yl = y(s.zone.lo);
-      const h = Math.max(12, yl - yh);
-      const yb = (yh + yl) / 2 - h / 2;
+      const h = Math.max(14, Math.abs(yl - yh));
+      const yb = Math.min(yh, yl) + Math.abs(yl - yh) / 2 - h / 2;
       if (inView(s.zone.mid)) {
-        g.fillStyle = rgba(col, s.status === 'in zone' ? 0.3 : 0.16);
+        g.fillStyle = rgba(col, s.status === 'in zone' ? 0.28 : 0.14);
         g.fillRect(x0, yb, x1 - x0, h);
         g.strokeStyle = col;
-        g.lineWidth = s.grade === 'A+' ? 2 : 1.5;
+        g.lineWidth = 1.6;
         g.strokeRect(Math.round(x0) + 0.5, Math.round(yb) + 0.5, x1 - x0, h);
-        const title = `${s.grade} ${s.dir === 1 ? 'LONG' : 'SHORT'} ${tpFmt(s.zone.lo)}–${tpFmt(s.zone.hi)}${s.status === 'in zone' ? ' · IN ZONE' : ''}`;
-        pill(g, tr, (x0 + x1) / 2, yb + h / 2, title, '#04120a', col, undefined, '700 12px Inter, system-ui, sans-serif', 'center');
-        g.font = '500 10.5px Inter, system-ui, sans-serif';
-        g.fillStyle = rgba(col, 0.95);
-        g.textBaseline = 'top';
-        const sub = `${[...new Set(s.zone.members.map((m) => m.kind))].join(' + ')} · ${s.rr.toFixed(1)}R to T2`;
-        g.fillText(sub, x0 + (x1 - x0) / 2 - g.measureText(sub).width / 2, s.dir === 1 ? yb + h + 4 : yb - 16);
+        const title = `A+ ${s.dir === 1 ? 'LONG' : 'SHORT'} ${tpFmt(s.zone.lo)}-${tpFmt(s.zone.hi)}${s.status === 'in zone' ? ' · IN ZONE' : ''}`;
+        pill(g, tr, x0 + (x1 - x0) * 0.6, yb + h / 2, title, '#04120a', col, undefined, '800 13px Inter, system-ui, sans-serif', 'center');
+        // What stacks here: on the left, past the stop line (the STOP label sits on the right).
+        const sub = `${[...new Set(s.zone.members.map((m) => m.kind))].filter((k) => k !== 'round').join(' + ')} ${s.dir === 1 ? 'retest' : 'rally'} · ${s.rr.toFixed(1)}R to T2`;
+        pill(g, tr, x0 + 4, s.dir === 1 ? Math.max(yb + h + 12, y(s.stop) + 13) : Math.min(yb - 12, y(s.stop) - 13), sub, rgba(col, 0.95), C.panel, undefined, '600 11px Inter, system-ui, sans-serif');
       }
+      if (s !== shown[0]) continue;
       if (inView(s.stop)) {
-        const ys = Math.round(y(s.stop)) + 0.5;
-        g.strokeStyle = C.stop;
-        g.lineWidth = 1.5;
-        g.setLineDash([]);
-        g.beginPath();
-        g.moveTo(x0, ys);
-        g.lineTo(x1, ys);
-        g.stroke();
-        pill(g, tr, x1, ys - 10, `STOP ${tpFmt(s.stop)}`, C.stop, C.panel, C.stop, '700 11px Inter, system-ui, sans-serif', 'right');
+        const ys = hline(s.stop, C.stop, 1.6, []);
+        label(`STOP ${tpFmt(s.stop)}`, x1, ys, C.stop, '800 12.5px Inter, system-ui, sans-serif', s.dir === 1);
       }
-      if (s === shown[0])
-        s.targets.forEach((t, k) => {
-          if (!inView(t.price)) return;
-          const yt = Math.round(y(t.price)) + 0.5;
+      s.targets.forEach((t, k) => {
+        if (!inView(t.price)) return;
+        const last = k === s.targets.length - 1;
+        if (last && t.lo !== undefined && t.hi !== undefined) {
+          // The last target is an area (the next zone or the extension): a box like the entry zone.
+          const ya = y(t.hi);
+          const yb2 = y(t.lo);
+          const hh = Math.max(10, Math.abs(yb2 - ya));
+          const top2 = Math.min(ya, yb2) + Math.abs(yb2 - ya) / 2 - hh / 2;
+          g.fillStyle = rgba(C.tgt, 0.12);
+          g.fillRect(x0 + (x1 - x0) * 0.62, top2, (x1 - x0) * 0.38, hh);
           g.strokeStyle = C.tgt;
-          g.lineWidth = k === s.targets.length - 1 ? 1.6 : 1.2;
-          g.setLineDash([6, 4]);
-          g.beginPath();
-          g.moveTo(x0, yt);
-          g.lineTo(x1, yt);
-          g.stroke();
-          g.setLineDash([]);
-          pill(g, tr, x1, yt - 10, `T${k + 1} ${tpFmt(t.price)} ${t.label}`, C.tgt, C.panel, undefined, '700 11px Inter, system-ui, sans-serif', 'right');
-        });
+          g.lineWidth = 1.4;
+          g.strokeRect(Math.round(x0 + (x1 - x0) * 0.62) + 0.5, Math.round(top2) + 0.5, (x1 - x0) * 0.38, hh);
+          label(`T${k + 1} ${tpFmt(Math.min(t.lo, t.hi))}-${tpFmt(Math.max(t.lo, t.hi))}`, x1, s.dir === 1 ? top2 : top2 + hh + 18, C.tgt, '800 13px Inter, system-ui, sans-serif');
+          return;
+        }
+        const yt = Math.round(y(t.price)) + 0.5;
+        g.strokeStyle = C.tgt;
+        g.lineWidth = 1.3;
+        g.setLineDash([6, 4]);
+        g.beginPath();
+        g.moveTo(x0 + (x1 - x0) * 0.45, yt);
+        g.lineTo(x1, yt);
+        g.stroke();
+        g.setLineDash([]);
+        label(`T${k + 1} ${tpFmt(t.price)}  ${t.label}`, x1, yt, C.tgt, '600 11.5px Inter, system-ui, sans-serif');
+      });
     }
 
-    // Scenario path into the A+ zone and on to the last target.
-    if (S.showPath && p.path) {
-      const xs = [xLast, x0 + (x1 - x0) * 0.18, x0 + (x1 - x0) * 0.38, x0 + (x1 - x0) * 0.55, x0 + (x1 - x0) * 0.86];
-      g.strokeStyle = 'rgba(229,231,235,.85)';
-      g.lineWidth = 2;
+    // Scenario path: into the A+ zone, a bounce, a higher low (lower high), then on to the last target with an arrow.
+    if (live && S.showPath && p.path) {
+      const xs = [xLast, x0 + (x1 - x0) * 0.12, x0 + (x1 - x0) * 0.3, x0 + (x1 - x0) * 0.43, x0 + (x1 - x0) * 0.82];
+      g.strokeStyle = 'rgba(229,231,235,.9)';
+      g.lineWidth = 2.2;
+      g.lineJoin = 'round';
       g.setLineDash([]);
       g.beginPath();
       p.path.forEach((v, k) => (k ? g.lineTo(xs[k], y(v)) : g.moveTo(xs[k], y(v))));
@@ -346,22 +404,25 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
       const xa = xs[4];
       const ya = y(p.path[4]);
       const ang = Math.atan2(ya - y(p.path[3]), xa - xs[3]);
-      g.fillStyle = 'rgba(229,231,235,.95)';
+      g.fillStyle = 'rgba(243,244,246,.98)';
       g.beginPath();
-      g.moveTo(xa, ya);
-      g.lineTo(xa - 12 * Math.cos(ang - 0.4), ya - 12 * Math.sin(ang - 0.4));
-      g.lineTo(xa - 12 * Math.cos(ang + 0.4), ya - 12 * Math.sin(ang + 0.4));
+      g.moveTo(xa + 4 * Math.cos(ang), ya + 4 * Math.sin(ang));
+      g.lineTo(xa - 16 * Math.cos(ang - 0.35), ya - 16 * Math.sin(ang - 0.35));
+      g.lineTo(xa - 10 * Math.cos(ang), ya - 10 * Math.sin(ang));
+      g.lineTo(xa - 16 * Math.cos(ang + 0.35), ya - 16 * Math.sin(ang + 0.35));
       g.closePath();
       g.fill();
     }
 
-    // No chase.
-    if (p.noChase) {
-      const yp = y(p.price) + (p.stretch >= 0 ? -26 : 26);
-      pill(g, tr, xLast + 6, Math.max(top + 40, Math.min(bottom - 12, yp)), `NO CHASE (${p.stretch >= 0 ? '+' : ''}${p.stretch.toFixed(2)}σ from VWAP)`, '#fff', 'rgba(220,38,38,.92)', undefined, '700 11.5px Inter, system-ui, sans-serif');
+    // No chase: over the last candle, on the stretched side.
+    if (live && p.noChase) {
+      const ext = p.stretch >= 0 ? bars[li].high : bars[li].low;
+      const yp = y(ext) + (p.stretch >= 0 ? -24 : 24);
+      pill(g, tr, Math.max(8, xLast - 150), Math.max(top + 64, Math.min(bottom - 12, yp)), `NO CHASE  (~${Math.abs(p.stretch).toFixed(2)}σ ${p.stretch >= 0 ? 'above' : 'below'} VWAP)`, '#fff', 'rgba(239,68,68,.95)', undefined, '800 12.5px Inter, system-ui, sans-serif');
     }
 
-    // Missed A+ today.
+    // Missed A+ today: the retest circled, with its plan underneath.
+    let missBox: { x: number; y0: number; y1: number } | undefined;
     if (S.showMissed && p.missed && p.missed.i < bars.length) {
       const m = p.missed;
       const xm = tr.tsToX(bars[m.i].start);
@@ -370,24 +431,43 @@ ${rows ? `<div class="kp-scroll"><table class="kp-t"><tr><th>Signal (UTC)</th><t
         g.strokeStyle = C.gold;
         g.lineWidth = 2;
         g.beginPath();
-        g.ellipse(xm, ym, Math.max(16, half * 5), 11, 0, 0, Math.PI * 2);
+        g.ellipse(xm, ym, Math.max(18, half * 6), 12, 0, 0, Math.PI * 2);
         g.stroke();
-        const ly = m.dir === 1 ? ym + 30 : ym - 30;
-        const lx = Math.min(Math.max(4, xm - 40), right - 330);
-        pill(g, tr, lx, ly, `MISSED A+: ${tpFmt(m.entry)} retest (${m.members.join(' + ')})`, '#1a1000', C.gold, undefined, '700 11.5px Inter, system-ui, sans-serif');
-        pill(g, tr, lx, ly + 21, `entry ~${tpFmt(m.entry)} · stop ${tpFmt(m.stop)} · ran to ${tpFmt(m.target)} ≈ ${m.achievedR.toFixed(1)}R`, C.gold, C.panel, C.gold, '600 10.5px Inter, system-ui, sans-serif');
+        const ly = m.dir === 1 ? ym + 34 : ym - 52;
+        const t1 = `MISSED A+: ${tpFmt(m.entry)} retest  (${m.members.join(' + ')})`;
+        g.font = '800 13px Inter, system-ui, sans-serif';
+        const lx = Math.min(Math.max(4, xm - 180), right - g.measureText(t1).width - 20);
+        pill(g, tr, lx, ly, t1, '#1a1000', C.gold, undefined, '800 13px Inter, system-ui, sans-serif');
+        missBox = { x: lx, y0: Math.min(ly, ly + 23) - 12, y1: Math.max(ly, ly + 23) + 12 };
+        pill(g, tr, lx, ly + 23, `entry ~${tpFmt(m.entry)}   stop ${tpFmt(m.stop)}   target ${m.targetLabel} ${tpFmt(m.target)}   ≈ ${m.achievedR.toFixed(0)}R`, '#1a1000', 'rgba(251,191,36,.85)', undefined, '600 11.5px Inter, system-ui, sans-serif');
       }
     }
 
-    // Invalidation note under the first plan.
-    const a = shown[0];
-    if (a) {
-      g.font = '500 10.5px Inter, system-ui, sans-serif';
-      g.fillStyle = C.mute;
-      g.textBaseline = 'middle';
-      const txt = p.invalidation.length > 120 ? `${p.invalidation.slice(0, 117)}…` : p.invalidation;
-      const yi = Math.min(bottom - 10, Math.max(top + 30, y(a.stop) + (a.dir === 1 ? 22 : -22)));
-      g.fillText(txt, Math.max(4, x1 - g.measureText(txt).width), yi);
+    // Today's story under (over) the day's extreme.
+    if (p.story && p.story.i < bars.length) {
+      const xs = tr.tsToX(bars[p.story.i].start);
+      let ys = y(p.story.price) + (p.bias === 'bearish' ? -40 : 40);
+      // Keep clear of the MISSED A+ labels (the base of the story is often that very retest).
+      if (missBox && ys > missBox.y0 - 14 && ys < missBox.y1 + 14) ys = p.bias === 'bearish' ? missBox.y0 - 16 : missBox.y1 + 16;
+      if (xs > -200 && xs < right + 200 && ys > top && ys < bottom) pill(g, tr, Math.min(Math.max(8, xs), right - 20), ys, p.story.text, '#111827', 'rgba(229,231,235,.92)', undefined, '600 12px Inter, system-ui, sans-serif', 'center');
+    }
+
+    // Invalidation, pinned on the right at the level it hands over to.
+    if (shown[0] && p.invalidShort && p.invalidAt !== undefined) {
+      const yi = Math.min(bottom - 10, Math.max(top + 70, y(p.invalidAt)));
+      g.font = '500 11.5px Inter, system-ui, sans-serif';
+      g.fillStyle = 'rgba(203,213,225,.9)';
+      g.textBaseline = 'bottom';
+      const w = g.measureText(p.invalidShort).width;
+      g.fillText(p.invalidShort, Math.max(4, x1 - w), yi - 3);
+      g.strokeStyle = 'rgba(203,213,225,.45)';
+      g.lineWidth = 1;
+      g.setLineDash([3, 4]);
+      g.beginPath();
+      g.moveTo(Math.max(4, x1 - w), Math.round(yi) + 0.5);
+      g.lineTo(x1, Math.round(yi) + 0.5);
+      g.stroke();
+      g.setLineDash([]);
     }
 
     // Title bar.
@@ -480,7 +560,7 @@ ${
 <div class="kp-muted">${esc(sym())} · ${tfLabel(c.tfMs)} · price ${tpFmt(p.price)} · VWAP ${tpFmt(p.vwap)} · ${p.stretch >= 0 ? '+' : ''}${p.stretch.toFixed(2)}σ · ATR ${tpFmt(p.atr)}${p.noChase ? ' · <b class="kp-dn">no chase</b>' : ''}</div>
 <div class="kp-muted">Bias score ${p.biasScore >= 0 ? '+' : ''}${p.biasScore}: ${esc(p.biasWhy.join(', ') || 'mixed')}</div></div>
 <div class="kp-h">ENTRIES</div>${p.setups.length ? `<table class="kp-t"><tr><th>Grade</th><th>Zone</th><th>Stop</th><th>T1 / T2 / T3</th><th>R:R</th><th>Now</th></tr>${p.setups.map(setupRow).join('')}</table>` : '<div class="kp-note">No A+ setup near price: stay flat until price comes to a level where several levels stack up.</div>'}
-${p.missed ? `<div class="kp-miss">Missed today: ${p.missed.dir === 1 ? 'long' : 'short'} retest of ${esc(p.missed.members.join(' + '))} at ${tpFmt(p.missed.entry)} · stop ${tpFmt(p.missed.stop)} · ran to ${tpFmt(p.missed.target)} ≈ ${p.missed.achievedR.toFixed(1)}R</div>` : ''}
+${p.missed ? `<div class="kp-miss">Missed today: ${p.missed.dir === 1 ? 'long' : 'short'} retest of ${esc(p.missed.members.join(' + '))} at ${tpFmt(p.missed.entry)} · stop ${tpFmt(p.missed.stop)} · target ${esc(p.missed.targetLabel)} ${tpFmt(p.missed.target)} reached ≈ ${p.missed.achievedR.toFixed(1)}R</div>` : ''}
 <div class="kp-note">${esc(p.invalidation)}</div>
 <div class="kp-h">FUNDAMENTALS</div><div class="kp-note">${esc(p.news.text)}</div>
 <div class="kp-h">INDICATORS KUMO SEES ON THIS CHART (${act.length})</div>${actHtml}
@@ -491,7 +571,7 @@ ${p.missed ? `<div class="kp-miss">Missed today: ${p.missed.dir === 1 ? 'long' :
 <div class="kp-row"><label>Exit at <select data-kp="btExit">${[1, 2, 3].map((k) => `<option value="${k}" ${S.btExit === k ? 'selected' : ''}>T${k}</option>`).join('')}</select></label><label class="kp-f"><span>Order valid (candles)</span><input type="number" min="1" step="1" data-kp="btExpiry" value="${S.btExpiry}"></label>${chk('btBe', 'Stop to break-even after T1')}${chk('showBt', 'Show past setups on the chart')}<button class="kp-btn" data-kp-act="bt" ${btBusy ? 'disabled' : ''}>${btBusy ? 'Replaying…' : '▶ Run backtest on loaded history'}</button></div>
 ${btErr ? `<div class="kp-err">${esc(btErr)}</div>` : ''}${btHtml()}
 <div class="kp-h">RULES</div>
-<div class="kp-grid">${num('minConfluence', 'A+ needs levels stacked', '1')}${num('minRr', 'A+ needs R:R to T2', '0.25')}${num('clusterAtr', 'Levels merge within (× ATR)', '0.05')}${num('stopAtr', 'Stop beyond zone (× ATR)', '0.05')}${num('chaseSigma', 'No chase beyond (σ from VWAP)', '0.25')}${num('maxZoneAtr', 'Zones within (× ATR of price)', '0.5')}${num('newsMin', 'News blackout (min)', '5')}</div>
+<div class="kp-grid">${num('minScore', 'A+ needs confluence score', '0.5')}${num('minRr', 'A+ needs R:R to T2', '0.25')}${num('clusterAtr', 'Levels merge within (× ATR)', '0.05')}${num('stopAtr', 'Stop beyond zone (× ATR)', '0.05')}${num('chaseSigma', 'No chase beyond (σ from VWAP)', '0.25')}${num('maxZoneAtr', 'Zones within (× ATR of price)', '0.5')}${num('newsMin', 'News blackout (min)', '5')}</div>
 <div class="kp-row">${chk('showPath', 'Scenario path')}${chk('showMissed', 'Missed A+ of today')}</div>
 <div class="kp-muted">Levels and grades are computed from the candles, never by the AI. Signals only — nothing is traded. Not financial advice.</div></div>`;
     for (const b of bodies) b.innerHTML = html;
@@ -499,6 +579,7 @@ ${btErr ? `<div class="kp-err">${esc(btErr)}</div>` : ''}${btHtml()}
   const setOn = (v: boolean) => {
     S.on = v;
     save();
+    ensureRoom();
     cache = undefined;
     syncBtns();
     app.dirty = true;
@@ -523,7 +604,7 @@ ${btErr ? `<div class="kp-err">${esc(btErr)}</div>` : ''}${btHtml()}
     if (k.startsWith('p.')) {
       const v = Number(el.value);
       if (!Number.isFinite(v) || v < 0) return;
-      (S.p as unknown as Record<string, number>)[k.slice(2)] = k === 'p.minConfluence' ? Math.max(2, Math.round(v)) : v;
+      (S.p as unknown as Record<string, number>)[k.slice(2)] = k === 'p.minScore' ? Math.max(2, v) : v;
     } else if (k === 'btExit') S.btExit = (Math.min(3, Math.max(1, Number(el.value))) || 2) as 1 | 2 | 3;
     else if (k === 'btExpiry') {
       const v = Math.floor(Number(el.value));
