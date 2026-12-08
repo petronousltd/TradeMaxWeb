@@ -43,6 +43,8 @@ import { reopenScalpScanBars } from '../indicators/reopenScalpScan';
 import { loadReopenScalpUi } from './reopenScalpMount';
 import { stepNr4ScanBars } from '../indicators/stepNr4Scan';
 import { loadStepNr4Ui } from './stepNr4Mount';
+import { ofFibScanBars } from '../indicators/ofFibEntryScan';
+import { loadOfFibUi } from './ofFibEntryMount';
 
 const M = 60_000;
 type ShowFn = (h: ScanHit) => boolean;
@@ -426,5 +428,35 @@ export function mountStepNr4Scan(ctx: { app: OrderflowApp }): void {
       return `Your Step NR4 settings apply (${p.steps} candles each ${p.strict ? 'smaller than' : 'no larger than'} the one before, entry ${p.entryTicks} tick(s) of ${p.tickSize} beyond the last one, levels expire after ${p.expiryBars} bars, ${p.onePerDay ? 'one trade a day, ' : ''}trail ${p.trailAtr} × ATR(${p.atrLen}), pieces at ${p.scale1R}R / ${p.scale2R}R; right-click the Step NR4 button). Built for ES / NQ on 1h; the tick size must fit the market. Closed bars only; nothing is traded.`;
     },
     run: (bars: CrtBar[]) => stepNr4ScanBars(bars, loadStepNr4Ui().p),
+  });
+}
+
+/** OF Fib Entry scan: ★ order-flow zones waiting for the tap of 1, stop orders working, trades open, TP / SL hits. */
+export function mountOfFibScan(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  mountIndicatorScan({
+    app,
+    key: 'of-fib-scan',
+    storeKey: 'trademax.ofFibScan.v1',
+    title: '🔎 OF Fib Entry scan — ★ order-flow zone · tap of 1 · stop at 1.618 · step down · target the high / low of day',
+    anchorBtnId: 'ofFibBtn',
+    btnId: 'ofFibScanBtn',
+    btnLabel: 'OF Fib scan',
+    btnTitle: 'OF Fib Entry on many assets (built for ES / NQ, 1–5 min): ★ zones waiting for the tap, stop orders working, trades open, TP / SL hits and each asset’s record; auto refresh and alerts. Scan candles have no footprint: zones come from candle volume spread over the range (the chart uses real bid / ask at price).',
+    onClass: 'of-on',
+    defaultTf: M,
+    bars: 3000,
+    alertName: 'OF Fib Entry scan',
+    tfOk: (tf) => tf >= M && tf <= 15 * M,
+    shows: shows([
+      ['setup', '★ zone waiting, order working or in trade', (h) => h.rank >= 5],
+      ['armed', 'Order working, or in trade', (h) => h.rank >= 6],
+      ['trade', 'In trade', (h) => h.rank >= 7],
+    ]),
+    note: () => {
+      const p = loadOfFibUi().p;
+      return `Your OF Fib Entry settings apply (${p.source === 'manual' ? 'manual zones' : `${p.source} zones: ≥ ${p.strengthMult}× the neighbour median, ★ at ${p.minRatio}× the nearby zones`}, Fib ${p.levels.join(' / ')}, stop at 1.618 after the tap, step gap ${p.stepGap}, ${p.useSession ? `taps ${p.sessStart}–${p.sessEnd} ${p.tz}, ` : ''}target ${p.tpMode}; right-click the OF Fib Entry button). Zones here are estimated from candle volume; the tick size must fit the market (0 = automatic). Closed bars only; nothing is traded.`;
+    },
+    run: (bars: CrtBar[]) => ofFibScanBars(bars, loadOfFibUi().p),
   });
 }

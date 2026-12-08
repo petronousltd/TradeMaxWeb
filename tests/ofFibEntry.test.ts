@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { detectZones, OF_DEFAULTS, OF_LEVELS, ofFib, ofNiceStep, ofQty, ofTick, runOfFib, type OfBar, type OfParams } from '../src/indicators/ofFibEntry';
+import { ofFibScanBars } from '../src/indicators/ofFibEntryScan';
+
+/** 27 Oct 2026 is EDT (UTC−4): 09:30 New York = 13:30 UTC. */
+const ny = (h: number, m: number) => Date.UTC(2026, 9, 27, h + 4, m);
+const bar = (h: number, m: number, o: number, hi: number, l: number, c: number): OfBar => ({ t: ny(h, m), o, h: hi, l, c });
+const ZONE = { lo: 7709.75, hi: 7712.5, size: 592, side: 1 as const };
+const P: Partial<OfParams> = { source: 'manual', manual: [ZONE], slipTicks: 0, commission: 0 };
+
+/** 09:30 open, high of day 7,744.75 at 09:31, a slide toward the zone until 10:19. */
+function morning(): OfBar[] {
+  const out: OfBar[] = [bar(9, 30, 7735, 7740, 7734, 7739), bar(9, 31, 7739, 7744.75, 7738, 7740)];
+  let p = 7740;
+  for (let m = 32; m < 80; m++) {
+    const n = p - 0.5;
+    out.push(bar(9 + Math.floor(m / 60), m % 60, p, p + 0.25, n - 0.25, n));
+    p = n;
+  }
+  return out;
+}
+
+describe('OF Fib Entry', () => {
+  it('Fib levels of the video zone, tick-rounded, and the short mirror', () => {
+    expect(ofFib(7709.75, 7712.5, 1, OF_LEVELS, 0.25)).toEqual([7709.75, 7710.75, 7711.5, 7712.5, 7713.25, 7714.25]);
+    const s = ofFib(7719, 7721.5, -1, OF_LEVELS, 0.25);
+    expect(s[0]).toBe(7721.5);
+    expect(s[3]).toBe(7719);
+    expect(s[5]).toBe(7717.5);
+  });
+
+  it('tap of the 1 → buy stop 7,714.25 → filled → SL 7,709.75, TP HOD 7,744.75 = 6.78R, 3 ES', () => {
+    const bars = morning();
+    const iTap = bars.length;
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5)); // taps the 1
+    bars.push(bar(10, 21, 7713.5, 7719.5, 7713.25, 7719)); // fills on the bounce
+    let p = 7719;
+    for (let m = 22; m < 60; m++) {
+      bars.push(bar(10, m, p, p + 1, p - 0.25, p + 0.75));
+      p += 0.75;
+    }
+    const r = runOfFib(bars, P);
+    const s = r.setups[0];
+    expect(s.iTap).toBe(iTap);
+    expect(s.moves[0][1]).toBe(7714.25);
+    expect(s.entry).toBe(7714.25);
+    expect(s.fillLevel).toBe('1.618');
+    expect(s.sl).toBe(7709.75);
+    expect(s.tp).toBe(7744.75);
+    expect(s.tpLabel).toBe('HOD');
+    expect(s.qty).toBe(3);
+    expect(s.state).toBe('closed');
+    expect(s.r!.toFixed(2)).toBe('6.78');
+    expect(s.usd).toBeCloseTo(30.5 * 50 * 3, 6);
+    // The 1:40 frame: +5.25 points on 3 ES = $787.50 open.
+    expect((7719.5 - s.entry!) * 50 * s.qty!).toBe(787.5);
+    expect(r.events.map((e) => e.type)).toEqual(expect.arrayContaining(['ZONE_NEW', 'ZONE_TAP', 'STOP_PLACED', 'FILLED', 'TP_HOD']));
+  });
+
+  it('steps the stop down: price reaches 0.618 before a fill → stop to 1.272', () => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    bars.push(bar(10, 21, 7713, 7713.5, 7711.5, 7712)); // reaches 0.618 = 7,711.50, no fill
+    bars.push(bar(10, 22, 7712, 7713.5, 7711.75, 7713.25)); // fills at the lowered stop
+    const r = runOfFib(bars, P);
+    const s = r.setups[0];
+    expect(s.moves.map((m) => m[1])).toEqual([7714.25, 7713.25]);
+    expect(r.events.some((e) => e.type === 'STOP_MOVED' && e.price === 7713.25)).toBe(true);
+    expect(s.entry).toBe(7713.25);
+    expect(s.fillLevel).toBe('1.272');
+  });
+
+  it('absorption: a close below Fib 0 before the fill cancels, no trade', () => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    bars.push(bar(10, 21, 7713, 7713.25, 7709.5, 7709.5));
+    const r = runOfFib(bars, P);
+    expect(r.setups[0].state).toBe('cancelled');
+    expect(r.setups[0].why).toBe('absorbed');
+    expect(r.events.some((e) => e.type === 'CANCEL_ABSORBED')).toBe(true);
+    expect(r.stats.trades).toBe(0);
+    expect(r.stats.cancelRate).toBe(1);
+  });
+
+  it('a tap outside the session window does not count', () => {
+    const bars = morning().map((b) => ({ ...b, t: b.t + 3 * 3_600_000 }));
+    bars.push(bar(13, 20, 7715, 7715.5, 7712.5, 7713.5));
+    expect(runOfFib(bars, P).setups).toHaveLength(0);
+  });
+
+  it('scan row: a working buy stop after the tap is "armed", with the order price', () => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    const h = ofFibScanBars(
+      bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c })),
+      { ...P, tickSize: 0.25 },
+    );
+    expect(h.rank).toBe(6);
+    expect(h.stage).toContain('buy stop 7714.25 (1.618)');
+  });
+
+  it('auto scale keeps ES at 0.25 and lifts a finely quoted market to 1/16 of its candle range', () => {
+    expect(ofTick([{ t: 0, o: 7700, h: 7704, l: 7700, c: 7702 }], OF_DEFAULTS)).toBe(0.25);
+    expect(ofTick([{ t: 0, o: 3000, h: 3003, l: 3000, c: 3002 }], { ...OF_DEFAULTS, tickSize: 0.01 })).toBe(0.2);
+    expect(ofTick([{ t: 0, o: 3000, h: 3003, l: 3000, c: 3002 }], { ...OF_DEFAULTS, tickSize: 0.01, autoScale: false })).toBe(0.01);
+    expect(ofNiceStep(0.19)).toBe(0.2);
+    expect(ofNiceStep(0.3)).toBe(0.5);
+  });
+
+  it('size: risk cash ÷ (points × $/point), capped', () => {
+    expect(ofQty(OF_DEFAULTS, 4.5)).toBe(3);
+    expect(ofQty({ ...OF_DEFAULTS, maxContracts: 2 }, 4.5)).toBe(2);
+    expect(ofQty(OF_DEFAULTS, 40)).toBe(1);
+  });
+
+  it('volume zones: a bucket far above its neighbours is a ★ buyer zone, ranked 1', () => {
+    const h = new Map<number, [number, number]>();
+    for (let k = 7690; k <= 7730; k++) h.set(k, [8, 8]);
+    h.set(7700, [50, 8]);
+    h.set(7711, [600, 8]);
+    const zs = detectZones(h, { ...OF_DEFAULTS, minRatio: 10, tickSize: 0.25 }, 1);
+    const big = zs.find((z) => z.lo === 7711)!;
+    expect(big.side).toBe(1);
+    expect(big.rank).toBe(1);
+    expect(big.star).toBe(true);
+    expect(zs.find((z) => z.lo === 7700)!.star).toBe(false);
+  });
+});
