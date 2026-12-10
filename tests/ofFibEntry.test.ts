@@ -116,14 +116,35 @@ describe('OF Fib Entry', () => {
   it('volume zones: a bucket far above its neighbours is a ★ buyer zone, ranked 1', () => {
     const h = new Map<number, [number, number]>();
     for (let k = 7690; k <= 7730; k++) h.set(k, [8, 8]);
-    h.set(7700, [50, 8]);
-    h.set(7711, [600, 8]);
+    // [hit the bid, lifted the offer]: buy volume (the default) is the offer side.
+    h.set(7700, [8, 50]);
+    h.set(7711, [8, 600]);
     const zs = detectZones(h, { ...OF_DEFAULTS, minRatio: 10, tickSize: 0.25 }, 1);
     const big = zs.find((z) => z.lo === 7711)!;
     expect(big.side).toBe(1);
     expect(big.rank).toBe(1);
     expect(big.star).toBe(true);
     expect(zs.find((z) => z.lo === 7700)!.star).toBe(false);
+  });
+
+  it('defaults are the parameters of the prompt', () => {
+    const D = OF_DEFAULTS;
+    expect(OF_LEVELS).toEqual([0, 0.382, 0.618, 1, 1.272, 1.618]);
+    expect([D.source, D.buyerVol, D.bucketTicks, D.lookbackBars, D.strengthMult, D.neighbours, D.minRatio]).toEqual(['volume', 'aggressive', 4, 0, 5, 10, 10]);
+    expect([D.orderType, D.limitTicks, D.stepGap, D.cancelTicks, D.maxBars, D.sides]).toEqual(['stop', 2, 2, 4, 30, 'both']);
+    expect([D.useSession, D.tz, D.sessStart, D.sessEnd]).toEqual([true, 'America/New_York', '09:30', '11:30']);
+    expect([D.slMode, D.tpMode, D.minRR, D.maxContracts, D.pointValue, D.commission, D.slipTicks]).toEqual(['fib0', 'hod', 2, 3, 50, 2.25, 1]);
+  });
+
+  it('no footprint: a closed-up candle is buy volume, a closed-down one sell volume (prompt §A)', () => {
+    const bars: OfBar[] = [
+      { t: ny(9, 30), o: 100, h: 101, l: 100, c: 101, v: 40 }, // up: 40 buy volume over 100–101
+      { t: ny(9, 31), o: 105, h: 105, l: 104, c: 104, v: 40 }, // down: 40 sell volume over 104–105
+    ];
+    for (let k = 0; k < 30; k++) bars.push({ t: ny(9, 32 + k), o: 120 + k, h: 120.25 + k, l: 120 + k, c: 120 + k, v: 1 });
+    const r = runOfFib(bars, { tickSize: 0.25, autoScale: false, strengthMult: 3, minRatio: 1 });
+    expect(r.zones.some((z) => z.side === 1 && z.lo >= 100 && z.hi <= 102)).toBe(true);
+    expect(r.zones.some((z) => z.side === -1 && z.lo >= 104 && z.hi <= 106)).toBe(true);
   });
 
   // ── Audit fixes ──

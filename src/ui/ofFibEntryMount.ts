@@ -12,7 +12,8 @@ import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { FUT_SPECS, calcFutRoot } from '../exec/sizeCalc';
 import { perfStats } from '../indicators/perfStats';
-import { OF_CALIBRATED, OF_DEFAULTS, OF_LEVELS, OF_STRICT, ofHm, ofLevName, ofQty, runOfFib, type OfBar, type OfEvent, type OfEventType, type OfManualZone, type OfParams, type OfResult, type OfSetup, type OfStats } from '../indicators/ofFibEntry';
+import { groupK } from '../drawing/primitives';
+import { OF_CALIBRATED, OF_DEFAULTS, OF_LEVELS, OF_STRICT, ofHm, ofLevName, ofQty, runOfFib, type OfBar, type OfEvent, type OfEventType, type OfManualZone, type OfParams, type OfResult, type OfSetup, type OfStats, type OfZone } from '../indicators/ofFibEntry';
 import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
@@ -35,12 +36,20 @@ export const OF_EVENTS: Array<[OfEventType, string]> = [
   ['FLAT', 'Flat at time'],
 ];
 export interface OfFibUi {
+  /** Settings version (2 = the prompt's zone inputs). */
+  ver?: number;
   on: boolean;
   /** Engine inputs; tickSize 0 = the chart's row size. */
   p: OfParams;
   showZones: boolean;
   /** Most zones drawn (★ first, then the nearest to price). */
   maxZones: number;
+  /** Grey contested zones (buy ≈ sell). */
+  showNeutral: boolean;
+  /** Zones price closed through (absorbed) stay as dotted outlines; off = removed, as the prompt's lifecycle. */
+  keepAbsorbed: boolean;
+  /** Zone fill opacity, % (the prompt: 40 % transparency = 60 % opacity). */
+  zoneOpacity: number;
   showFib: boolean;
   fibBars: number;
   fibLabels: boolean;
@@ -59,10 +68,14 @@ export interface OfFibUi {
   riskColor: string;
 }
 const DEF: OfFibUi = {
+  ver: 2,
   on: false,
   p: { ...OF_DEFAULTS, tickSize: 0, manual: [] },
   showZones: true,
   maxZones: 12,
+  showNeutral: true,
+  keepAbsorbed: false,
+  zoneOpacity: 60,
   showFib: true,
   fibBars: 40,
   fibLabels: true,
@@ -90,6 +103,13 @@ const rgba = (hex: string, a: number) => {
   const n = m ? parseInt(m[1], 16) : 0x888888;
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 };
+/** The colour a quarter darker (zone edges). */
+const darker = (hex: string) => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  const n = m ? parseInt(m[1], 16) : 0x888888;
+  const c = (sh: number) => Math.round(((n >> sh) & 255) * 0.75).toString(16).padStart(2, '0');
+  return `#${c(16)}${c(8)}${c(0)}`;
+};
 const tzOk = (tz: string) => {
   try {
     new Intl.DateTimeFormat('en-CA', { timeZone: tz });
@@ -99,8 +119,8 @@ const tzOk = (tz: string) => {
   }
 };
 const usd = (x: number) => `${x < 0 ? '−' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
-/** 592 · 12.4K · 1.3M (the zone's big number). */
-export const ofSizeTxt = (x: number): string => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${(x / 1e3).toFixed(1)}K` : x >= 100 ? x.toFixed(0) : x.toFixed(1));
+/** 592 · 7 · 0.4 · 12.4K · 1.3M (the zone's big number: whole numbers as in the video). */
+export const ofSizeTxt = (x: number): string => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${(x / 1e3).toFixed(1)}K` : x >= 10 ? x.toFixed(0) : String(Number(x.toFixed(1))));
 const SEL = {
   source: [
     ['volume', 'Volume at price (footprint)'],
@@ -108,8 +128,8 @@ const SEL = {
     ['manual', 'Manual zones (from your DOM / heatmap)'],
   ],
   buyerVol: [
+    ['aggressive', 'Buy volume = closed-up candles / lifted the offer (prompt)'],
     ['passive', 'Buyers = volume that hit the bid (resting buyers filled)'],
-    ['aggressive', 'Buyers = volume that lifted the offer'],
   ],
   orderType: [
     ['stop', 'Stop'],
@@ -155,6 +175,8 @@ export function loadOfFibUi(): OfFibUi {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<OfFibUi>;
     const p = { ...DEF.p, ...(raw.p ?? {}) } as OfParams;
+    // Settings v2: the prompt's zone inputs replaced the first release's (1.6× / 1.5×, 390 candles, bid side).
+    if ((raw.ver ?? 1) < 2) for (const k of ['strengthMult', 'minRatio', 'lookbackBars', 'buyerVol'] as const) (p as unknown as Record<string, unknown>)[k] = DEF.p[k];
     for (const k of Object.keys(SEL) as SelKey[]) if (!okSel(k, p[k])) (p as unknown as Record<string, unknown>)[k] = DEF.p[k];
     if (typeof p.tz !== 'string' || !tzOk(p.tz)) p.tz = DEF.p.tz;
     const PN = p as unknown as Record<string, unknown>;
@@ -166,7 +188,8 @@ export function loadOfFibUi(): OfFibUi {
     // JSON stores a blank manual field as null.
     p.manual = (Array.isArray(p.manual) ? p.manual : []).map((m) => ({ lo: m?.lo ?? NaN, hi: m?.hi ?? NaN, size: m?.size ?? NaN, side: m?.side === -1 ? -1 : 1 }));
     const alertOn = Array.isArray(raw.alertOn) ? raw.alertOn.filter((e) => OF_EVENTS.some(([x]) => x === e)) : [...DEF.alertOn];
-    return { ...DEF, ...raw, p, alertOn };
+    const zoneOpacity = Number.isFinite(raw.zoneOpacity) ? Math.max(5, Math.min(100, Number(raw.zoneOpacity))) : DEF.zoneOpacity;
+    return { ...DEF, ...raw, p, alertOn, zoneOpacity, ver: 2 };
   } catch {
     return { ...DEF, p: { ...DEF.p, manual: [] }, alertOn: [...DEF.alertOn] };
   }
@@ -347,8 +370,11 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     // ── Zones (the histogram after the last closed candle) ──
     if (S.showZones && res.zones.length) {
       const price = bars[lc].close;
+      // Lifecycle (prompt §A): a buyer zone price has closed below, or a seller zone it has closed above, is absorbed.
+      const absorbed = (z: OfZone) => (z.side === 1 && price < z.lo) || (z.side === -1 && price > z.hi);
       const zs = [...res.zones]
         .filter((z) => tr.pToY(z.lo) >= top - 2 && tr.pToY(z.hi) <= bottom + 2)
+        .filter((z) => (S.showNeutral || z.side !== 0) && (S.keepAbsorbed || !absorbed(z)))
         .sort((a, b) => Number(b.star) - Number(a.star) || Math.abs((a.lo + a.hi) / 2 - price) - Math.abs((b.lo + b.hi) / 2 - price))
         .slice(0, Math.max(1, Math.floor(S.maxZones)));
       const xn = Math.max(40, Math.min(right - 60, endX + 30));
@@ -356,17 +382,24 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
         const yh = tr.pToY(z.hi);
         const yl = tr.pToY(z.lo);
         const col = colOf(z.side);
-        g.fillStyle = rgba(col, 0.32);
+        const gone = absorbed(z);
+        const op = Math.max(0.05, Math.min(1, S.zoneOpacity / 100));
+        g.fillStyle = rgba(col, gone ? op * 0.25 : op);
         g.fillRect(0, yh, right, yl - yh);
-        g.strokeStyle = rgba(col, 0.85);
+        // The band's edges a shade darker than its fill, as in the video; absorbed zones dotted.
+        g.strokeStyle = gone ? rgba(col, 0.7) : rgba(darker(col), 0.95);
         g.lineWidth = 1;
+        g.setLineDash(gone ? [2, 3] : []);
         g.beginPath();
         g.moveTo(0, Math.round(yh) + 0.5);
         g.lineTo(right, Math.round(yh) + 0.5);
         g.moveTo(0, Math.round(yl) + 0.5);
         g.lineTo(right, Math.round(yl) + 0.5);
         g.stroke();
+        g.setLineDash([]);
         const ym = (yh + yl) / 2;
+        // Dark numbers on a solid pastel band (the video), light ones on a faint band.
+        const ink = !gone && op >= 0.45 ? '#1f2430' : '#e8ecf4';
         // As in the video: the size number with the rank under it ("592" / "◆ 1"), the ◆ on the stand-out zone.
         const big = ofSizeTxt(z.size);
         const small = `${z.star && z.rank === 1 ? '◆ ' : ''}${z.rank}`;
@@ -374,11 +407,11 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         g.font = '600 12px Inter, system-ui, sans-serif';
-        g.fillStyle = '#e8ecf4';
+        g.fillStyle = ink;
         g.fillText(big, xn, two ? ym - 6 : ym);
         const bigW = g.measureText(big).width;
         g.font = '10px Inter, system-ui, sans-serif';
-        g.fillStyle = '#d1d4dc';
+        g.fillStyle = ink;
         g.fillText(small, two ? xn : xn + bigW / 2 + 12, two ? ym + 7 : ym);
         g.textAlign = 'left';
       }
@@ -394,19 +427,20 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
       if (S.showFib) {
         const xa = waiting ? xOf(lc) - 10 * bw : xOf(iA) - 6 * bw;
         const xb = waiting ? endX : Math.min(right, xAt(iA + S.fibBars));
-        const alpha = waiting ? 0.55 : 0.95;
+        const alpha = waiting ? 0.8 : 0.95;
         g.font = '10px Inter, system-ui, sans-serif';
         s.levels.forEach((lv, k) => {
           const px = s.fib[k];
           const y = tr.pToY(px);
           if (y < top - 2 || y > bottom + 2) return;
-          hline(xa, xb, px, rgba(S.fibColor, alpha), lv === 1 || lv === 0 ? 1.2 : 0.8, waiting ? [3, 3] : []);
+          // The video's levels: thin solid lines, all alike ("Levels line" solid, "Don't extend").
+          hline(xa, xb, px, rgba(S.fibColor, alpha), 1, []);
           if (S.fibLabels) {
             g.font = '10px Inter, system-ui, sans-serif';
             g.fillStyle = rgba(S.fibColor, alpha);
             g.textAlign = 'right';
             g.textBaseline = 'middle';
-            g.fillText(`${ofLevName(lv)} (${fmt(px)})`, xa - 4, y);
+            g.fillText(`${ofLevName(lv)} (${groupK(fmt(px))})`, xa - 4, y);
             g.textAlign = 'left';
           }
         });
@@ -475,7 +509,19 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
         g.fillRect(xa, Math.min(ye, ys), xb - xa, Math.abs(ys - ye));
         hline(xa, xb, s.entry, '#e8ecf4', 1.2, []);
         if (s.tp1 !== undefined) hline(xa, xb, s.tp1, rgba(S.rewardColor, 0.9), 1, [3, 3]);
-        // Like the video's long-position tool: the boxes only; the numbers sit in the right-hand tags while it is open.
+        // Prompt §D: "Entry 7,714.25 · SL 7,709.75 (−4.50) · TP 7,744.75 HOD (+30.50) · 6.78R · 3 ES" on the box.
+        {
+          const risk = Math.abs(s.entry - s.sl);
+          const sym = (app.feed?.symbol ?? '').replace(/[^A-Za-z0-9!]/g, '') || 'contracts';
+          const sgn = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(decimals())}`;
+          const txt = `Entry ${fmt(s.entry)} · SL ${fmt(s.sl)} (${sgn(s.sl - s.entry)}) · TP ${fmt(s.tp)} ${s.tpLabel} (${sgn(s.tp - s.entry)}) · ${(Math.abs(s.tp - s.entry) / Math.max(risk, 1e-12)).toFixed(2)}R · ${s.qty} ${sym}`;
+          g.font = '10px Inter, system-ui, sans-serif';
+          g.fillStyle = '#e8ecf4';
+          g.textAlign = 'left';
+          g.textBaseline = s.dir === 1 ? 'top' : 'bottom';
+          const yTxt = s.dir === 1 ? Math.min(ye, yt) + 3 : Math.max(ye, yt) - 3;
+          g.fillText(txt, xa + 4, yTxt, Math.max(40, Math.max(xb - xa, 260) - 8));
+        }
         if (s.state === 'filled') {
           labels.push({ y: ye, text: `${s.dir === 1 ? 'Long' : 'Short'} ${s.qty} @ ${fmt(s.entry)}`, color: '#e8ecf4' });
           labels.push({ y: yt, text: `TP ${s.tpLabel} ${fmt(s.tp)}`, color: S.rewardColor });
@@ -671,7 +717,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
 <div class="of-note">Bottom-tick entries without a candle close or an iFVG. <b>1</b> Find the strongest order-flow area — far more size than its neighbours (the video's 592 vs 8, 7, 7). <b>2</b> Long: Fib from the bottom of the buyer area (0) to its top (1); short: from the top of the seller area to its bottom. <b>3</b> Wait for price to tap the 1. <b>4</b> Then a buy stop at the top of the Fib, 1.618. <b>5</b> If price reaches a lower level first, move the stop down the ladder until filled. <b>6</b> If price keeps going and absorbs the buyers, no entry. <b>7</b> Final target the high of day. The video's numbers are live resting liquidity from an order-flow tool; chart history has no order book, so zones here come from the footprint's traded volume at price (or delta) — an approximation. Use <b>Manual zones</b> to type in the levels from your own DOM / heatmap.</div>
 <div class="of-h">ZONES</div>
 <div class="of-grid2">${psel('source', 'Zone source')}${psel('buyerVol', 'Buyer side')}${pnum('tickSize', 'Tick size (0 = chart row size)', '0.01')}${pchk('autoScale', `Scale the tick to the candles (now ${res ? res.tick : '–'})`)}${pnum('bucketTicks', 'Bucket (ticks)', '1', '1')}${pnum('lookbackBars', 'Lookback candles (0 = today)', '10')}${pnum('strengthMult', 'Strong level ≥ × neighbour median', '0.5', '1')}${pnum('neighbours', 'Neighbour buckets each side', '1', '1')}${pnum('minRatio', '★ needs × the 3 largest nearby', '0.5', '1')}${pnum('nearTicks', 'Nearby = within (ticks)', '4', '1')}${pnum('sizeDiv', 'Size number = volume ÷', '1', '1')}${pnum('neutralPct', 'Contested when sides within (%)', '1')}</div>
-<div class="of-row"><span class="of-note">Thresholds: <b>${P.strengthMult}×</b> / ★ <b>${P.minRatio}×</b>. Traded volume at price rarely tops 2× its neighbours; the video's 5× / 10× fit resting liquidity (manual zones).</span><span><button type="button" data-of-act="calibrated">Traded-volume (1.6× / 1.5×)</button> <button type="button" data-of-act="strict">Video strict (5× / 10×)</button></span></div>
+<div class="of-row"><span class="of-note">Thresholds: <b>${P.strengthMult}×</b> / ★ <b>${P.minRatio}×</b>. The prompt's numbers are 5× / 10× ("592 vs 8, 7, 7": resting liquidity). Traded volume at price rarely stands out that much: if no zone shows, try the looser preset or type the zones in (manual).</span><span><button type="button" data-of-act="strict">Prompt (5× / 10×)</button> <button type="button" data-of-act="calibrated">Looser (1.6× / 1.5×)</button></span></div>
 <details class="of-man"${P.source === 'manual' ? ' open' : ''}><summary>Manual zones (up to 6, used when the source is Manual)</summary><table class="of-t"><tr><th>#</th><th>Top</th><th>Bottom</th><th>Size</th><th>Side</th></tr>${manRows}</table></details>
 <div class="of-h">FIBONACCI</div>
 <div class="of-grid2"><label class="of-row"><span>Levels (video: 0, 0.382, 0.618, 1, 1.272, 1.618)</span><input type="text" data-of="levels" value="${esc(P.levels.join(', '))}" style="width:170px"></label>${unum('fibBars', 'Line length (candles)', '5')}<label class="of-row"><span>${chk('fibLabels', 'Level labels')}</span></label><label class="of-row"><span>${chk('trendLine', 'Dashed 0 → 1 trend line')}</span></label></div>
@@ -681,7 +727,8 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
 <div class="of-grid2">${psel('slMode', 'Stop loss')}${pnum('slBufferTicks', 'Buffer (ticks)', '1')}${pnum('slTicks', 'Fixed stop (ticks)', '1', '1')}${psel('tpMode', 'Take profit')}${pnum('minRR', 'HOD must be ≥ (R), else next zone / fixed R', '0.25')}${pnum('fixedR', 'Fixed R', '0.25', '0.25')}${ptxt('rthStart', 'Day high / low counts from (HH:MM)')}${ptxt('flatTime', 'Flat at (HH:MM, empty = hold)')}${pnum('riskCash', 'Risk per trade ($)', '25')}${pnum('maxContracts', 'Max contracts', '1', '1')}${pnum('pointValue', '$ per point (ES 50 · MES 5 · NQ 20 · MNQ 2)', '0.5')}${pnum('commission', 'Commission per side ($)', '0.25')}${pnum('slipTicks', 'Slippage on stop fills (ticks)', '1')}</div>
 <div class="of-h">DISPLAY</div>
 <div class="of-row of-chips">${chk('showZones', 'Zones + numbers')}${chk('showFib', 'Fibonacci')}${chk('showOrders', 'Stop order + step-downs')}${chk('showTrades', 'Position boxes')}${chk('showDash', 'Dashboard')}</div>
-<div class="of-grid2">${unum('maxZones', 'Most zones drawn', '1')}</div>
+<div class="of-row of-chips">${chk('showNeutral', 'Grey contested zones')}${chk('keepAbsorbed', 'Keep absorbed zones (dotted)')}</div>
+<div class="of-grid2">${unum('maxZones', 'Most zones drawn', '1')}${unum('zoneOpacity', 'Zone opacity % (prompt: 60)', '5')}</div>
 <div class="of-row of-chips">${col('buyColor', 'Buyers')}${col('sellColor', 'Sellers')}${col('neutralColor', 'Contested')}${col('fibColor', 'Fib')}${col('rewardColor', 'Reward')}${col('riskColor', 'Risk')}</div>
 <div class="of-h">ALERTS</div>
 <div class="of-row of-chips">${evChips}</div>

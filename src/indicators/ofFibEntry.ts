@@ -102,16 +102,18 @@ export interface OfParams {
 export const OF_LEVELS = [0, 0.382, 0.618, 1, 1.272, 1.618];
 export const OF_DEFAULTS: OfParams = {
   source: 'volume',
-  buyerVol: 'passive',
+  // Prompt §A: buy volume = the candle's volume when it closed up (close ≥ open), or the volume that lifted the offer.
+  buyerVol: 'aggressive',
   tickSize: 0.25,
   autoScale: true,
   bucketTicks: 4,
-  lookbackBars: 390,
-  // Traded volume at price peaks near 2× its neighbours (the video's 5× / 10× are resting order-book size, which
-  // history does not hold): 1.6× / 1.5× pick out the stand-out clusters. OF_STRICT restores the video's numbers.
-  strengthMult: 1.6,
+  // The session (0 = today's candles), as the prompt builds the histogram "over the session".
+  lookbackBars: 0,
+  // The prompt's numbers ("592 vs 8, 7, 7"): strong ≥ 5× the median of ±10 buckets, ★ ≥ 10× the 3 strongest nearby.
+  // Traded volume rarely stands out that much; OF_CALIBRATED (1.6× / 1.5×) is the looser preset.
+  strengthMult: 5,
   neighbours: 10,
-  minRatio: 1.5,
+  minRatio: 10,
   nearTicks: 80,
   sizeDiv: 1,
   neutralPct: 20,
@@ -299,14 +301,15 @@ function addBar(h: Hist, b: OfBar, bucket: number, sign: 1 | -1): void {
     for (const [p, bid, ask] of b.rows) put(p, bid, ask);
     return;
   }
-  // No footprint: the candle's volume spread evenly over its range, split by where it closed (an estimate).
+  // No footprint (prompt §A): the candle's volume spread evenly over its range, all buy volume when it closed up
+  // (close ≥ open), all sell volume when it closed down. Stored as [hit the bid, lifted the offer].
   const v = b.v ?? 0;
   if (!(v > 0)) return;
   const k0 = Math.floor(b.l / bucket + 1e-9);
   const k1 = Math.floor(b.h / bucket + 1e-9);
   const n = k1 - k0 + 1;
-  const f = b.h > b.l ? (b.c - b.l) / (b.h - b.l) : 0.5;
-  for (let k = k0; k <= k1; k++) put((k + 0.5) * bucket, ((1 - f) * v) / n, (f * v) / n);
+  const up = b.c >= b.o;
+  for (let k = k0; k <= k1; k++) put((k + 0.5) * bucket, up ? 0 : v / n, up ? v / n : 0);
 }
 
 /**

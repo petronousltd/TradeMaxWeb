@@ -312,11 +312,11 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
     case 'offib':
       // OF Fib Entry (Pack 26): first click = Fib 0 (the zone's far side, the stop), second = Fib 1 (the side price
       // taps). The 1.618 is the stop entry; the order steps down to 1.272 / 1 / 0.618 as price goes deeper.
+      // Lines in the chart's text colour: the video's black lines on its white chart.
+      // The video's settings: these six levels, Trend line on, "Don't extend", no background.
       out.levels = [0, 0.382, 0.618, 1, 1.272, 1.618];
-      style.color = '#5b8def';
-      style.fillAlpha = 0.25;
+      style.color = '#d1d4dc';
       style.showPrice = true;
-      style.extendRight = true;
       break;
     case 'drtfib':
       // Dealing Range Theory: drawn from one end of the range to the other; 1 / 0 = the two ends (DRH / DRL by price).

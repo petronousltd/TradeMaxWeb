@@ -65,6 +65,11 @@ export type Prim =
   | (PBase & { k: 'quad'; x0: number; y0: number; cx: number; cy: number; x1: number; y1: number })
   | (PBase & { k: 'text'; x: number; y: number; text: string; size?: number; align?: 'left' | 'center' | 'right'; base?: 'top' | 'middle' | 'bottom'; bg?: string });
 
+/** "7714.25" → "7,714.25" (the video's Fib labels). */
+export const groupK = (t: string): string => {
+  const m = /^(-?)(\d+)(.*)$/.exec(t);
+  return m ? m[1] + m[2].replace(/\B(?=(\d{3})+$)/g, ',') + m[3] : t;
+};
 export function fmtP(x: number): string {
   const a = Math.abs(x);
   return x.toFixed(a >= 1000 ? 2 : a >= 1 ? 2 : a >= 0.01 ? 4 : 6);
@@ -232,24 +237,23 @@ export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       break;
     }
     case 'offib': {
-      // OF Fib Entry: the order-flow zone (Fib 0 → 1) shaded buyer green / seller red, the levels from the first
-      // click to the right, labels on the left as in the video, and the 1.618 stop entry in solid blue.
+      // OF Fib Entry, as the video's Fib retracement (0:38 settings, 0:50 on the zone): levels 0 / 0.382 / 0.618 / 1 /
+      // 1.272 / 1.618 as thin solid lines between the two clicks ("Don't extend"), "0.618 (7,711.50)" labels to the
+      // left of the lines, and the dashed grey trend line from 0 to 1. First click = Fib 0, second = Fib 1.
       const a = tp(0), b = tp(1);
-      const dir = b.p >= a.p ? 1 : -1;
       const xL = Math.min(pt(0).x, pt(1).x), xR = Math.max(pt(0).x, pt(1).x);
-      const x0 = s.extendLeft ? -far : xL, x1 = s.extendRight !== false ? far : Math.max(xR, xL + 240);
+      const x0 = s.extendLeft ? -far : xL, x1 = s.extendRight ? far : xR;
       const at = (r: number) => a.p + (b.p - a.p) * r;
-      const y0 = pr.pToY(at(0)), y1 = pr.pToY(at(1));
-      out.push({ k: 'poly', pts: [x0, y0, x1, y0, x1, y1, x0, y1], closed: true, fill: dir === 1 ? '#66bb6a' : '#ef5350', fillAlpha: fa > 0 ? fa : 0.25, noStroke: true, hit: false });
-      seg(pt(0), pt(1), false, false, { dash: 'dash', alpha: 0.6 });
-      const side = dir === 1 ? 'Buy' : 'Sell';
+      if (fill) {
+        const y0 = pr.pToY(at(0)), y1 = pr.pToY(at(1));
+        out.push({ k: 'poly', pts: [x0, y0, x1, y0, x1, y1, x0, y1], closed: true, fill, fillAlpha: fa, noStroke: true, hit: false });
+      }
+      seg(pt(0), pt(1), false, false, { c: '#9598a1', dash: 'dash', alpha: 0.9 });
       for (const r of d.levels ?? [0, 0.382, 0.618, 1, 1.272, 1.618]) {
         const price = at(r);
         const y = pr.pToY(price);
-        const entry = Math.abs(r - 1.618) < 1e-9;
-        const tag = entry ? ` · ${side} stop` : r === 0 ? ' · stop loss' : r === 1 ? ' · tap' : '';
-        out.push({ k: 'seg', x0, y0: y, x1, y1: y, ...(entry ? { c: '#5b8def', w: 2 } : r === 0 || r === 1 ? { c: C } : { c: C, dash: 'dash' as const, alpha: 0.8 }) });
-        out.push(lbl(xL + 2, y - 2, `${+r.toFixed(3)}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}${tag}`, entry ? '#5b8def' : C, { base: 'bottom' }));
+        out.push({ k: 'seg', x0, y0: y, x1, y1: y });
+        out.push(lbl(xL - 4, y, `${+r.toFixed(3)}${s.showPrice !== false ? ` (${groupK(fmtP(price))})` : ''}`, C, { align: 'right', base: 'middle' }));
       }
       break;
     }
