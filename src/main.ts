@@ -1115,6 +1115,7 @@ import { mountCommandIcons } from './ui/commandIcons';
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
 import { installIcons } from './ui/icons';
 import { mountRibbonFit } from './ui/ribbonFit';
+import { mountRibbonDock } from './ui/ribbonDock';
 void Promise.allSettled(lazyMounts).then(() => {
   mountRibbonDropdowns();
   // Chart ribbon: chart type, profile, zoom and snapshot stay as buttons; the settings groups become dropdowns.
@@ -1128,6 +1129,8 @@ void Promise.allSettled(lazyMounts).then(() => {
   // Monochrome line icons instead of colour emoji everywhere else (DOM and canvas text).
   installIcons();
   // Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
+  // The ribbon moves like a side bar: dock it on any side or float it; drag tabs and groups to reorder them.
+  mountRibbonDock();
   mountRibbonFit();
 });
 // A brand-new install starts with a clean chart: candles only — no indicators, overlays, analysis layers or drawings.

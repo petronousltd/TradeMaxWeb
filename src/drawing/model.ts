@@ -41,7 +41,7 @@ export type ToolKind =
   | 'channel' | 'regression' | 'flattop' | 'disjoint' | 'pitchfork' | 'schiff' | 'modschiff'
   | 'trendangle' | 'infoline' | 'pitchfan'
   // fib
-  | 'fib' | 'ote' | 'drtfib' | 'drtpredfib' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
+  | 'fib' | 'ote' | 'offib' | 'drtfib' | 'drtpredfib' | 'fibext' | 'fibchannel' | 'fibtime' | 'fibcircles' | 'fibarcs' | 'fibfan'
   | 'fibwedge' | 'fibspiral' | 'fibtimetrend'
   // patterns
   | 'xabcd' | 'abcd' | 'hs' | 'tripattern' | 'elliott5' | 'elliott3' | 'cycles' | 'sine'
@@ -168,6 +168,7 @@ export const TOOLS: ToolDef[] = [
   { kind: 'ote', label: 'OTE — Fib 62 / 70.5 / 79 % (ICT)', icon: '⌖', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'drtfib', label: 'DRT — dealing range 25 / 50 / 75 % (DRH → DRL)', icon: '▤', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'drtpredfib', label: 'DRT Predictor — zones, deviations, program (leg start → end)', icon: '🔮', group: 'fib', n: 2, drag: true, alert: 'line' },
+  { kind: 'offib', label: 'OF Fib Entry — zone 0 → 1, buy / sell stop at 1.618 (click Fib 0, then 1)', icon: '🎯', group: 'fib', n: 2, drag: true, alert: 'line' },
   { kind: 'fibext', label: 'Trend-based fib extension', icon: '𝐄', group: 'fib', n: 3, alert: 'line' },
   { kind: 'fibchannel', label: 'Fib channel', icon: '⫽', group: 'fib', n: 3 },
   { kind: 'fibtime', label: 'Fib time zones', icon: '⦀', group: 'fib', n: 2, drag: true },
@@ -307,6 +308,15 @@ export function defaultsFor(kind: ToolKind): Pick<DObj, 'style' | 'levels' | 'po
       style.fill = '#ce93d8';
       style.fillAlpha = 0.15;
       style.showPrice = true;
+      break;
+    case 'offib':
+      // OF Fib Entry (Pack 26): first click = Fib 0 (the zone's far side, the stop), second = Fib 1 (the side price
+      // taps). The 1.618 is the stop entry; the order steps down to 1.272 / 1 / 0.618 as price goes deeper.
+      out.levels = [0, 0.382, 0.618, 1, 1.272, 1.618];
+      style.color = '#5b8def';
+      style.fillAlpha = 0.25;
+      style.showPrice = true;
+      style.extendRight = true;
       break;
     case 'drtfib':
       // Dealing Range Theory: drawn from one end of the range to the other; 1 / 0 = the two ends (DRH / DRL by price).

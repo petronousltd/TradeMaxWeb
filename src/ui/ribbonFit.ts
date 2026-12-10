@@ -86,6 +86,8 @@ export function mountRibbonFit(): void {
     st.moved = [];
     st.marks.clear();
     st.more.hidden = true;
+    // Docked as a side bar (src/ui/ribbonDock.ts) the groups stack and wrap: nothing needs to move.
+    if (st.pane.closest('.ribbon.rdock-v')) return;
     if (!overflow(st.pane)) return;
     st.more.hidden = false;
     // Pinned groups (data-rfit-pin, e.g. Clear chart) always stay on the tab.

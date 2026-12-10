@@ -231,6 +231,28 @@ export function primitives(d0: DObj, pr: Proj, ctx: PrimCtx): Prim[] {
       }
       break;
     }
+    case 'offib': {
+      // OF Fib Entry: the order-flow zone (Fib 0 → 1) shaded buyer green / seller red, the levels from the first
+      // click to the right, labels on the left as in the video, and the 1.618 stop entry in solid blue.
+      const a = tp(0), b = tp(1);
+      const dir = b.p >= a.p ? 1 : -1;
+      const xL = Math.min(pt(0).x, pt(1).x), xR = Math.max(pt(0).x, pt(1).x);
+      const x0 = s.extendLeft ? -far : xL, x1 = s.extendRight !== false ? far : Math.max(xR, xL + 240);
+      const at = (r: number) => a.p + (b.p - a.p) * r;
+      const y0 = pr.pToY(at(0)), y1 = pr.pToY(at(1));
+      out.push({ k: 'poly', pts: [x0, y0, x1, y0, x1, y1, x0, y1], closed: true, fill: dir === 1 ? '#66bb6a' : '#ef5350', fillAlpha: fa > 0 ? fa : 0.25, noStroke: true, hit: false });
+      seg(pt(0), pt(1), false, false, { dash: 'dash', alpha: 0.6 });
+      const side = dir === 1 ? 'Buy' : 'Sell';
+      for (const r of d.levels ?? [0, 0.382, 0.618, 1, 1.272, 1.618]) {
+        const price = at(r);
+        const y = pr.pToY(price);
+        const entry = Math.abs(r - 1.618) < 1e-9;
+        const tag = entry ? ` · ${side} stop` : r === 0 ? ' · stop loss' : r === 1 ? ' · tap' : '';
+        out.push({ k: 'seg', x0, y0: y, x1, y1: y, ...(entry ? { c: '#5b8def', w: 2 } : r === 0 || r === 1 ? { c: C } : { c: C, dash: 'dash' as const, alpha: 0.8 }) });
+        out.push(lbl(xL + 2, y - 2, `${+r.toFixed(3)}${s.showPrice !== false ? ` (${fmtP(price)})` : ''}${tag}`, entry ? '#5b8def' : C, { base: 'bottom' }));
+      }
+      break;
+    }
     case 'drtfib': {
       // Dealing range: premium half (above the 50) shaded red, discount half green; DRH / 75 / 50 / 25 / DRL in the
       // lesson's colours. Which end is the DRH is decided by price, whichever way the drawing was made.

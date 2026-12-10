@@ -999,8 +999,8 @@ export class DrawingTools {
     const label = TOOL_BY_KIND.get(k)!.label;
     const hasText = ['text', 'note', 'flag', 'signpost', 'comment', 'pricelabel', 'rect', 'arrowup', 'arrowdown', 'hline', 'trendline', 'ray', 'extended', 'hray', 'vline'].includes(k);
     const hasFill = d0.style.fill !== undefined || ['rect', 'rotrect', 'circle', 'ellipse', 'triangle', 'channel', 'flattop', 'disjoint', 'regression', 'xabcd', 'note', 'pricerange', 'daterange', 'dprange'].includes(k);
-    const hasExt = ['trendline', 'ray', 'extended', 'channel', 'flattop', 'disjoint', 'regression', 'fib', 'fibext', 'fibchannel', 'fibfan', 'rect', 'pitchfork', 'schiff', 'modschiff'].includes(k);
-    const hasPrice = ['trendline', 'ray', 'extended', 'hline', 'hray', 'cross', 'fib', 'fibext', 'rect'].includes(k);
+    const hasExt = ['trendline', 'ray', 'extended', 'channel', 'flattop', 'disjoint', 'regression', 'fib', 'offib', 'fibext', 'fibchannel', 'fibfan', 'rect', 'pitchfork', 'schiff', 'modschiff'].includes(k);
+    const hasPrice = ['trendline', 'ray', 'extended', 'hline', 'hray', 'cross', 'fib', 'offib', 'fibext', 'rect'].includes(k);
     const freehand = k === 'brush' || k === 'highlighter';
     const p = document.createElement('div');
     p.className = 'dt-pop dt-dlg';
@@ -1843,7 +1843,16 @@ export class DrawingTools {
     }
     document.body.appendChild(m);
     const r = anchor.getBoundingClientRect();
-    placeNear(m, r.left - 60, r.bottom + 2);
+    const dock = anchor.closest<HTMLElement>('.dt-dock');
+    if (dock) {
+      // From the drawing toolbar: open beside it (right of a left bar, left of a right bar, under / over a top / bottom bar).
+      const d = dock.getBoundingClientRect();
+      const side = dock.dataset.side;
+      if (side === 'right') placeNear(m, d.left - m.offsetWidth - 4, r.top - 4);
+      else if (side === 'top') placeNear(m, r.left, d.bottom + 4);
+      else if (side === 'bottom') placeNear(m, r.left, d.top - m.offsetHeight - 4);
+      else placeNear(m, d.right + 4, r.top - 4);
+    } else placeNear(m, r.left - 60, r.bottom + 2);
     m.addEventListener('mousedown', (e) => e.stopPropagation());
     m.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('button');
@@ -2222,7 +2231,8 @@ function injectCss(): void {
 .dt-dock button{flex:none;width:28px;height:28px;display:flex;align-items:center;justify-content:center;background:transparent;border:1px solid transparent;border-radius:5px;color:var(--text,#eadfce);font-size:15px;cursor:pointer;padding:0}
 .dt-dock button:hover{background:rgba(242,183,5,.12)}
 .dt-dock button.active{background:var(--accent,#f2b705);color:#1a1000}
-.dt-dock .dt-dock-caret{position:absolute;right:-2px;bottom:-1px;width:10px;height:10px;font-size:7px;color:var(--muted,#a8957d);border:0}
+.dt-dock .dt-dock-caret{position:absolute;right:0;bottom:0;width:11px;height:11px;font-size:9px;line-height:1;color:var(--text,#eadfce);opacity:.75;border:0;border-radius:2px}
+.dt-dock .dt-dock-caret:hover{opacity:1;background:rgba(242,183,5,.25)}
 .dt-dock-sep{display:block;width:22px;height:1px;background:var(--border,#3a2a20);margin:2px 0}
 .dt-dock[data-side=top] .dt-dock-sep,.dt-dock[data-side=bottom] .dt-dock-sep{width:1px;height:22px;margin:0 2px}
   .dt-toolbar .rrow, .dt-opts .rrow { gap: 2px; }
