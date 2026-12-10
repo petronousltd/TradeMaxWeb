@@ -10,8 +10,9 @@
  */
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
+import { FUT_SPECS, calcFutRoot } from '../exec/sizeCalc';
 import { perfStats } from '../indicators/perfStats';
-import { OF_CALIBRATED, OF_DEFAULTS, OF_LEVELS, OF_STRICT, ofHm, ofLevName, runOfFib, type OfBar, type OfEvent, type OfEventType, type OfManualZone, type OfParams, type OfResult, type OfSetup, type OfStats } from '../indicators/ofFibEntry';
+import { OF_CALIBRATED, OF_DEFAULTS, OF_LEVELS, OF_STRICT, ofHm, ofLevName, ofQty, runOfFib, type OfBar, type OfEvent, type OfEventType, type OfManualZone, type OfParams, type OfResult, type OfSetup, type OfStats } from '../indicators/ofFibEntry';
 import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
@@ -134,12 +135,33 @@ const SEL = {
 type SelKey = keyof typeof SEL;
 const okSel = (k: SelKey, v: unknown) => (SEL[k] as ReadonlyArray<readonly [string, string]>).some(([x]) => x === v);
 
+const INT_P = new Set<keyof OfParams>(['bucketTicks', 'lookbackBars', 'neighbours', 'nearTicks', 'limitTicks', 'stepGap', 'cancelTicks', 'maxBars', 'slBufferTicks', 'slTicks', 'maxContracts', 'slipTicks']);
+const POS_P = new Set<keyof OfParams>(['bucketTicks', 'neighbours', 'strengthMult', 'minRatio', 'nearTicks', 'sizeDiv', 'maxBars', 'slTicks', 'fixedR', 'maxContracts']);
+/** A numeric engine input as it will be used (whole number where needed), or undefined when it is not allowed. */
+function ofNum(k: keyof OfParams, raw: unknown): number | undefined {
+  const v0 = Number(raw);
+  if (typeof raw === 'boolean' || raw === null || raw === '' || !Number.isFinite(v0) || v0 < 0) return undefined;
+  const v = INT_P.has(k) ? Math.floor(v0) : v0;
+  return POS_P.has(k) && v <= 0 ? undefined : v;
+}
+
+/** The highest-priority setup now: an open trade, then a working order, then a zone waiting for the tap. */
+export function ofNowSetup(res: Pick<OfResult, 'now'>): OfSetup | undefined {
+  const pr = { filled: 3, live: 2, waiting: 1 } as Record<string, number>;
+  return [res.now.long, res.now.short].filter((x): x is OfSetup => !!x).sort((a, b) => (pr[b.state] ?? 0) - (pr[a.state] ?? 0))[0];
+}
+
 export function loadOfFibUi(): OfFibUi {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<OfFibUi>;
     const p = { ...DEF.p, ...(raw.p ?? {}) } as OfParams;
     for (const k of Object.keys(SEL) as SelKey[]) if (!okSel(k, p[k])) (p as unknown as Record<string, unknown>)[k] = DEF.p[k];
     if (typeof p.tz !== 'string' || !tzOk(p.tz)) p.tz = DEF.p.tz;
+    const PN = p as unknown as Record<string, unknown>;
+    for (const k of Object.keys(DEF.p) as Array<keyof OfParams>) {
+      if (typeof DEF.p[k] !== 'number') continue;
+      PN[k] = ofNum(k, PN[k]) ?? DEF.p[k];
+    }
     if (!Array.isArray(p.levels) || !p.levels.length || !p.levels.every((x) => Number.isFinite(x))) p.levels = [...OF_LEVELS];
     // JSON stores a blank manual field as null.
     p.manual = (Array.isArray(p.manual) ? p.manual : []).map((m) => ({ lo: m?.lo ?? NaN, hi: m?.hi ?? NaN, size: m?.size ?? NaN, side: m?.side === -1 ? -1 : 1 }));
@@ -174,8 +196,13 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     }
   };
   const rowSize = () => (app.grid?.rowSize && app.grid.rowSize > 0 ? app.grid.rowSize : 0.25);
-  /** Engine inputs with the tick resolved (0 = the chart's row size). */
-  const params = (): OfParams => ({ ...S.p, tickSize: S.p.tickSize > 0 ? S.p.tickSize : rowSize() });
+  /** The instrument tick when the setting is 0: the futures contract's (ES / NQ 0.25 …), else the chart's row size. */
+  const autoTick = () => {
+    const root = calcFutRoot(app.feed?.symbol ?? '');
+    return root ? FUT_SPECS[root].tick : rowSize();
+  };
+  /** Engine inputs with the tick resolved. */
+  const params = (): OfParams => ({ ...S.p, tickSize: S.p.tickSize > 0 ? S.p.tickSize : autoTick() });
   /** Decimals of the tick the last run worked in (autoScale may raise it above the setting). */
   const decimals = () => {
     const t = cache?.res.tick ?? params().tickSize;
@@ -210,7 +237,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     side: e.dir === 1 ? 'long' : 'short',
     zone: s ? { top: s.zone.hi, bottom: s.zone.lo, size: Number(s.zone.size.toFixed(2)) } : undefined,
     fib: s ? Object.fromEntries(s.levels.map((l, k) => [ofLevName(l), s.fib[k]])) : undefined,
-    order: s?.order,
+    order: e.type === 'STOP_PLACED' || e.type === 'STOP_MOVED' ? e.price : s?.order,
     entry: s?.entry,
     sl: s?.sl,
     tp: s?.tp,
@@ -258,7 +285,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   const stageOf = (res: OfResult): string => {
-    const s = res.now.long ?? res.now.short;
+    const s = ofNowSetup(res);
     const d = decimals();
     if (!s) return res.zones.some((z) => z.star) ? 'no ★ zone on the trade side of price' : 'no ★ zone (no level stands out from its neighbours)';
     const side = s.dir === 1 ? 'BUY' : 'SELL';
@@ -415,7 +442,10 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
         g.stroke();
         g.setLineDash([]);
         if (s.state === 'live') {
-          const q = Math.max(1, Math.min(Math.floor(S.p.maxContracts), Math.floor(S.p.riskCash / (Math.abs(s.order! - s.fib0) * S.p.pointValue || 1))));
+          // The size the engine will trade: risk to the stop loss its SL mode will set at this order price.
+          const tk = res.tick;
+          const sl = S.p.slMode === 'ticks' ? s.order! - s.dir * S.p.slTicks * tk : S.p.slMode === 'buffer' ? s.fib0 - s.dir * S.p.slBufferTicks * tk : s.fib0;
+          const q = ofQty({ ...S.p, tickSize: tk }, Math.abs(s.order! - sl));
           labels.push({ y: tr.pToY(s.order!), text: `${q}  ${s.dir === 1 ? 'Buy' : 'Sell'} stop  ${fmt(s.order!)}`, color: col });
         }
         if (s.state === 'cancelled' && s.iExit !== undefined) {
@@ -460,7 +490,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.min(right - 8, g.measureText(txt).width + 16);
       const x = Math.max(4, right / 2 - w / 2);
       const y = top + 6;
-      const live = res.now.long ?? res.now.short;
+      const live = ofNowSetup(res);
       const col = live?.state === 'filled' ? (live.dir === 1 ? '#26a69a' : '#ef5350') : live?.state === 'live' ? '#ffb74d' : live ? colOf(live.dir) : '#8a93a6';
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
@@ -514,7 +544,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const d = decimals();
     const out: Array<{ t: string; ok: boolean }> = [];
     const price = bars[c.closed - 1].close;
-    const s = res.now.long ?? res.now.short;
+    const s = ofNowSetup(res);
     const z = s?.zone ?? [...res.zones].filter((x) => x.side !== 0).sort((a, b) => Number(b.star) - Number(a.star) || b.size - a.size)[0];
     if (z) {
       const rat = !Number.isFinite(z.ratio) ? 'manual' : z.alone ? '★ alone — no other zone nearby' : `${z.star ? '★ ' : ''}${z.ratio.toFixed(1)}× neighbours`;
@@ -674,8 +704,6 @@ ${recent ? `<table class="of-t"><tr><th>Tap (UTC)</th><th>Side</th><th>Zone</th>
     for (const b of bodies) b.innerHTML = html;
   };
 
-  const INT_P = new Set<keyof OfParams>(['bucketTicks', 'lookbackBars', 'neighbours', 'nearTicks', 'limitTicks', 'stepGap', 'cancelTicks', 'maxBars', 'slBufferTicks', 'slTicks', 'maxContracts', 'slipTicks']);
-  const POS_P = new Set<keyof OfParams>(['bucketTicks', 'neighbours', 'strengthMult', 'minRatio', 'nearTicks', 'sizeDiv', 'maxBars', 'slTicks', 'fixedR', 'maxContracts']);
   const onWin = (e: Event) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const k = el.dataset.of;
@@ -696,10 +724,9 @@ ${recent ? `<table class="of-t"><tr><th>Tap (UTC)</th><th>Side</th><th>Zone</th>
         if (!(pk === 'flatTime' && v === '') && ofHm(v, -1) < 0) return;
         O[pk] = v;
       } else {
-        const v = Number(el.value);
-        if (!Number.isFinite(v) || v < 0) return;
-        if (POS_P.has(pk) && v <= 0) return;
-        O[pk] = INT_P.has(pk) ? Math.floor(v) : v;
+        const v = ofNum(pk, el.value);
+        if (v === undefined) return;
+        O[pk] = v;
       }
     } else if (k.startsWith('m.')) {
       const [, idx, f] = k.split('.');

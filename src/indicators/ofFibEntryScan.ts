@@ -12,14 +12,22 @@
 import type { CrtBar } from './crt';
 import type { ScanHit } from './crtIrlScan';
 import { OF_DEFAULTS, runOfFib, type OfParams, type OfSetup } from './ofFibEntry';
+import { FUT_SPECS, calcFutRoot } from '../exec/sizeCalc';
 import { barVol, planLine, planMarksAt, scanPx, type ScanPlan } from './scanPlanLine';
 
-export function ofFibScanBars(bars: readonly CrtBar[], p: Partial<OfParams> = {}): ScanHit {
+/** The instrument tick: the futures contract's (ES / NQ 0.25 …), else a ten-thousandth of price rounded to a power of ten. */
+export function ofScanTick(symbol: string | undefined, price: number): number {
+  const root = symbol ? calcFutRoot(symbol) : undefined;
+  if (root) return FUT_SPECS[root].tick;
+  return price > 0 ? 10 ** Math.floor(Math.log10(price * 1e-4)) : 0.01;
+}
+
+export function ofFibScanBars(bars: readonly CrtBar[], p: Partial<OfParams> = {}, symbol?: string): ScanHit {
   const P: OfParams = { ...OF_DEFAULTS, ...p };
   const L = bars.length - 1;
   const price = bars[L]?.c ?? NaN;
-  // Tick 0 (= chart row size) has no chart here: a ten-thousandth of price, rounded to a power of ten.
-  if (!(P.tickSize > 0)) P.tickSize = price > 0 ? 10 ** Math.floor(Math.log10(price * 1e-4)) : 0.01;
+  // Tick 0 (= the chart's tick) has no chart here: the contract's tick, else one derived from price.
+  if (!(P.tickSize > 0)) P.tickSize = ofScanTick(symbol, price);
   const r = runOfFib(
     bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: barVol(b) })),
     P,
@@ -55,11 +63,6 @@ export function ofFibScanBars(bars: readonly CrtBar[], p: Partial<OfParams> = {}
       zones: zones(order),
     };
   }
-  const last = [...r.setups].reverse().find((s) => s.state === 'closed');
-  if (last && last.iExit !== undefined && L - last.iExit < 3 && last.r !== undefined) {
-    const stage = last.r > 0 ? 'TP hit' : `SL hit (${last.r >= 0 ? '+' : ''}${last.r.toFixed(2)}R)`;
-    return { ...base, stage, rank: 4, dir: last.dir, at: t(last.iExit), lines: [`${planLine(plan(last))} · ${last.r >= 0 ? '+' : ''}${last.r.toFixed(2)}R`], key: `${t(last.iFill)}|${last.dir}|closed`, marks: planMarksAt(plan(last), t(last.iFill)) };
-  }
   const wait = live.find((s) => s.state === 'waiting');
   if (wait) {
     const at = t(wait.iZone);
@@ -69,11 +72,17 @@ export function ofFibScanBars(bars: readonly CrtBar[], p: Partial<OfParams> = {}
       rank: 5,
       dir: wait.dir,
       at,
-      lines: [`then a ${wait.dir === 1 ? 'buy' : 'sell'} stop at ${scanPx(wait.fib[wait.fib.length - 1])} · stop ${scanPx(wait.fib0)}`, `size ${wait.zone.size.toFixed(0)} · ${!Number.isFinite(wait.zone.ratio) ? 'manual' : wait.zone.alone ? 'alone' : `${wait.zone.ratio.toFixed(1)}× neighbours`}`],
+      lines: [`then a ${wait.dir === 1 ? 'buy' : 'sell'} stop at ${scanPx(wait.fib[Math.min(wait.fib.length - 1, wait.levels.indexOf(1) + Math.max(0, Math.floor(P.stepGap)))])} · stop ${scanPx(wait.fib0)}`, `size ${wait.zone.size.toFixed(0)} · ${!Number.isFinite(wait.zone.ratio) ? 'manual' : wait.zone.alone ? 'alone' : `${wait.zone.ratio.toFixed(1)}× neighbours`}`],
       key: `${wait.zone.lo}|${wait.zone.hi}|${wait.dir}|setup`,
       distPct: price ? (Math.abs(price - wait.fib1) / price) * 100 : undefined,
       zones: zones(wait),
     };
+  }
+  const last = [...r.setups].filter((s) => s.state === 'closed' && s.iExit !== undefined).sort((a, z) => a.iExit! - z.iExit!).pop();
+  if (last && L - last.iExit! < 3 && last.r !== undefined) {
+    const rr = `${last.r >= 0 ? '+' : ''}${last.r.toFixed(2)}R`;
+    const stage = last.why === 'stop' ? `SL hit (${rr})` : last.why?.startsWith('target') ? 'TP hit' : `closed at ${last.why} (${rr})`;
+    return { ...base, stage, rank: 4, dir: last.dir, at: t(last.iExit), lines: [`${planLine(plan(last))} · ${rr}`], key: `${t(last.iFill)}|${last.dir}|closed`, marks: planMarksAt(plan(last), t(last.iFill)) };
   }
   const stars = r.zones.filter((z) => z.star).length;
   return { ...base, stage: `watch · ${stars ? `${stars} ★ zone(s), none on the trade side` : 'no zone stands out from its neighbours'}`, rank: 1, lines: [], key: 'none' };

@@ -125,4 +125,60 @@ describe('OF Fib Entry', () => {
     expect(big.star).toBe(true);
     expect(zs.find((z) => z.lo === 7700)!.star).toBe(false);
   });
+
+  // ── Audit fixes ──
+  it('auto scale leaves exchange ticks alone (NQ 1m, ES 5m)', () => {
+    expect(ofTick([{ t: 0, o: 20000, h: 20010, l: 20000, c: 20005 }], OF_DEFAULTS)).toBe(0.25);
+    expect(ofTick([{ t: 0, o: 7700, h: 7704.5, l: 7700, c: 7702 }], OF_DEFAULTS)).toBe(0.25);
+  });
+
+  it('short Fib is the exact mirror of the long at a half tick', () => {
+    const L = ofFib(100, 100.25, 1, [0, 0.5, 1], 0.25);
+    const S = ofFib(100, 100.25, -1, [0, 0.5, 1], 0.25);
+    expect(L[1] - L[0]).toBe(S[0] - S[1]);
+  });
+
+  const filledOn = (fill: OfBar, p: Partial<OfParams>) => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    bars.push(fill);
+    return runOfFib(bars, { ...P, ...p }).setups[0];
+  };
+  it('fill candle: no stop-out at a stop loss the candle never traded', () => {
+    // SL 40 ticks under the fill (7,704.25); the candle's low 7,708.50 is under the cancel line but above the SL.
+    const s = filledOn(bar(10, 21, 7713.5, 7715, 7708.5, 7714.5), { slMode: 'ticks', slTicks: 40 });
+    expect(s.entry).toBe(7714.25);
+    expect(s.sl).toBe(7704.25);
+    expect(s.state).toBe('filled');
+  });
+  it('fill candle: a low through the stop loss is taken as a stop-out (worst case)', () => {
+    const s = filledOn(bar(10, 21, 7713.5, 7715, 7709.5, 7714.5), {});
+    expect(s.state).toBe('closed');
+    expect(s.why).toBe('stop');
+    expect(s.exit).toBe(7709.75);
+  });
+
+  it('a session that wraps past midnight still takes the tap', () => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    expect(runOfFib(bars, { ...P, sessStart: '18:00', sessEnd: '11:30' }).setups).toHaveLength(1);
+  });
+
+  it('scan on ES with tick 0 uses the contract tick (7,714.25, not 7,714.20)', () => {
+    const bars = morning();
+    bars.push(bar(10, 20, 7715, 7715.5, 7712.5, 7713.5));
+    const h = ofFibScanBars(
+      bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c })),
+      { ...P, tickSize: 0 },
+      'ESZ6',
+    );
+    expect(h.stage).toContain('buy stop 7714.25 (1.618)');
+  });
+
+  it('histogram buckets leave exactly when their candles roll out of the lookback', () => {
+    // Fractional volumes that would leave floating-point residue; lookback 2 rolls the first candles out.
+    const bars: OfBar[] = [0, 1, 2, 3].map((k) => ({ t: ny(9, 30 + k), o: 100 + k * 10, h: 100.75 + k * 10, l: 100 + k * 10, c: 100.5 + k * 10, v: 0.1 + 0.2 }));
+    const r = runOfFib(bars, { lookbackBars: 2, tickSize: 0.25, autoScale: false, source: 'volume' });
+    expect(r.zones.every((z) => z.lo >= 120)).toBe(true);
+  });
 });

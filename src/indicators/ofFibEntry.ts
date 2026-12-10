@@ -242,7 +242,12 @@ export function ofNiceStep(x: number): number {
   for (const m of [1, 2, 2.5, 5, 10]) if (p * m >= x - 1e-12) return Number((p * m).toPrecision(6));
   return p * 10;
 }
-/** The working tick: tickSize, raised to 1/16 of the median range of the first 200 candles when autoScale is on. */
+/**
+ * The working tick: tickSize, raised to 1/16 of the median range of the first 200 candles when autoScale is on and the
+ * market is finely quoted (the tick is under 1/64 of that range and under 0.001% of price: crypto, synthetics, forex
+ * CFDs). Exchange ticks (ES / NQ 0.25, gold 0.1 …) are kept, so their levels stay on real prices. Taken from the first
+ * candles once, so it does not change while the chart runs.
+ */
 export function ofTick(bars: readonly OfBar[], P: Pick<OfParams, 'tickSize' | 'autoScale'>): number {
   const base = P.tickSize > 0 ? P.tickSize : 0.25;
   if (!P.autoScale || !bars.length) return base;
@@ -252,7 +257,10 @@ export function ofTick(bars: readonly OfBar[], P: Pick<OfParams, 'tickSize' | 'a
     .filter((x) => x > 0)
     .sort((a, b) => a - b);
   if (!rg.length) return base;
-  return Math.max(base, ofNiceStep(rg[Math.floor(rg.length / 2)] / 16));
+  const med = rg[Math.floor(rg.length / 2)];
+  const px = Math.abs(bars[0].c);
+  if (!(base < med / 64 && base < px * 1e-5)) return base;
+  return Math.max(base, ofNiceStep(med / 16));
 }
 
 export const ofRound = (x: number, tick: number): number => (tick > 0 ? Number((Math.round(x / tick + 1e-9) * tick).toFixed(10)) : x);
@@ -267,19 +275,25 @@ export const ofLevName = (x: number): string => String(Number(x.toFixed(3)));
 /** Fib prices of a zone for `dir` (long: 0 = bottom, short: 0 = top), tick-rounded. */
 export function ofFib(lo: number, hi: number, dir: 1 | -1, levels: readonly number[], tick: number): number[] {
   const R = hi - lo;
-  return levels.map((x) => ofRound(dir === 1 ? lo + x * R : hi - x * R, tick));
+  // Round the distance from Fib 0, then apply the direction, so a short is the exact mirror of a long.
+  return levels.map((x) => (dir === 1 ? ofRound(lo + ofRound(x * R, tick), tick) : ofRound(hi - ofRound(x * R, tick), tick)));
 }
 
-type Hist = Map<number, [number, number]>;
+/** Bucket → [bid, ask, candles in it]; a bucket goes when its last candle leaves (no floating-point residue). */
+type Hist = Map<number, [number, number, number]>;
 function addBar(h: Hist, b: OfBar, bucket: number, sign: 1 | -1): void {
+  const seen = new Set<number>();
   const put = (p: number, bid: number, ask: number) => {
     const k = Math.floor(p / bucket + 1e-9);
+    const first = !seen.has(k);
+    seen.add(k);
     const e = h.get(k);
     if (e) {
       e[0] += sign * bid;
       e[1] += sign * ask;
-      if (sign < 0 && Math.abs(e[0]) < 1e-6 && Math.abs(e[1]) < 1e-6) h.delete(k);
-    } else if (sign > 0) h.set(k, [bid, ask]);
+      if (first) e[2] += sign;
+      if (e[2] <= 0) h.delete(k);
+    } else if (sign > 0) h.set(k, [bid, ask, 1]);
   };
   if (b.rows?.length) {
     for (const [p, bid, ask] of b.rows) put(p, bid, ask);
@@ -299,7 +313,7 @@ function addBar(h: Hist, b: OfBar, bucket: number, sign: 1 | -1): void {
  * Zones of a volume histogram (bucket index → [bid, ask]). Only buckets within `span` buckets of `center` are
  * examined when both are given (the engine looks near price; the chart looks everywhere).
  */
-export function detectZones(h: ReadonlyMap<number, readonly [number, number]>, P: OfParams, bucket: number, center?: number, span?: number): OfZone[] {
+export function detectZones(h: ReadonlyMap<number, readonly number[]>, P: OfParams, bucket: number, center?: number, span?: number): OfZone[] {
   if (!h.size) return [];
   let kMin = Infinity;
   let kMax = -Infinity;
@@ -311,8 +325,10 @@ export function detectZones(h: ReadonlyMap<number, readonly [number, number]>, P
   let a0 = kMin;
   let a1 = kMax;
   if (center !== undefined && span !== undefined) {
-    a0 = Math.max(kMin, center - span);
-    a1 = Math.min(kMax, center + span);
+    // Also the buckets the ★ test compares against (nearTicks beyond the window), so it matches the full-chart view.
+    const w = span + Math.ceil((P.nearTicks * P.tickSize) / bucket);
+    a0 = Math.max(kMin, center - w);
+    a1 = Math.min(kMax, center + w);
     if (a0 > a1) return [];
   }
   const b0 = Math.max(kMin, a0 - N);
@@ -468,6 +484,8 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
   const P0: OfParams = { ...OF_DEFAULTS, ...p };
   const tick = ofTick(bars, P0);
   const P: OfParams = { ...P0, tickSize: tick };
+  // Slippage is charged in the instrument's own tick, not the scaled working tick.
+  const slipTick = P0.tickSize > 0 ? P0.tickSize : tick;
   const bucket = Math.max(1, Math.floor(P.bucketTicks)) * tick;
   let levels = (P.levels?.length ? [...P.levels] : [...OF_LEVELS]).filter((x) => Number.isFinite(x) && x >= 0);
   levels = [...new Set(levels)].sort((a, b) => a - b);
@@ -484,10 +502,15 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
   const hist: Hist = new Map();
   const setups: OfSetup[] = [];
   const events: OfEvent[] = [];
-  const used = new Set<string>();
+  // Zones traded or cancelled today, per side. A zone that overlaps one of them counts as the same zone (its edges
+  // shift by a bucket as volume keeps printing), so one trade per zone per day holds.
+  const used: { d: number; lo: number; hi: number }[] = [];
+  const isUsed = (z: OfZone, d: number) => used.some((u) => u.d === d && z.lo < u.hi - 1e-9 && z.hi > u.lo + 1e-9);
+  const markUsed = (z: OfZone, d: number) => used.push({ d, lo: z.lo, hi: z.hi });
+  /** The zone each side last announced: one that blinks out and back (a bucket on the edge of strong) is not new. */
+  const announced = new Map<number, string>();
   const cur = new Map<number, OfSetup>();
   const manual = P.source === 'manual' ? ofManualZones(P) : undefined;
-  const zkey = (z: OfZone, d: number) => `${d}|${z.lo}|${z.hi}`;
   let dayKey = '';
   let dayHigh = -Infinity;
   let dayLow = Infinity;
@@ -505,10 +528,10 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
     s.iExit = i;
     s.r = risk > 0 ? pts / risk : 0;
     // Slippage: the stop entry always, the exit when it is a stop or a market order (a target is a limit).
-    s.usd = pts * P.pointValue * q - 2 * P.commission * q - P.slipTicks * tick * P.pointValue * q * (slip ? 2 : 1);
+    s.usd = pts * P.pointValue * q - 2 * P.commission * q - P.slipTicks * slipTick * P.pointValue * q * (slip ? 2 : 1);
     s.state = 'closed';
     s.why = why;
-    used.add(zkey(s.zone, s.dir));
+    markUsed(s.zone, s.dir);
     cur.delete(s.dir);
     ev(i, type, s, `${why} @ ${fmt(px)} · ${s.r >= 0 ? '+' : ''}${s.r.toFixed(2)}R`, px);
   };
@@ -516,7 +539,7 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
     s.state = 'cancelled';
     s.why = why;
     s.iExit = i;
-    used.add(zkey(s.zone, s.dir));
+    markUsed(s.zone, s.dir);
     cur.delete(s.dir);
     ev(i, why === 'absorbed' ? 'CANCEL_ABSORBED' : 'CANCELLED', s, why === 'absorbed' ? `zone absorbed, no retrace: ${s.dir === 1 ? 'buy' : 'sell'} stop pulled` : `order cancelled (${why})`);
   };
@@ -537,13 +560,16 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
       dayLow = Infinity;
       rthHigh = -Infinity;
       rthLow = Infinity;
-      used.clear();
+      used.length = 0;
       if (P.lookbackBars <= 0) {
         hist.clear();
         histFrom = i;
       }
     }
-    const inSess = !P.useSession || (loc.min >= sStart && loc.min < sEnd);
+    // The session may wrap past midnight (18:00 → 11:30). No new entries after the flat time of a day session.
+    const inWin = sStart <= sEnd ? loc.min >= sStart && loc.min < sEnd : loc.min >= sStart || loc.min < sEnd;
+    const pastFlat = flat >= 0 && sStart <= sEnd && flat > sStart && loc.min >= flat;
+    const inSess = (!P.useSession || inWin) && !pastFlat;
     const prevC = i > 0 ? bars[i - 1].c : b.o;
     const crossedFlat = flat >= 0 && loc.min >= flat && (newDay || prevMin < flat);
 
@@ -573,7 +599,7 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
       }
       // ── A working stop order ──
       if (s?.state === 'live') {
-        if (newDay || (P.useSession && !inSess)) {
+        if (newDay || !inSess) {
           cancel(s, i, 'session end');
           continue;
         }
@@ -619,8 +645,9 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
             if (dir * (tp - t1) > 0) s.tp1 = t1;
           }
           ev(i, 'FILLED', s, `${dir === 1 ? 'buy' : 'sell'} stop filled @ ${fmt(entry)} (${s.fillLevel}) · SL ${fmt(sl)} · TP ${lbl} ${fmt(tp)} · ${(Math.abs(tp - entry) / Math.max(risk, 1e-12)).toFixed(2)}R · ${s.qty} contract(s)`, entry);
-          // The fill candle: a close back through the stop, or one that also reached the cancel line, stops out.
-          if (tradedThrough || (dir === 1 ? b.c <= sl : b.c >= sl)) close(s, i, sl, 'SL', 'stop', true);
+          // The fill candle, worst case: if it also traded at the stop loss (the order inside the candle is unknown),
+          // the stop is taken as hit after the fill.
+          if (dir === 1 ? b.l <= sl + 1e-9 : b.h >= sl - 1e-9) close(s, i, sl, 'SL', 'stop', true);
           continue;
         }
         if (closedThrough || tradedThrough) {
@@ -635,6 +662,7 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
         const want = Math.min(s.fib.length - 1, reached(s, s.deepest) + gap);
         if (want < s.stopIdx!) {
           s.stopIdx = want;
+          if (s.fib[want] === s.order) continue; // two levels on the same tick: nothing moves
           s.order = s.fib[want];
           s.moves.push([i + 1, s.order]);
           ev(i, 'STOP_MOVED', s, `${dir === 1 ? 'buy' : 'sell'} stop moved down the ladder to ${ofLevName(levels[want])} @ ${fmt(s.order)}`, s.order);
@@ -643,7 +671,7 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
       }
       // ── Waiting for a tap: the ★ zone nearest price on this side ──
       const cand = zonesNow()
-        .filter((z) => z.star && z.side === dir && !used.has(zkey(z, dir)) && (dir === 1 ? z.hi < prevC : z.lo > prevC))
+        .filter((z) => z.star && z.side === dir && !isUsed(z, dir) && (dir === 1 ? z.hi < prevC : z.lo > prevC))
         .sort((a, z) => (dir === 1 ? z.hi - a.hi : a.lo - z.lo))[0];
       if (!cand) {
         cur.delete(dir);
@@ -653,7 +681,11 @@ export function runOfFib(bars: readonly OfBar[], p: Partial<OfParams> = {}): OfR
         const fib = ofFib(cand.lo, cand.hi, dir, levels, tick);
         s = { dir, zone: { ...cand }, fib, levels, fib0: fib[i0], fib1: fib[i1], state: 'waiting', iZone: i, moves: [] };
         cur.set(dir, s);
-        ev(i, 'ZONE_NEW', s, `${dir === 1 ? 'buyer' : 'seller'} zone ${fmt(cand.lo)}–${fmt(cand.hi)} · size ${cand.size.toFixed(0)} (${!Number.isFinite(cand.ratio) ? 'manual' : cand.alone ? '★ alone' : `★ ${cand.ratio.toFixed(1)}× neighbours`})`);
+        const zk = `${cand.lo}|${cand.hi}`;
+        if (announced.get(dir) !== zk) {
+          announced.set(dir, zk);
+          ev(i, 'ZONE_NEW', s, `${dir === 1 ? 'buyer' : 'seller'} zone ${fmt(cand.lo)}–${fmt(cand.hi)} · size ${cand.size.toFixed(0)} (${!Number.isFinite(cand.ratio) ? 'manual' : cand.alone ? '★ alone' : `★ ${cand.ratio.toFixed(1)}× neighbours`})`);
+        }
       } else s.zone = { ...cand };
       if (!inSess) continue;
       if (!(dir === 1 ? b.l <= s.fib1 + 1e-9 : b.h >= s.fib1 - 1e-9)) continue;

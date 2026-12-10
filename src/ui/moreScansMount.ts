@@ -457,6 +457,6 @@ export function mountOfFibScan(ctx: { app: OrderflowApp }): void {
       const p = loadOfFibUi().p;
       return `Your OF Fib Entry settings apply (${p.source === 'manual' ? 'manual zones' : `${p.source} zones: ≥ ${p.strengthMult}× the neighbour median, ★ at ${p.minRatio}× the nearby zones`}, Fib ${p.levels.join(' / ')}, stop at 1.618 after the tap, step gap ${p.stepGap}, ${p.useSession ? `taps ${p.sessStart}–${p.sessEnd} ${p.tz}, ` : ''}target ${p.tpMode}; right-click the OF Fib Entry button). Zones here are estimated from candle volume; the tick size must fit the market (0 = automatic). Closed bars only; nothing is traded.`;
     },
-    run: (bars: CrtBar[]) => ofFibScanBars(bars, loadOfFibUi().p),
+    run: (bars: CrtBar[], symbol: string) => ofFibScanBars(bars, loadOfFibUi().p, symbol),
   });
 }
