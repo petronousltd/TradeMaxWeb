@@ -675,7 +675,7 @@ export function runLab(bars: readonly MlBar[], dailyCloses: readonly number[] = 
 
   const market = {
     short: marketState(buckets.map((b) => b.close), buckets.map((b) => b.high), buckets.map((b) => b.low), 20),
-    medium: marketState(buckets.map((b) => b.close), buckets.map((b) => b.high), buckets.map((b) => b.low), 100),
+    medium: marketState(buckets.map((b) => b.close), buckets.map((b) => b.high), buckets.map((b) => b.low), Math.min(100, buckets.length - 1)),
     daily,
   };
   const vp = vpinSeries(buckets, cfg.vpinN);
@@ -745,10 +745,13 @@ export function runLab(bars: readonly MlBar[], dailyCloses: readonly number[] = 
     }
     const ss = sharpeStats(r, bucketsPerYear);
     const p = ss?.psr ?? NaN;
-    return { id, n: r.length, sr: ss?.sr ?? NaN, psr: p, w: r.length >= 10 && p >= 0.5 ? p : 0, winRate: r.length ? r.filter((x) => x > 0).length / r.length : NaN };
+    // The daily momentum vote is one number for the whole intraday window, so its "track record" here is just the
+    // window's drift: it acts as the bias filter (veto) only, never as a weighted model.
+    return { id, n: r.length, sr: ss?.sr ?? NaN, psr: p, w: id !== 'momentum' && r.length >= 10 && p >= 0.5 ? p : 0, winRate: r.length ? r.filter((x) => x > 0).length / r.length : NaN };
   });
   const wOf = new Map(models.map((m) => [m.id, m.w]));
 
+  const liveVetoes: string[] = [];
   const decide = (i: number): { score: number; side: Decision['side']; vetoes: string[]; contributing: string[] } => {
     const st = states[i];
     const vetoes: string[] = [];
@@ -772,7 +775,8 @@ export function runLab(bars: readonly MlBar[], dailyCloses: readonly number[] = 
     if ((side === 'LONG' && mom.vote <= -3) || (side === 'SHORT' && mom.vote >= 3)) vetoes.push('against the daily momentum bias');
     // Do not fade a strong intraday trend (only for the live bucket, where the state is known).
     const mk = i === states.length - 1 ? market.medium : undefined;
-    if (mk && mk.confidence >= 0.6 && ((side === 'SHORT' && (mk.kind === 'rally' || mk.kind === 'breakoutUp')) || (side === 'LONG' && (mk.kind === 'selloff' || mk.kind === 'breakoutDown')))) vetoes.push(`against the ${MARKET_LABEL[mk.kind].toLowerCase()} (100 buckets)`);
+    if (mk && mk.confidence >= 0.6 && ((side === 'SHORT' && (mk.kind === 'rally' || mk.kind === 'breakoutUp')) || (side === 'LONG' && (mk.kind === 'selloff' || mk.kind === 'breakoutDown')))) vetoes.push(`against the ${MARKET_LABEL[mk.kind].toLowerCase()} (${mk.n} buckets)`);
+    if (i === states.length - 1 && side !== 'FLAT') vetoes.push(...liveVetoes);
     if (vetoes.length) side = 'FLAT';
     return { score, side, vetoes, contributing };
   };
@@ -799,7 +803,8 @@ export function runLab(bars: readonly MlBar[], dailyCloses: readonly number[] = 
   const oosStats = sharpeStats(oosR, bucketsPerYear);
   const oos = oosStats ? { ...oosStats, trades, maxDd, winRate: active.length ? active.filter((r) => r > 0).length / active.length : NaN, bars: oosR.length } : undefined;
 
-  // The live decision (the last bucket).
+  // The live decision (the last bucket). Out-of-sample evidence against the combined signal vetoes it.
+  if (oos && oos.bars >= 30 && oos.trades > 0 && oos.psr < 0.5) liveVetoes.push(`lost money out of sample (PSR ${f2(oos.psr)} < 0.50)`);
   const L = states.length - 1;
   const st = states[L];
   const d = decide(L);

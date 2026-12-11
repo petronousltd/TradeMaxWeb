@@ -134,5 +134,10 @@ describe('Microstructure Lab', () => {
     expect(r.models.every((m) => m.w === 0 || m.psr >= 0.5)).toBe(true);
     expect(r.states.at(-1)!.cdf).toBeGreaterThanOrEqual(0);
     expect(runLab(bars.map((b) => ({ ...b, v: 0 }))).notes[0]).toMatch(/no traded volume/);
+    // A strong daily downtrend is a bias filter only: the momentum model never gets a weight from intraday drift.
+    const down = Array.from({ length: 300 }, (_, i) => 200 - i * 0.3);
+    const rd = runLab(bars, down);
+    expect(rd.momentum.vote).toBe(-4);
+    expect(rd.models.find((m) => m.id === 'momentum')!.w).toBe(0);
   });
 });

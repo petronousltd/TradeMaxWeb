@@ -11,11 +11,14 @@
  * Plus the toxicity board for a watchlist, the strategy scorecard (PSR, MinTRL, out-of-sample) and a signal log.
  * Signals only: nothing here places an order.
  */
+import { fetchCalendar, type CalendarEvent } from '../analysis/calendar';
+import { assetCurrencies, isSynthetic, surprise, toNewsEvent } from '../analysis/newsImpact';
 import type { OrderflowApp } from '../app';
 import { calcFutRoot, FUT_SPECS } from '../exec/sizeCalc';
 import { GROUP_LABEL, parseCot, summarizeCot, type CotRow, type CotSummary } from '../positioning/cot';
 import { fetchCrowd, type CrowdSnapshot } from '../positioning/crowd';
 import { loadRange } from '../report/data';
+import { enableSectionWindows } from './sectionWindows';
 import { alertLevel, fingerprint, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
@@ -157,6 +160,56 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
   let cot: { root?: string; sum?: CotSummary; err?: string; loading?: boolean } = {};
   let crowd: { snap?: CrowdSnapshot; err?: string } = {};
   let board: Array<{ symbol: string; r?: LabResult; err?: string }> = [];
+  /** Economic calendar for the asset's currencies: sign = how a beat for that currency moves this asset. */
+  interface NewsRow {
+    ev: CalendarEvent;
+    sign: 1 | -1;
+    /** +1 / −1: the release moved this asset up / down by its surprise (actual vs forecast); undefined until released. */
+    effect?: 1 | -1 | 0;
+  }
+  let news: { rows: NewsRow[]; err?: string; none?: string } = { rows: [] };
+  const NEWS_W: Record<string, number> = { High: 3, Medium: 1, Low: 0, Holiday: 0 };
+  const loadNews = async (symbol: string) => {
+    if (isSynthetic(symbol)) return void (news = { rows: [], none: 'synthetic index: no economic news moves it' });
+    const curs = assetCurrencies(symbol);
+    if (!curs.length) return void (news = { rows: [], none: 'no calendar currency maps to this symbol' });
+    try {
+      const evs = await fetchCalendar();
+      const rows: NewsRow[] = [];
+      for (const ev of evs) {
+        const c = curs.find((x) => x.cur === ev.currency);
+        if (!c || !NEWS_W[ev.impact]) continue;
+        const sp = ev.actual ? surprise(toNewsEvent(ev)) : undefined;
+        rows.push({ ev, sign: c.sign, effect: sp ? ((sp.sign * c.sign) as 1 | -1 | 0) : undefined });
+      }
+      news = { rows: rows.sort((a, b) => a.ev.ts - b.ev.ts) };
+    } catch (e) {
+      news = { rows: [], err: String((e as Error)?.message ?? e) };
+    }
+  };
+  /** High-impact release for this asset within 30 min ahead / 15 min behind. */
+  const newsWindow = () => {
+    const now = Date.now();
+    return news.rows.find((r) => r.ev.impact === 'High' && !r.ev.tentative && r.ev.ts - now <= 30 * 60_000 && now - r.ev.ts <= 15 * 60_000);
+  };
+  /** Surprise bias of the last 7 days' released numbers on this asset (−1 … +1, impact-weighted). */
+  const newsBias = () => {
+    const now = Date.now();
+    let num = 0;
+    let den = 0;
+    for (const r of news.rows)
+      if (r.effect !== undefined && r.ev.ts <= now && now - r.ev.ts < 7 * 86_400_000) {
+        num += NEWS_W[r.ev.impact] * r.effect;
+        den += NEWS_W[r.ev.impact];
+      }
+    return den ? { v: num / den, n: news.rows.filter((r) => r.effect !== undefined && r.ev.ts <= now && now - r.ev.ts < 7 * 86_400_000).length } : undefined;
+  };
+  const until = (t: number) => {
+    const m = Math.round((t - Date.now()) / 60_000);
+    const a = Math.abs(m);
+    const txt = a < 60 ? `${a} min` : a < 1440 ? `${(a / 60).toFixed(1)} h` : `${(a / 1440).toFixed(1)} d`;
+    return m >= 0 ? `in ${txt}` : `${txt} ago`;
+  };
   let busy = false;
   let status = '';
   let updated = 0;
@@ -246,10 +299,26 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
     render();
     try {
       tapeFlow();
+      const newsP = loadNews(sym);
       const [{ bars, src }, closes] = await Promise.all([intraday(sym, signal), daily(sym, signal)]);
+      await Promise.race([newsP, new Promise((r) => setTimeout(r, 4000))]);
       if (signal.aborted) return;
       srcNote = src;
       lab = runLab(bars, closes, cfg());
+      // No new positions into a high-impact release for this asset (30 min before → 15 min after).
+      const nw = newsWindow();
+      const dn = lab.decision;
+      if (nw && dn && dn.side !== 'FLAT') {
+        const v = `news window: ${nw.ev.currency} ${nw.ev.title} ${until(nw.ev.ts)} (high impact): stand aside`;
+        lab.decision = { ...dn, side: 'FLAT', vetoes: [...dn.vetoes, v], reason: v, stop: NaN, target: NaN, size: 0 };
+      }
+      // Follow the big players, never fight them: a signal against a clear large-print imbalance on the live tape is vetoed.
+      const imb = bigImbalance();
+      const d0 = lab.decision;
+      if (d0 && d0.side !== 'FLAT' && Number.isFinite(imb) && Math.abs(imb) >= 0.25 && Math.sign(imb) !== (d0.side === 'LONG' ? 1 : -1)) {
+        const v = `against the big players: large prints net ${imb > 0 ? 'buying' : 'selling'} ${pc(Math.abs(imb))} of their volume`;
+        lab.decision = { ...d0, side: 'FLAT', vetoes: [...d0.vetoes, v], reason: v, stop: NaN, target: NaN, size: 0 };
+      }
       const d = lab.decision;
       if (d && lab.states.length) {
         const last = [...log].reverse().find((l) => l.symbol === sym);
@@ -345,6 +414,10 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
     if (re) parts.push(`small traders net ${re.net >= 0 ? 'long' : 'short'} ${fmtNum(Math.abs(re.net))}`);
     const inst = fprint?.reads.find(([, t]) => t === 'inst');
     if (inst) parts.push(inst[0].charAt(0).toLowerCase() + inst[0].slice(1));
+    const nb = newsBias();
+    if (nb && Math.abs(nb.v) > 0.2) parts.push(`this week's economic surprises lean ${nb.v > 0 ? 'bullish' : 'bearish'} for the asset (${fx(nb.v)})`);
+    const nw = newsWindow();
+    if (nw) parts.push(`a high-impact ${nw.ev.currency} release (${nw.ev.title}) is ${until(nw.ev.ts)}: institutions usually pull liquidity around it`);
     if (crowd.snap?.smartMinusCrowd !== undefined) parts.push(`top traders are ${crowd.snap.smartMinusCrowd >= 0 ? 'more long' : 'more short'} than the crowd by ${fx(Math.abs(crowd.snap.smartMinusCrowd), 1)} pts`);
     return parts.length ? `${parts.join('; ')}.` : 'No participant data yet.';
   };
@@ -369,13 +442,13 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
     if (st && d && lab) {
       const al = alertLevel(st.cdf);
       const mk = lab.market.medium ?? lab.market.short;
-      nodes.push(node('3 · What kind of market?', mk ? MARKET_LABEL[mk.kind] : '–', mk ? `100 buckets · ${pc(mk.confidence)} sure · held ${mk.age}` : '', mk ? (mk.kind === 'chop' ? 'bad' : mk.kind === 'drift' || mk.kind === 'squeeze' ? 'warn' : 'ok') : 'idle'));
+      nodes.push(node('3 · What kind of market?', mk ? MARKET_LABEL[mk.kind] : '–', mk ? `${mk.n} buckets · ${pc(mk.confidence)} sure · held ${mk.age}` : '', mk ? (mk.kind === 'chop' ? 'bad' : mk.kind === 'drift' || mk.kind === 'squeeze' ? 'warn' : 'ok') : 'idle'));
       nodes.push(node('4 · Is the flow informed?', `VPIN ${fx(st.vpin, 3)}`, `CDF ${fx(st.cdf)} · ${ALERT_TXT[al]}`, al >= 3 ? 'bad' : al >= 1 ? 'warn' : 'ok'));
       nodes.push(node('5 · Is the market stable?', st.regime, `crash ${fx(st.crash)} · |λ| ${fx(lab.varSys?.rho, 3)}`, st.regime === 'explosive' || st.crash > 0.8 ? 'bad' : st.regime === 'steady' || st.crash > 0.5 ? 'warn' : 'ok'));
       const nAct = lab.signals.filter((s) => s.signal !== 0).length;
       const nW = lab.models.filter((m) => m.w > 0).length;
       nodes.push(node('6 · What the models say', `net ${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}`, `${nAct} voting · ${nW} with a track record`, nW ? (Math.abs(d.netScore) >= 0.5 ? 'ok' : 'warn') : 'idle'));
-      nodes.push(node('7 · Any veto?', d.vetoes.length ? `${d.vetoes.length} veto${d.vetoes.length > 1 ? 'es' : ''}` : 'none', d.vetoes.length ? esc(d.vetoes[0]) : 'toxicity · crash · daily bias', d.vetoes.length ? 'bad' : 'ok'));
+      nodes.push(node('7 · Any veto?', d.vetoes.length ? `${d.vetoes.length} veto${d.vetoes.length > 1 ? 'es' : ''}` : 'none', d.vetoes.length ? esc(d.vetoes[0]) : 'toxicity · crash · bias · news · big players', d.vetoes.length ? 'bad' : 'ok'));
       nodes.push(node('8 · Action', `<span class="stx-side stx-${d.side.toLowerCase()}">${d.side}</span>`, d.side !== 'FLAT' ? `${fmtP(d.entry)} · SL ${fmtP(d.stop)} · TP ${fmtP(d.target)}` : 'stand aside', d.side === 'FLAT' ? 'warn' : 'ok'));
     } else nodes.push(node('3–8 · Market, flow, models', '…', esc(lab?.notes[0] ?? 'loading'), 'idle'));
     return `<div class="stx-card stx-wide"><h4>Decision flow — from who is moving to what to do</h4><div class="stx-flow">${nodes.join('<i class="stx-arrow">➜</i>')}</div>
@@ -487,7 +560,26 @@ ${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div
         ? `<tr class="${x === (m.medium ?? m.short) ? 'stx-live' : ''}"><td><b>${name}</b></td><td><span class="stx-mk stx-mk-${x.kind}">${MARKET_LABEL[x.kind]}</span></td><td>${pc(x.confidence)}</td><td>${x.age} bars</td><td>${fx(x.efficiency)}</td><td class="${cls(x.trendT)}">${fx(x.trendT, 1)}</td><td class="${cls(x.movePct)}">${pc(x.movePct, 2)}</td><td>${fx(x.volRatio)}×</td><td>${fmtP(x.lo)} – ${fmtP(x.hi)}</td><td>${pc(x.pos)}</td><td>${esc(x.why)}</td></tr>`
         : `<tr><td><b>${name}</b></td><td colspan="10" class="stx-m">not enough bars</td></tr>`;
     const cur = m.medium ?? m.short;
-    return `<div class="stx-card stx-wide"><h4>Market state — range, rally, sell-off, breakout, squeeze or chop</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Horizon</th><th>State</th><th>Confidence</th><th>Held</th><th>Efficiency</th><th>Trend t</th><th>Move</th><th>Vol ratio</th><th>Range (lo – hi)</th><th>Position</th><th>Why</th></tr></thead><tbody>${row('Short · 20 buckets', m.short)}${row('Medium · 100 buckets', m.medium)}${row('Daily · 20 days', m.daily)}</tbody></table></div>${cur ? `<p class="stx-read"><b>How to trade a ${esc(MARKET_LABEL[cur.kind].toLowerCase())}:</b> ${esc(MARKET_PLAY[cur.kind])}.${m.daily && m.daily.kind !== cur.kind ? ` The daily picture is a ${esc(MARKET_LABEL[m.daily.kind].toLowerCase())}: trade intraday in its direction.` : ''}</p>` : ''}<p class="stx-m">Efficiency = |net move| ÷ path (Kaufman); trend t = log-price slope t-stat with an AR(1) correction (|t| > 2 = real trend); vol ratio = last fifth ÷ whole window (&lt; 0.6 squeeze, &gt; 1.5 expansion). Range edges exclude the last 10 % of bars so a breakout can show.</p></div>`;
+    return `<div class="stx-card stx-wide"><h4>Market state — range, rally, sell-off, breakout, squeeze or chop</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Horizon</th><th>State</th><th>Confidence</th><th>Held</th><th>Efficiency</th><th>Trend t</th><th>Move</th><th>Vol ratio</th><th>Range (lo – hi)</th><th>Position</th><th>Why</th></tr></thead><tbody>${row('Short · 20 buckets', m.short)}${row(`Medium · ${m.medium?.n ?? 100} buckets`, m.medium)}${row('Daily · 20 days', m.daily)}</tbody></table></div>${cur ? `<p class="stx-read"><b>How to trade a ${esc(MARKET_LABEL[cur.kind].toLowerCase())}:</b> ${esc(MARKET_PLAY[cur.kind])}.${m.daily && m.daily.kind !== cur.kind ? ` The daily picture is a ${esc(MARKET_LABEL[m.daily.kind].toLowerCase())}: trade intraday in its direction.` : ''}</p>` : ''}<p class="stx-m">Efficiency = |net move| ÷ path (Kaufman); trend t = log-price slope t-stat with an AR(1) correction (|t| > 2 = real trend); vol ratio = last fifth ÷ whole window (&lt; 0.6 squeeze, &gt; 1.5 expansion). Range edges exclude the last 10 % of bars so a breakout can show.</p></div>`;
+  };
+
+  const newsCard = () => {
+    if (news.none) return `<div class="stx-card stx-wide"><h4>News &amp; fundamentals</h4><p class="stx-m">${esc(news.none)}.</p></div>`;
+    if (news.err) return `<div class="stx-card stx-wide"><h4>News &amp; fundamentals</h4><p class="stx-m">Calendar unavailable: ${esc(news.err)}</p></div>`;
+    if (!news.rows.length) return '';
+    const now = Date.now();
+    const next = news.rows.filter((r) => r.ev.ts >= now - 15 * 60_000).slice(0, 8);
+    const past = news.rows.filter((r) => r.ev.ts < now && r.ev.actual).slice(-8).reverse();
+    const b = newsBias();
+    const w = newsWindow();
+    const row = (r: NewsRow) =>
+      `<tr class="${r === w ? 'stx-live' : ''}"><td>${dt(r.ev.ts)}${r.ev.tentative ? ' (tentative)' : ''}</td><td>${esc(until(r.ev.ts))}</td><td><b>${esc(r.ev.currency)}</b></td><td><span class="stx-pill ${r.ev.impact === 'High' ? 'stx-bad' : 'stx-warn'}">${r.ev.impact}</span></td><td>${esc(r.ev.title)}</td><td>${esc(r.ev.forecast || '—')}</td><td>${esc(r.ev.previous || '—')}</td><td>${esc(r.ev.actual ?? '—')}</td><td class="${cls(r.effect ?? 0)}">${r.effect === undefined ? (r.ev.ts > now ? `beat → ${r.sign > 0 ? 'up' : 'down'}` : '—') : r.effect > 0 ? '▲ bullish surprise' : r.effect < 0 ? '▼ bearish surprise' : 'in line'}</td></tr>`;
+    const head = '<thead><tr><th>Time</th><th>When</th><th>Cur</th><th>Impact</th><th>Event</th><th>Forecast</th><th>Previous</th><th>Actual</th><th>For this asset</th></tr></thead>';
+    return `<div class="stx-card stx-wide"><h4>News &amp; fundamentals — what the economy is telling the big players</h4>
+<p class="stx-read">${w ? `<b class="stx-neg">News window now:</b> ${esc(w.ev.currency)} ${esc(w.ev.title)} ${esc(until(w.ev.ts))}. New positions are vetoed from 30 min before to 15 min after a high-impact release (spreads widen, stops run both ways). ` : ''}<b>Fundamental bias (7 days of surprises):</b> ${b ? `<span class="${cls(b.v)}">${b.v > 0.2 ? 'BULLISH' : b.v < -0.2 ? 'BEARISH' : 'NEUTRAL'} ${b.v >= 0 ? '+' : ''}${fx(b.v)}</span> from ${b.n} released numbers (impact-weighted actual vs forecast)` : 'no released numbers with actuals yet this week'}.</p>
+<div class="stx-tw stx-short"><table class="stx-t">${head}<tbody>${next.length ? next.map(row).join('') : '<tr><td colspan="9" class="stx-m">No medium / high-impact releases ahead in the calendar feed.</td></tr>'}</tbody></table></div>
+${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table class="stx-t">${head}<tbody>${past.map(row).join('')}</tbody></table></div>` : ''}
+<p class="stx-m">Calendar: ForexFactory this week + Nasdaq actuals (the News tab has the full event study, traps and per-release forecasts). "Beat → up" = a number above forecast pushes this asset up (the asset's quote currency works the other way).</p></div>`;
   };
 
   const riskCard = () => {
@@ -569,7 +661,7 @@ ${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div
     const al = alertLevel(st.cdf);
     const k = (t: string, v: string, s: string, c = '') => `<div class="stx-k ${c}"><small>${t}</small><b>${v}</b><span>${s}</span></div>`;
     const mv = lab.momentum.vote;
-    return `<div class="stx-kpis">${k('Action', d.side, `net ${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}`, `stx-k-${d.side.toLowerCase()}`)}${k('VPIN', fx(st.vpin, 3), `CDF ${fx(st.cdf)} · ${ALERT_TXT[al]}`, al >= 2 ? 'stx-k-short' : '')}${k('Flow now', pc(st.buyShare), 'buyer-initiated, last bucket', st.buyShare > 0.55 ? 'stx-k-long' : st.buyShare < 0.45 ? 'stx-k-short' : '')}${k('Market', lab.market.medium ? MARKET_LABEL[lab.market.medium.kind] : lab.market.short ? MARKET_LABEL[lab.market.short.kind] : '–', lab.market.daily ? `daily: ${MARKET_LABEL[lab.market.daily.kind]}` : '100 buckets', lab.market.medium?.kind === 'rally' || lab.market.medium?.kind === 'breakoutUp' ? 'stx-k-long' : lab.market.medium?.kind === 'selloff' || lab.market.medium?.kind === 'breakoutDown' ? 'stx-k-short' : '')}${k('Regime', st.regime, `crash ${fx(st.crash)}`, st.regime === 'explosive' ? 'stx-k-short' : '')}${k('Price z', `${st.z >= 0 ? '+' : ''}${fx(st.z)}`, `H ${fx(st.hurst)} · ADF p ${fx(st.adfP)}`)}${k('Daily bias', `${mv >= 0 ? '+' : ''}${mv}/4`, 'momentum vote', mv >= 3 ? 'stx-k-long' : mv <= -3 ? 'stx-k-short' : '')}${k('OOS PSR', lab.oos?.trades ? fx(lab.oos.psr) : '–', lab.oos?.trades ? `SR ${fx(lab.oos.srAnn)} / yr` : 'no trades out of sample')}</div>`;
+    return `<div class="stx-kpis">${k('Action', d.side, `net ${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}`, `stx-k-${d.side.toLowerCase()}`)}${k('VPIN', fx(st.vpin, 3), `CDF ${fx(st.cdf)} · ${ALERT_TXT[al]}`, al >= 2 ? 'stx-k-short' : '')}${k('Flow now', pc(st.buyShare), 'buyer-initiated, last bucket', st.buyShare > 0.55 ? 'stx-k-long' : st.buyShare < 0.45 ? 'stx-k-short' : '')}${k('Market', lab.market.medium ? MARKET_LABEL[lab.market.medium.kind] : lab.market.short ? MARKET_LABEL[lab.market.short.kind] : '–', lab.market.daily ? `daily: ${MARKET_LABEL[lab.market.daily.kind]}` : '100 buckets', lab.market.medium?.kind === 'rally' || lab.market.medium?.kind === 'breakoutUp' ? 'stx-k-long' : lab.market.medium?.kind === 'selloff' || lab.market.medium?.kind === 'breakoutDown' ? 'stx-k-short' : '')}${k('Regime', st.regime, `crash ${fx(st.crash)}`, st.regime === 'explosive' ? 'stx-k-short' : '')}${k('Price z', `${st.z >= 0 ? '+' : ''}${fx(st.z)}`, `H ${fx(st.hurst)} · ADF p ${fx(st.adfP)}`)}${k('Daily bias', `${mv >= 0 ? '+' : ''}${mv}/4`, 'momentum vote', mv >= 3 ? 'stx-k-long' : mv <= -3 ? 'stx-k-short' : '')}${(() => { const nx = news.rows.find((r) => r.ev.impact === 'High' && r.ev.ts >= Date.now() - 15 * 60_000); const nb = newsBias(); return news.rows.length ? k('News', nx ? until(nx.ev.ts) : 'clear', nx ? `${nx.ev.currency} ${nx.ev.title}` : `bias ${nb ? fx(nb.v) : '–'}`, newsWindow() ? 'stx-k-short' : '') : ''; })()}${k('OOS PSR', lab.oos?.trades ? fx(lab.oos.psr) : '–', lab.oos?.trades ? `SR ${fx(lab.oos.srAnn)} / yr` : 'no trades out of sample')}</div>`;
   };
 
   function render() {
@@ -585,14 +677,17 @@ ${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div
     const info = `<div class="stx-status">${esc(status || [srcNote, lab ? `${lab.buckets.length} buckets` : '', ...(lab?.notes ?? []), updated ? `updated ${tm(updated)}` : ''].filter(Boolean).join(' · '))}</div>`;
     const ready = !!lab?.states.length;
     const body = ready
-      ? `${kpis()}${flowChart()}${marketCard()}${decisionTable()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
-      : `${flowChart()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
+      ? `${kpis()}${flowChart()}${marketCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
+      : `${flowChart()}${newsCard()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
     const scroll = view.querySelector('.stx-body')?.scrollTop ?? 0;
     const active = document.activeElement as HTMLElement | null;
     const focusKey = active && view.contains(active) ? active.dataset.st : undefined;
     view.innerHTML = `${head}${info}<div class="stx-body">${body}</div>`;
     const b = view.querySelector('.stx-body');
-    if (b) b.scrollTop = scroll;
+    if (b) {
+      b.scrollTop = scroll;
+      enableSectionWindows(b as HTMLElement, { section: '.stx-card', title: ':scope > h4', key: 'stats' });
+    }
     if (focusKey) view.querySelector<HTMLElement>(`[data-st="${focusKey}"]`)?.focus();
   }
 
