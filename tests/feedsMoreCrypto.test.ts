@@ -456,7 +456,7 @@ describe('symbol lists and wiring', () => {
     expect(toBinanceSymbol('XBTUSD')).toBe('BTCUSDT');
     expect(toBinanceSymbol('BTC_PERP')).toBe('BTCUSDT');
     expect(toBinanceSymbol('ETH_USDT')).toBe('ETHUSDT');
-    expect(Object.keys(PUBLIC_REST_HOSTS).sort()).toEqual(['api-gateway.hz.vestmarkets.com', 'api-pub.bitfinex.com', 'api.phemex.com', 'futures.kraken.com', 'weltradecharts.com', 'whitebit.com', 'www.bitmex.com']);
+    expect(Object.keys(PUBLIC_REST_HOSTS).sort()).toEqual(['api-gateway.hz.vestmarkets.com', 'api-pub.bitfinex.com', 'api.phemex.com', 'futures.kraken.com', 'weltradecharts.com', 'whitebit.com', 'www.bitmex.com', 'www.cftc.gov']);
     const electron = readFileSync(join(__dirname, '..', 'electron', 'publicRest.cjs'), 'utf8');
     const vite = readFileSync(join(__dirname, '..', 'vite.config.ts'), 'utf8');
     for (const h of Object.keys(PUBLIC_REST_HOSTS)) {

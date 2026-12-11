@@ -20,12 +20,14 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'weltradecharts.com': 'weltrade',
   // Vest Markets REST sends no CORS header (verified 2026-11-29). Routed only in the web build (src/feeds/vest.ts).
   'api-gateway.hz.vestmarkets.com': 'vest',
+  // CFTC Commitments of Traders history files (cftc.gov/files/dea/history/*.zip) send no CORS header (verified 2026-12-11).
+  'www.cftc.gov': 'cftc',
 };
 
 import { IS_WEB } from '../web/flags';
 
 interface DesktopRest {
-  publicGet?: (url: string) => Promise<{ status: number; body: string; retryAfter?: string | null }>;
+  publicGet?: (url: string) => Promise<{ status: number; body: string; retryAfter?: string | null; b64?: boolean }>;
 }
 
 function abortable<T>(p: Promise<T>, signal?: AbortSignal | null): Promise<T> {
@@ -61,14 +63,16 @@ export async function publicFetch(url: string, init?: RequestInit): Promise<Resp
   // The web build's server answers /xrest/<alias> for every host above (server/proxy.ts).
   if (desktop?.publicGet && !IS_WEB) {
     const r = await abortable(desktop.publicGet(url), init?.signal);
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    const headers: Record<string, string> = { 'content-type': r.b64 ? 'application/octet-stream' : 'application/json' };
     if (r.retryAfter) headers['retry-after'] = r.retryAfter;
-    return new Response(r.body, { status: r.status, headers });
+    // Binary bodies (zip files) come base64-encoded over IPC.
+    const body = r.b64 ? Uint8Array.from(atob(r.body), (ch) => ch.charCodeAt(0)) : r.body;
+    return new Response(body, { status: r.status, headers });
   }
   try {
     const r = await fetch(`/xrest/${alias}${u.pathname}${u.search}`, init);
     // A static build answers unknown paths with index.html (or 404): fall through to the direct request.
-    if (r.status !== 404 && /json/i.test(r.headers.get('content-type') ?? '')) return r;
+    if (r.status !== 404 && !/html/i.test(r.headers.get('content-type') ?? 'text/html')) return r;
   } catch (e) {
     if (init?.signal?.aborted) throw e;
   }

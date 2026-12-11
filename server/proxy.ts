@@ -15,6 +15,7 @@ export const XREST_HOSTS: Record<string, string> = {
   krakenfut: 'futures.kraken.com',
   weltrade: 'weltradecharts.com',
   vest: 'api-gateway.hz.vestmarkets.com',
+  cftc: 'www.cftc.gov',
 };
 
 /** Upstream URL for a proxied path, or undefined (exported for tests). */

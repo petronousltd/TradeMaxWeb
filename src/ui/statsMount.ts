@@ -15,7 +15,8 @@ import { fetchCalendar, type CalendarEvent } from '../analysis/calendar';
 import { assetCurrencies, isSynthetic, surprise, toNewsEvent } from '../analysis/newsImpact';
 import type { OrderflowApp } from '../app';
 import { calcFutRoot, FUT_SPECS } from '../exec/sizeCalc';
-import { GROUP_LABEL, parseCot, summarizeCot, type CotRow, type CotSummary } from '../positioning/cot';
+import { cotHistoryUrl, filterCotText, GROUP_LABEL, parseCot, summarizeCot, unzipFirst, type CotRow, type CotSummary } from '../positioning/cot';
+import { publicFetch } from '../feeds/publicRest';
 import { fetchCrowd, type CrowdSnapshot } from '../positioning/crowd';
 import { fetchSymbols, type SymbolInfo } from '../feeds/symbols';
 import { loadRange } from '../report/data';
@@ -28,6 +29,8 @@ import { alertLevel, detectTrap, TRAP_LABEL, type Trap, type TrapMode, corrMatri
 const KEY = 'trademax.stats.v1';
 const LOG_KEY = 'trademax.stats.log.v1';
 const COT_KEY = 'trademax.stats.cot.v1';
+/** Per-market COT rows fetched from cftc.gov (refreshed when older than 1 day). */
+const COT_CACHE = 'trademax.stats.cotcache.v1';
 
 interface StatsUi {
   days: number;
@@ -386,17 +389,68 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
     if (cot.sum && Date.now() - Date.parse(cot.sum.date) < 9 * 86_400_000) return;
     cot.loading = true;
     render();
+    // Cached rows for this market (a day old at most).
+    let cache: Record<string, { at: number; csv: string }> = {};
     try {
-      const id = m.ds === 'tff' ? 'gpe5-46if' : '6dca-aqww';
-      const where = encodeURIComponent(`upper(market_and_exchange_names) like '%${m.q.toUpperCase().replace(/'/g, "''")}%'`);
-      const res = await fetch(`https://publicreporting.cftc.gov/resource/${id}.csv?$where=${where}&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=170`);
-      if (!res.ok) throw new Error(`cftc.gov answered ${res.status}`);
-      const s = fromRows(parseCot(await res.text()));
-      if (s) cot.sum = s;
-      else cot.err = 'no COT rows for this market';
+      cache = JSON.parse(localStorage.getItem(COT_CACHE) ?? '{}');
+    } catch {
+      /* ignore */
+    }
+    const hit = cache[root];
+    if (hit && Date.now() - hit.at < 86_400_000) {
+      const s = fromRows(parseCot(hit.csv));
+      if (s) {
+        cot.sum = s;
+        cot.loading = false;
+        return;
+      }
+    }
+    const errs: string[] = [];
+    try {
+      // 1. CFTC's public API (filtered on the server). Some networks get 403 from it.
+      let csv = '';
+      try {
+        const id = m.ds === 'tff' ? 'gpe5-46if' : '6dca-aqww';
+        const where = encodeURIComponent(`upper(market_and_exchange_names) like '%${m.q.toUpperCase().replace(/'/g, "''")}%'`);
+        const res = await fetch(`https://publicreporting.cftc.gov/resource/${id}.csv?$where=${where}&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=170`, { signal: AbortSignal.timeout(15_000) });
+        if (!res.ok) throw new Error(`API answered ${res.status}`);
+        csv = await res.text();
+        if (!fromRows(parseCot(csv))) csv = '';
+      } catch (e) {
+        errs.push(`API: ${(e as Error).message}`);
+      }
+      // 2. The yearly history files on www.cftc.gov (through the app's proxy), this year and the two before.
+      if (!csv) {
+        const y = new Date().getUTCFullYear();
+        // Three years: the COT index is a 3-year range (cached for a day afterwards).
+        const years = [y, y - 1, y - 2];
+        const parts: string[] = [];
+        for (const yr of years) {
+          try {
+            const res = await publicFetch(cotHistoryUrl(m.ds, yr), { signal: AbortSignal.timeout(60_000) });
+            if (!res.ok) throw new Error(`answered ${res.status}`);
+            const txt = filterCotText(await unzipFirst(new Uint8Array(await res.arrayBuffer())), m.q);
+            parts.push(parts.length ? txt.slice(txt.indexOf('\n') + 1) : txt);
+          } catch (e) {
+            errs.push(`${yr} file: ${(e as Error).message}`);
+          }
+        }
+        csv = parts.join('\n');
+      }
+      const s = csv ? fromRows(parseCot(csv)) : undefined;
+      if (s) {
+        cot.sum = s;
+        cot.err = undefined;
+        try {
+          cache[root] = { at: Date.now(), csv };
+          localStorage.setItem(COT_CACHE, JSON.stringify(cache));
+        } catch {
+          /* storage full: fetched again next time */
+        }
+      } else throw new Error(errs.join('; ') || 'no COT rows for this market');
     } catch (e) {
       const msg = (e as Error).message;
-      if (!cot.sum) cot.err = `${msg === 'Failed to fetch' ? 'cftc.gov is not reachable from this network' : msg} — load the COT file below (free: cftc.gov → Commitments of Traders → ${m.ds === 'tff' ? 'Traders in Financial Futures' : 'Legacy'}, futures only, CSV)`;
+      if (!cot.sum) cot.err = `could not load COT (${msg}) — load the COT file below (free: cftc.gov → Commitments of Traders → ${m.ds === 'tff' ? 'Traders in Financial Futures' : 'Legacy'}, futures only)`;
       else cot.err = `showing the saved file; live update failed (${msg})`;
     } finally {
       cot.loading = false;

@@ -3,6 +3,38 @@ import { defineConfig, type Plugin } from 'vite';
 import { fileURLToPath } from 'node:url';
 
 /**
+ * Dev: /xrest/cftc/… → 'www.cftc.gov' with fetch. cftc.gov refuses Node's https client (http-proxy gets 403, verified
+ * 2026-12-11) but accepts fetch, which is also what server/proxy.ts uses in the web build.
+ */
+function cftcDevProxy(): Plugin {
+  return {
+    name: 'trademax-cftc-proxy',
+    configureServer(server) {
+      server.middlewares.use('/xrest/cftc', (req, res) => {
+        const path = (req.url ?? '/').split('?')[0];
+        if (req.method !== 'GET' || !/^\/(files\/dea|dea)\//.test(path)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        fetch(`https://www.cftc.gov${path}`, { redirect: 'error', signal: AbortSignal.timeout(60_000) })
+          .then(async (r) => {
+            res.statusCode = r.status;
+            res.setHeader('Content-Type', r.headers.get('content-type') ?? 'application/octet-stream');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(Buffer.from(await r.arrayBuffer()));
+          })
+          .catch((e: unknown) => {
+            res.statusCode = 502;
+            res.setHeader('Content-Type', 'text/plain');
+            res.end(`upstream: ${e instanceof Error ? e.message : String(e)}`);
+          });
+      });
+    },
+  };
+}
+
+/**
  * `--mode web` (npm run build:web): the self-hosted web build served by server/. The pages start with src/web/entry*.ts,
  * and electron/preload.cjs — the desktop app's own preload, unchanged — is loaded as an ES module whose
  * `require('electron')` is src/web/electronShim.ts (window APIs over the server's WebSocket).
@@ -64,7 +96,7 @@ const proxy = {
 };
 
 export default defineConfig(({ mode }) => ({
-  plugins: mode === 'web' ? [tmWebPlugin()] : [],
+  plugins: mode === 'web' ? [tmWebPlugin(), cftcDevProxy()] : [cftcDevProxy()],
   // Relative asset paths so the same build runs from a web server or from file:// inside the desktop shell.
   base: './',
   // No source maps in the build: they would ship the full readable source inside the installer.
