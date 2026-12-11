@@ -19,7 +19,7 @@ import { GROUP_LABEL, parseCot, summarizeCot, type CotRow, type CotSummary } fro
 import { fetchCrowd, type CrowdSnapshot } from '../positioning/crowd';
 import { loadRange } from '../report/data';
 import { enableSectionWindows } from './sectionWindows';
-import { alertLevel, dailySigma, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
+import { alertLevel, dailySigma, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
 const LOG_KEY = 'trademax.stats.log.v1';
@@ -154,6 +154,7 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
   let sym = '';
   let lab: LabResult | undefined;
   let dailyCloses: number[] = [];
+  let lastBars: MlBar[] = [];
   let flow: ReturnType<typeof flowByTier>;
   let fprint: Fingerprint | undefined;
   let flowNote = '';
@@ -306,6 +307,7 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
       if (signal.aborted) return;
       srcNote = src;
       dailyCloses = closes;
+      lastBars = bars;
       lab = runLab(bars, closes, cfg());
       // No new positions into a high-impact release for this asset (30 min before → 15 min after).
       const nw = newsWindow();
@@ -386,10 +388,22 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
     return x.toLocaleString('en-US', { minimumFractionDigits: a >= 1 ? 2 : 5, maximumFractionDigits: a >= 1000 ? 2 : a >= 1 ? 4 : 6 });
   };
   const bigTiers = () => flow?.tiers.filter((t) => t.tier === 'block' || t.tier === 'institutional') ?? [];
+  /**
+   * Big-player imbalance: block and institutional tiers, each tier's imbalance weighted by √(its print count), so ten
+   * whale prints cannot outvote ninety institutional ones (a volume-weighted sum let a handful of prints decide).
+   */
   const bigImbalance = () => {
-    const b = bigTiers();
-    const v = b.reduce((s, t) => s + t.buy + t.sell, 0);
-    return v > 0 ? b.reduce((s, t) => s + t.net, 0) / v : NaN;
+    const b = bigTiers().filter((t) => t.count > 0);
+    const w = b.reduce((s, t) => s + Math.sqrt(t.count), 0);
+    return w > 0 ? b.reduce((s, t) => s + Math.sqrt(t.count) * t.imbalance, 0) / w : NaN;
+  };
+  /** Block and institutional prints on opposite sides (each ≥ 20 % imbalance). */
+  const bigSplit = () => {
+    const bl = flow?.tiers.find((t) => t.tier === 'block');
+    const ins = flow?.tiers.find((t) => t.tier === 'institutional');
+    return bl && ins && Math.abs(bl.imbalance) >= 0.2 && Math.abs(ins.imbalance) >= 0.2 && Math.sign(bl.imbalance) !== Math.sign(ins.imbalance)
+      ? `block prints ${bl.imbalance > 0 ? 'buying' : 'selling'} (${bl.count} prints, ${pc(Math.abs(bl.imbalance))}) but institutional-size prints ${ins.imbalance > 0 ? 'buying' : 'selling'} (${ins.count} prints, ${pc(Math.abs(ins.imbalance))})`
+      : '';
   };
   const specGroup = () => cot.sum?.stats.find((s) => s.group === 'levFunds') ?? cot.sum?.stats.find((s) => s.group === 'nonCommercial');
 
@@ -397,6 +411,8 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
   const bigRead = (): string => {
     const parts: string[] = [];
     const imb = bigImbalance();
+    const split = bigSplit();
+    if (split) parts.push(`the big players disagree: ${split}`);
     if (Number.isFinite(imb)) {
       parts.push(`Large prints on the tape are ${Math.abs(imb) < 0.15 ? 'two-sided' : imb > 0 ? `net BUYING (${pc(imb)} of their volume)` : `net SELLING (${pc(-imb)} of their volume)`}`);
       const ret = flow?.tiers.find((t) => t.tier === 'retail');
@@ -533,7 +549,7 @@ ${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div
     return `<div class="stx-card stx-wide"><h4>Model signals — weighted by their own PSR on the first ${pc(ML_DEFAULTS.trainShare)} of the history</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Model</th><th>Signal now</th><th>Why</th><th>Past signals</th><th>SR / bucket</th><th>PSR</th><th>Weight</th><th>Hit rate</th></tr></thead><tbody>${lab.signals
       .map((s) => {
         const m = lab!.models.find((x) => x.id === s.id)!;
-        return `<tr><td><b>${esc(MODEL_LABEL[s.id])}</b></td><td><span class="stx-side stx-${s.signal > 0 ? 'long' : s.signal < 0 ? 'short' : 'flat'}">${s.signal > 0 ? 'LONG' : s.signal < 0 ? 'SHORT' : 'FLAT'}</span></td><td>${esc(s.reason)}</td><td>${m.n}</td><td>${fx(m.sr, 3)}</td><td>${fx(m.psr)}</td><td>${m.w ? `<b>${fx(m.w)}</b>` : '0'}</td><td>${pc(m.winRate)}</td></tr>`;
+        return `<tr><td><b>${esc(MODEL_LABEL[s.id])}</b></td><td><span class="stx-side stx-${s.signal > 0 ? 'long' : s.signal < 0 ? 'short' : 'flat'}">${s.signal > 0 ? 'LONG' : s.signal < 0 ? 'SHORT' : 'FLAT'}</span></td><td>${esc(s.reason)}</td><td>${m.n}</td><td>${fx(m.sr, 3)}</td><td>${fx(m.psr)}</td><td>${s.id === 'momentum' ? '<span class="stx-m" title="One daily vote for the whole window: used as the bias veto, never weighted">filter</span>' : m.w ? `<b>${fx(m.w)}</b>` : '0'}</td><td>${pc(m.winRate)}</td></tr>`;
       })
       .join('')}</tbody></table></div><p class="stx-m">A model counts only with 10+ past signals and PSR ≥ 0.50. Net score = Σ wᵢ·sᵢ ÷ Σ wᵢ; LONG at ≥ +0.50, SHORT at ≤ −0.50. Mean-reversion models switch off in an explosive regime or when the VPIN CDF is above 0.90.</p></div>`;
   };
@@ -563,6 +579,46 @@ ${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div
         : `<tr><td><b>${name}</b></td><td colspan="10" class="stx-m">not enough bars</td></tr>`;
     const cur = m.medium ?? m.short;
     return `<div class="stx-card stx-wide"><h4>Market state — range, rally, sell-off, breakout, squeeze or chop</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Horizon</th><th>State</th><th>Confidence</th><th>Held</th><th>Efficiency</th><th>Trend t</th><th>Move</th><th>Vol ratio</th><th>Range (lo – hi)</th><th>Position</th><th>Why</th></tr></thead><tbody>${row('Short · 20 buckets', m.short)}${row(`Medium · ${m.medium?.n ?? 100} buckets`, m.medium)}${row('Daily · 20 days', m.daily)}</tbody></table></div>${cur ? `<p class="stx-read"><b>How to trade a ${esc(MARKET_LABEL[cur.kind].toLowerCase())}:</b> ${esc(MARKET_PLAY[cur.kind])}.${m.daily && m.daily.kind !== cur.kind ? ` The daily picture is a ${esc(MARKET_LABEL[m.daily.kind].toLowerCase())}: trade intraday in its direction.` : ''}</p>` : ''}<p class="stx-m">Efficiency = |net move| ÷ path (Kaufman); trend t = log-price slope t-stat with an AR(1) correction (|t| > 2 = real trend); vol ratio = last fifth ÷ whole window (&lt; 0.6 squeeze, &gt; 1.5 expansion). Range edges exclude the last 10 % of bars so a breakout can show.</p></div>`;
+  };
+
+  const levelsCard = () => {
+    const st = lab?.states.at(-1);
+    if (!st || !lastBars.length) return '';
+    const { today, prev } = sessionLevels(lastBars);
+    if (!today) return '';
+    const px = st.close;
+    const rows: Array<[string, number, string]> = [
+      ['VWAP + 2σ', today.vwap + 2 * today.sd, 'stretched: institutions trim longs / fade here'],
+      ['VWAP + 1σ', today.vwap + today.sd, 'upper band: trend-day pullback buyers hold above it'],
+      ['Session VWAP', today.vwap, 'the benchmark funds are graded on: above = buyers in control today'],
+      ['VWAP − 1σ', today.vwap - today.sd, 'lower band: trend-day sellers hold below it'],
+      ['VWAP − 2σ', today.vwap - 2 * today.sd, 'stretched: shorts cover / mean-reversion buyers'],
+      ['POC (today)', today.poc, 'most traded price: the fairest price so far, a magnet'],
+      ['VAH (today)', today.vah, 'top of value (70 % of volume): acceptance above = bullish'],
+      ['VAL (today)', today.val, 'bottom of value: acceptance below = bearish'],
+      ['Session high', today.high, 'liquidity above (stops of shorts)'],
+      ['Session low', today.low, 'liquidity below (stops of longs)'],
+    ];
+    if (prev) rows.push(['Prior POC', prev.poc, "yesterday's fair price"], ['Prior VAH', prev.vah, "top of yesterday's value"], ['Prior VAL', prev.val, "bottom of yesterday's value"], ['Prior VWAP', prev.vwap, "yesterday's benchmark"]);
+    rows.sort((a, b) => b[1] - a[1]);
+    const near = rows.reduce((m, r) => (Math.abs(r[1] - px) < Math.abs(m[1] - px) ? r : m), rows[0]);
+    const pipsMult = px < 20 ? 1e4 : px < 500 ? 100 : 1;
+    const loc = px > today.vah ? 'above value (buyers accepted higher prices)' : px < today.val ? 'below value (sellers in control)' : 'inside value (balanced)';
+    const partial = (l: ProfileLevels) => (l.bars < 600 ? ` · partial: ${l.bars} bars` : '');
+    let placed = false;
+    const body = rows
+      .map((r) => {
+        let pre = '';
+        if (!placed && px >= r[1]) {
+          placed = true;
+          pre = `<tr class="stx-live"><td><b>▶ Price now</b></td><td><b>${fmtP(px)}</b></td><td></td><td></td><td>${esc(loc)}</td></tr>`;
+        }
+        const d = r[1] - px;
+        return `${pre}<tr${r === near ? ' style="outline:1px solid var(--accent)"' : ''}><td>${esc(r[0])}</td><td>${fmtP(r[1])}</td><td class="${cls(d)}">${d >= 0 ? '+' : ''}${(d * pipsMult).toFixed(pipsMult === 1 ? 2 : 1)}${pipsMult === 1e4 ? ' pips' : ''}</td><td>${d >= 0 ? 'resistance' : 'support'}</td><td class="stx-m">${esc(r[2])}</td></tr>`;
+      })
+      .join('');
+    const tail = placed ? '' : `<tr class="stx-live"><td><b>▶ Price now</b></td><td><b>${fmtP(px)}</b></td><td></td><td></td><td>${esc(loc)}</td></tr>`;
+    return `<div class="stx-card stx-wide"><h4>Institutional levels — VWAP, POC and value area (where the big players benchmark)</h4><div class="stx-tw stx-short"><table class="stx-t"><thead><tr><th>Level</th><th>Price</th><th>Distance</th><th>For price</th><th>Why it matters</th></tr></thead><tbody>${body}${tail}</tbody></table></div><p class="stx-m">Sessions are UTC days${partial(today)}${prev ? `; prior session ${new Date(prev.day).toISOString().slice(0, 10)}${partial(prev)}` : ' (set History to 2 d or more for the prior session)'}. Volume is spread over each bar's high–low range; value area = 70 % of volume grown from the POC. Your chart's profile may use another session or anchor, so levels can differ by a few ticks.</p></div>`;
   };
 
   const newsCard = () => {
@@ -614,6 +670,13 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const share10 = last10.reduce((a, x) => a + x.buyShare, 0) / last10.length;
     push('day', { name: 'Flow, last 10 buckets', vote: (share10 - 0.5) * 5, w: 1, note: `${pc(share10)} buyer-initiated` });
     if (Number.isFinite(imb)) push('day', { name: 'Big players on the tape', vote: imb * 1.5, w: 1, note: `large prints net ${imb >= 0 ? 'buying' : 'selling'} ${pc(Math.abs(imb))}` });
+    const lv = sessionLevels(lastBars).today;
+    if (lv && lv.sd > 0) {
+      const z = (st.close - lv.vwap) / lv.sd;
+      push('day', { name: 'Price vs session VWAP', vote: z / 1.5, w: 1, note: `${st.close >= lv.vwap ? 'above' : 'below'} VWAP ${fmtP(lv.vwap)} by ${fx(Math.abs(z), 1)}σ` });
+      const inVa = st.close <= lv.vah && st.close >= lv.val;
+      push('day', { name: 'Value area', vote: st.close > lv.vah ? 0.6 : st.close < lv.val ? -0.6 : ((st.close - lv.val) / Math.max(1e-12, lv.vah - lv.val) - 0.5) * 0.6, w: 1, note: inVa ? `inside ${fmtP(lv.val)} – ${fmtP(lv.vah)} (POC ${fmtP(lv.poc)})` : `${st.close > lv.vah ? 'accepted above VAH' : 'below VAL'} ${fmtP(st.close > lv.vah ? lv.vah : lv.val)}` });
+    }
     if (crowd.snap?.smartMinusCrowd !== undefined) push('day', { name: 'Top traders vs crowd', vote: crowd.snap.smartMinusCrowd / 10, w: 1, note: `top traders ${fx(crowd.snap.smartMinusCrowd, 1)} pts ${crowd.snap.smartMinusCrowd >= 0 ? 'more long' : 'more short'} than the crowd` });
     // This week: fundamentals, fund flows, the daily picture.
     const nb = newsBias();
@@ -756,7 +819,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const info = `<div class="stx-status">${esc(status || [srcNote, lab ? `${lab.buckets.length} buckets` : '', ...(lab?.notes ?? []), updated ? `updated ${tm(updated)}` : ''].filter(Boolean).join(' · '))}</div>`;
     const ready = !!lab?.states.length;
     const body = ready
-      ? `${kpis()}${outlookCard()}${flowChart()}${marketCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
+      ? `${kpis()}${outlookCard()}${flowChart()}${marketCard()}${levelsCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
       : `${flowChart()}${newsCard()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
     const scroll = view.querySelector('.stx-body')?.scrollTop ?? 0;
     const active = document.activeElement as HTMLElement | null;

@@ -1120,3 +1120,85 @@ export function horizonOutlook(ev: Record<HorizonId, Evidence[]>, spot: number, 
     return { id, lean, side, confidence, agreement, evidence: list, range, play };
   });
 }
+
+// ── Institutional reference levels: session VWAP and volume-profile value area ──
+
+export interface ProfileLevels {
+  /** Session start (UTC midnight of the day) and how many bars it holds. */
+  day: number;
+  bars: number;
+  vwap: number;
+  /** Volume-weighted σ of price around the VWAP. */
+  sd: number;
+  poc: number;
+  vah: number;
+  val: number;
+  high: number;
+  low: number;
+}
+
+/**
+ * VWAP (±σ) and the 70 % value area (POC, VAH, VAL) of one session's bars. Each bar's volume is spread evenly over
+ * its high–low range into `rows` price bins (not dumped on the close), the value area grows from the POC towards the
+ * heavier neighbour as in the Market Profile convention.
+ */
+export function profileLevels(bars: readonly MlBar[], rows = 120): Omit<ProfileLevels, 'day' | 'bars'> | undefined {
+  const bs = bars.filter((b) => b.v > 0 && b.h >= b.l);
+  if (bs.length < 10) return undefined;
+  let pv = 0;
+  let v = 0;
+  for (const b of bs) {
+    const tp = (b.h + b.l + b.c) / 3;
+    pv += tp * b.v;
+    v += b.v;
+  }
+  const vwap = pv / v;
+  let s2 = 0;
+  for (const b of bs) s2 += b.v * ((b.h + b.l + b.c) / 3 - vwap) ** 2;
+  const high = Math.max(...bs.map((b) => b.h));
+  const low = Math.min(...bs.map((b) => b.l));
+  const step = high > low ? (high - low) / rows : 1;
+  const hist = new Float64Array(rows + 1);
+  for (const b of bs) {
+    const i0 = Math.floor((b.l - low) / step);
+    const i1 = Math.min(rows, Math.floor((b.h - low) / step));
+    const share = b.v / (i1 - i0 + 1);
+    for (let i = i0; i <= i1; i++) hist[i] += share;
+  }
+  let p = 0;
+  for (let i = 1; i <= rows; i++) if (hist[i] > hist[p]) p = i;
+  const target = v * 0.7;
+  let lo = p;
+  let hi = p;
+  let acc = hist[p];
+  while (acc < target && (lo > 0 || hi < rows)) {
+    const up = hi < rows ? hist[hi + 1] : -1;
+    const dn = lo > 0 ? hist[lo - 1] : -1;
+    if (up >= dn) acc += hist[++hi];
+    else acc += hist[--lo];
+  }
+  const mid = (i: number) => low + (i + 0.5) * step;
+  return { vwap, sd: Math.sqrt(s2 / v), poc: mid(p), vah: Math.min(high, low + (hi + 1) * step), val: Math.max(low, low + lo * step), high, low };
+}
+
+/** Today's and the previous session's levels (UTC days) from intraday bars (oldest first). */
+export function sessionLevels(bars: readonly MlBar[]): { today?: ProfileLevels; prev?: ProfileLevels } {
+  if (!bars.length) return {};
+  const dayOf = (t: number) => Math.floor(t / 86_400_000) * 86_400_000;
+  const last = dayOf(bars[bars.length - 1].t);
+  const pick = (d: number): ProfileLevels | undefined => {
+    const b = bars.filter((x) => dayOf(x.t) === d);
+    const l = profileLevels(b);
+    return l ? { ...l, day: d, bars: b.length } : undefined;
+  };
+  // The previous session = the latest earlier day with bars (skips weekends and holidays).
+  let prevDay: number | undefined;
+  for (let i = bars.length - 1; i >= 0; i--) {
+    const d = dayOf(bars[i].t);
+    if (d < last) {
+      prevDay = d;
+      break;
+    }
+  }
+  return { today: pick(last), prev: prevDay === undefined ? undefined : pick(prevDay) };
+}

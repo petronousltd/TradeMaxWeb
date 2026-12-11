@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertLevel, bvcBuyShare, dailySigma, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
+import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
 
 const bar = (t: number, c: number, v: number, buy?: number): MlBar => ({ t, o: c, h: c, l: c, c, v, buy });
 
@@ -131,6 +131,25 @@ describe('Microstructure Lab', () => {
     expect(dailySigma([1, 2, 3])).toBeNaN();
     const c = Array.from({ length: 61 }, (_, i) => 100 * Math.exp(0.01 * (i % 2 ? 1 : -1)));
     expect(dailySigma(c)).toBeCloseTo(0.02 * Math.sqrt(60 / 59), 6);
+  });
+
+  it('session levels: VWAP, POC and a 70 % value area around it', () => {
+    // 100 bars at 1.10 (heavy) and 20 bars at 1.20 (light): VWAP between, POC at the heavy price.
+    const day = Date.UTC(2026, 0, 6);
+    const mk = (i: number, p: number, v: number) => ({ t: day + i * 60_000, o: p, h: p, l: p, c: p, v });
+    const bars = [...Array.from({ length: 100 }, (_, i) => mk(i, 1.1, 10)), ...Array.from({ length: 20 }, (_, i) => mk(100 + i, 1.2, 10))];
+    const l = profileLevels(bars)!;
+    expect(l.vwap).toBeCloseTo((1.1 * 1000 + 1.2 * 200) / 1200, 10);
+    expect(Math.abs(l.poc - 1.1)).toBeLessThan(0.001);
+    expect(l.val).toBeCloseTo(1.1, 6);
+    expect(l.vah).toBeLessThan(1.11); // 83 % of the volume sits at 1.10: the value area never reaches 1.20
+    expect(l.sd).toBeGreaterThan(0);
+    // Prior session skips an empty weekend day.
+    const fri = bars.map((b) => ({ ...b, t: b.t - 3 * 86_400_000 }));
+    const s2 = sessionLevels([...fri, ...bars]);
+    expect(s2.today!.day).toBe(day);
+    expect(s2.prev!.day).toBe(day - 3 * 86_400_000);
+    expect(profileLevels(bars.slice(0, 5))).toBeUndefined();
   });
 
   it('momentum vote counts the signs of the 1/3/6/12-month returns', () => {
