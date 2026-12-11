@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
+import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, tradeSetup, corrMatrix, volCone, seasonality, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
 
 const bar = (t: number, c: number, v: number, buy?: number): MlBar => ({ t, o: c, h: c, l: c, c, v, buy });
 
@@ -181,5 +181,61 @@ describe('Microstructure Lab', () => {
     const rd = runLab(bars, down);
     expect(rd.momentum.vote).toBe(-4);
     expect(rd.models.find((m) => m.id === 'momentum')!.w).toBe(0);
+  });
+});
+
+describe('tradeSetup', () => {
+  const lv = { day: 0, bars: 100, vwap: 100, sd: 1, poc: 100.2, vah: 101.5, val: 98.8, high: 102, low: 98 };
+  it('uses a live decision as it is', () => {
+    const d = { t: 0, netScore: 0.5, side: 'LONG' as const, vetoes: [], contributing: [], entry: 100, stop: 99, target: 102, timeStopBuckets: 4, timeStopMin: 20, size: 1, sizeNote: '', reason: '' };
+    const s = tradeSetup({ decision: d, lean: 'Bearish', close: 100, stopDist: 1, levels: lv })!;
+    expect(s.status).toBe('active');
+    expect(s.side).toBe('LONG');
+    expect(s.rr).toBeCloseTo(2);
+  });
+  it('plans a pullback long at the nearest level below price with a level target', () => {
+    const s = tradeSetup({ lean: 'Bullish', close: 100.5, stopDist: 0.6, levels: lv })!;
+    expect(s.status).toBe('planned');
+    expect(s.side).toBe('LONG');
+    expect(s.entryFrom).toBe('POC');
+    expect(s.stop).toBeCloseTo(100.2 - 0.6);
+    expect(s.target).toBeGreaterThan(s.entry + 1.5 * 0.6 - 1e-9);
+    expect(s.rr).toBeGreaterThanOrEqual(1.5);
+  });
+  it('plans a short above price and gives nothing when neutral', () => {
+    const s = tradeSetup({ lean: 'Bearish', close: 99.5, stopDist: 0.5, levels: lv })!;
+    expect(s.side).toBe('SHORT');
+    expect(s.entry).toBeGreaterThan(99.5);
+    expect(s.stop).toBeGreaterThan(s.entry);
+    expect(s.target).toBeLessThan(s.entry);
+    expect(tradeSetup({ lean: 'Neutral', close: 100, stopDist: 1, levels: lv })).toBeUndefined();
+  });
+});
+
+describe('desk analytics', () => {
+  it('correlation: identical series = 1, mirrored = -1', () => {
+    const a = Array.from({ length: 80 }, (_, i) => 100 * Math.exp(0.01 * Math.sin(i * 1.7) + 0.001 * i));
+    const b = a.map((x) => x * 2);
+    const c = a.map((x) => 10_000 / x);
+    const r = corrMatrix({ a, b, c }, 60);
+    expect(r.syms).toEqual(['a', 'b', 'c']);
+    expect(r.m[0][1]).toBeCloseTo(1, 6);
+    expect(r.m[0][2]).toBeCloseTo(-1, 6);
+  });
+  it('vol cone ranks a quiet tail low', () => {
+    const c: number[] = [100];
+    for (let i = 1; i < 300; i++) c.push(c[i - 1] * Math.exp((i < 280 ? 0.02 : 0.002) * (i % 2 ? 1 : -1)));
+    const v = volCone(c, 252, [10, 20]);
+    expect(v[0].window).toBe(10);
+    expect(v[0].pct).toBeLessThan(0.05);
+    expect(v[0].now).toBeLessThan(v[0].median);
+  });
+  it('seasonality groups by UTC weekday', () => {
+    const D = 86_400_000;
+    const t0 = Date.UTC(2026, 0, 5); // Monday
+    const bars = Array.from({ length: 60 }, (_, i) => ({ t: t0 + i * D, c: 100 + (new Date(t0 + i * D).getUTCDay() === 1 ? i : 0) }));
+    const s = seasonality(bars, 'weekday');
+    expect(s.length).toBe(7);
+    expect(s.find((r) => r.key === 1)!.mean).toBeGreaterThan(0);
   });
 });

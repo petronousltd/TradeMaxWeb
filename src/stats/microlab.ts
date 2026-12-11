@@ -1205,3 +1205,169 @@ export function sessionLevels(bars: readonly MlBar[]): { today?: ProfileLevels; 
   }
   return { today: pick(last), prev: prevDay === undefined ? undefined : pick(prevDay) };
 }
+
+// ── Trade setup: entry / stop-loss / take-profit for the chart ──
+
+export interface TradeSetup {
+  /** active = the desk's decision; planned = a pullback plan in the direction of the lean, not a signal yet. */
+  status: 'active' | 'planned';
+  side: 'LONG' | 'SHORT';
+  entry: number;
+  stop: number;
+  target: number;
+  /** Reward / risk. */
+  rr: number;
+  /** Where the entry, stop and target come from. */
+  entryFrom: string;
+  stopFrom: string;
+  targetFrom: string;
+  /** What has to happen before it is taken (planned), or the vetoes that block it. */
+  note: string;
+}
+
+/**
+ * Builds the setup drawn on the chart. A live LONG / SHORT decision is used as it is. Otherwise, when the outlook
+ * leans one way, it plans a pullback entry at the nearest session level on the right side of price (VAL, VWAP ±1σ,
+ * VWAP, POC), a stop one stop-distance beyond it and the nearest level the other way as the target (at least 1.5 R,
+ * else 2 R). No lean, no setup.
+ */
+export function tradeSetup(o: {
+  decision?: Decision;
+  lean: 'Bullish' | 'Bearish' | 'Neutral';
+  close: number;
+  /** Stop distance in price (desk: stopK × bucket σ). */
+  stopDist: number;
+  levels?: ProfileLevels;
+}): TradeSetup | undefined {
+  const { decision: d, close, stopDist, levels: lv } = o;
+  if (!(close > 0) || !(stopDist > 0)) return undefined;
+  const rr = (e: number, s: number, t: number) => Math.abs(t - e) / Math.max(1e-12, Math.abs(e - s));
+  if (d && d.side !== 'FLAT' && Number.isFinite(d.stop) && Number.isFinite(d.target)) {
+    return { status: 'active', side: d.side, entry: d.entry, stop: d.stop, target: d.target, rr: rr(d.entry, d.stop, d.target), entryFrom: 'market (last price)', stopFrom: 'stop-distance (2σ of the volume bucket)', targetFrom: '2 × the stop distance, or the mean for a reversion trade', note: d.vetoes.length ? `vetoed: ${d.vetoes.join('; ')}` : 'the desk\'s live decision' };
+  }
+  if (o.lean === 'Neutral') return undefined;
+  const dir = o.lean === 'Bullish' ? 1 : -1;
+  const side = dir > 0 ? 'LONG' : 'SHORT';
+  const lvl: Array<[string, number]> = lv
+    ? [
+        ['VAL', lv.val],
+        ['VAH', lv.vah],
+        ['POC', lv.poc],
+        ['VWAP', lv.vwap],
+        ['VWAP−1σ', lv.vwap - lv.sd],
+        ['VWAP+1σ', lv.vwap + lv.sd],
+      ]
+    : [];
+  const ok = lvl.filter(([, p]) => Number.isFinite(p) && p > 0);
+  // Entry: the nearest level on the pullback side within 3 stop-distances; else half a stop-distance away.
+  const pull = ok.filter(([, p]) => dir * (close - p) > 0 && Math.abs(close - p) <= 3 * stopDist).sort((a, b) => Math.abs(close - a[1]) - Math.abs(close - b[1]));
+  const [entryFrom, entry] = pull[0] ?? ['½ stop-distance pullback', close - dir * 0.5 * stopDist];
+  const stop = entry - dir * stopDist;
+  const ahead = ok.filter(([, p]) => dir * (p - entry) >= 1.5 * stopDist).sort((a, b) => Math.abs(a[1] - entry) - Math.abs(b[1] - entry));
+  const [targetFrom, target] = ahead[0] ?? ['2 R', entry + dir * 2 * stopDist];
+  return {
+    status: 'planned',
+    side,
+    entry,
+    stop,
+    target,
+    rr: rr(entry, stop, target),
+    entryFrom,
+    stopFrom: 'one stop-distance (2σ of the volume bucket) beyond the entry',
+    targetFrom,
+    note: `${o.lean} lean, no live signal: limit ${dir > 0 ? 'buy' : 'sell'} at ${entryFrom}, take it only if the desk confirms ${side} with no veto`,
+  };
+}
+
+// ── Desk analytics (terminal-style functions): correlation matrix, volatility cone, seasonality ──
+
+const logRets = (c: readonly number[]) => {
+  const r: number[] = [];
+  for (let i = 1; i < c.length; i++) if (c[i] > 0 && c[i - 1] > 0) r.push(Math.log(c[i] / c[i - 1]));
+  return r;
+};
+
+/** Pearson correlation of the last `n` daily log returns (series aligned on their latest close). */
+export function corrMatrix(series: Record<string, readonly number[]>, n = 60): { syms: string[]; m: number[][]; n: number } {
+  const syms = Object.keys(series).filter((k) => series[k].length >= 12);
+  const rets = syms.map((k) => logRets(series[k]));
+  const len = Math.min(n, ...rets.map((r) => r.length));
+  const tail = rets.map((r) => r.slice(-len));
+  const corr = (a: number[], b: number[]) => {
+    const ma = a.reduce((s, x) => s + x, 0) / a.length;
+    const mb = b.reduce((s, x) => s + x, 0) / b.length;
+    let sab = 0;
+    let saa = 0;
+    let sbb = 0;
+    for (let i = 0; i < a.length; i++) {
+      sab += (a[i] - ma) * (b[i] - mb);
+      saa += (a[i] - ma) ** 2;
+      sbb += (b[i] - mb) ** 2;
+    }
+    return saa > 0 && sbb > 0 ? sab / Math.sqrt(saa * sbb) : NaN;
+  };
+  const m = tail.map((a, i) => tail.map((b, j) => (i === j ? 1 : len >= 10 ? corr(a, b) : NaN)));
+  return { syms, m, n: syms.length ? len : 0 };
+}
+
+export interface VolConeRow {
+  window: number;
+  now: number;
+  min: number;
+  median: number;
+  max: number;
+  /** Share of past windows with lower vol than now (0–1). */
+  pct: number;
+}
+
+/** Realised volatility cone: annualised vol now for each window vs its own history (rolling). */
+export function volCone(closes: readonly number[], annDays = 252, windows = [10, 20, 60, 120]): VolConeRow[] {
+  const r = logRets(closes);
+  const out: VolConeRow[] = [];
+  for (const w of windows) {
+    if (r.length < w + 5) continue;
+    const vols: number[] = [];
+    for (let e = w; e <= r.length; e++) {
+      const s = r.slice(e - w, e);
+      const m = s.reduce((a, x) => a + x, 0) / w;
+      vols.push(Math.sqrt((s.reduce((a, x) => a + (x - m) ** 2, 0) / (w - 1)) * annDays));
+    }
+    const now = vols[vols.length - 1];
+    const sorted = [...vols].sort((a, b) => a - b);
+    out.push({ window: w, now, min: sorted[0], median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1], pct: vols.filter((v) => v < now).length / vols.length });
+  }
+  return out;
+}
+
+export interface SeasonRow {
+  key: number;
+  n: number;
+  /** Mean log return (fraction). */
+  mean: number;
+  /** Share of positive returns. */
+  hit: number;
+  /** t-statistic of the mean. */
+  t: number;
+}
+
+/** Average return and hit rate grouped by a time key (UTC weekday 0–6, hour 0–23 or month 0–11). */
+export function seasonality(bars: ReadonlyArray<{ t: number; c: number }>, by: 'weekday' | 'hour' | 'month'): SeasonRow[] {
+  const g = new Map<number, number[]>();
+  for (let i = 1; i < bars.length; i++) {
+    const a = bars[i - 1].c;
+    const b = bars[i].c;
+    if (!(a > 0 && b > 0)) continue;
+    const d = new Date(bars[i].t);
+    const k = by === 'weekday' ? d.getUTCDay() : by === 'hour' ? d.getUTCHours() : d.getUTCMonth();
+    if (!g.has(k)) g.set(k, []);
+    g.get(k)!.push(Math.log(b / a));
+  }
+  return [...g.entries()]
+    .sort((x, y) => x[0] - y[0])
+    .map(([key, xs]) => {
+      const n = xs.length;
+      const mean = xs.reduce((s, x) => s + x, 0) / n;
+      const sd = n > 1 ? Math.sqrt(xs.reduce((s, x) => s + (x - mean) ** 2, 0) / (n - 1)) : NaN;
+      return { key, n, mean, hit: xs.filter((x) => x > 0).length / n, t: sd > 0 ? mean / (sd / Math.sqrt(n)) : NaN };
+    });
+}
