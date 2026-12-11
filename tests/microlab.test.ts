@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertLevel, bvcBuyShare, fingerprint, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
+import { alertLevel, bvcBuyShare, dailySigma, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
 
 const bar = (t: number, c: number, v: number, buy?: number): MlBar => ({ t, o: c, h: c, l: c, c, v, buy });
 
@@ -108,6 +108,29 @@ describe('Microstructure Lab', () => {
     const sq = [...range.slice(0, 170), ...Array.from({ length: 30 }, () => 100 + rnd() * 0.02)];
     expect(ms(sq).kind).toBe('squeeze');
     expect(marketState([1, 2, 3], [1, 2, 3], [1, 2, 3], 100)).toBeUndefined();
+  });
+
+  it('horizon outlook: weighted lean, agreement, confidence cap and volatility range', () => {
+    const e = (vote: number, w = 1) => ({ name: 'x', vote, w, note: '' });
+    const rows = horizonOutlook({ now: [e(1), e(1), e(0.5, 2)], day: [e(1), e(-1)], week: [], month: [e(3, 0.5)], year: [e(-0.5, 4)] }, 100, 0.01, 0.002, { day: 1, week: 5, month: 21, year: 252 });
+    const [now, day, week, month, year] = rows;
+    expect(now.lean).toBeCloseTo(0.75, 10);
+    expect(now.side).toBe('Bullish');
+    expect(now.agreement).toBe(1);
+    expect(now.confidence).toBeCloseTo(1, 10);
+    expect(day.side).toBe('Neutral');
+    expect(day.agreement).toBe(0);
+    expect(week.evidence).toHaveLength(0);
+    expect(week.confidence).toBe(0);
+    expect(month.evidence[0].vote).toBe(1); // clipped
+    expect(month.confidence).toBeLessThanOrEqual(0.5); // under 2 units of evidence
+    expect(year.side).toBe('Bearish');
+    // Range: σ√days in log terms around the spot.
+    expect(week.range!.hi1).toBeCloseTo(100 * Math.exp(0.01 * Math.sqrt(5)), 10);
+    expect(now.range!.lo1).toBeCloseTo(100 * Math.exp(-0.002), 10);
+    expect(dailySigma([1, 2, 3])).toBeNaN();
+    const c = Array.from({ length: 61 }, (_, i) => 100 * Math.exp(0.01 * (i % 2 ? 1 : -1)));
+    expect(dailySigma(c)).toBeCloseTo(0.02 * Math.sqrt(60 / 59), 6);
   });
 
   it('momentum vote counts the signs of the 1/3/6/12-month returns', () => {

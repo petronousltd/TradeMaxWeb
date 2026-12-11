@@ -19,7 +19,7 @@ import { GROUP_LABEL, parseCot, summarizeCot, type CotRow, type CotSummary } fro
 import { fetchCrowd, type CrowdSnapshot } from '../positioning/crowd';
 import { loadRange } from '../report/data';
 import { enableSectionWindows } from './sectionWindows';
-import { alertLevel, fingerprint, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
+import { alertLevel, dailySigma, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
 const LOG_KEY = 'trademax.stats.log.v1';
@@ -153,6 +153,7 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
   const chartSym = () => (document.getElementById('symbol') as HTMLInputElement | null)?.value?.trim() ?? '';
   let sym = '';
   let lab: LabResult | undefined;
+  let dailyCloses: number[] = [];
   let flow: ReturnType<typeof flowByTier>;
   let fprint: Fingerprint | undefined;
   let flowNote = '';
@@ -304,6 +305,7 @@ export function mountStats(ctx: { app: OrderflowApp }): void {
       await Promise.race([newsP, new Promise((r) => setTimeout(r, 4000))]);
       if (signal.aborted) return;
       srcNote = src;
+      dailyCloses = closes;
       lab = runLab(bars, closes, cfg());
       // No new positions into a high-impact release for this asset (30 min before → 15 min after).
       const nw = newsWindow();
@@ -582,6 +584,83 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
 <p class="stx-m">Calendar: ForexFactory this week + Nasdaq actuals (the News tab has the full event study, traps and per-release forecasts). "Beat → up" = a number above forecast pushes this asset up (the asset's quote currency works the other way).</p></div>`;
   };
 
+  /** Evidence per horizon, from everything on this page. Each vote is −1 … +1 with its own note. */
+  const outlookRows = () => {
+    const st = lab?.states.at(-1);
+    if (!lab || !st) return undefined;
+    const crypto = isCrypto(sym);
+    const days = crypto ? { day: 1, week: 7, month: 30, year: 365 } : { day: 1, week: 5, month: 21, year: 252 };
+    const sd = dailySigma(dailyCloses);
+    const ev: Record<HorizonId, Evidence[]> = { now: [], day: [], week: [], month: [], year: [] };
+    const mkVote = (m: MkState | undefined, name: string, w: number): Evidence | undefined => {
+      if (!m) return undefined;
+      const k = m.kind;
+      const v = k === 'rally' || k === 'breakoutUp' ? m.confidence : k === 'selloff' || k === 'breakoutDown' ? -m.confidence : k === 'range' ? (0.5 - m.pos) * 0.6 : 0;
+      return { name, vote: v, w, note: `${MARKET_LABEL[k]} (${pc(m.confidence)} sure)${k === 'range' ? ` · price at ${pc(m.pos)} of the range` : ''}` };
+    };
+    const push = (id: HorizonId, e: Evidence | undefined) => e && ev[id].push(e);
+    // Now: the live tape and the last buckets.
+    push('now', { name: 'Flow, last bucket', vote: (st.buyShare - 0.5) * 4, w: 1, note: `${pc(st.buyShare)} buyer-initiated` });
+    push('now', { name: 'Order-flow imbalance', vote: st.ofiZ / 2, w: 1, note: `OFI ${st.ofiZ >= 0 ? '+' : ''}${fx(st.ofiZ, 1)}σ over ${ML_DEFAULTS.ofiWindow} buckets` });
+    const imb = bigImbalance();
+    if (Number.isFinite(imb)) push('now', { name: 'Big players on the tape', vote: imb * 2, w: 1.5, note: `large prints net ${imb >= 0 ? 'buying' : 'selling'} ${pc(Math.abs(imb))}` });
+    push('now', mkVote(lab.market.short, 'Market state, 20 buckets', 1));
+    if (crowd.snap?.takerBuySell5m !== undefined) push('now', { name: 'Taker buy ÷ sell (5 m)', vote: (crowd.snap.takerBuySell5m - 1) * 3, w: 0.5, note: fx(crowd.snap.takerBuySell5m) });
+    // Today: the desk's decision, the session's state and flow.
+    const d = lab.decision;
+    if (d && d.side !== 'FLAT') push('day', { name: 'Desk decision', vote: d.netScore, w: 2, note: `${d.side} · net ${fx(d.netScore)}` });
+    push('day', mkVote(lab.market.medium, `Market state, ${lab.market.medium?.n ?? 100} buckets`, 1.5));
+    const last10 = lab.states.slice(-10);
+    const share10 = last10.reduce((a, x) => a + x.buyShare, 0) / last10.length;
+    push('day', { name: 'Flow, last 10 buckets', vote: (share10 - 0.5) * 5, w: 1, note: `${pc(share10)} buyer-initiated` });
+    if (Number.isFinite(imb)) push('day', { name: 'Big players on the tape', vote: imb * 1.5, w: 1, note: `large prints net ${imb >= 0 ? 'buying' : 'selling'} ${pc(Math.abs(imb))}` });
+    if (crowd.snap?.smartMinusCrowd !== undefined) push('day', { name: 'Top traders vs crowd', vote: crowd.snap.smartMinusCrowd / 10, w: 1, note: `top traders ${fx(crowd.snap.smartMinusCrowd, 1)} pts ${crowd.snap.smartMinusCrowd >= 0 ? 'more long' : 'more short'} than the crowd` });
+    // This week: fundamentals, fund flows, the daily picture.
+    const nb = newsBias();
+    if (nb) push('week', { name: 'Economic surprises (7 d)', vote: nb.v, w: 1.5, note: `${nb.n} releases, bias ${fx(nb.v)}` });
+    const lf = specGroup();
+    if (lf) push('week', { name: lf.group === 'levFunds' ? 'Hedge funds, weekly change' : 'Large speculators, weekly change', vote: Math.sign(lf.weeklyChange) * Math.min(1, Math.abs(lf.weeklyChange) / Math.max(1, Math.abs(lf.net)) * 4), w: 1.5, note: `${lf.weeklyChange >= 0 ? 'added' : 'cut'} ${fmtNum(Math.abs(lf.weeklyChange))} contracts (COT)` });
+    push('week', mkVote(lab.market.daily, 'Daily market state (20 d)', 1));
+    const wk = days.week;
+    if (dailyCloses.length > wk && Number.isFinite(sd)) {
+      const r = Math.log(dailyCloses.at(-1)! / dailyCloses.at(-1 - wk)!);
+      push('week', { name: 'Last week’s move', vote: r / (sd * Math.sqrt(wk)), w: 1, note: `${(100 * (Math.exp(r) - 1)).toFixed(2)}% (${fx(r / (sd * Math.sqrt(wk)), 1)}σ)` });
+    }
+    // This month / year: time-series momentum and where the funds sit.
+    const mr = lab.momentum.rets;
+    const momEv = (r: number | undefined, n: number, name: string): Evidence | undefined =>
+      r === undefined || !Number.isFinite(sd) ? undefined : { name, vote: Math.log(1 + r) / (sd * Math.sqrt(n)), w: 1, note: `${(100 * r).toFixed(1)}% (${fx(Math.log(1 + r) / (sd * Math.sqrt(n)), 1)}σ)` };
+    push('month', momEv(mr[0], 21, '1-month momentum'));
+    push('month', momEv(mr[1], 63, '3-month momentum'));
+    push('month', mkVote(lab.market.daily, 'Daily market state (20 d)', 1));
+    if (lf) push('month', { name: lf.group === 'levFunds' ? 'Hedge funds net position' : 'Large speculators net', vote: lf.cotIndex >= 90 || lf.cotIndex <= 10 ? 0 : Math.sign(lf.net) * 0.6, w: 1, note: `net ${sg(lf.net)} (${fx(lf.netPctOi, 1)}% of OI)${lf.cotIndex >= 90 || lf.cotIndex <= 10 ? ' — at a 3-year extreme: crowded, not counted' : ''}` });
+    if (nb) push('month', { name: 'Economic surprises (7 d)', vote: nb.v, w: 0.5, note: `bias ${fx(nb.v)}` });
+    push('year', momEv(mr[2], 126, '6-month momentum'));
+    push('year', momEv(mr[3], 252, '12-month momentum'));
+    if (lf) push('year', { name: 'Fund positioning vs 3 years', vote: lf.cotIndex >= 90 ? -0.4 : lf.cotIndex <= 10 ? 0.4 : (lf.cotIndex - 50) / 80, w: 1, note: `COT index ${fx(lf.cotIndex, 0)}${lf.cotIndex >= 90 ? ': most long in 3 y (reversal risk)' : lf.cotIndex <= 10 ? ': most short in 3 y (squeeze risk)' : ''}` });
+    const nowSigma = st.close > 0 && lab.avgBucketMin > 0 ? (st.sigma / st.close) * Math.sqrt(60 / lab.avgBucketMin) : NaN;
+    const rows = horizonOutlook(ev, st.close, sd, nowSigma, days);
+    // A high-impact release can reverse any short-term read: halve the near-term confidence and wait it out.
+    const nw = newsWindow();
+    if (nw) for (const r of rows) if (r.id === 'now' || r.id === 'day') {
+      r.confidence /= 2;
+      r.play = `Stand aside until 15 min after the release; then: ${r.play.charAt(0).toLowerCase()}${r.play.slice(1)}`;
+    }
+    return rows;
+  };
+
+  const outlookCard = () => {
+    const rows = outlookRows();
+    if (!rows) return '';
+    const nw = newsWindow();
+    const bar = (x: number) => `<span class="stx-bar"><i style="left:${x >= 0 ? 50 : 50 + x * 50}%;width:${Math.abs(x) * 50}%;background:${x >= 0 ? '#26a69a' : '#ef5350'}"></i></span>`;
+    return `<div class="stx-card stx-wide"><h4>Outlook by horizon — now, today, this week, this month, this year</h4><div class="stx-tw"><table class="stx-t stx-dec"><thead><tr><th>Horizon</th><th>Lean</th><th></th><th>Confidence</th><th>Expected range (68 % · 95 %)</th><th>Evidence (vote)</th><th>How to trade it</th></tr></thead><tbody>${rows
+      .map(
+        (r) => `<tr><td><b>${HORIZON_LABEL[r.id]}</b></td><td><span class="stx-side stx-${r.side === 'Bullish' ? 'long' : r.side === 'Bearish' ? 'short' : 'flat'}">${r.side}</span></td><td>${bar(r.lean)} ${r.lean >= 0 ? '+' : ''}${fx(r.lean)}</td><td>${pc(r.confidence)}<div class="stx-m">${r.evidence.length} inputs · ${pc(r.agreement)} agree</div></td><td>${r.range ? `${fmtP(r.range.lo1)} – ${fmtP(r.range.hi1)}<div class="stx-m">95 %: ${fmtP(r.range.lo2)} – ${fmtP(r.range.hi2)} · ±${pc(r.range.sigmaPct, 2)}</div>` : '–'}</td><td>${r.evidence.length ? r.evidence.map((e) => `<div><span class="${cls(e.vote)}">${e.vote >= 0 ? '+' : ''}${fx(e.vote)}</span> ${esc(e.name)}: <span class="stx-m">${esc(e.note)}</span></div>`).join('') : '<span class="stx-m">no data for this horizon yet</span>'}</td><td>${esc(r.play)}${(r.id === 'now' || r.id === 'day') && nw ? `<div class="stx-neg">News window: ${esc(nw.ev.currency)} ${esc(nw.ev.title)} ${esc(until(nw.ev.ts))} (confidence halved)</div>` : ''}</td></tr>`,
+      )
+      .join('')}</tbody></table></div><p class="stx-m">Each horizon combines only the evidence that works on that time scale: tape and order flow for now / today; economic surprises, COT weekly changes and the daily trend for the week; time-series momentum (Moskowitz-Ooi-Pedersen) and fund positioning for months and the year. Lean = weighted vote; confidence also needs agreement and enough inputs (under 2 units of evidence it is capped at 50 %). The range is volatility, not a direction: realised daily σ (last 60 days) × √days. This is what the public footprints of institutions say, not their private plans — no tool can see those. Load the COT file to add hedge-fund positioning.</p></div>`;
+  };
+
   const riskCard = () => {
     const r = lab?.risk;
     const st = lab?.states.at(-1);
@@ -677,7 +756,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const info = `<div class="stx-status">${esc(status || [srcNote, lab ? `${lab.buckets.length} buckets` : '', ...(lab?.notes ?? []), updated ? `updated ${tm(updated)}` : ''].filter(Boolean).join(' · '))}</div>`;
     const ready = !!lab?.states.length;
     const body = ready
-      ? `${kpis()}${flowChart()}${marketCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
+      ? `${kpis()}${outlookCard()}${flowChart()}${marketCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
       : `${flowChart()}${newsCard()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
     const scroll = view.querySelector('.stx-body')?.scrollTop ?? 0;
     const active = document.activeElement as HTMLElement | null;
@@ -798,6 +877,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
 .stx-n-ok{border-left-color:#26a69a}.stx-n-warn{border-left-color:#ffb74d}.stx-n-bad{border-left-color:#ef5350}.stx-n-idle{border-left-color:var(--border)}
 .stx-read{margin:10px 0 0;font-size:12px;line-height:1.5}
 .stx-mk{border-radius:4px;padding:1px 7px;font-weight:600;font-size:11px;background:rgba(138,147,166,.18)}.stx-mk-rally,.stx-mk-breakoutUp{background:rgba(38,166,154,.18);color:#26a69a}.stx-mk-selloff,.stx-mk-breakoutDown{background:rgba(239,83,80,.18);color:#ef5350}.stx-mk-range{background:rgba(91,141,239,.18);color:#5b8def}.stx-mk-squeeze{background:rgba(255,183,77,.18);color:#ffb74d}.stx-mk-chop{background:rgba(171,71,188,.18);color:#ba68c8}
+.stx-bar{display:inline-block;position:relative;width:60px;height:8px;background:rgba(138,147,166,.18);border-radius:4px;vertical-align:middle}.stx-bar i{position:absolute;top:0;bottom:0;border-radius:4px}.stx-bar::after{content:'';position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--muted)}
 .stx-reads{margin:8px 0 0;padding-left:4px;list-style:none;display:flex;flex-direction:column;gap:3px}
 .stx-row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}.stx-file{display:inline-flex;gap:6px;align-items:center;color:var(--muted)}
 .stx-wide{grid-column:1/-1}

@@ -1045,3 +1045,78 @@ export function marketState(close: readonly number[], high: readonly number[], l
   }
   return { ...cur, age };
 }
+
+// ── Outlook by horizon: now · today · this week · this month · this year ──
+
+export type HorizonId = 'now' | 'day' | 'week' | 'month' | 'year';
+export const HORIZON_LABEL: Record<HorizonId, string> = { now: 'Now (next hour)', day: 'Today', week: 'This week', month: 'This month', year: 'This year' };
+
+/** One piece of evidence for a horizon: vote −1 (bearish) … +1 (bullish), weight = how much it counts. */
+export interface Evidence {
+  name: string;
+  vote: number;
+  w: number;
+  note: string;
+}
+
+export interface HorizonRow {
+  id: HorizonId;
+  /** Weighted lean −1 … +1. */
+  lean: number;
+  side: 'Bullish' | 'Bearish' | 'Neutral';
+  /** 0 … 1: strength of the lean × how much evidence there is × how much it agrees. */
+  confidence: number;
+  /** Share of the evidence weight on the lean's side. */
+  agreement: number;
+  evidence: Evidence[];
+  /** 1-σ (≈ 68 %) and 2-σ (≈ 95 %) expected price range from realised volatility; not a direction. */
+  range?: { sigmaPct: number; lo1: number; hi1: number; lo2: number; hi2: number };
+  play: string;
+}
+
+/** Daily log-return σ from up to the last 60 daily closes. */
+export function dailySigma(closes: readonly number[]): number {
+  const c = closes.slice(-61).filter((x) => x > 0);
+  if (c.length < 15) return NaN;
+  const r = c.slice(1).map((x, i) => Math.log(x / c[i]));
+  return std(r);
+}
+
+/**
+ * Combines each horizon's evidence into a lean, a confidence and an expected range.
+ * `days` = trading days per horizon (crypto: 1 / 7 / 30 / 365; others 1 / 5 / 21 / 252); `nowSigma` = 1-hour σ (log).
+ * Votes are clipped to ±1; a horizon with less than 2 weight of evidence is capped at 50 % confidence.
+ */
+export function horizonOutlook(ev: Record<HorizonId, Evidence[]>, spot: number, sdDaily: number, nowSigma: number, days: Record<Exclude<HorizonId, 'now'>, number>): HorizonRow[] {
+  const ids: HorizonId[] = ['now', 'day', 'week', 'month', 'year'];
+  return ids.map((id) => {
+    const list = ev[id].filter((e) => e.w > 0 && Number.isFinite(e.vote)).map((e) => ({ ...e, vote: clamp(e.vote, -1, 1) }));
+    const W = list.reduce((s, e) => s + e.w, 0);
+    const lean = W ? list.reduce((s, e) => s + e.w * e.vote, 0) / W : 0;
+    const sgn = Math.sign(lean);
+    const agreement = W && sgn ? list.filter((e) => Math.sign(e.vote) === sgn).reduce((s, e) => s + e.w, 0) / W : 0;
+    const coverage = Math.min(1, W / 3);
+    let confidence = Math.min(1, Math.abs(lean) * 1.5) * (0.5 + 0.5 * agreement) * coverage;
+    if (W < 2) confidence = Math.min(confidence, 0.5);
+    const side: HorizonRow['side'] = lean > 0.15 ? 'Bullish' : lean < -0.15 ? 'Bearish' : 'Neutral';
+    const s = id === 'now' ? nowSigma : sdDaily * Math.sqrt(days[id]);
+    const range =
+      Number.isFinite(s) && s > 0 && spot > 0
+        ? { sigmaPct: Math.exp(s) - 1, lo1: spot * Math.exp(-s), hi1: spot * Math.exp(s), lo2: spot * Math.exp(-2 * s), hi2: spot * Math.exp(2 * s) }
+        : undefined;
+    const strong = confidence >= 0.5;
+    const play =
+      side === 'Neutral' || confidence < 0.2
+        ? id === 'now' || id === 'day'
+          ? 'No edge: trade only the range edges or wait'
+          : 'No clear lean: keep positions small, let the shorter horizons decide entries'
+        : side === 'Bullish'
+          ? strong
+            ? id === 'now' || id === 'day' ? 'Lean long: buy pullbacks toward the mean, stop below the 1-σ low' : 'Lean long: hold / add on dips while it holds the 1-σ low'
+            : 'Mild long lean: only longs that the shorter horizons confirm'
+          : strong
+            ? id === 'now' || id === 'day' ? 'Lean short: sell rallies toward the mean, stop above the 1-σ high' : 'Lean short: hold / add on rallies while it stays under the 1-σ high'
+            : 'Mild short lean: only shorts that the shorter horizons confirm';
+    return { id, lean, side, confidence, agreement, evidence: list, range, play };
+  });
+}
