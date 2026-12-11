@@ -1206,11 +1206,76 @@ export function sessionLevels(bars: readonly MlBar[]): { today?: ProfileLevels; 
   return { today: pick(last), prev: prevDay === undefined ? undefined : pick(prevDay) };
 }
 
+// ── Traps: a break of a key level that fails (stop hunt / liquidity grab) ──
+
+export interface Trap {
+  /** bullTrap = broke above a level and fell back below it (bearish); bearTrap = broke below and came back (bullish). */
+  kind: 'bullTrap' | 'bearTrap';
+  levelName: string;
+  level: number;
+  /** The sweep's extreme (highest high of a bull trap, lowest low of a bear trap). */
+  extreme: number;
+  /** Time of the sweep's extreme bar. */
+  t: number;
+  /** Bars (of the bars passed in) since the extreme. */
+  barsAgo: number;
+  /** How far past the level it went, in stop-distances. */
+  depth: number;
+}
+
+/**
+ * Finds the freshest trap in the last `window` bars: price came from inside a level, traded through it by at least
+ * `minPen` and the last close is back on the original side by at least `minPen`. Levels: today's VAH / VAL, the prior
+ * session's high / low / VAH / VAL and the swing high / low of the bars before the window.
+ */
+export function detectTrap(bars: readonly MlBar[], o: { stopDist: number; today?: ProfileLevels; prev?: ProfileLevels; window?: number; swing?: number }): Trap | undefined {
+  const W = o.window ?? 12;
+  const S = o.swing ?? 60;
+  const n = bars.length;
+  if (n < W + 5 || !(o.stopDist > 0)) return undefined;
+  const minPen = 0.15 * o.stopDist;
+  const pre = bars.slice(Math.max(0, n - W - S), n - W);
+  const lv: Array<[string, number]> = [];
+  if (o.today) lv.push(['today VAH', o.today.vah], ['today VAL', o.today.val]);
+  if (o.prev) lv.push(['prior high', o.prev.high], ['prior low', o.prev.low], ['prior VAH', o.prev.vah], ['prior VAL', o.prev.val]);
+  if (pre.length >= 5) lv.push(['swing high', Math.max(...pre.map((b) => b.h))], ['swing low', Math.min(...pre.map((b) => b.l))]);
+  const win = bars.slice(n - W);
+  const before = bars[n - W - 1].c;
+  const last = bars[n - 1].c;
+  let best: Trap | undefined;
+  for (const [name, L] of lv) {
+    if (!(L > 0)) continue;
+    // Bull trap: from below, through it, back below.
+    if (before < L) {
+      let k = -1;
+      for (let i = 0; i < win.length; i++) if (win[i].h > L + minPen && (k < 0 || win[i].h > win[k].h)) k = i;
+      if (k >= 0 && k < win.length - 1 && last < L - minPen) {
+        const t: Trap = { kind: 'bullTrap', levelName: name, level: L, extreme: win[k].h, t: win[k].t, barsAgo: win.length - 1 - k, depth: (win[k].h - L) / o.stopDist };
+        if (!best || t.barsAgo < best.barsAgo) best = t;
+      }
+    }
+    // Bear trap: from above, through it, back above.
+    if (before > L) {
+      let k = -1;
+      for (let i = 0; i < win.length; i++) if (win[i].l < L - minPen && (k < 0 || win[i].l < win[k].l)) k = i;
+      if (k >= 0 && k < win.length - 1 && last > L + minPen) {
+        const t: Trap = { kind: 'bearTrap', levelName: name, level: L, extreme: win[k].l, t: win[k].t, barsAgo: win.length - 1 - k, depth: (L - win[k].l) / o.stopDist };
+        if (!best || t.barsAgo < best.barsAgo) best = t;
+      }
+    }
+  }
+  return best;
+}
+
+export const TRAP_LABEL: Record<Trap['kind'], string> = { bullTrap: 'Bull trap', bearTrap: 'Bear trap' };
+
 // ── Trade setup: entry / stop-loss / take-profit for the chart ──
 
+export type TrapMode = 'off' | 'warn' | 'trade';
+
 export interface TradeSetup {
-  /** active = the desk's decision; planned = a pullback plan in the direction of the lean, not a signal yet. */
-  status: 'active' | 'planned';
+  /** active = the desk's live signal; trap = fading a fresh trap; planned = a pullback plan in the direction of the lean. */
+  status: 'active' | 'trap' | 'planned';
   side: 'LONG' | 'SHORT';
   entry: number;
   stop: number;
@@ -1223,13 +1288,17 @@ export interface TradeSetup {
   targetFrom: string;
   /** What has to happen before it is taken (planned), or the vetoes that block it. */
   note: string;
+  /** A trap against this side (do not take it blindly). */
+  warn?: string;
 }
 
 /**
- * Builds the setup drawn on the chart. A live LONG / SHORT decision is used as it is. Otherwise, when the outlook
- * leans one way, it plans a pullback entry at the nearest session level on the right side of price (VAL, VWAP ±1σ,
- * VWAP, POC), a stop one stop-distance beyond it and the nearest level the other way as the target (at least 1.5 R,
- * else 2 R). No lean, no setup.
+ * Builds the setup drawn on the chart. A live LONG / SHORT decision is used as it is. With traps set to 'trade', a fresh
+ * trap (≤ 6 bars old) is faded: enter at the market, stop beyond the sweep's extreme, target the next level. Otherwise,
+ * when the outlook leans one way, it plans a pullback entry at the nearest session level on the right side of price
+ * (VAL, VWAP ±1σ, VWAP, POC), a stop one stop-distance beyond it (pushed past a nearby swing when traps are on, so
+ * a stop hunt does not take it) and the nearest level the other way as the target (at least 1.5 R, else 2 R).
+ * No lean, no setup. With traps on, any setup on the trapped side carries a warning.
  */
 export function tradeSetup(o: {
   decision?: Decision;
@@ -1238,16 +1307,24 @@ export function tradeSetup(o: {
   /** Stop distance in price (desk: stopK × bucket σ). */
   stopDist: number;
   levels?: ProfileLevels;
+  trap?: Trap;
+  trapMode?: TrapMode;
+  /** Recent swing low / high (stop-hunt buffer for planned stops). */
+  swingLow?: number;
+  swingHigh?: number;
 }): TradeSetup | undefined {
   const { decision: d, close, stopDist, levels: lv } = o;
   if (!(close > 0) || !(stopDist > 0)) return undefined;
+  const mode = o.trapMode ?? 'off';
+  const tr = mode !== 'off' ? o.trap : undefined;
   const rr = (e: number, s: number, t: number) => Math.abs(t - e) / Math.max(1e-12, Math.abs(e - s));
+  const trapWarn = (side: 'LONG' | 'SHORT') =>
+    tr && ((side === 'LONG' && tr.kind === 'bullTrap') || (side === 'SHORT' && tr.kind === 'bearTrap'))
+      ? `${TRAP_LABEL[tr.kind]} ${tr.barsAgo} bars ago: price broke ${tr.kind === 'bullTrap' ? 'above' : 'below'} ${tr.levelName} and failed. Buyers / sellers on this side were just trapped`
+      : undefined;
   if (d && d.side !== 'FLAT' && Number.isFinite(d.stop) && Number.isFinite(d.target)) {
-    return { status: 'active', side: d.side, entry: d.entry, stop: d.stop, target: d.target, rr: rr(d.entry, d.stop, d.target), entryFrom: 'market (last price)', stopFrom: 'stop-distance (2σ of the volume bucket)', targetFrom: '2 × the stop distance, or the mean for a reversion trade', note: d.vetoes.length ? `vetoed: ${d.vetoes.join('; ')}` : 'the desk\'s live decision' };
+    return { status: 'active', side: d.side, entry: d.entry, stop: d.stop, target: d.target, rr: rr(d.entry, d.stop, d.target), entryFrom: 'market (last price)', stopFrom: 'stop-distance (2σ of the volume bucket)', targetFrom: '2 × the stop distance, or the mean for a reversion trade', note: d.vetoes.length ? `vetoed: ${d.vetoes.join('; ')}` : "the desk's live signal", warn: trapWarn(d.side) };
   }
-  if (o.lean === 'Neutral') return undefined;
-  const dir = o.lean === 'Bullish' ? 1 : -1;
-  const side = dir > 0 ? 'LONG' : 'SHORT';
   const lvl: Array<[string, number]> = lv
     ? [
         ['VAL', lv.val],
@@ -1259,12 +1336,52 @@ export function tradeSetup(o: {
       ]
     : [];
   const ok = lvl.filter(([, p]) => Number.isFinite(p) && p > 0);
+  const targetFor = (dir: number, entry: number, risk: number): [string, number] => {
+    const ahead = ok.filter(([, p]) => dir * (p - entry) >= 1.5 * risk).sort((a, b) => Math.abs(a[1] - entry) - Math.abs(b[1] - entry));
+    return ahead[0] ?? ['2 R', entry + dir * 2 * risk];
+  };
+  // Fade a fresh trap: the trapped side's stops sit beyond the level and fuel the move back.
+  if (tr && mode === 'trade' && tr.barsAgo <= 6) {
+    const dir = tr.kind === 'bearTrap' ? 1 : -1;
+    const side = dir > 0 ? 'LONG' : 'SHORT';
+    const entry = close;
+    const stop = tr.extreme - dir * 0.25 * stopDist;
+    const risk = Math.abs(entry - stop);
+    if (risk > 0 && dir * (entry - stop) > 0) {
+      const [targetFrom, target] = targetFor(dir, entry, risk);
+      const against = o.lean !== 'Neutral' && (o.lean === 'Bullish' ? -1 : 1) === dir;
+      return {
+        status: 'trap',
+        side,
+        entry,
+        stop,
+        target,
+        rr: rr(entry, stop, target),
+        entryFrom: `market, after the ${TRAP_LABEL[tr.kind].toLowerCase()} at ${tr.levelName}`,
+        stopFrom: `beyond the sweep ${tr.kind === 'bearTrap' ? 'low' : 'high'} (+¼ stop-distance)`,
+        targetFrom,
+        note: `${TRAP_LABEL[tr.kind]}: price ran ${tr.kind === 'bullTrap' ? 'above' : 'below'} ${tr.levelName} by ${tr.depth.toFixed(1)} stop-distances and closed back ${tr.kind === 'bullTrap' ? 'under' : 'over'} it ${tr.barsAgo} bars ago. A pattern trade, not the desk's signal${against ? `; it goes against the ${o.lean.toLowerCase()} lean, so use a smaller size` : ''}`,
+      };
+    }
+  }
+  if (o.lean === 'Neutral') return undefined;
+  const dir = o.lean === 'Bullish' ? 1 : -1;
+  const side = dir > 0 ? 'LONG' : 'SHORT';
   // Entry: the nearest level on the pullback side within 3 stop-distances; else half a stop-distance away.
   const pull = ok.filter(([, p]) => dir * (close - p) > 0 && Math.abs(close - p) <= 3 * stopDist).sort((a, b) => Math.abs(close - a[1]) - Math.abs(close - b[1]));
   const [entryFrom, entry] = pull[0] ?? ['½ stop-distance pullback', close - dir * 0.5 * stopDist];
-  const stop = entry - dir * stopDist;
-  const ahead = ok.filter(([, p]) => dir * (p - entry) >= 1.5 * stopDist).sort((a, b) => Math.abs(a[1] - entry) - Math.abs(b[1] - entry));
-  const [targetFrom, target] = ahead[0] ?? ['2 R', entry + dir * 2 * stopDist];
+  let stop = entry - dir * stopDist;
+  let stopFrom = 'one stop-distance (2σ of the volume bucket) beyond the entry';
+  // Traps on: a swing just beyond the stop is where the hunt goes, so the stop moves past it (up to 2 stop-distances).
+  const sw = dir > 0 ? o.swingLow : o.swingHigh;
+  if (mode !== 'off' && sw !== undefined && Number.isFinite(sw)) {
+    const beyond = sw - dir * 0.25 * stopDist;
+    if (dir * (entry - sw) > 0 && dir * (stop - beyond) > 0 && Math.abs(entry - beyond) <= 2 * stopDist) {
+      stop = beyond;
+      stopFrom = `beyond the swing ${dir > 0 ? 'low' : 'high'} ${sw.toPrecision(6)} (stop-hunt buffer)`;
+    }
+  }
+  const [targetFrom, target] = targetFor(dir, entry, Math.abs(entry - stop));
   return {
     status: 'planned',
     side,
@@ -1273,9 +1390,10 @@ export function tradeSetup(o: {
     target,
     rr: rr(entry, stop, target),
     entryFrom,
-    stopFrom: 'one stop-distance (2σ of the volume bucket) beyond the entry',
+    stopFrom,
     targetFrom,
     note: `${o.lean} lean, no live signal: limit ${dir > 0 ? 'buy' : 'sell'} at ${entryFrom}, take it only if the desk confirms ${side} with no veto`,
+    warn: trapWarn(side),
   };
 }
 

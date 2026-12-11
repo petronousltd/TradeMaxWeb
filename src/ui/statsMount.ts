@@ -23,7 +23,7 @@ import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { enableSectionWindows } from './sectionWindows';
 import { popOutTab } from './tabPopout';
-import { alertLevel, corrMatrix, volCone, seasonality, dailySigma, tradeSetup, type TradeSetup, type HorizonRow, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
+import { alertLevel, detectTrap, TRAP_LABEL, type Trap, type TrapMode, corrMatrix, volCone, seasonality, dailySigma, tradeSetup, type TradeSetup, type HorizonRow, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
 const LOG_KEY = 'trademax.stats.log.v1';
@@ -49,8 +49,12 @@ interface StatsUi {
   scanTop: number;
   /** Desktop alerts on a new LONG / SHORT, VPIN CDF ≥ 0.90 and a high-impact news window. */
   alerts: boolean;
+  /** Traps: off, warn (flag them, stops past nearby swings) or trade (also fade a fresh trap). */
+  traps: TrapMode;
+  /** Show planned (not yet signalled) setups; off = live signals and trap trades only. */
+  plans: boolean;
 }
-const DEF: StatsUi = { days: 5, bucketsPerDay: 50, bvcDist: 'normal', equity: 100_000, riskPct: 1, watch: [], auto: true, symbol: '', onChart: false, scanSort: 'week', scanScope: 'list', scanTop: 25, alerts: false };
+const DEF: StatsUi = { days: 5, bucketsPerDay: 50, bvcDist: 'normal', equity: 100_000, riskPct: 1, watch: [], auto: true, symbol: '', onChart: false, scanSort: 'week', scanScope: 'list', scanTop: 25, alerts: false, traps: 'warn', plans: true };
 
 const loadUi = (): StatsUi => {
   try {
@@ -69,6 +73,8 @@ const loadUi = (): StatsUi => {
       scanScope: typeof raw.scanScope === 'string' && /^(one|list|all|m:.{1,40})$/.test(raw.scanScope) ? raw.scanScope : 'list',
       scanTop: n(raw.scanTop, DEF.scanTop, 5, 200),
       alerts: raw.alerts === true,
+      plans: raw.plans !== false,
+      traps: raw.traps === 'off' || raw.traps === 'trade' ? raw.traps : 'warn',
       scanSort: (['tox', 'now', 'day', 'week', 'month', 'year'] as const).includes(raw.scanSort as never) ? (raw.scanSort as StatsUi['scanSort']) : 'week',
     };
   } catch {
@@ -974,7 +980,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   };
 
   // ── Alerts (ALRT), copy, export ──
-  let lastAlert = { sym: '', side: '', al: 0, news: false };
+  let lastAlert = { sym: '', side: '', al: 0, news: false, trap: 0 };
   const notify = (title: string, body: string) => {
     status = `🔔 ${title}: ${body}`;
     try {
@@ -989,12 +995,14 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const side = lab.decision?.side ?? 'FLAT';
     const al = alertLevel(st.cdf);
     const nw = !!newsWindow();
+    const tp = trapNow();
     if (lastAlert.sym === sym) {
       if (side !== lastAlert.side && side !== 'FLAT') notify(`${sym}: ${side}`, `Stats turned ${side}. ${lab.decision?.reason ?? ''}`.slice(0, 180));
       if (al >= 3 && lastAlert.al < 3) notify(`${sym}: toxic flow`, `VPIN CDF ${fx(st.cdf)}: informed traders active, widen or stand aside.`);
       if (nw && !lastAlert.news) notify(`${sym}: news window`, 'High-impact release within 30 min: new trades are vetoed.');
+      if (tp && tp.t !== lastAlert.trap) notify(`${sym}: ${TRAP_LABEL[tp.kind]}`, `Failed break of ${tp.levelName} ${fmtP(tp.level)} (extreme ${fmtP(tp.extreme)}).`);
     }
-    lastAlert = { sym, side, al, news: nw };
+    lastAlert = { sym, side, al, news: nw, trap: tp?.t ?? 0 };
   }
   const setupText = () => {
     const su = setupNow();
@@ -1042,15 +1050,57 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     if (!lab || !st) return undefined;
     const ol = outlookRows();
     const h = ol?.find((o) => o.id === 'day' && o.side !== 'Neutral') ?? ol?.find((o) => o.id === 'now');
-    return tradeSetup({ decision: lab.decision, lean: h?.side ?? 'Neutral', close: st.close, stopDist: ML_DEFAULTS.stopK * st.sigma, levels: sessionLevels(lastBars).today });
+    const tp = trapNow();
+    const b5 = bars5();
+    const hidePlan = (x: TradeSetup | undefined) => (x?.status === 'planned' && !U.plans ? undefined : x);
+    const sw = b5.slice(-26, -2);
+    return hidePlan(tradeSetup({
+      decision: lab.decision,
+      lean: h?.side ?? 'Neutral',
+      close: st.close,
+      stopDist: ML_DEFAULTS.stopK * st.sigma,
+      levels: sessionLevels(lastBars).today,
+      trap: tp,
+      trapMode: U.traps,
+      swingLow: sw.length ? Math.min(...sw.map((b) => b.l)) : undefined,
+      swingHigh: sw.length ? Math.max(...sw.map((b) => b.h)) : undefined,
+    }));
+  };
+  /** Five-minute bars from the one-minute history (traps and swings are read on these). */
+  let b5Cache: { src: MlBar[]; out: MlBar[] } = { src: [], out: [] };
+  const bars5 = (): MlBar[] => {
+    if (b5Cache.src === lastBars) return b5Cache.out;
+    const out: MlBar[] = [];
+    for (const b of lastBars) {
+      const t = Math.floor(b.t / 300_000) * 300_000;
+      const c = out[out.length - 1];
+      if (c && c.t === t) {
+        c.h = Math.max(c.h, b.h);
+        c.l = Math.min(c.l, b.l);
+        c.c = b.c;
+        c.v += b.v;
+      } else out.push({ ...b, t });
+    }
+    b5Cache = { src: lastBars, out };
+    return out;
+  };
+  /** The freshest trap in the last hour (5-minute bars), unless traps are off. */
+  const trapNow = (): Trap | undefined => {
+    const st = lab?.states.at(-1);
+    if (U.traps === 'off' || !st) return undefined;
+    const lv = sessionLevels(lastBars);
+    return detectTrap(bars5(), { stopDist: ML_DEFAULTS.stopK * st.sigma, today: lv.today, prev: lv.prev });
   };
   const setupCard = () => {
     const su = setupNow();
     if (!lab?.states.length) return '';
-    if (!su) return `<div class="stx-card stx-wide"><h4>Trade setup</h4><p class="stx-m">No setup: no live signal and no lean today. Stand aside.</p></div>`;
+    const tp = trapNow();
+    const trapLine = tp ? `<p class="stx-trapln">⚠ ${TRAP_LABEL[tp.kind]} at ${esc(tp.levelName)} ${fmtP(tp.level)}: price ran to ${fmtP(tp.extreme)} and closed back ${tp.kind === 'bullTrap' ? 'below' : 'above'} it ${tp.barsAgo * 5} min ago (${tp.kind === 'bullTrap' ? 'late buyers are trapped: bearish' : 'late sellers are trapped: bullish'}).</p>` : '';
+    if (!su) return `<div class="stx-card stx-wide"><h4>Trade setup</h4>${trapLine}<p class="stx-m">${U.plans ? 'No setup: no live signal and no lean today. Stand aside.' : 'No live signal. Planned setups are hidden (Plans button off): only signals show.'}</p></div>`;
     const risk = Math.abs(su.entry - su.stop);
     const row = (k: string, v: number, from: string, c = '') => `<tr><td>${k}</td><td class="${c}"><b>${fmtP(v)}</b></td><td class="stx-m">${esc(from)}</td></tr>`;
-    return `<div class="stx-card stx-wide"><h4>Trade setup — ${su.status === 'active' ? 'LIVE' : 'PLANNED (not a signal yet)'}</h4><div class="stx-row" style="margin:0 0 6px"><span class="stx-side stx-${su.side.toLowerCase()}">${su.side}</span><b>${fx(su.rr, 1)} R</b><span class="stx-m">risk ${fmtP(risk)} per unit · size ${lab.decision && su.status === 'active' ? esc(lab.decision.sizeNote) : 'set when it triggers'}</span></div><table class="stx-t"><tbody>${row('Entry', su.entry, su.entryFrom)}${row('Stop-loss', su.stop, su.stopFrom, 'stx-neg')}${row('Take-profit', su.target, su.targetFrom, 'stx-pos')}</tbody></table><p class="stx-m">${esc(su.note)}. Drawn on the chart with S · On chart. Signals only: nothing is placed.</p></div>`;
+    const ban = su.status === 'active' ? `<div class="stx-ban stx-ban-sig stx-ban-${su.side.toLowerCase()}">● SIGNAL — ${su.side} NOW${lab.decision?.vetoes.length ? ' (vetoed: do not take it)' : ''}<small>The desk's models agree and it passed the vetoes. Entry at the market.</small></div>` : su.status === 'trap' ? `<div class="stx-ban stx-ban-trap">⚡ TRAP TRADE — ${su.side}<small>A failed break: the trapped side's stops fuel the move back. A pattern trade, not the desk's signal.</small></div>` : `<div class="stx-ban stx-ban-plan">⏳ PLANNED — ${su.side}, wait<small>Not a signal. Only if price reaches the entry and the desk turns ${su.side}.</small></div>`;
+    return `<div class="stx-card stx-wide"><h4>Trade setup</h4>${ban}${trapLine}${su.warn ? `<p class="stx-trapln">⚠ Trap risk for this ${su.side}: ${esc(su.warn)}. Wait for a fresh reason before taking it.</p>` : ''}<div class="stx-row" style="margin:0 0 6px"><span class="stx-side stx-${su.side.toLowerCase()}">${su.side}</span><b>${fx(su.rr, 1)} R</b><span class="stx-m">risk ${fmtP(risk)} per unit · size ${lab.decision && su.status === 'active' ? esc(lab.decision.sizeNote) : su.status === 'trap' ? 'your risk ÷ the stop distance (smaller than a signal)' : 'set when it triggers'}</span></div><table class="stx-t"><tbody>${row('Entry', su.entry, su.entryFrom)}${row('Stop-loss', su.stop, su.stopFrom, 'stx-neg')}${row('Take-profit', su.target, su.targetFrom, 'stx-pos')}</tbody></table><p class="stx-m">${esc(su.note)}. Drawn on the chart with S · On chart. Signals only: nothing is placed.</p></div>`;
   };
 
   /** Dropdown of every asset on the feed, grouped by market; the first entry follows the chart. */
@@ -1080,7 +1130,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const head = `<div class="stx-head"><h2>📊 Stats</h2>${symSelect()}${U.symbol ? `<button type="button" data-st-act="follow" title="Follow the chart's symbol again">⟲ Chart (${esc(chartSym() || '—')})</button>` : '<span class="stx-m">following the chart</span>'}<button type="button" data-st-act="onChart" class="${U.onChart ? 'stx-on' : ''}" title="Show Stats on the chart (levels, decision and the outlook panel)">S · on chart</button><span class="stx-m">${esc(kindNow())}</span>
 <label>History <select data-st="days">${[1, 2, 3, 5, 10, 20, 30].map((n) => `<option value="${n}" ${U.days === n ? 'selected' : ''}>${n} d</option>`).join('')}</select></label>
 <label>Buckets / day <select data-st="bucketsPerDay">${[25, 50, 100, 200].map((n) => `<option value="${n}" ${U.bucketsPerDay === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-<label>BVC <select data-st="bvcDist"><option value="normal" ${U.bvcDist === 'normal' ? 'selected' : ''}>Normal</option><option value="t" ${U.bvcDist === 't' ? 'selected' : ''}>Student-t</option></select></label>
+<button type="button" data-st-act="plans" class="${U.plans ? 'stx-on' : ''}" title="Show planned setups (not yet a signal). Off: only live signals (and trap trades) are shown.">⏳ Plans ${U.plans ? 'on' : 'off'}</button><label title="Traps: a break of a key level that fails (stop hunt). Warn flags them and keeps planned stops past nearby swings; Trade also fades a fresh trap.">Traps <select data-st="traps"><option value="off" ${U.traps === 'off' ? 'selected' : ''}>Off</option><option value="warn" ${U.traps === 'warn' ? 'selected' : ''}>Warn</option><option value="trade" ${U.traps === 'trade' ? 'selected' : ''}>Warn + trade them</option></select></label><label>BVC <select data-st="bvcDist"><option value="normal" ${U.bvcDist === 'normal' ? 'selected' : ''}>Normal</option><option value="t" ${U.bvcDist === 't' ? 'selected' : ''}>Student-t</option></select></label>
 <label>Equity <input type="number" min="100" step="1000" data-st="equity" value="${U.equity}" style="width:90px"></label>
 <label>Risk % <input type="number" min="0.05" step="0.25" data-st="riskPct" value="${U.riskPct}" style="width:56px"></label>
 <label><input type="checkbox" data-st="auto" ${U.auto ? 'checked' : ''}> Auto 60 s</label>
@@ -1108,6 +1158,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     if (e.type === 'click' && act) {
       e.preventDefault();
       if (act === 'close') view.hidden = true;
+      else if (act === 'plans') togglePlans();
       else if (act === 'scan') {
         if (scan.running) {
           scanCtl?.abort();
@@ -1192,6 +1243,13 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
       void refresh();
       return;
     }
+    if (k === 'traps') {
+      U.traps = v === 'off' || v === 'trade' ? v : 'warn';
+      saveUi();
+      app.dirty = true;
+      render();
+      return;
+    }
     if (k === 'scanScope' || k === 'scanTop') {
       if (k === 'scanScope') U.scanScope = v;
       else U.scanTop = Math.max(5, Math.min(200, Number(v) || 25));
@@ -1237,6 +1295,13 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
 
   // ── On-chart layer ("S"): today's VWAP ±σ, POC / VAH / VAL, the decision's entry / stop / target and a panel with
   // the action, market state, toxicity, big players, news and the outlook for every horizon.
+  const togglePlans = () => {
+    U.plans = !U.plans;
+    saveUi();
+    document.getElementById('stPlanBtn')?.classList.toggle('active', U.plans);
+    app.dirty = true;
+    render();
+  };
   const setOnChart = (on: boolean) => {
     U.onChart = on;
     saveUi();
@@ -1300,6 +1365,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
           const ys = tr.pToY(su.stop);
           const yt = tr.pToY(su.target);
           const planned = su.status === 'planned';
+          const live = su.status === 'active';
           g.fillStyle = planned ? 'rgba(38,166,154,0.10)' : 'rgba(38,166,154,0.20)';
           g.fillRect(xa, Math.min(ye, yt), xb - xa, Math.abs(yt - ye));
           g.fillStyle = planned ? 'rgba(239,83,80,0.10)' : 'rgba(239,83,80,0.20)';
@@ -1330,7 +1396,42 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
           let pinBot = 0;
           seg(yt, '#26a69a', `TP ${fmtP(su.target)} (${fx(su.rr, 1)}R)`);
           seg(ys, '#ef5350', `SL ${fmtP(su.stop)}`);
-          seg(ye, '#eadfce', `${planned ? 'PLAN ' : ''}${su.side} ${planned ? 'limit' : 'entry'} ${fmtP(su.entry)}`);
+          seg(ye, live ? '#f2b705' : '#eadfce', `${live ? '● SIGNAL ' : su.status === 'trap' ? '⚡ TRAP ' : 'PLAN '}${su.side} ${planned ? 'limit' : 'entry'} ${fmtP(su.entry)}${su.warn ? ' ⚠' : ''}`);
+          if (live) {
+            g.strokeStyle = '#f2b705';
+            g.lineWidth = 2;
+            g.strokeRect(xa + 0.5, Math.min(ys, yt) + 0.5, xb - xa - 1, Math.abs(yt - ys) - 1);
+          }
+        }
+        // Trap marker at the sweep's extreme.
+        const tp = trapNow();
+        if (tp && !tr.priceBased) {
+          const x = tr.tsToX(tp.t + 150_000);
+          const y = tr.pToY(tp.extreme);
+          if (x >= 0 && x <= tr.plotRight && y >= top && y <= bot) {
+            const col = tp.kind === 'bullTrap' ? '#ef5350' : '#26a69a';
+            g.strokeStyle = col;
+            g.lineWidth = 2;
+            g.beginPath();
+            g.moveTo(x - 5, y - 5);
+            g.lineTo(x + 5, y + 5);
+            g.moveTo(x + 5, y - 5);
+            g.lineTo(x - 5, y + 5);
+            g.stroke();
+            const txt = `${TRAP_LABEL[tp.kind]} · ${tp.levelName}`;
+            const tw = g.measureText(txt).width + 8;
+            const yl = tp.kind === 'bullTrap' ? y - 18 : y + 18;
+            g.fillStyle = col;
+            g.fillRect(x - tw / 2, yl - 8, tw, 16);
+            g.fillStyle = '#0e0a09';
+            g.fillText(txt, x - tw / 2 + 4, yl);
+            g.setLineDash([3, 3]);
+            g.beginPath();
+            g.moveTo(x, Math.round(tr.pToY(tp.level)) + 0.5);
+            g.lineTo(Math.min(tr.plotRight, x + 80), Math.round(tr.pToY(tp.level)) + 0.5);
+            g.stroke();
+            g.setLineDash([]);
+          }
         }
       }
       g.restore();
@@ -1354,7 +1455,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
         lines.push(seg);
       }
       const su = setupNow();
-      lines.push(su ? [['Setup ', '#9aa3b5'], [`${su.status === 'planned' ? 'planned ' : ''}${su.side}`, su.side === 'LONG' ? '#26a69a' : '#ef5350'], [` entry ${fmtP(su.entry)} · SL ${fmtP(su.stop)} · TP ${fmtP(su.target)} · ${fx(su.rr, 1)}R`, '#eadfce']] : [['Setup ', '#9aa3b5'], ['none: stand aside', '#9aa3b5']]);
+      lines.push(su ? [['Setup ', '#9aa3b5'], [`${su.status === 'active' ? '● SIGNAL ' : su.status === 'trap' ? '⚡ TRAP ' : 'planned '}${su.side}${su.warn ? ' ⚠ trap risk' : ''}`, su.status === 'active' ? '#f2b705' : su.side === 'LONG' ? '#26a69a' : '#ef5350'], [` entry ${fmtP(su.entry)} · SL ${fmtP(su.stop)} · TP ${fmtP(su.target)} · ${fx(su.rr, 1)}R`, '#eadfce']] : [['Setup ', '#9aa3b5'], ['none: stand aside', '#9aa3b5']]);
       if (nx) lines.push([['News ', '#9aa3b5'], [`${nx.ev.currency} ${nx.ev.title} ${until(nx.ev.ts)}`, newsWindow() ? '#ef5350' : '#eadfce']]);
       g.save();
       g.font = '11px Inter, system-ui, sans-serif';
@@ -1409,6 +1510,9 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
 .stx-mk{border-radius:4px;padding:1px 7px;font-weight:600;font-size:11px;background:rgba(138,147,166,.18)}.stx-mk-rally,.stx-mk-breakoutUp{background:rgba(38,166,154,.18);color:#26a69a}.stx-mk-selloff,.stx-mk-breakoutDown{background:rgba(239,83,80,.18);color:#ef5350}.stx-mk-range{background:rgba(91,141,239,.18);color:#5b8def}.stx-mk-squeeze{background:rgba(255,183,77,.18);color:#ffb74d}.stx-mk-chop{background:rgba(171,71,188,.18);color:#ba68c8}
 .stx-bar{display:inline-block;position:relative;width:60px;height:8px;background:rgba(138,147,166,.18);border-radius:4px;vertical-align:middle}.stx-bar i{position:absolute;top:0;bottom:0;border-radius:4px}.stx-bar::after{content:'';position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--muted)}
 .stx-corr td{text-align:center}.stx-corr th{font-size:10px}
+.stx-ban{border-radius:8px;padding:8px 12px;margin:0 0 8px;font-weight:800;font-size:15px;letter-spacing:.03em;display:flex;flex-direction:column;gap:2px}.stx-ban small{font-weight:400;font-size:11px;letter-spacing:0;opacity:.85}
+.stx-ban-sig{border:2px solid #f2b705}.stx-ban-long{background:rgba(38,166,154,.28);color:#4fd1c5}.stx-ban-short{background:rgba(239,83,80,.28);color:#ff7b78}.stx-ban-trap{background:rgba(255,183,77,.2);color:#ffb74d;border:1px solid #ffb74d}.stx-ban-plan{background:rgba(138,147,166,.14);color:var(--muted);border:1px dashed var(--muted)}
+.stx-trapln{margin:0 0 8px;padding:6px 10px;border-radius:6px;background:rgba(255,183,77,.12);color:#ffb74d;font-size:12px}
 .stx-symin{font-weight:700;font-size:14px;width:150px}.stx-on{background:var(--accent)!important;color:#1a1205!important;font-weight:700}
 .stx-reads{margin:8px 0 0;padding-left:4px;list-style:none;display:flex;flex-direction:column;gap:3px}
 .stx-row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}.stx-file{display:inline-flex;gap:6px;align-items:center;color:var(--muted)}
@@ -1426,7 +1530,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   const pane = document.querySelector<HTMLElement>('[data-rpane="stats"]');
   if (pane) {
     pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="stOpenBtn" title="The no-chart desk: who is positioned, who is trading, toxicity, regime, models and the decision"><span>📊</span>Desk</button><button class="rbig" id="stRefBtn" title="Reload and recompute"><span>↻</span>Refresh</button><button class="rbig" id="stChartBtn" title="S: show Stats on the chart — VWAP ±σ, POC / VAH / VAL, the decision's entry / stop / target and a panel with the action, market state, toxicity, big players, news and the outlook (now → year)"><span style="font-weight:800">S</span>On chart</button></div><div class="rcap">Stats</div></div>
-<div class="rgroup"><div class="rrow">${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
+<div class="rgroup"><div class="rrow"><button class="rbig" id="stPlanBtn" title="Plans on / off: show planned setups (not a signal yet) on the chart and page. Off = only live signals (and trap trades)."><span>⏳</span>Plans</button>${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
 <div class="rgroup"><div class="rrow"><button class="rbig" id="stAlrtBtn" title="ALRT: desktop alert when Stats turns LONG / SHORT, VPIN CDF reaches 0.90 or a high-impact news window opens"><span>🔔</span>ALRT</button><button class="rbig" id="stCopyBtn" title="Copy the trade setup (entry, SL, TP, R:R) to the clipboard"><span>📋</span>Copy setup</button><button class="rbig" id="stCsvBtn" title="Export the scanner (every asset, action, state, toxicity and outlook) as CSV for Excel"><span>⤓</span>Export</button><button class="rbig" id="stPopBtn" title="Open the Stats desk in its own window (move it to another screen)"><span>⧉</span>Pop out</button></div><div class="rcap">Risk &amp; output</div></div>`;
     pane.querySelector('#stOpenBtn')?.addEventListener('click', openView);
     const cb = pane.querySelector<HTMLElement>('#stChartBtn');
@@ -1449,6 +1553,9 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
         goCard(id);
       }),
     );
+    const pb = pane.querySelector<HTMLElement>('#stPlanBtn');
+    pb?.classList.toggle('active', U.plans);
+    pb?.addEventListener('click', togglePlans);
     const ab = pane.querySelector<HTMLElement>('#stAlrtBtn');
     ab?.classList.toggle('active', U.alerts);
     ab?.addEventListener('click', () => {
@@ -1456,7 +1563,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
       saveUi();
       ab.classList.toggle('active', U.alerts);
       if (U.alerts && 'Notification' in window && Notification.permission === 'default') void Notification.requestPermission();
-      lastAlert = { sym: '', side: '', al: 0, news: false };
+      lastAlert = { sym: '', side: '', al: 0, news: false, trap: 0 };
       checkAlerts();
       status = U.alerts ? '🔔 Alerts on: new LONG / SHORT, VPIN CDF ≥ 0.90, news window (while the app is open)' : 'Alerts off';
       render();

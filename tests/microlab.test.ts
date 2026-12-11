@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, tradeSetup, corrMatrix, volCone, seasonality, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
+import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, tradeSetup, detectTrap, corrMatrix, volCone, seasonality, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
 
 const bar = (t: number, c: number, v: number, buy?: number): MlBar => ({ t, o: c, h: c, l: c, c, v, buy });
 
@@ -237,5 +237,36 @@ describe('desk analytics', () => {
     const s = seasonality(bars, 'weekday');
     expect(s.length).toBe(7);
     expect(s.find((r) => r.key === 1)!.mean).toBeGreaterThan(0);
+  });
+});
+
+describe('traps', () => {
+  const mk = (cs: Array<[number, number, number]>) => cs.map(([h, l, c], i) => ({ t: i * 60_000, o: c, h, l, c, v: 1 }));
+  const flat = Array.from({ length: 70 }, (): [number, number, number] => [100.5, 99.5, 100]);
+  it('finds a bull trap above the swing high and a setup fades it', () => {
+    const bars = mk([...flat, [100.3, 99.9, 100.2], [101.2, 100.1, 101], [100.9, 100.1, 100.2], [100.4, 99.9, 100], ...Array.from({ length: 3 }, (): [number, number, number] => [100.2, 99.8, 100])]);
+    const t = detectTrap(bars, { stopDist: 0.5 })!;
+    expect(t.kind).toBe('bullTrap');
+    expect(t.levelName).toBe('swing high');
+    expect(t.extreme).toBe(101.2);
+    const su = tradeSetup({ lean: 'Bullish', close: 100, stopDist: 0.5, trap: t, trapMode: 'trade' })!;
+    expect(su.status).toBe('trap');
+    expect(su.side).toBe('SHORT');
+    expect(su.stop).toBeCloseTo(101.2 + 0.125);
+    const warn = tradeSetup({ lean: 'Bullish', close: 100, stopDist: 0.5, trap: t, trapMode: 'warn' })!;
+    expect(warn.status).toBe('planned');
+    expect(warn.warn).toMatch(/Bull trap/);
+    expect(tradeSetup({ lean: 'Bullish', close: 100, stopDist: 0.5, trap: t, trapMode: 'off' })!.warn).toBeUndefined();
+  });
+  it('no trap when the break holds', () => {
+    const bars = mk([...flat, [100.3, 99.9, 100.2], [101.2, 100.1, 101], ...Array.from({ length: 10 }, (): [number, number, number] => [101.3, 100.9, 101.1])]);
+    expect(detectTrap(bars, { stopDist: 0.5 })).toBeUndefined();
+  });
+  it('moves a planned stop past a nearby swing when traps are on', () => {
+    const lv = { day: 0, bars: 100, vwap: 100, sd: 1, poc: 100.2, vah: 101.5, val: 98.8, high: 102, low: 98 };
+    const su = tradeSetup({ lean: 'Bullish', close: 100.5, stopDist: 0.6, levels: lv, trapMode: 'warn', swingLow: 99.7 })!;
+    expect(su.entry).toBeCloseTo(100.2);
+    expect(su.stop).toBeCloseTo(99.7 - 0.15);
+    expect(su.stopFrom).toMatch(/swing low/);
   });
 });
