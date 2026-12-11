@@ -1095,6 +1095,7 @@ lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, char
 lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
 lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
 lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
+lazyMounts.push(import('./ui/statsMount').then((m) => m.mountStats({ app })));
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));
 // Tools → Risk: volatility, VaR, drawdown, beta, correlation and volatility sizing (GS Quant sidecar).

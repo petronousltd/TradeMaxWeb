@@ -1,0 +1,724 @@
+/**
+ * Stats tab — the no-chart trading desk (Microstructure Lab, López de Prado 2011).
+ *
+ * One page of tables and a decision flow chart that answers, for the chart's asset:
+ *   1. Who is positioned (CFTC COT: hedge funds, asset managers, dealers, retail; crypto: top traders vs the crowd)
+ *   2. Who is trading right now (the tape split into block / institutional / active / retail prints)
+ *   3. Is the flow informed (VPIN, its CDF and alerts on equal-volume buckets)
+ *   4. Is the market stable (VAR(1) eigenvalues, crash score, Hurst, ADF, half-life)
+ *   5. What the models say, weighted by their own PSR on past data, with the vetoes
+ *   6. What to do: side, entry, stop, target, time stop and size, with the reason
+ * Plus the toxicity board for a watchlist, the strategy scorecard (PSR, MinTRL, out-of-sample) and a signal log.
+ * Signals only: nothing here places an order.
+ */
+import type { OrderflowApp } from '../app';
+import { calcFutRoot, FUT_SPECS } from '../exec/sizeCalc';
+import { GROUP_LABEL, parseCot, summarizeCot, type CotRow, type CotSummary } from '../positioning/cot';
+import { fetchCrowd, type CrowdSnapshot } from '../positioning/crowd';
+import { loadRange } from '../report/data';
+import { alertLevel, fingerprint, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
+
+const KEY = 'trademax.stats.v1';
+const LOG_KEY = 'trademax.stats.log.v1';
+const COT_KEY = 'trademax.stats.cot.v1';
+
+interface StatsUi {
+  days: number;
+  bucketsPerDay: number;
+  bvcDist: 'normal' | 't';
+  equity: number;
+  riskPct: number;
+  watch: string[];
+  auto: boolean;
+}
+const DEF: StatsUi = { days: 5, bucketsPerDay: 50, bvcDist: 'normal', equity: 100_000, riskPct: 1, watch: [], auto: true };
+
+const loadUi = (): StatsUi => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<StatsUi>;
+    const n = (v: unknown, d: number, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
+    return {
+      days: n(raw.days, DEF.days, 1, 30),
+      bucketsPerDay: n(raw.bucketsPerDay, DEF.bucketsPerDay, 10, 400),
+      bvcDist: raw.bvcDist === 't' ? 't' : 'normal',
+      equity: n(raw.equity, DEF.equity, 100, 1e9),
+      riskPct: n(raw.riskPct, DEF.riskPct, 0.05, 10),
+      watch: Array.isArray(raw.watch) ? raw.watch.filter((s): s is string => typeof s === 'string').slice(0, 12) : [],
+      auto: raw.auto !== false,
+    };
+  } catch {
+    return { ...DEF };
+  }
+};
+
+interface LogRow {
+  ts: number;
+  symbol: string;
+  side: string;
+  score: number;
+  reason: string;
+}
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+const fx = (x: number | undefined, d = 2) => (x === undefined || !Number.isFinite(x) ? '–' : x.toFixed(d));
+const pc = (x: number | undefined, d = 0) => (x === undefined || !Number.isFinite(x) ? '–' : `${(x * 100).toFixed(d)}%`);
+/** Signed compact number: +1.2K / −350. */
+const sg = (x: number) => (Number.isFinite(x) ? `${x > 0 ? '+' : x < 0 ? '−' : ''}${fmtNum(Math.abs(x))}` : '–');
+const tm = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const dt = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const cls = (x: number) => (x > 0 ? 'stx-pos' : x < 0 ? 'stx-neg' : '');
+const ALERT_TXT = ['normal', 'elevated', 'high', 'extreme'];
+const ALERT_CLS = ['stx-ok', 'stx-warn', 'stx-hot', 'stx-bad'];
+
+/** COT market names on the CFTC reports for a futures root (TFF = financials, Legacy = commodities). */
+const COT_MARKET: Record<string, { q: string; ds: 'tff' | 'legacy' }> = {
+  ES: { q: 'E-MINI S&P 500 -', ds: 'tff' },
+  NQ: { q: 'NASDAQ MINI', ds: 'tff' },
+  YM: { q: 'DJIA x $5', ds: 'tff' },
+  RTY: { q: 'RUSSELL E-MINI', ds: 'tff' },
+  '6E': { q: 'EURO FX -', ds: 'tff' },
+  '6B': { q: 'BRITISH POUND', ds: 'tff' },
+  '6J': { q: 'JAPANESE YEN', ds: 'tff' },
+  '6A': { q: 'AUSTRALIAN DOLLAR', ds: 'tff' },
+  '6C': { q: 'CANADIAN DOLLAR', ds: 'tff' },
+  ZN: { q: 'UST 10Y NOTE', ds: 'tff' },
+  ZB: { q: 'UST BOND', ds: 'tff' },
+  ZF: { q: 'UST 5Y NOTE', ds: 'tff' },
+  ZT: { q: 'UST 2Y NOTE', ds: 'tff' },
+  BTC: { q: 'BITCOIN - CHICAGO MERCANTILE', ds: 'tff' },
+  ETH: { q: 'ETHER CASH SETTLED', ds: 'tff' },
+  CL: { q: 'CRUDE OIL, LIGHT SWEET', ds: 'legacy' },
+  NG: { q: 'NAT GAS NYME', ds: 'legacy' },
+  GC: { q: 'GOLD - COMMODITY EXCHANGE', ds: 'legacy' },
+  SI: { q: 'SILVER - COMMODITY EXCHANGE', ds: 'legacy' },
+  HG: { q: 'COPPER', ds: 'legacy' },
+  ZC: { q: 'CORN - CHICAGO BOARD', ds: 'legacy' },
+  ZS: { q: 'SOYBEANS - CHICAGO BOARD', ds: 'legacy' },
+  ZW: { q: 'WHEAT-SRW', ds: 'legacy' },
+};
+/** Spot / CFD names → the futures whose COT describes them. */
+const SPOT_TO_ROOT: Array<[RegExp, string]> = [
+  [/^(FRX)?EUR\/?USD/i, '6E'],
+  [/^(FRX)?GBP\/?USD/i, '6B'],
+  [/^(FRX)?USD\/?JPY/i, '6J'],
+  [/^(FRX)?AUD\/?USD/i, '6A'],
+  [/^(FRX)?USD\/?CAD/i, '6C'],
+  [/^((FRX)?XAU|GOLD)/i, 'GC'],
+  [/^((FRX)?XAG|SILVER)/i, 'SI'],
+  [/^(US500|SPX|SP500|OTC_SPC)/i, 'ES'],
+  [/^(NAS100|US100|NDX|OTC_NDX)/i, 'NQ'],
+  [/^(US30|DJI|OTC_DJI)/i, 'YM'],
+  [/^(CRY)?(BTC|XBT)/i, 'BTC'],
+  [/^(CRY)?ETH/i, 'ETH'],
+  [/^(USOIL|WTI|XTIUSD)/i, 'CL'],
+];
+const cotRootOf = (sym: string): string | undefined => {
+  const r = calcFutRoot(sym);
+  if (r && COT_MARKET[r]) return r;
+  const m = r?.replace(/^M/, '');
+  if (m && COT_MARKET[m]) return m;
+  return SPOT_TO_ROOT.find(([re]) => re.test(sym.replace(/[-_\s]/g, '')))?.[1];
+};
+const isCrypto = (sym: string) => /^(cry)?(BTC|ETH|SOL|XRP|BNB|DOGE|ADA|AVAX|LINK|LTC|DOT|TON|SUI|PEPE)[-/]?(USDT|USDC|USD|PERP)?/i.test(sym);
+
+export function mountStats(ctx: { app: OrderflowApp }): void {
+  const { app } = ctx;
+  const U = loadUi();
+  const saveUi = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(U));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  let log: LogRow[] = [];
+  try {
+    log = (JSON.parse(localStorage.getItem(LOG_KEY) ?? '[]') as LogRow[]).filter((l) => l && typeof l.ts === 'number').slice(-300);
+  } catch {
+    log = [];
+  }
+  let cotRows: CotRow[] = [];
+  try {
+    const txt = localStorage.getItem(COT_KEY);
+    if (txt) cotRows = parseCot(txt);
+  } catch {
+    cotRows = [];
+  }
+
+  // ── State ──
+  const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
+  const chartSym = () => (document.getElementById('symbol') as HTMLInputElement | null)?.value?.trim() ?? '';
+  let sym = '';
+  let lab: LabResult | undefined;
+  let flow: ReturnType<typeof flowByTier>;
+  let fprint: Fingerprint | undefined;
+  let flowNote = '';
+  let srcNote = '';
+  let cot: { root?: string; sum?: CotSummary; err?: string; loading?: boolean } = {};
+  let crowd: { snap?: CrowdSnapshot; err?: string } = {};
+  let board: Array<{ symbol: string; r?: LabResult; err?: string }> = [];
+  let busy = false;
+  let status = '';
+  let updated = 0;
+
+  const cfg = (): MlConfig => {
+    const root = calcFutRoot(sym);
+    return { ...ML_DEFAULTS, bucketsPerDay: U.bucketsPerDay, bvcDist: U.bvcDist, equity: U.equity, riskPct: U.riskPct / 100, pointValue: (root && FUT_SPECS[root]?.pv) || 1 };
+  };
+
+  /** Intraday bars: the chart's own footprint (exact buy / sell) when it is this symbol and long enough, else 1-minute history. */
+  const intraday = async (symbol: string, signal: AbortSignal): Promise<{ bars: MlBar[]; src: string }> => {
+    const fpBars = app.fp?.bars ?? [];
+    if (symbol === chartSym() && fpBars.length >= 400) {
+      const exact = fpBars.filter((b) => !b.approx).length;
+      if (exact / fpBars.length > 0.8) {
+        const bars = fpBars.slice(0, -1).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume, buy: b.approx ? undefined : (b.volume + b.delta) / 2 }));
+        return { bars, src: `chart footprint (${bars.length} bars, exact aggressor volume)` };
+      }
+    }
+    const now = Date.now();
+    const r = await loadRange(kindNow(), symbol, 60_000, now - U.days * 86_400_000, now, signal);
+    return { bars: r.bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })), src: `${r.bars.length} one-minute bars, ${U.days} days` };
+  };
+  const daily = async (symbol: string, signal: AbortSignal): Promise<number[]> => {
+    try {
+      const now = Date.now();
+      const r = await loadRange(kindNow(), symbol, 86_400_000, now - 400 * 86_400_000, now, signal);
+      return r.bars.map((b) => b.c);
+    } catch {
+      return [];
+    }
+  };
+
+  const tapeFlow = () => {
+    const prints = symOk() ? (app.tape?.prints(0) ?? []) : [];
+    const ps: Print[] = prints.map((p) => ({ ts: p.ts, side: p.side, size: p.size, price: p.vwap, levels: p.levels }));
+    flow = flowByTier(ps, ML_DEFAULTS);
+    fprint = fingerprint(ps);
+    flowNote = flow ? `last ${flow.n} prints · ${dt(ps[0].ts)} → ${tm(ps[ps.length - 1].ts)}` : ps.length ? `${ps.length} prints: need 30+` : 'no live prints on the chart feed yet (connect a feed that streams trades)';
+  };
+  /** The tape belongs to the chart's symbol. */
+  const symOk = () => sym === chartSym();
+
+  const loadCot = async () => {
+    const root = cotRootOf(sym);
+    cot = { root };
+    if (!root) return;
+    const m = COT_MARKET[root];
+    const fromRows = (rows: CotRow[]) => {
+      const name = [...new Set(rows.map((r) => r.market))].find((n) => n.toUpperCase().includes(m.q.toUpperCase()));
+      return name ? summarizeCot(rows, name) : undefined;
+    };
+    if (cotRows.length) cot.sum = fromRows(cotRows);
+    if (cot.sum && Date.now() - Date.parse(cot.sum.date) < 9 * 86_400_000) return;
+    cot.loading = true;
+    render();
+    try {
+      const id = m.ds === 'tff' ? 'gpe5-46if' : '6dca-aqww';
+      const where = encodeURIComponent(`upper(market_and_exchange_names) like '%${m.q.toUpperCase().replace(/'/g, "''")}%'`);
+      const res = await fetch(`https://publicreporting.cftc.gov/resource/${id}.csv?$where=${where}&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=170`);
+      if (!res.ok) throw new Error(`cftc.gov answered ${res.status}`);
+      const s = fromRows(parseCot(await res.text()));
+      if (s) cot.sum = s;
+      else cot.err = 'no COT rows for this market';
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (!cot.sum) cot.err = `${msg === 'Failed to fetch' ? 'cftc.gov is not reachable from this network' : msg} — load the COT file below (free: cftc.gov → Commitments of Traders → ${m.ds === 'tff' ? 'Traders in Financial Futures' : 'Legacy'}, futures only, CSV)`;
+      else cot.err = `showing the saved file; live update failed (${msg})`;
+    } finally {
+      cot.loading = false;
+    }
+  };
+
+  let ctl: AbortController | undefined;
+  const refresh = async () => {
+    sym = chartSym();
+    if (!sym) {
+      status = 'Pick a symbol on the chart first.';
+      render();
+      return;
+    }
+    ctl?.abort();
+    ctl = new AbortController();
+    const signal = ctl.signal;
+    busy = true;
+    status = `Loading ${sym}…`;
+    render();
+    try {
+      tapeFlow();
+      const [{ bars, src }, closes] = await Promise.all([intraday(sym, signal), daily(sym, signal)]);
+      if (signal.aborted) return;
+      srcNote = src;
+      lab = runLab(bars, closes, cfg());
+      const d = lab.decision;
+      if (d && lab.states.length) {
+        const last = [...log].reverse().find((l) => l.symbol === sym);
+        if (!last || last.side !== d.side || Date.now() - last.ts > 3_600_000) {
+          log.push({ ts: Date.now(), symbol: sym, side: d.side, score: d.netScore, reason: d.reason });
+          log = log.slice(-300);
+          try {
+            localStorage.setItem(LOG_KEY, JSON.stringify(log));
+          } catch {
+            /* storage full */
+          }
+        }
+      }
+      status = '';
+      const list = [...new Set([sym, ...U.watch])].slice(0, 12);
+      board = list.map((s) => (s === sym ? { symbol: s, r: lab } : { symbol: s }));
+      render();
+      void loadCot().then(render);
+      crowd = {};
+      if (isCrypto(sym))
+        fetchCrowd(sym).then(
+          (s) => ((crowd = { snap: s }), render()),
+          (e) => ((crowd = { err: String((e as Error)?.message ?? e) }), render()),
+        );
+      // Watchlist board (the chart symbol first).
+      for (const s of list.slice(1)) {
+        if (signal.aborted) return;
+        const row = board.find((b) => b.symbol === s);
+        try {
+          const now = Date.now();
+          const r = await loadRange(kindNow(), s, 60_000, now - U.days * 86_400_000, now, signal);
+          if (row) row.r = runLab(r.bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v })), [], { ...cfg(), pointValue: 1 });
+        } catch (e) {
+          if (row) row.err = String((e as Error)?.message ?? e);
+        }
+        render();
+      }
+    } catch (e) {
+      if (!signal.aborted) status = `Could not load ${sym}: ${String((e as Error)?.message ?? e)}`;
+    } finally {
+      if (!signal.aborted) {
+        busy = false;
+        updated = Date.now();
+        render();
+      }
+    }
+  };
+
+  // ── View ──
+  const view = document.createElement('div');
+  view.id = 'stView';
+  view.hidden = true;
+  document.body.append(view);
+  const place = () => {
+    const rb = document.getElementById('ribbon')?.getBoundingClientRect();
+    view.style.top = `${Math.max(0, rb ? rb.bottom : 0)}px`;
+  };
+  addEventListener('resize', () => !view.hidden && place());
+
+  const fmtP = (x: number) => {
+    if (!Number.isFinite(x)) return '–';
+    const a = Math.abs(x);
+    return x.toLocaleString('en-US', { minimumFractionDigits: a >= 1 ? 2 : 5, maximumFractionDigits: a >= 1000 ? 2 : a >= 1 ? 4 : 6 });
+  };
+  const bigTiers = () => flow?.tiers.filter((t) => t.tier === 'block' || t.tier === 'institutional') ?? [];
+  const bigImbalance = () => {
+    const b = bigTiers();
+    const v = b.reduce((s, t) => s + t.buy + t.sell, 0);
+    return v > 0 ? b.reduce((s, t) => s + t.net, 0) / v : NaN;
+  };
+  const specGroup = () => cot.sum?.stats.find((s) => s.group === 'levFunds') ?? cot.sum?.stats.find((s) => s.group === 'nonCommercial');
+
+  /** What the big players are doing, in one paragraph. */
+  const bigRead = (): string => {
+    const parts: string[] = [];
+    const imb = bigImbalance();
+    if (Number.isFinite(imb)) {
+      parts.push(`Large prints on the tape are ${Math.abs(imb) < 0.15 ? 'two-sided' : imb > 0 ? `net BUYING (${pc(imb)} of their volume)` : `net SELLING (${pc(-imb)} of their volume)`}`);
+      const ret = flow?.tiers.find((t) => t.tier === 'retail');
+      if (ret && Math.abs(imb) >= 0.15 && Math.abs(ret.imbalance) >= 0.1 && Math.sign(ret.imbalance) !== Math.sign(imb)) parts.push(`retail-size prints are on the other side (${ret.imbalance > 0 ? 'buying' : 'selling'})`);
+    }
+    if (lab?.states.length) {
+      const last = lab.states.slice(-10);
+      const share = last.reduce((s, x) => s + x.buyShare, 0) / last.length;
+      const cdf = lab.states.at(-1)!.cdf;
+      parts.push(`the last 10 volume buckets were ${pc(share)} buyer-initiated${cdf >= 0.7 ? `, with informed flow elevated (VPIN CDF ${fx(cdf)})` : ''}`);
+    }
+    const lf = specGroup();
+    const am = cot.sum?.stats.find((s) => s.group === 'assetMgr') ?? cot.sum?.stats.find((s) => s.group === 'commercial');
+    const re = cot.sum?.stats.find((s) => s.group === 'nonRept');
+    if (lf) parts.push(`${lf.group === 'levFunds' ? 'hedge funds' : 'large speculators'} are net ${lf.net >= 0 ? 'long' : 'short'} ${fmtNum(Math.abs(lf.net))} contracts (COT index ${fx(lf.cotIndex, 0)}; ${lf.weeklyChange >= 0 ? 'added' : 'cut'} ${fmtNum(Math.abs(lf.weeklyChange))} this week)`);
+    if (am) parts.push(`${am.group === 'assetMgr' ? 'asset managers' : 'commercial hedgers'} are net ${am.net >= 0 ? 'long' : 'short'} ${fmtNum(Math.abs(am.net))}`);
+    if (re) parts.push(`small traders net ${re.net >= 0 ? 'long' : 'short'} ${fmtNum(Math.abs(re.net))}`);
+    const inst = fprint?.reads.find(([, t]) => t === 'inst');
+    if (inst) parts.push(inst[0].charAt(0).toLowerCase() + inst[0].slice(1));
+    if (crowd.snap?.smartMinusCrowd !== undefined) parts.push(`top traders are ${crowd.snap.smartMinusCrowd >= 0 ? 'more long' : 'more short'} than the crowd by ${fx(Math.abs(crowd.snap.smartMinusCrowd), 1)} pts`);
+    return parts.length ? `${parts.join('; ')}.` : 'No participant data yet.';
+  };
+
+  const node = (title: string, value: string, sub: string, state: 'ok' | 'warn' | 'bad' | 'idle') => `<div class="stx-node stx-n-${state}"><small>${esc(title)}</small><b>${value}</b><span>${sub}</span></div>`;
+
+  const flowChart = () => {
+    const st = lab?.states.at(-1);
+    const d = lab?.decision;
+    const lf = specGroup();
+    const nodes: string[] = [];
+    nodes.push(
+      node(
+        '1 · Who is positioned',
+        lf ? (lf.net >= 0 ? 'Funds net long' : 'Funds net short') : crowd.snap?.topPositionLongPct !== undefined ? `${fx(crowd.snap.topPositionLongPct, 0)}% long` : cot.loading ? '…' : 'n/a',
+        lf ? `COT index ${fx(lf.cotIndex, 0)} · Δ ${sg(lf.weeklyChange)}` : crowd.snap ? 'top traders (crypto)' : esc(cot.root ? 'COT not loaded' : 'no COT market'),
+        lf || crowd.snap ? (lf && (lf.cotIndex >= 90 || lf.cotIndex <= 10) ? 'warn' : 'ok') : 'idle',
+      ),
+    );
+    const imb = bigImbalance();
+    nodes.push(node('2 · Who is trading now', Number.isFinite(imb) ? (imb > 0.15 ? 'Big buyers' : imb < -0.15 ? 'Big sellers' : 'Two-sided') : 'no tape', Number.isFinite(imb) ? `large-print imbalance ${imb >= 0 ? '+' : ''}${pc(imb)}${fprint && fprint.persistence > 0.1 ? ' · metaorder' : ''}${fprint && fprint.entropy < 0.9 ? ' · algo' : ''}` : 'needs live trades', Number.isFinite(imb) ? 'ok' : 'idle'));
+    if (st && d && lab) {
+      const al = alertLevel(st.cdf);
+      const mk = lab.market.medium ?? lab.market.short;
+      nodes.push(node('3 · What kind of market?', mk ? MARKET_LABEL[mk.kind] : '–', mk ? `100 buckets · ${pc(mk.confidence)} sure · held ${mk.age}` : '', mk ? (mk.kind === 'chop' ? 'bad' : mk.kind === 'drift' || mk.kind === 'squeeze' ? 'warn' : 'ok') : 'idle'));
+      nodes.push(node('4 · Is the flow informed?', `VPIN ${fx(st.vpin, 3)}`, `CDF ${fx(st.cdf)} · ${ALERT_TXT[al]}`, al >= 3 ? 'bad' : al >= 1 ? 'warn' : 'ok'));
+      nodes.push(node('5 · Is the market stable?', st.regime, `crash ${fx(st.crash)} · |λ| ${fx(lab.varSys?.rho, 3)}`, st.regime === 'explosive' || st.crash > 0.8 ? 'bad' : st.regime === 'steady' || st.crash > 0.5 ? 'warn' : 'ok'));
+      const nAct = lab.signals.filter((s) => s.signal !== 0).length;
+      const nW = lab.models.filter((m) => m.w > 0).length;
+      nodes.push(node('6 · What the models say', `net ${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}`, `${nAct} voting · ${nW} with a track record`, nW ? (Math.abs(d.netScore) >= 0.5 ? 'ok' : 'warn') : 'idle'));
+      nodes.push(node('7 · Any veto?', d.vetoes.length ? `${d.vetoes.length} veto${d.vetoes.length > 1 ? 'es' : ''}` : 'none', d.vetoes.length ? esc(d.vetoes[0]) : 'toxicity · crash · daily bias', d.vetoes.length ? 'bad' : 'ok'));
+      nodes.push(node('8 · Action', `<span class="stx-side stx-${d.side.toLowerCase()}">${d.side}</span>`, d.side !== 'FLAT' ? `${fmtP(d.entry)} · SL ${fmtP(d.stop)} · TP ${fmtP(d.target)}` : 'stand aside', d.side === 'FLAT' ? 'warn' : 'ok'));
+    } else nodes.push(node('3–8 · Market, flow, models', '…', esc(lab?.notes[0] ?? 'loading'), 'idle'));
+    return `<div class="stx-card stx-wide"><h4>Decision flow — from who is moving to what to do</h4><div class="stx-flow">${nodes.join('<i class="stx-arrow">➜</i>')}</div>
+<p class="stx-read"><b>Big players now:</b> ${esc(bigRead())}</p></div>`;
+  };
+
+  /** Follow-the-big-players playbook: situations → meaning → how to trade, the matching rows highlighted. */
+  const playbook = () => {
+    const st = lab?.states.at(-1);
+    const imb = bigImbalance();
+    const ret = flow?.tiers.find((t) => t.tier === 'retail')?.imbalance ?? 0;
+    const cdf = st?.cdf ?? NaN;
+    const lf = specGroup();
+    const rows: Array<[boolean, string, string, string]> = [
+      [imb > 0.15 && ret <= 0 && cdf > 0.7, 'Large prints buying, retail selling, VPIN CDF > 0.70', 'Informed accumulation: the big side lifts the offer while the crowd supplies', 'Follow LONG on the toxicity-momentum rule · stop 2σ of a bucket · exit when OFI flips for 2 buckets or the CDF drops below 0.50'],
+      [imb < -0.15 && ret >= 0 && cdf > 0.7, 'Large prints selling, retail buying, VPIN CDF > 0.70', 'Informed distribution into retail demand', 'Follow SHORT · same stop and exits · no new longs while the crash score is above 0.80'],
+      [cdf < 0.3, 'VPIN CDF < 0.30, flow two-sided', 'Benign flow: market makers are safe and prices mean-revert', 'Provide liquidity: fade |z| > 2 back to the mean · exit at once if the CDF rises above 0.70'],
+      [cdf > 0.95, 'VPIN CDF > 0.95', 'Extreme toxicity: liquidity providers are being run over (flash-crash conditions)', 'Flatten everything and stand aside · only the crash monitor may short'],
+      [st?.regime === 'explosive', 'VAR regime explosive', 'Toxicity is feeding volatility and itself', 'No mean reversion · momentum and toxicity trades at half size'],
+      [!!lf && (lf.cotIndex >= 90 || lf.cotIndex <= 10), 'Hedge funds at a 3-year positioning extreme (COT index ≥ 90 or ≤ 10)', 'A crowded trade with little fuel left in its direction', 'Do not chase their side · when their weekly change reverses, trade the unwind'],
+      [!!lf && !!cot.sum?.stats.find((s) => s.group === 'nonRept' && Math.sign(s.weeklyChange) !== Math.sign(lf.weeklyChange) && s.weeklyChange !== 0), 'Hedge funds and small traders moved opposite ways this week', 'Smart money vs the crowd', 'Lean with the funds’ weekly change for the daily bias; time entries with the flow rules above'],
+      ...(['rally', 'selloff', 'range', 'breakoutUp', 'breakoutDown', 'squeeze', 'chop'] as const).map((k): [boolean, string, string, string] => [lab?.market.medium?.kind === k || lab?.market.short?.kind === k, `Market state: ${MARKET_LABEL[k]}`, k === 'range' ? 'Two-sided auction between known edges' : k === 'rally' || k === 'selloff' ? 'One side is in control and price moves efficiently' : k === 'squeeze' ? 'Volatility is coiled before a move' : k === 'chop' ? 'High volatility without direction' : 'Price has left its range with expanding volatility', MARKET_PLAY[k]]),
+      [Number.isFinite(imb) && Math.abs(imb) < 0.15 && cdf >= 0.3 && cdf <= 0.7, 'Large prints two-sided, toxicity normal', 'No clear institutional footprint', 'Trade only models with a track record (weight > 0) · otherwise wait'],
+    ];
+    return `<div class="stx-card stx-wide"><h4>How to follow the big players — playbook (live rows highlighted)</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>When you see</th><th>It means</th><th>How to trade it</th></tr></thead><tbody>${rows
+      .map(([on, a, b, c]) => `<tr class="${on ? 'stx-live' : ''}"><td>${on ? '● ' : ''}${esc(a)}</td><td>${esc(b)}</td><td>${esc(c)}</td></tr>`)
+      .join('')}</tbody></table></div></div>`;
+  };
+
+  const tierRow = (t: TierFlow) =>
+    `<tr><td><b>${TIER_LABEL[t.tier]}</b></td><td>${t.tier === 'retail' ? `≤ ${fmtNum(flow!.cut.retail)}` : `≥ ${fmtNum(t.minSize)}`}</td><td>${t.count}</td><td class="stx-pos">${fmtNum(t.buy)}</td><td class="stx-neg">${fmtNum(t.sell)}</td><td class="${cls(t.net)}"><b>${sg(t.net)}</b></td><td class="${cls(t.imbalance)}">${t.imbalance >= 0 ? '+' : ''}${pc(t.imbalance)}</td><td>${pc(t.share)}</td><td>${fmtP(t.vwapBuy)}</td><td>${fmtP(t.vwapSell)}</td><td>${t.sweeps}</td><td>${Math.abs(t.imbalance) < 0.1 ? 'two-sided' : t.imbalance > 0 ? 'accumulating' : 'distributing'}</td></tr>`;
+
+  const participants = () => {
+    const tape = flow
+      ? `<table class="stx-t"><thead><tr><th>Participant (print size)</th><th>Size</th><th>Prints</th><th>Bought</th><th>Sold</th><th>Net</th><th>Imbalance</th><th>Volume share</th><th>Buy VWAP</th><th>Sell VWAP</th><th>Sweeps</th><th>Read</th></tr></thead><tbody>${flow.tiers.map(tierRow).join('')}</tbody></table><p class="stx-m">${esc(flowNote)}. Tiers by print size percentile (block ≥ p99, institutional ≥ p90, retail ≤ median). A proxy: large orders sliced into small prints (icebergs, algos) count in the smaller tiers.</p>`
+      : `<p class="stx-m">${esc(flowNote)}</p>`;
+    const cotHtml = cot.sum
+      ? `<table class="stx-t"><thead><tr><th>Trader group (${cot.sum.report})</th><th>Net contracts</th><th>% of OI</th><th>Weekly change</th><th>COT index (3 y)</th><th>Read</th></tr></thead><tbody>${cot.sum.stats
+          .map((s) => `<tr><td><b>${esc(GROUP_LABEL[s.group])}</b></td><td class="${cls(s.net)}">${sg(s.net)}</td><td>${fx(s.netPctOi, 1)}%</td><td class="${cls(s.weeklyChange)}">${sg(s.weeklyChange)}</td><td>${fx(s.cotIndex, 0)}</td><td>${s.cotIndex >= 90 ? 'most long in 3 y' : s.cotIndex <= 10 ? 'most short in 3 y' : s.weeklyChange > 0 ? 'adding longs' : s.weeklyChange < 0 ? 'adding shorts' : 'unchanged'}</td></tr>`)
+          .join('')}</tbody></table><p class="stx-m">${esc(cot.sum.market)} · report of ${esc(cot.sum.date)} (positions as of Tuesday, published Friday). ${cot.sum.notes.map(esc).join(' ')}${cot.err ? ` · ${esc(cot.err)}` : ''}</p>`
+      : cot.root
+        ? `<p class="stx-m">${cot.loading ? 'Loading the CFTC report…' : esc(cot.err ?? '')}</p>`
+        : `<p class="stx-m">No CFTC futures market maps to ${esc(sym || 'this symbol')}. COT covers index, FX, rates, metals, energy, grains and CME crypto futures (and the spot / CFD names that track them).</p>`;
+    const c = crowd.snap;
+    const crowdHtml = c
+      ? `<table class="stx-t"><tbody><tr><td>Top traders (by position) long</td><td><b>${fx(c.topPositionLongPct, 1)}%</b></td><td>All accounts (retail) long</td><td><b>${fx(c.crowdLongPct, 1)}%</b></td></tr><tr><td>Big money − crowd</td><td class="${cls(c.smartMinusCrowd ?? 0)}">${fx(c.smartMinusCrowd, 1)} pts</td><td>Funding (annualised)</td><td>${fx(c.fundingAnnualPct, 1)}%</td></tr><tr><td>Open interest 1 h / 4 h</td><td>${fx(c.oiChange1h, 2)}% / ${fx(c.oiChange4h, 2)}%</td><td>Taker buy ÷ sell (5 m)</td><td>${fx(c.takerBuySell5m, 2)}</td></tr></tbody></table><p class="stx-m">${c.notes.map(esc).join(' ')}</p>`
+      : crowd.err
+        ? `<p class="stx-m">Crowd data: ${esc(crowd.err)}</p>`
+        : '';
+    const TONE: Record<string, string> = { inst: '🏦', algo: '🤖', retail: '👥', info: 'ℹ' };
+    const fpHtml = fprint
+      ? `<table class="stx-t"><thead><tr><th>Measure</th><th>Value</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>Metaorder persistence</td><td><b>${fx(fprint.persistence)}</b></td><td>&gt; 0.10 = a large order being sliced (institution)</td></tr>
+<tr><td>Flow entropy</td><td><b>${fx(fprint.entropy)}</b></td><td>&lt; 0.90 = patterned execution algorithm; 1 = random crowd</td></tr>
+<tr><td>Runs clustering z</td><td><b>${fx(fprint.runsZ, 1)}</b></td><td>&lt; −2 = aggression in clusters (sweeps)</td></tr>
+<tr><td>Trade-burst clock</td><td><b>${fx(fprint.burst, 1)}×</b></td><td>&gt; 5 = algo / sweep bursts</td></tr>
+<tr><td>Round-lot share</td><td><b>${pc(fprint.roundShare)}</b></td><td>high = manual / simple algos · low = fragmented child orders</td></tr>
+<tr><td>Benford anomaly</td><td><b>${fx(fprint.benford)}</b></td><td>&gt; 0.10 = fixed-size bots or wash trading</td></tr>
+<tr><td>Kyle λ (avg print)</td><td><b>${fx(fprint.lambdaBp)} bp</b></td><td>price impact: high = thin book, moves come cheap</td></tr>
+</tbody></table><ul class="stx-reads">${fprint.reads.map(([t, k]) => `<li>${TONE[k]} ${esc(t)}</li>`).join('')}</ul><p class="stx-m">${fprint.n} prints. These measures predict how big the next move is, not its direction (the app's own test on 13.8 M Binance trades); use them to know who is in the market, and the decision table for the side.</p>`
+      : `<p class="stx-m">${esc(flowNote)}</p>`;
+    return `<div class="stx-card stx-wide"><h4>Who is trading right now — the tape by participant</h4><div class="stx-tw">${tape}</div></div>
+<div class="stx-card stx-wide"><h4>Who is behind the flow — algo &amp; institution fingerprint (Quantum Flow)</h4><div class="stx-tw">${fpHtml}</div></div>
+<div class="stx-grid"><div class="stx-card"><h4>Who is positioned — CFTC Commitments of Traders${cot.root ? ` (${esc(cot.root)})` : ''}</h4><div class="stx-tw">${cotHtml}</div><div class="stx-row"><label class="stx-file">Load a COT file (CSV) <input type="file" accept=".csv,.txt" data-st="cotFile"></label>${cotRows.length ? `<span class="stx-m">${cotRows.length} rows saved</span> <button type="button" data-st-act="cotClear">Forget file</button>` : ''}</div></div>
+${crowdHtml ? `<div class="stx-card"><h4>Crypto: big money vs the crowd</h4><div class="stx-tw">${crowdHtml}</div></div>` : ''}</div>`;
+  };
+
+  const decisionTable = () => {
+    const d = lab?.decision;
+    if (!d || !lab?.states.length) return '';
+    const o = lab.oos;
+    const kill = o && o.n >= o.minTrl && o.psr < 0.95;
+    return `<div class="stx-card stx-wide"><h4>Decision table — ${esc(sym)} · ${dt(d.t)}</h4><div class="stx-tw"><table class="stx-t stx-dec"><thead><tr><th>Action</th><th>Net score</th><th>Entry</th><th>Stop</th><th>Target</th><th>Time stop</th><th>Size</th><th>Vetoes</th><th>Reason</th></tr></thead><tbody><tr>
+<td><span class="stx-side stx-${d.side.toLowerCase()}">${d.side}</span></td><td class="${cls(d.netScore)}"><b>${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}</b></td><td>${fmtP(d.entry)}</td><td>${fmtP(d.stop)}</td><td>${fmtP(d.target)}</td><td>${d.timeStopBuckets} buckets ≈ ${fx(d.timeStopMin, 0)} min</td><td>${d.size ? fmtNum(d.size) : '–'}<div class="stx-m">${esc(d.sizeNote)}</div></td><td>${d.vetoes.length ? d.vetoes.map(esc).join('<br>') : 'none'}</td><td>${esc(d.reason)}</td></tr></tbody></table></div>
+<p class="stx-m">Exit on the first of: stop (2σ of a bucket) · target (z back to 0 for mean reversion, 2R otherwise) · time stop (2 × half-life) · the model's own exit · VPIN CDF > 0.95 (flatten) · daily loss limit. ${kill ? '<b class="stx-neg">Kill-switch: PSR < 0.95 after MinTRL observations — the combined strategy has not proven an edge on this market.</b> ' : ''}Signals only — no order is sent.</p></div>`;
+  };
+
+  const modelBoard = () => {
+    if (!lab?.signals.length) return '';
+    return `<div class="stx-card stx-wide"><h4>Model signals — weighted by their own PSR on the first ${pc(ML_DEFAULTS.trainShare)} of the history</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Model</th><th>Signal now</th><th>Why</th><th>Past signals</th><th>SR / bucket</th><th>PSR</th><th>Weight</th><th>Hit rate</th></tr></thead><tbody>${lab.signals
+      .map((s) => {
+        const m = lab!.models.find((x) => x.id === s.id)!;
+        return `<tr><td><b>${esc(MODEL_LABEL[s.id])}</b></td><td><span class="stx-side stx-${s.signal > 0 ? 'long' : s.signal < 0 ? 'short' : 'flat'}">${s.signal > 0 ? 'LONG' : s.signal < 0 ? 'SHORT' : 'FLAT'}</span></td><td>${esc(s.reason)}</td><td>${m.n}</td><td>${fx(m.sr, 3)}</td><td>${fx(m.psr)}</td><td>${m.w ? `<b>${fx(m.w)}</b>` : '0'}</td><td>${pc(m.winRate)}</td></tr>`;
+      })
+      .join('')}</tbody></table></div><p class="stx-m">A model counts only with 10+ past signals and PSR ≥ 0.50. Net score = Σ wᵢ·sᵢ ÷ Σ wᵢ; LONG at ≥ +0.50, SHORT at ≤ −0.50. Mean-reversion models switch off in an explosive regime or when the VPIN CDF is above 0.90.</p></div>`;
+  };
+
+  const regimeCard = () => {
+    const st = lab?.states.at(-1);
+    if (!st || !lab) return '';
+    const v = lab.varSys;
+    const m = lab.momentum;
+    return `<div class="stx-card"><h4>Regime &amp; filters</h4><table class="stx-t"><tbody>
+<tr><td>VAR(1) of |r| and log VPIN</td><td>${v ? `A = [${fx(v.a[0][0], 3)} ${fx(v.a[0][1], 3)}; ${fx(v.a[1][0], 3)} ${fx(v.a[1][1], 3)}]` : '–'}</td></tr>
+<tr><td>Eigenvalues · regime</td><td>${v ? `${fx(v.eig[0], 3)}, ${fx(v.eig[1], 3)} · <b class="${v.regime === 'explosive' ? 'stx-neg' : v.regime === 'steady' ? 'stx-warnt' : 'stx-pos'}">${v.regime}</b>` : '–'}</td></tr>
+<tr><td>Crash score (Ch. III)</td><td class="${st.crash > 0.8 ? 'stx-neg' : ''}"><b>${fx(st.crash)}</b> · range ${fx(st.rangeX, 1)}× normal</td></tr>
+<tr><td>Price z (${ML_DEFAULTS.zWindow} buckets)</td><td>${st.z >= 0 ? '+' : ''}${fx(st.z)} · mean ${fmtP(st.zMean)}</td></tr>
+<tr><td>Hurst · ADF p · half-life</td><td>${fx(st.hurst)} (${st.hurst < 0.45 ? 'mean-reverting' : st.hurst > 0.55 ? 'trending' : 'random walk'}) · ${fx(st.adfP, 3)} · ${Number.isFinite(st.halfLife) ? `${fx(st.halfLife, 1)} buckets` : '∞'}</td></tr>
+<tr><td>OFI (last ${ML_DEFAULTS.ofiWindow} buckets)</td><td class="${cls(st.ofi)}">${sg(st.ofi)} · ${st.ofiZ >= 0 ? '+' : ''}${fx(st.ofiZ, 1)}σ</td></tr>
+<tr><td>Momentum 1 / 3 / 6 / 12 m</td><td>${m.rets.map((r) => (r === undefined ? '–' : `<span class="${cls(r)}">${(r * 100).toFixed(1)}%</span>`)).join(' · ')} → <b>${m.vote >= 0 ? '+' : ''}${m.vote}</b>${m.n < 4 ? ` (${m.n} of 4 available)` : ''}</td></tr>
+</tbody></table></div>`;
+  };
+
+  const marketCard = () => {
+    const m = lab?.market;
+    if (!m || (!m.short && !m.medium && !m.daily)) return '';
+    const row = (name: string, x?: MarketState) =>
+      x
+        ? `<tr class="${x === (m.medium ?? m.short) ? 'stx-live' : ''}"><td><b>${name}</b></td><td><span class="stx-mk stx-mk-${x.kind}">${MARKET_LABEL[x.kind]}</span></td><td>${pc(x.confidence)}</td><td>${x.age} bars</td><td>${fx(x.efficiency)}</td><td class="${cls(x.trendT)}">${fx(x.trendT, 1)}</td><td class="${cls(x.movePct)}">${pc(x.movePct, 2)}</td><td>${fx(x.volRatio)}×</td><td>${fmtP(x.lo)} – ${fmtP(x.hi)}</td><td>${pc(x.pos)}</td><td>${esc(x.why)}</td></tr>`
+        : `<tr><td><b>${name}</b></td><td colspan="10" class="stx-m">not enough bars</td></tr>`;
+    const cur = m.medium ?? m.short;
+    return `<div class="stx-card stx-wide"><h4>Market state — range, rally, sell-off, breakout, squeeze or chop</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Horizon</th><th>State</th><th>Confidence</th><th>Held</th><th>Efficiency</th><th>Trend t</th><th>Move</th><th>Vol ratio</th><th>Range (lo – hi)</th><th>Position</th><th>Why</th></tr></thead><tbody>${row('Short · 20 buckets', m.short)}${row('Medium · 100 buckets', m.medium)}${row('Daily · 20 days', m.daily)}</tbody></table></div>${cur ? `<p class="stx-read"><b>How to trade a ${esc(MARKET_LABEL[cur.kind].toLowerCase())}:</b> ${esc(MARKET_PLAY[cur.kind])}.${m.daily && m.daily.kind !== cur.kind ? ` The daily picture is a ${esc(MARKET_LABEL[m.daily.kind].toLowerCase())}: trade intraday in its direction.` : ''}</p>` : ''}<p class="stx-m">Efficiency = |net move| ÷ path (Kaufman); trend t = log-price slope t-stat with an AR(1) correction (|t| > 2 = real trend); vol ratio = last fifth ÷ whole window (&lt; 0.6 squeeze, &gt; 1.5 expansion). Range edges exclude the last 10 % of bars so a breakout can show.</p></div>`;
+  };
+
+  const riskCard = () => {
+    const r = lab?.risk;
+    const st = lab?.states.at(-1);
+    if (!r || !st) return '';
+    return `<div class="stx-card"><h4>Risk per bucket</h4><table class="stx-t"><tbody>
+<tr><td>σ (one bucket)</td><td>${pc(r.sigma, 3)} · ${fmtP(st.sigma)}</td></tr>
+<tr><td>VaR 95 % historical</td><td>${pc(r.var95.hist, 3)} · ${fmtP(r.var95.hist * st.close)}</td></tr>
+<tr><td>VaR 95 % parametric / Cornish-Fisher</td><td>${pc(r.var95.param, 3)} / ${pc(r.var95.cf, 3)}</td></tr>
+<tr><td>CVaR 95 % (expected shortfall)</td><td>${pc(r.cvar95, 3)}</td></tr>
+<tr><td>Kelly f* = μ/σ² · capped</td><td>${fx(r.kelly, 3)} · ${fx(r.kellyCapped, 3)} (cap ${ML_DEFAULTS.kellyCap})</td></tr>
+<tr><td>Sizing inputs</td><td>equity ${fmtNum(U.equity)} · ${U.riskPct}% risk · $${cfg().pointValue} per point</td></tr>
+</tbody></table></div>`;
+  };
+
+  const scorecard = () => {
+    const o = lab?.oos;
+    if (!lab || !o) return '';
+    if (!o.trades) return `<div class="stx-card"><h4>Strategy scorecard — out of sample (last ${pc(1 - ML_DEFAULTS.trainShare)}, ${o.bars} buckets)</h4><p class="stx-m">The combined signal took no trades out of sample (every bucket FLAT), so there is no Sharpe, PSR or MinTRL to report. That is the honest answer: on this history no model earned a weight.</p></div>`;
+    const passes = o.n >= o.minTrl && o.psr >= 0.95;
+    return `<div class="stx-card"><h4>Strategy scorecard — out of sample (last ${pc(1 - ML_DEFAULTS.trainShare)}, ${o.bars} buckets)</h4><table class="stx-t"><tbody>
+<tr><td>Sharpe per bucket · annualised (${fmtNum(lab.bucketsPerYear)} buckets / yr)</td><td>${fx(o.sr, 3)} · <b>${fx(o.srAnn)}</b></td></tr>
+<tr><td>95 % band (non-normal SE)</td><td>${fx(o.ciLow, 3)} … ${fx(o.ciHigh, 3)}</td></tr>
+<tr><td>Skew · kurtosis</td><td>${fx(o.skew)} · ${fx(o.kurt)}</td></tr>
+<tr><td>PSR (SR* = 0)</td><td class="${o.psr >= 0.95 ? 'stx-pos' : 'stx-neg'}"><b>${fx(o.psr, 3)}</b></td></tr>
+<tr><td>MinTRL</td><td>${Number.isFinite(o.minTrl) ? `${fmtNum(o.minTrl)} buckets (≈ ${fx((o.minTrl / lab.bucketsPerYear) * 365, 1)} days) — have ${o.n}` : '∞ (no positive Sharpe)'}</td></tr>
+<tr><td>Position changes · hit rate · max drawdown</td><td>${o.trades} · ${pc(o.winRate)} · ${pc(o.maxDd, 1)}</td></tr>
+<tr><td>Verdict</td><td><b class="${passes ? 'stx-pos' : 'stx-neg'}">${passes ? 'PASSES (PSR ≥ 0.95 after MinTRL)' : o.n < o.minTrl ? 'not enough track record yet' : 'FAILS — kill-switch'}</b></td></tr>
+</tbody></table></div>`;
+  };
+
+  const bucketTable = () => {
+    if (!lab?.states.length) return '';
+    const rows = lab.states.slice(-20).reverse();
+    return `<div class="stx-card stx-wide"><h4>Last 20 volume buckets (V = ${fmtNum(lab.V)} · ≈ ${fx(lab.avgBucketMin, 1)} min each · ${lab.method === 'exact' ? 'exact aggressor split' : 'BVC split'})</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Closed</th><th>Close</th><th>Buy %</th><th>Bought</th><th>Sold</th><th>VPIN</th><th>CDF</th><th>Alert</th><th>z</th><th>OFI σ</th><th>Crash</th></tr></thead><tbody>${rows
+      .map((s) => {
+        const b = lab!.buckets[s.i];
+        const al = Number.isFinite(s.cdf) ? alertLevel(s.cdf) : 0;
+        return `<tr><td>${dt(s.t)}</td><td>${fmtP(s.close)}</td><td class="${cls(s.buyShare - 0.5)}">${pc(s.buyShare)}</td><td>${fmtNum(b.vBuy)}</td><td>${fmtNum(b.vSell)}</td><td>${fx(s.vpin, 3)}</td><td>${fx(s.cdf)}</td><td><span class="stx-pill ${ALERT_CLS[al]}">${ALERT_TXT[al]}</span></td><td>${fx(s.z)}</td><td>${fx(s.ofiZ, 1)}</td><td>${fx(s.crash)}</td></tr>`;
+      })
+      .join('')}</tbody></table></div></div>`;
+  };
+
+  const toxicityBoard = () => {
+    if (!board.length) return '';
+    const rows = [...board].sort((a, b) => (b.r?.states.at(-1)?.cdf ?? -1) - (a.r?.states.at(-1)?.cdf ?? -1));
+    const rmBtn = (s: string) => (s !== sym ? `<button type="button" data-st-rm="${esc(s)}" title="Remove">✕</button>` : '');
+    return `<div class="stx-card stx-wide"><h4>Live toxicity board — sorted by VPIN CDF</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Symbol</th><th>VPIN</th><th>CDF</th><th>Alert</th><th>Buy % (10 buckets)</th><th>Regime</th><th>Crash</th><th>z</th><th>Decision</th><th></th></tr></thead><tbody>${rows
+      .map((row) => {
+        const st = row.r?.states.at(-1);
+        if (!st) return `<tr><td><b>${esc(row.symbol)}</b></td><td colspan="8" class="stx-m">${esc(row.err ?? row.r?.notes[0] ?? 'loading…')}</td><td>${rmBtn(row.symbol)}</td></tr>`;
+        const al = alertLevel(st.cdf);
+        const last = row.r!.states.slice(-10);
+        const share = last.reduce((s, x) => s + x.buyShare, 0) / last.length;
+        const d = row.r!.decision;
+        return `<tr class="${al >= 2 ? 'stx-live' : ''}"><td><b>${esc(row.symbol)}</b>${row.symbol === sym ? ' <span class="stx-m">(chart)</span>' : ''}</td><td>${fx(st.vpin, 3)}</td><td><b>${fx(st.cdf)}</b></td><td><span class="stx-pill ${ALERT_CLS[al]}">${ALERT_TXT[al]}</span></td><td class="${cls(share - 0.5)}">${pc(share)}</td><td>${st.regime}</td><td>${fx(st.crash)}</td><td>${fx(st.z)}</td><td>${d ? `<span class="stx-side stx-${d.side.toLowerCase()}">${d.side}</span>` : '–'}</td><td>${rmBtn(row.symbol)}</td></tr>`;
+      })
+      .join('')}</tbody></table></div><div class="stx-row"><input type="text" placeholder="Add symbols (comma-separated, same feed)" data-st="watchAdd" style="width:260px"><button type="button" data-st-act="watchAdd">Add</button></div></div>`;
+  };
+
+  const normalityCard = () => {
+    if (!lab?.normality.length) return '';
+    return `<div class="stx-card"><h4>Why volume buckets — return normality by bar type</h4><table class="stx-t"><thead><tr><th>Bars</th><th>n</th><th>Skew</th><th>Kurtosis</th><th>Jarque-Bera</th></tr></thead><tbody>${lab.normality.map((r) => `<tr><td>${r.type}</td><td>${r.n}</td><td>${fx(r.skew)}</td><td>${fx(r.kurt, 1)}</td><td>${fmtNum(r.jb)}</td></tr>`).join('')}</tbody></table><p class="stx-m">Skew nearer 0, kurtosis nearer 3 and a smaller JB = closer to IID normal (the volume clock).</p></div>`;
+  };
+
+  const logCard = () => {
+    const rows = log
+      .filter((l) => !sym || l.symbol === sym)
+      .slice(-30)
+      .reverse();
+    return `<div class="stx-card stx-wide"><h4>Signal log${sym ? ` — ${esc(sym)}` : ''}</h4><div class="stx-tw stx-short"><table class="stx-t"><thead><tr><th>Time</th><th>Symbol</th><th>Decision</th><th>Net</th><th>Reason</th></tr></thead><tbody>${rows.length ? rows.map((l) => `<tr><td>${dt(l.ts)}</td><td>${esc(l.symbol)}</td><td><span class="stx-side stx-${esc(l.side.toLowerCase())}">${esc(l.side)}</span></td><td>${fx(l.score)}</td><td>${esc(l.reason)}</td></tr>`).join('') : '<tr><td colspan="5" class="stx-m">No decisions logged yet.</td></tr>'}</tbody></table></div></div>`;
+  };
+
+  const kpis = () => {
+    const st = lab?.states.at(-1);
+    const d = lab?.decision;
+    if (!st || !d || !lab) return '';
+    const al = alertLevel(st.cdf);
+    const k = (t: string, v: string, s: string, c = '') => `<div class="stx-k ${c}"><small>${t}</small><b>${v}</b><span>${s}</span></div>`;
+    const mv = lab.momentum.vote;
+    return `<div class="stx-kpis">${k('Action', d.side, `net ${d.netScore >= 0 ? '+' : ''}${fx(d.netScore)}`, `stx-k-${d.side.toLowerCase()}`)}${k('VPIN', fx(st.vpin, 3), `CDF ${fx(st.cdf)} · ${ALERT_TXT[al]}`, al >= 2 ? 'stx-k-short' : '')}${k('Flow now', pc(st.buyShare), 'buyer-initiated, last bucket', st.buyShare > 0.55 ? 'stx-k-long' : st.buyShare < 0.45 ? 'stx-k-short' : '')}${k('Market', lab.market.medium ? MARKET_LABEL[lab.market.medium.kind] : lab.market.short ? MARKET_LABEL[lab.market.short.kind] : '–', lab.market.daily ? `daily: ${MARKET_LABEL[lab.market.daily.kind]}` : '100 buckets', lab.market.medium?.kind === 'rally' || lab.market.medium?.kind === 'breakoutUp' ? 'stx-k-long' : lab.market.medium?.kind === 'selloff' || lab.market.medium?.kind === 'breakoutDown' ? 'stx-k-short' : '')}${k('Regime', st.regime, `crash ${fx(st.crash)}`, st.regime === 'explosive' ? 'stx-k-short' : '')}${k('Price z', `${st.z >= 0 ? '+' : ''}${fx(st.z)}`, `H ${fx(st.hurst)} · ADF p ${fx(st.adfP)}`)}${k('Daily bias', `${mv >= 0 ? '+' : ''}${mv}/4`, 'momentum vote', mv >= 3 ? 'stx-k-long' : mv <= -3 ? 'stx-k-short' : '')}${k('OOS PSR', lab.oos?.trades ? fx(lab.oos.psr) : '–', lab.oos?.trades ? `SR ${fx(lab.oos.srAnn)} / yr` : 'no trades out of sample')}</div>`;
+  };
+
+  function render() {
+    if (view.hidden) return;
+    const head = `<div class="stx-head"><h2>📊 Stats</h2><span class="stx-sym">${esc(sym || chartSym() || '—')}</span><span class="stx-m">${esc(kindNow())}</span>
+<label>History <select data-st="days">${[1, 2, 3, 5, 10, 20, 30].map((n) => `<option value="${n}" ${U.days === n ? 'selected' : ''}>${n} d</option>`).join('')}</select></label>
+<label>Buckets / day <select data-st="bucketsPerDay">${[25, 50, 100, 200].map((n) => `<option value="${n}" ${U.bucketsPerDay === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+<label>BVC <select data-st="bvcDist"><option value="normal" ${U.bvcDist === 'normal' ? 'selected' : ''}>Normal</option><option value="t" ${U.bvcDist === 't' ? 'selected' : ''}>Student-t</option></select></label>
+<label>Equity <input type="number" min="100" step="1000" data-st="equity" value="${U.equity}" style="width:90px"></label>
+<label>Risk % <input type="number" min="0.05" step="0.25" data-st="riskPct" value="${U.riskPct}" style="width:56px"></label>
+<label><input type="checkbox" data-st="auto" ${U.auto ? 'checked' : ''}> Auto 60 s</label>
+<button type="button" class="stx-go" data-st-act="refresh" ${busy ? 'disabled' : ''}>${busy ? 'Loading…' : '↻ Refresh'}</button><button type="button" data-st-act="close" title="Close (Esc)">✕</button></div>`;
+    const info = `<div class="stx-status">${esc(status || [srcNote, lab ? `${lab.buckets.length} buckets` : '', ...(lab?.notes ?? []), updated ? `updated ${tm(updated)}` : ''].filter(Boolean).join(' · '))}</div>`;
+    const ready = !!lab?.states.length;
+    const body = ready
+      ? `${kpis()}${flowChart()}${marketCard()}${decisionTable()}${participants()}${playbook()}${modelBoard()}<div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${toxicityBoard()}${bucketTable()}${logCard()}`
+      : `${flowChart()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
+    const scroll = view.querySelector('.stx-body')?.scrollTop ?? 0;
+    const active = document.activeElement as HTMLElement | null;
+    const focusKey = active && view.contains(active) ? active.dataset.st : undefined;
+    view.innerHTML = `${head}${info}<div class="stx-body">${body}</div>`;
+    const b = view.querySelector('.stx-body');
+    if (b) b.scrollTop = scroll;
+    if (focusKey) view.querySelector<HTMLElement>(`[data-st="${focusKey}"]`)?.focus();
+  }
+
+  const onView = (e: Event) => {
+    const t = e.target as HTMLElement;
+    const act = t.closest<HTMLElement>('[data-st-act]')?.dataset.stAct;
+    if (e.type === 'click' && act) {
+      if (act === 'close') view.hidden = true;
+      else if (act === 'refresh') void refresh();
+      else if (act === 'cotClear') {
+        cotRows = [];
+        try {
+          localStorage.removeItem(COT_KEY);
+        } catch {
+          /* ignore */
+        }
+        void loadCot().then(render);
+      } else if (act === 'watchAdd') {
+        const add = (view.querySelector<HTMLInputElement>('[data-st="watchAdd"]')?.value ?? '')
+          .split(/[,\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        U.watch = [...new Set([...U.watch, ...add])].slice(0, 12);
+        saveUi();
+        void refresh();
+      }
+      return;
+    }
+    const rm = t.closest<HTMLElement>('[data-st-rm]')?.dataset.stRm;
+    if (e.type === 'click' && rm) {
+      U.watch = U.watch.filter((s) => s !== rm);
+      board = board.filter((r) => r.symbol !== rm);
+      saveUi();
+      render();
+      return;
+    }
+    const k = t.dataset.st;
+    if (e.type !== 'change' || !k) return;
+    if (k === 'cotFile') {
+      const f = (t as HTMLInputElement).files?.[0];
+      if (!f) return;
+      void f.text().then((txt) => {
+        try {
+          cotRows = parseCot(txt);
+          try {
+            localStorage.setItem(COT_KEY, txt);
+          } catch {
+            /* too big to keep: used for this session only */
+          }
+          void loadCot().then(render);
+        } catch (err) {
+          cot.err = (err as Error).message;
+          render();
+        }
+      });
+      return;
+    }
+    const v = (t as HTMLInputElement).value;
+    if (k === 'days' || k === 'bucketsPerDay' || k === 'equity' || k === 'riskPct') {
+      const n = Number(v);
+      if (!(Number.isFinite(n) && n > 0)) return;
+      U[k] = n;
+    } else if (k === 'bvcDist') U.bvcDist = v === 't' ? 't' : 'normal';
+    else if (k === 'auto') U.auto = (t as HTMLInputElement).checked;
+    else return;
+    saveUi();
+    if (k !== 'auto') void refresh();
+  };
+  view.addEventListener('click', onView);
+  view.addEventListener('change', onView);
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !view.hidden && !(e.target as HTMLElement).closest?.('input,select,textarea')) view.hidden = true;
+  });
+  const openView = () => {
+    place();
+    view.hidden = false;
+    render();
+    if (!busy && (!lab || sym !== chartSym() || Date.now() - updated > 60_000)) void refresh();
+  };
+  setInterval(() => {
+    if (!view.hidden && U.auto && !busy && Date.now() - updated > 60_000) void refresh();
+  }, 5_000);
+
+  if (!document.getElementById('stx-style')) {
+    const st = document.createElement('style');
+    st.id = 'stx-style';
+    st.textContent = `#stView{position:fixed;left:0;right:0;bottom:0;z-index:9000;background:var(--bg);color:var(--text);display:flex;flex-direction:column;border-top:1px solid var(--border);font-size:12px}
+#stView[hidden]{display:none}
+.stx-head{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}.stx-head h2{margin:0;font-size:16px}.stx-head label{display:inline-flex;gap:4px;align-items:center;color:var(--muted)}
+.stx-head select,.stx-head input{font-size:12px}.stx-sym{font-weight:700;font-size:14px}.stx-go{background:var(--accent);color:#1a1205;border:0;border-radius:4px;padding:4px 12px;font-weight:700;cursor:pointer;margin-left:auto}
+.stx-status{padding:5px 14px;color:var(--muted);font-size:11px;border-bottom:1px solid var(--border)}
+.stx-body{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.stx-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.stx-k{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.stx-k small{color:var(--muted);text-transform:uppercase;letter-spacing:.05em;font-size:10px}.stx-k b{font-size:20px;font-variant-numeric:tabular-nums}.stx-k span{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stx-k-long b{color:#26a69a}.stx-k-short b{color:#ef5350}.stx-k-flat b{color:var(--muted)}
+.stx-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px}
+.stx-card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0}.stx-card h4{margin:0 0 8px;font-size:12px;letter-spacing:.02em}
+.stx-tw{overflow:auto;max-height:440px}.stx-short{max-height:260px}
+.stx-t{border-collapse:collapse;width:100%}.stx-t th{position:sticky;top:0;background:var(--panel);text-align:left;color:var(--muted);font-weight:500;border-bottom:1px solid var(--border);padding:4px 6px;white-space:nowrap}
+.stx-t td{border-bottom:1px solid var(--border);padding:4px 6px;font-variant-numeric:tabular-nums;vertical-align:top}.stx-dec td{white-space:normal}
+.stx-t tr.stx-live td{background:rgba(242,183,5,.10)}
+.stx-pos{color:#26a69a}.stx-neg{color:#ef5350}.stx-warnt{color:#ffb74d}.stx-m{color:var(--muted);font-size:11px;margin:6px 0 0}
+.stx-side{display:inline-block;border-radius:4px;padding:1px 8px;font-weight:700;font-size:11px;letter-spacing:.04em}.stx-long{background:rgba(38,166,154,.18);color:#26a69a}.stx-short{background:rgba(239,83,80,.18);color:#ef5350}.stx-flat{background:rgba(138,147,166,.18);color:var(--muted)}
+.stx-pill{border-radius:999px;padding:0 7px;font-size:10px}.stx-ok{background:rgba(38,166,154,.15);color:#26a69a}.stx-warn{background:rgba(255,183,77,.18);color:#ffb74d}.stx-hot{background:rgba(255,138,101,.2);color:#ff8a65}.stx-bad{background:rgba(239,83,80,.2);color:#ef5350}
+.stx-flow{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap}.stx-arrow{align-self:center;color:var(--muted);font-style:normal;font-size:14px}
+.stx-node{flex:1 1 140px;min-width:130px;border:1px solid var(--border);border-left-width:4px;border-radius:8px;padding:7px 9px;display:flex;flex-direction:column;gap:2px;background:var(--bg)}
+.stx-node small{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.04em}.stx-node b{font-size:15px}.stx-node span{color:var(--muted);font-size:11px}
+.stx-n-ok{border-left-color:#26a69a}.stx-n-warn{border-left-color:#ffb74d}.stx-n-bad{border-left-color:#ef5350}.stx-n-idle{border-left-color:var(--border)}
+.stx-read{margin:10px 0 0;font-size:12px;line-height:1.5}
+.stx-mk{border-radius:4px;padding:1px 7px;font-weight:600;font-size:11px;background:rgba(138,147,166,.18)}.stx-mk-rally,.stx-mk-breakoutUp{background:rgba(38,166,154,.18);color:#26a69a}.stx-mk-selloff,.stx-mk-breakoutDown{background:rgba(239,83,80,.18);color:#ef5350}.stx-mk-range{background:rgba(91,141,239,.18);color:#5b8def}.stx-mk-squeeze{background:rgba(255,183,77,.18);color:#ffb74d}.stx-mk-chop{background:rgba(171,71,188,.18);color:#ba68c8}
+.stx-reads{margin:8px 0 0;padding-left:4px;list-style:none;display:flex;flex-direction:column;gap:3px}
+.stx-row{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}.stx-file{display:inline-flex;gap:6px;align-items:center;color:var(--muted)}
+.stx-wide{grid-column:1/-1}
+@media (max-width:700px){.stx-grid{grid-template-columns:1fr}.stx-node{flex-basis:100%}.stx-arrow{transform:rotate(90deg)}}`;
+    document.head.append(st);
+  }
+
+  // ── Ribbon tab ──
+  const pane = document.querySelector<HTMLElement>('[data-rpane="stats"]');
+  if (pane) {
+    pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="stOpenBtn" title="The no-chart desk: who is positioned, who is trading, toxicity, regime, models and the decision"><span>📊</span>Desk</button><button class="rbig" id="stRefBtn" title="Reload and recompute"><span>↻</span>Refresh</button></div><div class="rcap">Stats</div></div>
+<div class="rgroup"><div class="rcol"><span class="stx-m" style="max-width:360px;display:block;white-space:normal">VPIN toxicity, institutional vs retail flow, COT positioning, VAR regime, PSR-weighted models and a decision table (López de Prado's Microstructure Lab). Signals only.</span></div><div class="rcap">About</div></div>`;
+    pane.querySelector('#stOpenBtn')?.addEventListener('click', openView);
+    pane.querySelector('#stRefBtn')?.addEventListener('click', () => {
+      if (view.hidden) openView();
+      else void refresh();
+    });
+  }
+}
