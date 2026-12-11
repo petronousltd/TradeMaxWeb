@@ -817,9 +817,12 @@ export function runLab(bars: readonly MlBar[], dailyCloses: readonly number[] = 
   const target = dir === 0 ? NaN : mr ? st.zMean : st.close + dir * 2 * stopDist;
   // Size = min(1 %-risk size, capped-Kelly size), halved in the 0.80–0.90 toxicity band.
   const riskSize = stopDist > 0 ? (cfg.equity * cfg.riskPct) / (stopDist * cfg.pointValue) : 0;
-  const kellySize = risk && st.close > 0 ? (Math.abs(risk.kellyCapped) * cfg.equity) / (st.close * cfg.pointValue) : riskSize;
-  let size = Math.min(riskSize, kellySize || riskSize);
-  let sizeNote = `min(1 % risk ${fmtNum(riskSize)}, Kelly ${fmtNum(kellySize)})`;
+  const fx2 = (x: number) => (x >= 0 ? '+' : '') + x.toFixed(2);
+  // Kelly is signed by the drift: only the side the drift favours gets a Kelly size; against it Kelly says do not bet.
+  const kf = risk ? dir * risk.kellyCapped : NaN;
+  const kellySize = Number.isFinite(kf) && st.close > 0 ? (Math.max(0, kf) * cfg.equity) / (st.close * cfg.pointValue) : riskSize;
+  let size = Math.min(riskSize, kellySize);
+  let sizeNote = !dir ? 'no position' : kf <= 0 ? `Kelly ${fx2(risk!.kellyCapped)} is against this side: size 0` : `min(1 % risk ${fmtNum(riskSize)}, Kelly ${fmtNum(kellySize)})`;
   if (st.cdf >= cfg.alerts[0] && st.cdf < cfg.alerts[1]) {
     size /= 2;
     sizeNote += ' ÷ 2 (VPIN CDF 0.80–0.90)';
