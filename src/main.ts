@@ -944,6 +944,16 @@ lazyMounts.push(import('./ui/leadLagMount').then((m) => m.mountLeadLag({ app }))
 lazyMounts.push(import('./ui/fxVenuesMount').then((m) => m.mountFxVenues({ app })));
 import { mountLiquidityMap } from './ui/liquidityMapMount';
 mountLiquidityMap({ app, chart });
+import { mountRestingLiquidity } from './ui/restingLiquidityMount';
+mountRestingLiquidity({ app, chart });
+import { mountTapeBubbles } from './ui/tapeBubblesMount';
+mountTapeBubbles({ app, chart });
+import { mountTrendCloud } from './ui/trendCloudMount';
+mountTrendCloud({ app, chart });
+import { mountStopsIcebergsPane } from './ui/stopsIcebergsPaneMount';
+mountStopsIcebergsPane({ app, chart });
+import { mountPatternTrader } from './ui/patternTraderMount';
+mountPatternTrader({ app, chart });
 lazyMounts.push(import('./ui/liquidityScanMount').then((m) => m.mountLiquidityScan({ app })));
 import { mountTmScanners } from './ui/tmScannerMount';
 mountTmScanners({ app, chart });

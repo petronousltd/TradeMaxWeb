@@ -1489,3 +1489,152 @@ export function seasonality(bars: ReadonlyArray<{ t: number; c: number }>, by: '
       return { key, n, mean, hit: xs.filter((x) => x > 0).length / n, t: sd > 0 ? mean / (sd / Math.sqrt(n)) : NaN };
     });
 }
+
+// ── Relative value: pair spread, hedge ratio, cointegration (RV / HS) ──
+
+export interface PairStat {
+  n: number;
+  /** Hedge ratio: log A ≈ α + β log B (OLS on the window). */
+  beta: number;
+  /** Spread z-score now (spread − mean) / sd over the window. */
+  z: number;
+  /** Engle-Granger: Dickey-Fuller t-statistic of the spread (more negative = more mean-reverting). */
+  adfT: number;
+  /** Cointegrated at about 5 % (t < −3.37, two-variable Engle-Granger critical value). */
+  coint: boolean;
+  /** Mean-reversion half-life of the spread, in bars (NaN when it does not revert). */
+  halfLife: number;
+  /** Correlation of the log returns. */
+  corr: number;
+}
+
+/** Pair statistics on the last `n` aligned closes of two series (aligned on their latest close). */
+export function pairStats(a: readonly number[], b: readonly number[], n = 120): PairStat | undefined {
+  const len = Math.min(n, a.length, b.length);
+  if (len < 30) return undefined;
+  const la = a.slice(-len).map(Math.log);
+  const lb = b.slice(-len).map(Math.log);
+  if (la.some((x) => !Number.isFinite(x)) || lb.some((x) => !Number.isFinite(x))) return undefined;
+  const mean = (x: number[]) => x.reduce((s, v) => s + v, 0) / x.length;
+  const ma = mean(la);
+  const mb = mean(lb);
+  let sab = 0;
+  let sbb = 0;
+  for (let i = 0; i < len; i++) {
+    sab += (la[i] - ma) * (lb[i] - mb);
+    sbb += (lb[i] - mb) ** 2;
+  }
+  if (!(sbb > 0)) return undefined;
+  const beta = sab / sbb;
+  const alpha = ma - beta * mb;
+  const sp = la.map((x, i) => x - alpha - beta * lb[i]);
+  const ms = mean(sp);
+  const sd = Math.sqrt(sp.reduce((s, v) => s + (v - ms) ** 2, 0) / (len - 1));
+  const z = sd > 0 ? (sp[len - 1] - ms) / sd : NaN;
+  // Dickey-Fuller on the spread: Δs_t = γ s_{t−1} + e (no constant: the OLS spread has mean 0).
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 1; i < len; i++) {
+    sxy += sp[i - 1] * (sp[i] - sp[i - 1]);
+    sxx += sp[i - 1] ** 2;
+  }
+  const g = sxx > 0 ? sxy / sxx : 0;
+  let sse = 0;
+  for (let i = 1; i < len; i++) sse += (sp[i] - sp[i - 1] - g * sp[i - 1]) ** 2;
+  const se = Math.sqrt(sse / (len - 2) / sxx);
+  const adfT = se > 0 ? g / se : NaN;
+  // γ ≤ −1: the spread flips sign every bar (reverts within one bar).
+  const halfLife = g <= -1 ? 1 : g < 0 ? Math.max(1, -Math.log(2) / Math.log(1 + g)) : NaN;
+  const ra: number[] = [];
+  const rb: number[] = [];
+  for (let i = 1; i < len; i++) {
+    ra.push(la[i] - la[i - 1]);
+    rb.push(lb[i] - lb[i - 1]);
+  }
+  const mra = mean(ra);
+  const mrb = mean(rb);
+  let c1 = 0;
+  let c2 = 0;
+  let c3 = 0;
+  for (let i = 0; i < ra.length; i++) {
+    c1 += (ra[i] - mra) * (rb[i] - mrb);
+    c2 += (ra[i] - mra) ** 2;
+    c3 += (rb[i] - mrb) ** 2;
+  }
+  return { n: len, beta, z, adfT, coint: adfT < -3.37, halfLife, corr: c2 > 0 && c3 > 0 ? c1 / Math.sqrt(c2 * c3) : NaN };
+}
+
+// ── Economic surprise index per currency (like the Citi Economic Surprise Index) ──
+
+export interface SurpriseObs {
+  ts: number;
+  currency: string;
+  /** +1 better than forecast, −1 worse, 0 in line. */
+  sign: 1 | -1 | 0;
+  /** Impact weight (High 3, Medium 1). */
+  w: number;
+}
+
+/** Impact-weighted, exponentially decayed mean of surprise signs per currency (−1 … +1), with the count used. */
+export function surpriseIndex(obs: readonly SurpriseObs[], now: number, halfLifeDays = 7, maxDays = 30): Array<{ currency: string; index: number; n: number }> {
+  const acc = new Map<string, { num: number; den: number; n: number }>();
+  for (const o of obs) {
+    const age = (now - o.ts) / 86_400_000;
+    if (age < 0 || age > maxDays || !(o.w > 0)) continue;
+    const k = o.w * Math.pow(0.5, age / halfLifeDays);
+    const a = acc.get(o.currency) ?? { num: 0, den: 0, n: 0 };
+    a.num += k * o.sign;
+    a.den += k;
+    a.n++;
+    acc.set(o.currency, a);
+  }
+  return [...acc.entries()].map(([currency, a]) => ({ currency, index: a.den ? a.num / a.den : 0, n: a.n })).sort((x, y) => y.index - x.index);
+}
+
+// ── Policy-rate path from Fed funds futures (like WIRP / FedWatch) ──
+
+export const FUT_MONTH_CODE = ['F', 'G', 'H', 'J', 'K', 'M', 'N', 'Q', 'U', 'V', 'X', 'Z'];
+
+export interface RatePathRow {
+  /** First day of the contract month (UTC ms). */
+  month: number;
+  /** Implied average rate for the month, % (100 − price). */
+  rate: number;
+  /** Change vs the current effective rate, basis points. */
+  bp: number;
+  /** The same in 25 bp moves (negative = cuts). */
+  moves: number;
+}
+
+/** Implied monthly path: each Fed funds future settles on 100 − the month's average effective rate. */
+export function ratePath(quotes: ReadonlyArray<{ month: number; price: number }>, effr: number): RatePathRow[] {
+  return quotes
+    .filter((q) => q.price > 50 && q.price < 100)
+    .sort((a, b) => a.month - b.month)
+    .map((q) => {
+      const rate = 100 - q.price;
+      const bp = (rate - effr) * 100;
+      return { month: q.month, rate, bp, moves: bp / 25 };
+    });
+}
+
+/**
+ * FedWatch method for a meeting inside a contract month: the month's average = (d·pre + (N−d)·post) / N, so
+ * post = (N·avg − d·pre) / (N − d). Returns the implied post-meeting rate and the probability of each outcome in
+ * 25 bp steps (the nearest two steps around the implied move).
+ */
+export function meetingOdds(monthAvg: number, preRate: number, meetingDay: number, daysInMonth: number): { post: number; moveBp: number; outcomes: Array<{ bp: number; p: number }> } | undefined {
+  const N = daysInMonth;
+  const d = meetingDay - 1;
+  if (!(N > 0) || d < 0 || d >= N - 1) return undefined;
+  const post = (N * monthAvg - d * preRate) / (N - d);
+  const moveBp = (post - preRate) * 100;
+  const lo = Math.floor(moveBp / 25) * 25;
+  const hi = lo + 25;
+  const pHi = (moveBp - lo) / 25;
+  const outcomes = [
+    { bp: lo, p: 1 - pHi },
+    { bp: hi, p: pHi },
+  ].filter((o) => o.p > 0.005);
+  return { post, moveBp, outcomes };
+}

@@ -22,6 +22,8 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'api-gateway.hz.vestmarkets.com': 'vest',
   // CFTC Commitments of Traders history files (cftc.gov/files/dea/history/*.zip) send no CORS header (verified 2026-12-11).
   'www.cftc.gov': 'cftc',
+  // Fed funds futures quotes for the Stats rate path (v8/finance/spark), no CORS header (verified 2026-12-12).
+  'query1.finance.yahoo.com': 'yahoo',
 };
 
 import { IS_WEB } from '../web/flags';

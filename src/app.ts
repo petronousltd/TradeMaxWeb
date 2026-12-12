@@ -849,6 +849,7 @@ export class OrderflowApp {
     this.liquidity.ingest(this.depthSales.onBook(b));
     this.liquidity.onBook(b, false); // persistence only; the diff above already counted add/pull
     const ice = this.icebergs?.onBook(b);
+    if (ice) this.flowSignal({ ts: ice.ts, kind: 'ice', v: (ice.side === 'bid' ? 1 : -1) * ice.executed, price: ice.price });
     if (ice) this.detectorMark(ice.ts, ice.price, '#80deea', `iceberg ~${ice.hiddenEstimate.toFixed(2)} hidden`, 'signal');
     for (const w of this.wallPulls?.onBook(b) ?? []) {
       // Spoof = a wall pulled as price came near it; a far-away pull is only marked, never logged.
@@ -872,12 +873,24 @@ export class OrderflowApp {
     if (!replay) this.wallPulls?.onTrade(t);
     if (ice) this.detectorMark(ice.ts, ice.price, '#80deea', `iceberg ${ice.side} ×${ice.refills} refills`, 'signal');
     const run = this.stopRuns?.onTrade(t);
+    if (run) this.flowSignal({ ts: run.ts, kind: 'stop', v: (run.direction === 'up' ? 1 : -1) * run.volume, price: run.extreme });
     if (run) this.detectorMark(run.ts, run.extreme, '#ffab40', `stop run ${run.direction} (${run.levels} lvls)`, 'warn');
     const pt = this.powerTrades?.onTrade(t);
     if (pt) this.detectorMark(pt.end, pt.vwap, pt.side === 'buy' ? '#69f0ae' : '#ff8a80', `power ${pt.side} ${Math.round(pt.multiple)}×`, undefined);
   }
 
+  /**
+   * Signed iceberg / stop-run flow for the Icebergs & Stops pane: ice v = +executed into a bid iceberg (hidden buyer),
+   * − into an ask iceberg; stop v = +volume of a buy-stop run (up), − of a sell-stop run (down). Last 5000 kept.
+   */
+  readonly flowSignals: Array<{ ts: number; kind: 'ice' | 'stop'; v: number; price: number }> = [];
+
   private readonly lastDetectorLog = new Map<string, number>();
+
+  private flowSignal(x: { ts: number; kind: 'ice' | 'stop'; v: number; price: number }): void {
+    this.flowSignals.push(x);
+    if (this.flowSignals.length > 5000) this.flowSignals.splice(0, this.flowSignals.length - 5000);
+  }
 
   /** Marker every time; log entry at most once per 30 s per detector kind (keeps the log readable). */
   private detectorMark(ts: number, price: number, color: string, label: string, level: StrategyEvent['level'] | undefined): void {

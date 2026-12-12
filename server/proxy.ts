@@ -16,6 +16,7 @@ export const XREST_HOSTS: Record<string, string> = {
   weltrade: 'weltradecharts.com',
   vest: 'api-gateway.hz.vestmarkets.com',
   cftc: 'www.cftc.gov',
+  yahoo: 'query1.finance.yahoo.com',
 };
 
 /** Upstream URL for a proxied path, or undefined (exported for tests). */

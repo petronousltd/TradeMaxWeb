@@ -24,7 +24,7 @@ import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { enableSectionWindows } from './sectionWindows';
 import { popOutTab } from './tabPopout';
-import { alertLevel, detectTrap, TRAP_LABEL, type Trap, type TrapMode, corrMatrix, volCone, seasonality, dailySigma, tradeSetup, type TradeSetup, type HorizonRow, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
+import { alertLevel, pairStats, surpriseIndex, ratePath, meetingOdds, FUT_MONTH_CODE, type SurpriseObs, detectTrap, TRAP_LABEL, type Trap, type TrapMode, corrMatrix, volCone, seasonality, dailySigma, tradeSetup, type TradeSetup, type HorizonRow, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
 const LOG_KEY = 'trademax.stats.log.v1';
@@ -245,11 +245,39 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
     }, 300);
   };
   /** Runs the engine on every asset in scope, 3 at a time; results stay until the next scan. */
-  const runScan = async () => {
+  /** Peers for CORR / RV when the scanner has too few assets: the most active symbols of the same market (else all), plus my list. */
+  const peerSymbols = (): string[] => {
+    const mine = feedSyms.list.find((x) => x.symbol === sym)?.market || 'other';
+    const same = feedSyms.list.filter((x) => (x.market || 'other') === mine && x.symbol !== sym);
+    const pool = same.length >= 3 ? same : feedSyms.list.filter((x) => x.symbol !== sym);
+    const top = [...pool].sort((a, b) => (b.quoteVolume ?? b.activity ?? 0) - (a.quoteVolume ?? a.activity ?? 0)).slice(0, 12).map((x) => x.symbol);
+    return [...new Set([sym, ...U.watch, ...top])].filter(Boolean);
+  };
+  /** Peers already requested for this symbol (auto-load once per symbol). */
+  let peersFor = '';
+  const needPeers = () => board.filter((b) => b.symbol !== sym && (b.closes?.length ?? 0) >= 30).length < 2;
+  const loadPeers = () => {
+    peersFor = sym;
+    void runScan(peerSymbols());
+  };
+  const autoPeers = () => {
+    if (peersFor === sym || !needPeers() || !feedSyms.list.length) return;
+    // Mark first: a rescan started meanwhile (scope change, refresh) then keeps the peers instead of dropping them.
+    peersFor = sym;
+    setTimeout(() => void runScan(peerSymbols()), 50);
+  };
+  const peersMsg = (what: string) =>
+    scan.running
+      ? `<p class="stx-m">Loading daily history for ${scan.total} peer assets… ${scan.done}/${scan.total}</p>`
+      : !feedSyms.list.length
+        ? `<p class="stx-m">Waiting for this feed's symbol list to load peers for ${what}…</p>`
+        : `<p class="stx-m">${what} needs other assets with daily history. <button type="button" data-st-act="peers">Load peers (same market)</button> or add assets to the scanner.</p>`;
+  const runScan = async (override?: string[]) => {
     scanCtl?.abort();
     const ctlS = new AbortController();
     scanCtl = ctlS;
-    const list = scanSymbols();
+    const own = scanSymbols();
+    const list = override ?? (peersFor === sym && own.length < 3 ? peerSymbols() : own);
     const old = new Map(board.map((b) => [b.symbol, b]));
     board = list.map((x) => (x === sym ? { symbol: x, r: lab, closes: dailyCloses, bars: lastBars } : (old.get(x) ?? { symbol: x })));
     const todo = list.filter((x) => x !== sym);
@@ -287,6 +315,43 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
     effect?: 1 | -1 | 0;
   }
   let news: { rows: NewsRow[]; err?: string; none?: string; loading?: boolean } = { rows: [] };
+  /** Every released number in the calendar (all currencies), for the surprise index. */
+  let surpriseObs: SurpriseObs[] = [];
+  /** Upcoming FOMC decision from the calendar (for the next-meeting odds). */
+  let fomcNext: number | undefined;
+  // ── WIRP: Fed funds futures path (Yahoo spark quotes) + the effective rate (New York Fed) ──
+  let rates: { at: number; loading?: boolean; err?: string; effr?: number; effrDate?: string; target?: [number, number]; quotes: Array<{ month: number; price: number; sym: string }> } = { at: 0, quotes: [] };
+  const loadRates = async () => {
+    if (rates.loading || Date.now() - rates.at < 30 * 60_000) return;
+    rates = { ...rates, loading: true };
+    try {
+      const fr = await fetch('https://markets.newyorkfed.org/api/rates/unsecured/effr/last/1.json', { signal: AbortSignal.timeout(15_000) });
+      const fj = (await fr.json()) as { refRates?: Array<{ percentRate: number; effectiveDate: string; targetRateFrom?: number; targetRateTo?: number }> };
+      const e = fj.refRates?.[0];
+      if (!e) throw new Error('New York Fed: no EFFR');
+      const now = new Date();
+      const months: Array<{ month: number; sym: string }> = [];
+      for (let i = 0; i < 13; i++) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1));
+        months.push({ month: d.getTime(), sym: `ZQ${FUT_MONTH_CODE[d.getUTCMonth()]}${String(d.getUTCFullYear() % 100).padStart(2, '0')}.CBT` });
+      }
+      const r = await publicFetch(`https://query1.finance.yahoo.com/v8/finance/spark?symbols=${months.map((m) => m.sym).join(',')}&range=1d&interval=1d`, { signal: AbortSignal.timeout(20_000) });
+      if (!r.ok) throw new Error(`futures quotes answered ${r.status}`);
+      const j = (await r.json()) as Record<string, { close?: Array<number | null>; chartPreviousClose?: number }>;
+      const quotes = months
+        .map((m) => {
+          const q = j[m.sym];
+          const px = q?.close?.filter((x): x is number => typeof x === 'number').at(-1) ?? q?.chartPreviousClose;
+          return { ...m, price: Number(px) };
+        })
+        .filter((q) => Number.isFinite(q.price));
+      if (!quotes.length) throw new Error('no Fed funds futures quotes');
+      rates = { at: Date.now(), effr: e.percentRate, effrDate: e.effectiveDate, target: e.targetRateFrom !== undefined && e.targetRateTo !== undefined ? [e.targetRateFrom, e.targetRateTo] : undefined, quotes };
+    } catch (e) {
+      rates = { ...rates, at: Date.now() - 25 * 60_000, loading: false, err: String((e as Error)?.message ?? e) };
+    }
+    render();
+  };
   const NEWS_W: Record<string, number> = { High: 3, Medium: 1, Low: 0, Holiday: 0 };
   let newsSym = '';
   const loadNews = async (symbol: string) => {
@@ -297,6 +362,13 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
     if (!curs.length) return void (news = { rows: [], none: 'no calendar currency maps to this symbol' });
     try {
       const evs = await fetchCalendar();
+      surpriseObs = [];
+      for (const ev of evs) {
+        if (!ev.actual || !NEWS_W[ev.impact]) continue;
+        const sp = surprise(toNewsEvent(ev));
+        if (sp) surpriseObs.push({ ts: ev.ts, currency: ev.currency, sign: sp.sign, w: NEWS_W[ev.impact] });
+      }
+      fomcNext = evs.filter((ev) => ev.currency === 'USD' && /federal funds rate|fomc statement/i.test(ev.title) && ev.ts > Date.now() - 3_600_000).sort((a, b) => a.ts - b.ts)[0]?.ts;
       const rows: NewsRow[] = [];
       for (const ev of evs) {
         const c = curs.find((x) => x.cur === ev.currency);
@@ -493,6 +565,7 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
   const refresh = async () => {
     sym = target();
     void loadFeedSyms();
+    void loadRates();
     if (!sym) {
       status = 'Pick a symbol on the chart first.';
       render();
@@ -526,7 +599,8 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
       // Scanner: small scopes rescan with every refresh; big ones (a market group, the whole feed) only on demand.
       const row0 = board.find((b) => b.symbol === sym);
       if (row0) Object.assign(row0, { r: lab, closes, bars, err: undefined });
-      if (U.scanScope === 'one' || U.scanScope === 'list' || !board.length) void runScan();
+      // Peers loaded for CORR / RV stay until the symbol changes (a small-scope rescan would drop them).
+      if ((U.scanScope === 'one' || U.scanScope === 'list' || !board.length) && !(peersFor === sym && !needPeers())) void runScan();
       render();
       void loadCot().then(render);
       crowd = {};
@@ -997,7 +1071,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const series: Record<string, number[]> = {};
     for (const b of board) if (b.closes && b.closes.length >= 12) series[b.symbol] = b.closes;
     const r = corrMatrix(series, 60);
-    if (r.syms.length < 2) return `<div class="stx-card stx-wide" data-card="corr"><h4>CORR — correlation matrix</h4><p class="stx-m">Needs two or more scanned assets with daily history: add assets to the scanner and run a scan.</p></div>`;
+    if (r.syms.length < 2) return `<div class="stx-card stx-wide" data-card="corr"><h4>CORR — correlation matrix</h4>${(autoPeers(), peersMsg('The correlation matrix'))}</div>`;
     const bg = (v: number) => (Number.isFinite(v) ? (v >= 0 ? `rgba(38,166,154,${(Math.abs(v) * 0.55).toFixed(2)})` : `rgba(239,83,80,${(Math.abs(v) * 0.55).toFixed(2)})`) : 'transparent');
     const nm = (x: string) => esc(symName(x) || x);
     // Strongest pairs (hedges and duplicates).
@@ -1078,6 +1152,57 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     a.download = `trademax-stats-${kindNow()}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5_000);
+  };
+
+  // ── Economic surprise index (all currencies) ──
+  const surpriseCard = () => {
+    if (!surpriseObs.length) return '';
+    const idx = surpriseIndex(surpriseObs, Date.now());
+    const curs = assetCurrencies(sym);
+    const diff = curs.reduce((a, c) => a + c.sign * (idx.find((x) => x.currency === c.cur)?.index ?? 0), 0);
+    const bar = (v: number) => `<span class="stx-bar" style="width:120px"><i style="${v >= 0 ? 'left:50%' : 'right:50%'};width:${Math.min(50, Math.abs(v) * 50).toFixed(0)}%;background:${v >= 0 ? '#26a69a' : '#ef5350'}"></i></span>`;
+    const read = curs.length
+      ? `For ${esc(sym)}: ${curs.map((c) => `${c.cur} ${fx(idx.find((x) => x.currency === c.cur)?.index ?? NaN)}`).join(' vs ')} → differential <b class="${cls(diff)}">${diff >= 0 ? '+' : ''}${fx(diff)}</b> (${Math.abs(diff) < 0.2 ? 'no clear edge from data' : diff > 0 ? 'economic data favour this asset going up' : 'economic data favour this asset going down'}).`
+      : '';
+    return `<div class="stx-card" data-card="esi"><h4>ESI — economic surprise index by currency (30 days, recent weighs more)</h4><table class="stx-t"><thead><tr><th>Currency</th><th>Index</th><th></th><th>Releases</th></tr></thead><tbody>${idx.map((r) => `<tr class="${curs.some((c) => c.cur === r.currency) ? 'stx-live' : ''}"><td><b>${esc(r.currency)}</b></td><td class="${cls(r.index)}">${r.index >= 0 ? '+' : ''}${fx(r.index)}</td><td>${bar(r.index)}</td><td>${r.n}</td></tr>`).join('')}</tbody></table><p class="stx-m">${read} +1 = every number beat forecast, −1 = every number missed (high impact counts 3×, 7-day half-life). Built only from the releases in the loaded calendar.</p></div>`;
+  };
+  // ── Relative value: the selected asset against every scanned asset ──
+  const rvCard = () => {
+    const me = board.find((b) => b.symbol === sym)?.closes ?? dailyCloses;
+    const rows = board
+      .filter((b) => b.symbol !== sym && (b.closes?.length ?? 0) >= 60)
+      .map((b) => ({ s: b.symbol, p: pairStats(me, b.closes!, 120) }))
+      .filter((x): x is { s: string; p: NonNullable<ReturnType<typeof pairStats>> } => !!x.p)
+      .sort((a, b) => Number(b.p.coint) - Number(a.p.coint) || Math.abs(b.p.z) - Math.abs(a.p.z));
+    if (!rows.length) return `<div class="stx-card stx-wide" data-card="rv"><h4>RV — relative value / pairs</h4>${(autoPeers(), peersMsg('Relative value'))}</div>`;
+    const nm = (x: string) => esc(symName(x) || x);
+    return `<div class="stx-card stx-wide" data-card="rv"><h4>RV — relative value: ${nm(sym)} against each scanned asset (120 days)</h4><div class="stx-tw"><table class="stx-t"><thead><tr><th>Pair</th><th>Corr</th><th>Hedge β</th><th>Spread z</th><th>ADF t</th><th>Cointegrated</th><th>Half-life</th><th>Read</th></tr></thead><tbody>${rows
+      .map(({ s: o, p }) => {
+        const rich = p.z >= 2;
+        const cheap = p.z <= -2;
+        const read = !p.coint ? '<span class="stx-m">not cointegrated: no pair trade</span>' : rich ? `spread rich: sell ${nm(sym)} / buy ${fx(p.beta)}× ${nm(o)}` : cheap ? `spread cheap: buy ${nm(sym)} / sell ${fx(p.beta)}× ${nm(o)}` : '<span class="stx-m">inside ±2σ: wait</span>';
+        return `<tr class="${p.coint && Math.abs(p.z) >= 2 ? 'stx-live' : ''}"><td><b>${nm(sym)}</b> / ${nm(o)}</td><td>${fx(p.corr)}</td><td>${fx(p.beta)}</td><td class="${Math.abs(p.z) >= 2 ? 'stx-warnt' : ''}"><b>${fx(p.z)}</b></td><td>${fx(p.adfT)}</td><td>${p.coint ? '<span class="stx-pill stx-ok">yes</span>' : '<span class="stx-pill">no</span>'}</td><td>${Number.isFinite(p.halfLife) ? `${p.halfLife.toFixed(1)} d` : '–'}</td><td>${read}</td></tr>`;
+      })
+      .join('')}</tbody></table></div><p class="stx-m">Spread = log price − β × log price of the other asset. Cointegrated = Engle-Granger t below −3.37 (about 5 %): the spread has tended to come back. Half-life = days to close half the gap. Correlation alone is not enough for a pair trade.</p></div>`;
+  };
+  // ── WIRP: the policy-rate path priced by Fed funds futures ──
+  const wirpCard = () => {
+    if (!rates.quotes.length) return `<div class="stx-card" data-card="wirp"><h4>WIRP — Fed rate path (Fed funds futures)</h4><p class="stx-m">${rates.err ? `Could not load: ${esc(rates.err)}` : 'Loading Fed funds futures and the effective rate…'}</p></div>`;
+    const effr = rates.effr!;
+    const path = ratePath(rates.quotes, effr);
+    const mon = (t: number) => new Date(t).toLocaleString(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+    const last = path.at(-1);
+    let meet = '';
+    if (fomcNext) {
+      const d = new Date(fomcNext);
+      const mStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+      const row = path.find((p) => p.month === mStart);
+      const N = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      // The decision takes effect the day after the announcement.
+      const o = row ? meetingOdds(row.rate, effr, d.getUTCDate() + 1, N) : undefined;
+      if (o) meet = `<p class="stx-read">Next FOMC <b>${d.toLocaleString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}</b>: ${o.outcomes.map((x) => `<b class="${x.bp < 0 ? 'stx-pos' : x.bp > 0 ? 'stx-neg' : ''}">${pc(x.p)} ${x.bp === 0 ? 'hold' : x.bp < 0 ? `${-x.bp} bp cut` : `${x.bp} bp hike`}</b>`).join(' · ')} (implied move ${o.moveBp >= 0 ? '+' : ''}${o.moveBp.toFixed(0)} bp).</p>`;
+    }
+    return `<div class="stx-card" data-card="wirp"><h4>WIRP — Fed rate path priced by Fed funds futures</h4><p class="stx-m" style="margin:0 0 6px">Effective Fed funds ${effr.toFixed(2)} %${rates.target ? ` (target ${rates.target[0].toFixed(2)}–${rates.target[1].toFixed(2)} %)` : ''} · ${esc(rates.effrDate ?? '')}</p>${meet}<div class="stx-tw stx-short"><table class="stx-t"><thead><tr><th>Month</th><th>Implied rate</th><th>vs today</th><th>Moves priced</th></tr></thead><tbody>${path.map((p) => `<tr><td>${mon(p.month)}</td><td>${p.rate.toFixed(3)} %</td><td class="${p.bp < -5 ? 'stx-pos' : p.bp > 5 ? 'stx-neg' : ''}">${p.bp >= 0 ? '+' : ''}${p.bp.toFixed(0)} bp</td><td>${p.moves >= 0 ? '+' : ''}${p.moves.toFixed(2)} × 25 bp</td></tr>`).join('')}</tbody></table></div><p class="stx-m">${last ? `By ${mon(last.month)} the market prices ${Math.abs(last.moves).toFixed(1)} ${last.moves < 0 ? 'cuts' : 'hikes'} of 25 bp (${last.bp >= 0 ? '+' : ''}${last.bp.toFixed(0)} bp). ` : ''}Each future settles on 100 − that month's average rate. Cuts are usually good for stocks and gold and bad for the dollar. Next-meeting odds appear when the FOMC date is in the loaded calendar. Quotes via Yahoo, effective rate from the New York Fed.</p></div>`;
   };
 
   const logCard = () => {
@@ -1192,7 +1317,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const info = `<div class="stx-status">${esc(status || [srcNote, lab ? `${lab.buckets.length} buckets` : '', ...(lab?.notes ?? []), updated ? `updated ${tm(updated)}` : ''].filter(Boolean).join(' · '))}</div>`;
     const ready = !!lab?.states.length;
     const body = ready
-      ? `${kpis()}${setupCard().replace('<div class="stx-card stx-wide">', '<div class="stx-card stx-wide" data-card="setup">')}${outlookCard()}${toxicityBoard().replace('class="stx-card stx-wide"', 'class="stx-card stx-wide" data-card="eqs"')}${flowChart()}${marketCard()}${levelsCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}${corrCard()}<div class="stx-grid">${volCard()}${seasonCard()}</div><div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${bucketTable()}${logCard()}`
+      ? `${kpis()}${setupCard().replace('<div class="stx-card stx-wide">', '<div class="stx-card stx-wide" data-card="setup">')}${outlookCard()}${toxicityBoard().replace('class="stx-card stx-wide"', 'class="stx-card stx-wide" data-card="eqs"')}${flowChart()}${marketCard()}${levelsCard()}${decisionTable()}${newsCard()}${participants()}${playbook()}${modelBoard()}${corrCard()}${rvCard()}<div class="stx-grid">${wirpCard()}${surpriseCard()}</div><div class="stx-grid">${volCard()}${seasonCard()}</div><div class="stx-grid">${regimeCard()}${riskCard()}${scorecard()}${normalityCard()}</div>${bucketTable()}${logCard()}`
       : `${flowChart()}${newsCard()}${participants()}${playbook()}${lab ? `<div class="stx-card stx-wide stx-m">${esc(lab.notes.join(' · ') || 'Not enough data.')}</div>` : ''}${logCard()}`;
     const scroll = view.querySelector('.stx-body')?.scrollTop ?? 0;
     const active = document.activeElement as HTMLElement | null;
@@ -1201,7 +1326,8 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
     const b = view.querySelector('.stx-body');
     if (b) {
       b.scrollTop = scroll;
-      enableSectionWindows(b as HTMLElement, { section: '.stx-card', title: ':scope > h4', key: 'stats' });
+      // forward: a section in its own window sends its clicks / changes to the page handler (called later, on a click).
+      enableSectionWindows(b as HTMLElement, { section: '.stx-card', title: ':scope > h4', key: 'stats', forward: (e) => onView(e) });
     }
     if (focusKey) view.querySelector<HTMLElement>(`[data-st="${focusKey}"]`)?.focus();
   }
@@ -1213,6 +1339,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
       e.preventDefault();
       if (act === 'close') view.hidden = true;
       else if (act === 'plans') togglePlans();
+      else if (act === 'peers') loadPeers();
       else if (act === 'scan') {
         if (scan.running) {
           scanCtl?.abort();
@@ -1241,7 +1368,8 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
         }
         void loadCot().then(render);
       } else if (act === 'watchAdd') {
-        const add = (view.querySelector<HTMLInputElement>('[data-st="watchAdd"]')?.value ?? '')
+        // The scanner may be in its own window: read the box next to the button.
+        const add = ((t.closest('.stx-card') ?? view).querySelector<HTMLInputElement>('[data-st="watchAdd"]')?.value ?? '')
           .split(/[,\s]+/)
           .map((s) => s.trim())
           .filter(Boolean);
@@ -1584,7 +1712,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   const pane = document.querySelector<HTMLElement>('[data-rpane="stats"]');
   if (pane) {
     pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="stOpenBtn" title="The no-chart desk: who is positioned, who is trading, toxicity, regime, models and the decision"><span>📊</span>Desk</button><button class="rbig" id="stRefBtn" title="Reload and recompute"><span>↻</span>Refresh</button><button class="rbig" id="stChartBtn" title="S: show Stats on the chart — VWAP ±σ, POC / VAH / VAL, the decision's entry / stop / target and a panel with the action, market state, toxicity, big players, news and the outlook (now → year)"><span style="font-weight:800">S</span>On chart</button></div><div class="rcap">Stats</div></div>
-<div class="rgroup"><div class="rrow"><button class="rbig" id="stPlanBtn" title="Plans on / off: show planned setups (not a signal yet) on the chart and page. Off = only live signals (and trap trades)."><span>⏳</span>Plans</button>${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
+<div class="rgroup"><div class="rrow"><button class="rbig" id="stPlanBtn" title="Plans on / off: show planned setups (not a signal yet) on the chart and page. Off = only live signals (and trap trades)."><span>⏳</span>Plans</button>${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('rv', '⚖', 'RV Pairs', 'RV: relative value — hedge ratio, spread z-score and cointegration of the selected asset against every scanned asset')}${fnBtn('wirp', '🏦', 'WIRP', 'WIRP: the Fed rate path priced by Fed funds futures, and the odds for the next FOMC meeting')}${fnBtn('esi', '📈', 'ESI', 'ESI: economic surprise index by currency — are numbers beating or missing forecasts')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
 <div class="rgroup"><div class="rrow"><button class="rbig" id="stAlrtBtn" title="ALRT: desktop alert when Stats turns LONG / SHORT, VPIN CDF reaches 0.90 or a high-impact news window opens"><span>🔔</span>ALRT</button><button class="rbig" id="stCopyBtn" title="Copy the trade setup (entry, SL, TP, R:R) to the clipboard"><span>📋</span>Copy setup</button><button class="rbig" id="stCsvBtn" title="Export the scanner (every asset, action, state, toxicity and outlook) as CSV for Excel"><span>⤓</span>Export</button><button class="rbig" id="stPopBtn" title="Open the Stats desk in its own window (move it to another screen)"><span>⧉</span>Pop out</button></div><div class="rcap">Risk &amp; output</div></div>`;
     pane.querySelector('#stOpenBtn')?.addEventListener('click', openView);
     const cb = pane.querySelector<HTMLElement>('#stChartBtn');
@@ -1603,7 +1731,8 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
           saveUi();
           void loadFeedSyms().then(() => void runScan());
         }
-        if (id === 'corr' && board.length < 3) void runScan();
+        if ((id === 'corr' || id === 'rv') && needPeers()) loadPeers();
+        if (id === 'wirp') void loadRates();
         goCard(id);
       }),
     );

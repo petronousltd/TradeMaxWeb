@@ -5,7 +5,7 @@
 // Keep the host list in sync with src/feeds/publicRest.ts.
 const { net } = require('electron');
 
-const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com', 'futures.kraken.com', 'weltradecharts.com', 'api-gateway.hz.vestmarkets.com', 'www.cftc.gov']);
+const HOSTS = new Set(['api-pub.bitfinex.com', 'www.bitmex.com', 'api.phemex.com', 'whitebit.com', 'futures.kraken.com', 'weltradecharts.com', 'api-gateway.hz.vestmarkets.com', 'www.cftc.gov', 'query1.finance.yahoo.com']);
 // Hosts that serve files (zip): the body goes back base64-encoded so the bytes survive IPC.
 const BINARY = new Set(['www.cftc.gov']);
 const MAX_BYTES = 16 * 1024 * 1024;

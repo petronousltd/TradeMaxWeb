@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, tradeSetup, detectTrap, corrMatrix, volCone, seasonality, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
+import { alertLevel, bvcBuyShare, dailySigma, profileLevels, sessionLevels, tradeSetup, pairStats, surpriseIndex, ratePath, meetingOdds, detectTrap, corrMatrix, volCone, seasonality, fingerprint, horizonOutlook, marketState, eigRegime, expandingCdf, flowByTier, minTrl, ML_DEFAULTS, momentumVote, psr, riskStats, runLab, tCdf, tickRule, volumeBuckets, vpinSeries, type MlBar, type Print } from '../src/stats/microlab';
 
 const bar = (t: number, c: number, v: number, buy?: number): MlBar => ({ t, o: c, h: c, l: c, c, v, buy });
 
@@ -268,5 +268,58 @@ describe('traps', () => {
     expect(su.entry).toBeCloseTo(100.2);
     expect(su.stop).toBeCloseTo(99.7 - 0.15);
     expect(su.stopFrom).toMatch(/swing low/);
+  });
+});
+
+describe('relative value, surprise index, rate path', () => {
+  it('pair: a cointegrated pair is detected and its stretched spread scores a high z', () => {
+    const b: number[] = [];
+    const a: number[] = [];
+    let x = 100;
+    let s = 0;
+    for (let i = 0; i < 200; i++) {
+      x *= Math.exp(0.01 * Math.sin(i * 0.9) + 0.004 * Math.cos(i * 2.3));
+      s = 0.5 * s + 0.004 * Math.sin(i * 1.7);
+      b.push(x);
+      a.push(2 * Math.exp(s) * x);
+    }
+    a[a.length - 1] *= 1.03;
+    const p = pairStats(a, b, 150)!;
+    expect(p.beta).toBeCloseTo(1, 1);
+    expect(p.coint).toBe(true);
+    expect(p.z).toBeGreaterThan(3);
+    expect(p.halfLife).toBeLessThan(5);
+  });
+  it('pair: two independent trends are not cointegrated', () => {
+    const a = Array.from({ length: 150 }, (_, i) => 100 * Math.exp(0.002 * i + 0.05 * Math.sin(i / 9)));
+    const b = Array.from({ length: 150 }, (_, i) => 50 * Math.exp(-0.001 * i + 0.08 * Math.sin(i / 23)));
+    expect(pairStats(a, b, 150)!.coint).toBe(false);
+  });
+  it('surprise index weights recent, high-impact releases', () => {
+    const now = Date.UTC(2026, 11, 12);
+    const D = 86_400_000;
+    const r = surpriseIndex(
+      [
+        { ts: now - D, currency: 'USD', sign: 1, w: 3 },
+        { ts: now - 20 * D, currency: 'USD', sign: -1, w: 3 },
+        { ts: now - 2 * D, currency: 'EUR', sign: -1, w: 1 },
+        { ts: now - 40 * D, currency: 'EUR', sign: 1, w: 3 },
+      ],
+      now,
+    );
+    expect(r[0].currency).toBe('USD');
+    expect(r[0].index).toBeGreaterThan(0.5);
+    expect(r.find((x) => x.currency === 'EUR')).toEqual({ currency: 'EUR', index: -1, n: 1 });
+  });
+  it('rate path and FedWatch meeting odds', () => {
+    const p = ratePath([{ month: Date.UTC(2027, 2, 1), price: 95.5 }, { month: Date.UTC(2027, 0, 1), price: 95.8 }], 4.33);
+    expect(p[0].rate).toBeCloseTo(4.2);
+    expect(p[0].bp).toBeCloseTo(-13);
+    expect(p[1].moves).toBeCloseTo((4.5 - 4.33) * 4);
+    // Meeting on day 16 of a 31-day month; market averages 4.2 % from 4.33 % → post ≈ 4.08 %, about a 25 bp cut.
+    const o = meetingOdds(4.2, 4.33, 16, 31)!;
+    expect(o.post).toBeCloseTo((31 * 4.2 - 15 * 4.33) / 16, 6);
+    expect(o.outcomes.reduce((s, x) => s + x.p, 0)).toBeCloseTo(1);
+    expect(o.outcomes.some((x) => x.bp === -25 && x.p > 0.9)).toBe(true);
   });
 });

@@ -80,7 +80,7 @@ const proxy = {
   '/openbb': { target: 'http://127.0.0.1:6900', changeOrigin: true, rewrite: (p: string) => p.replace(/^\/openbb/, '') },
   // Public exchange REST without CORS (src/feeds/publicRest.ts): /xrest/<alias>/path → https://<host>/path.
   ...Object.fromEntries(
-    Object.entries({ bitfinex: 'api-pub.bitfinex.com', bitmex: 'www.bitmex.com', phemex: 'api.phemex.com', whitebit: 'whitebit.com', krakenfut: 'futures.kraken.com', weltrade: 'weltradecharts.com', vest: 'api-gateway.hz.vestmarkets.com' }).map(([alias, host]) => [
+    Object.entries({ bitfinex: 'api-pub.bitfinex.com', bitmex: 'www.bitmex.com', phemex: 'api.phemex.com', whitebit: 'whitebit.com', krakenfut: 'futures.kraken.com', weltrade: 'weltradecharts.com', vest: 'api-gateway.hz.vestmarkets.com', yahoo: 'query1.finance.yahoo.com' }).map(([alias, host]) => [
       `/xrest/${alias}/`,
       { target: `https://${host}`, changeOrigin: true, rewrite: (p: string) => p.replace(`/xrest/${alias}`, '') },
     ]),
