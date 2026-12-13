@@ -28,8 +28,8 @@ export type InputValue = number | string | boolean;
 export type Inputs = Record<string, InputValue>;
 export type SeriesOut = Record<string, number[]>;
 
-export type Category = 'Trend' | 'Momentum' | 'Volatility' | 'Volume' | 'Order flow' | 'ICT / SMC' | 'TradeSaber' | 'Custom';
-export const CATEGORIES: Category[] = ['Trend', 'Momentum', 'Volatility', 'Volume', 'Order flow', 'ICT / SMC', 'TradeSaber', 'Custom'];
+export type Category = 'Trend' | 'Momentum' | 'Volatility' | 'Volume' | 'Order flow' | 'ICT / SMC' | 'TradeSaber' | 'Pro platforms' | 'Custom';
+export const CATEGORIES: Category[] = ['Trend', 'Momentum', 'Volatility', 'Volume', 'Order flow', 'ICT / SMC', 'TradeSaber', 'Pro platforms', 'Custom'];
 
 export interface InputDef {
   id: string;

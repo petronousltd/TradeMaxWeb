@@ -855,6 +855,7 @@ import './indicators/ictPack';
 import './indicators/bayesSession';
 import './indicators/reversalPack';
 import './indicators/reversalTrade';
+import './indicators/platformPack';
 const indicatorsHandle = mountIndicators({ app, chart });
 
 import { mountOrderflowSuite } from './ui/orderflowSuiteMount';
