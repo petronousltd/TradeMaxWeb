@@ -453,6 +453,15 @@ export class PropTracker {
     this.openPnl = 0;
     if (this.rules.trailingMode === 'intraday') this.peakIntraday = Math.max(this.peakIntraday, this.balance(), before);
     if (!this.failedReason && breaches.length) this.failedReason = breaches[0];
+    return this.latch(this.status());
+  }
+
+  /** A trailing-drawdown breach fails the account for good: a later recovery above the threshold does not undo it. */
+  private latch(st: PropStatus): PropStatus {
+    if (this.failedReason) return st;
+    const hit = st.breaches.find((b) => b.startsWith('trailing drawdown'));
+    if (!hit) return st;
+    this.failedReason = hit;
     return this.status();
   }
 
@@ -461,7 +470,7 @@ export class PropTracker {
     this.openPnl = pnl;
     const bal = this.balance();
     if (this.rules.trailingMode === 'intraday') this.peakIntraday = Math.max(this.peakIntraday, bal + pnl);
-    return this.status();
+    return this.latch(this.status());
   }
 
   reset(rules = this.rules): void {

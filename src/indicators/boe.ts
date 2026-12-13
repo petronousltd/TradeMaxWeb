@@ -266,6 +266,15 @@ interface Candle {
   k: number;
 }
 
+/** Chart bar length (ms): the median positive gap over the last 200 bars, so a weekend / session gap before the last bar
+ *  does not change it (the last gap alone would make a forming higher-TF candle look complete). */
+export function boeBarMs(bars: readonly { t: number }[]): number {
+  const g: number[] = [];
+  for (let i = Math.max(1, bars.length - 200); i < bars.length; i++) if (bars[i].t > bars[i - 1].t) g.push(bars[i].t - bars[i - 1].t);
+  g.sort((x, y) => x - y);
+  return g.length ? g[g.length >> 1] : 0;
+}
+
 /**
  * Closed candles of `tf`: the given history (`ext`, e.g. the venue's own 4H candles, reaching further back) for the times
  * before the chart's first complete bucket, then the chart's own complete buckets. Each is processed at the close of the
@@ -274,7 +283,7 @@ interface Candle {
 export function boeCandles(bars: readonly BoeBar[], tf: number, ext?: readonly BoeBar[]): Candle[] {
   const n = bars.length;
   if (!n) return [];
-  const barMs = n > 1 ? bars[n - 1].t - bars[n - 2].t : tf;
+  const barMs = boeBarMs(bars) || tf;
   const own: Array<Candle & { i0: number }> = [];
   for (let i = 0; i < n; i++) {
     const b = bars[i];
@@ -378,7 +387,7 @@ export function runBoe(bars: readonly BoeBar[], params: Partial<BoeParams> = {},
   const AM = atrSeries(M);
   const pip = p.pip > 0 ? p.pip : autoPip(bars[n - 1]?.c ?? 1);
   const buf = p.slBufPips * pip;
-  const barMs = n > 1 ? bars[n - 1].t - bars[n - 2].t : 60_000;
+  const barMs = boeBarMs(bars) || 60_000;
   const allow = (d: 1 | -1) => p.dirs === 'both' || (p.dirs === 'long' ? d === 1 : d === -1);
   const biasName = biasTf >= 86_400_000 ? `${Math.round(biasTf / 86_400_000)}D` : `${Math.round(biasTf / 3_600_000)}H`;
 

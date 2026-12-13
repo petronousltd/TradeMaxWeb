@@ -1141,6 +1141,7 @@ mountChartViewControls({ app, chart, templates: templatesHandle, drawings: drawi
 // Last: collapse every Indicators-ribbon group (including ones added by the mounts above) into dropdowns.
 import { mountCommandIcons } from './ui/commandIcons';
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
+import { mountRibbonCategories } from './ui/ribbonCategories';
 import { installIcons } from './ui/icons';
 import { mountRibbonFit } from './ui/ribbonFit';
 import { mountRibbonDock } from './ui/ribbonDock';
@@ -1151,6 +1152,8 @@ void Promise.allSettled(lazyMounts).then(() => {
   // Command icons — monochrome line icons (after the dropdowns so menu items are covered too).
   // One Indicators & Strategies tab: moves every indicator / level / signal / strategy group into named groups.
   mountRibbonOrganize();
+  // Then arrange it by category: Analysis (order flow, liquidity, profile, structure, quant), Trading models, Risk.
+  mountRibbonCategories();
   // The hidden indicator values window; its Settings button joins the organised Indicators group.
   mountIndicatorSettings({ app });
   mountCommandIcons();

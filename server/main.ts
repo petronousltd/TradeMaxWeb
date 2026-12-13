@@ -129,6 +129,11 @@ state.onChange((keys) => {
 
 // ── HTTP ──
 const isHttps = (req: http.IncomingMessage) => (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') || !!(req.socket as { encrypted?: boolean }).encrypted;
+/** The client's address (behind TRUST_PROXY: the hop the proxy appended last to X-Forwarded-For, not a client-set one). */
+const clientAddr = (req: http.IncomingMessage): string => {
+  const xff = TRUST_PROXY ? String(req.headers['x-forwarded-for'] ?? '').split(',').map((x) => x.trim()).filter(Boolean).pop() : undefined;
+  return xff || req.socket.remoteAddress || '?';
+};
 /** The page's session: the alert engine's token, or a tab whose SSO session is still valid. */
 const session = (req: http.IncomingMessage): TokenInfo | undefined => {
   const t = auth.verify(parseCookies(req.headers.cookie)[COOKIE]);
@@ -154,6 +159,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
   if (p === '/auth/login' && req.method === 'GET') {
     const next = safeNext(url.searchParams.get('next'));
     if (SSO_OFF) return void res.writeHead(302, { Location: next, 'Set-Cookie': cookie(COOKIE, auth.issue('tab'), { secure: false, maxAgeSec: 86400 }) }).end();
+    if (!sso.allowLogin(clientAddr(req))) return void res.writeHead(429, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '10', 'Cache-Control': 'no-store' }).end('Too many sign-in attempts from this address — wait a few seconds and try again.');
     const { url: to, state: st } = sso.begin(next);
     // Lax: the cookie must come back on Keycloak's (cross-site) redirect to /auth/callback.
     return void res.writeHead(302, { Location: to, 'Set-Cookie': cookie('tm_oidc', st, { secure: isHttps(req), maxAgeSec: 600, sameSite: 'Lax', path: '/auth' }), 'Cache-Control': 'no-store' }).end();

@@ -187,10 +187,11 @@ describe('quant data: alignment', () => {
     expect(alignCandles([{ asset: asset('A'), candles: series(0, 100) }], '1d', { minBars: 30 }).data).toBeNull();
   });
 
-  it('funding is summed into (t−1, t] buckets', () => {
+  it('funding is summed into (close[t−1], close[t]] buckets (times are open times)', () => {
     const times = [0, 10, 20];
-    const f = alignFunding(times, [[{ time: 5, rate: 1 }, { time: 10, rate: 2 }, { time: 15, rate: 4 }, { time: 25, rate: 8 }], undefined]);
-    expect(f.map((r) => r[0])).toEqual([0, 3, 4]);
+    const f = alignFunding(times, [[{ time: 5, rate: 1 }, { time: 10, rate: 2 }, { time: 15, rate: 4 }, { time: 20, rate: 8 }, { time: 25, rate: 16 }, { time: 35, rate: 32 }], undefined], 10);
+    // ≤10 precedes the first bar's close; (10,20] → row 1; (20,30] → row 2; 35 is past the last close.
+    expect(f.map((r) => r[0])).toEqual([0, 12, 16]);
     expect(f.map((r) => r[1])).toEqual([0, 0, 0]);
   });
 });

@@ -473,6 +473,7 @@ export function validateObj(x: unknown): DObj | undefined {
     ...(s.bold === true ? { bold: true } : {}),
     ...(s.italic === true ? { italic: true } : {}),
     ...(s.drtModel === 'continuation' || s.drtModel === 'reversal' ? { drtModel: s.drtModel } : {}),
+    ...(s.drtTarget === '25' || s.drtTarget === '50' || s.drtTarget === 'range' ? { drtTarget: s.drtTarget } : {}),
   };
   const out: DObj = { id: d.id, kind: def.kind, pts: (d.pts as TP[]).map((p) => ({ t: p.t, p: p.p })), style };
   if (typeof d.text === 'string') out.text = d.text;

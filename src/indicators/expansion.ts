@@ -40,7 +40,11 @@ export function candleExpansion(bars: readonly ExpBar[], opts: { edge?: number; 
   const expMoveAtr = new Array<number>(n).fill(NaN);
   const atrs = new Array<number>(n).fill(NaN);
   if (n < 3) return { pBig, expMoveAtr, atr: atrs, calls: 0, hits: 0 };
-  const tf = Math.max(1, bars[1].t - bars[0].t);
+  // Median positive step of the first 200 bars (the first gap alone may span a weekend or a missing bar).
+  const gaps: number[] = [];
+  for (let i = 1; i < Math.min(n, 201); i++) if (bars[i].t > bars[i - 1].t) gaps.push(bars[i].t - bars[i - 1].t);
+  gaps.sort((x, y) => x - y);
+  const tf = Math.max(1, gaps.length ? gaps[gaps.length >> 1] : 1);
   const intraday = tf < DAY;
   const slots = new Map<number, number>();
   const model = new OnlineLogit(6);

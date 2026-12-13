@@ -14,7 +14,7 @@ import { blackoutWindows, CalendarEvent, fetchCalendar, filterEvents } from '../
 import { HOUR } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
-import { CRTLOC_DEFAULTS, CrtLocAlert, crtLocAlertJson, CrtLocBar, crtLocChecklist, crtLocLocName, crtLocMajorLevels, CrtLocParams, CrtLocResult, CrtLocSetup, CrtLocTrade, isNyRangeCandle, runCrtLoc, ukHour } from '../indicators/crtLoc';
+import { CRTLOC_DEFAULTS, CrtLocAlert, crtLocAlertJson, CrtLocBar, crtLocChecklist, crtLocLocName, crtLocMajorLevels, CrtLocParams, CrtLocResult, CrtLocSetup, CrtLocTrade, crtLocBarMs, isNyRangeCandle, runCrtLoc, ukHour } from '../indicators/crtLoc';
 import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
@@ -210,7 +210,8 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
     const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-8000);
     if (fp.length < 60) return undefined;
     const last = fp[fp.length - 1];
-    const barMs = fp[fp.length - 1].start - fp[fp.length - 2].start;
+    // Median step, not the last gap: one weekend gap must not blank the indicator.
+    const barMs = crtLocBarMs(fp.slice(-201).map((b) => ({ t: b.start })));
     if (!(barMs > 0 && barMs < S.tf)) return undefined;
     loadHtf();
     const sym = app.feed?.symbol ?? '';

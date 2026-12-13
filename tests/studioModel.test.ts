@@ -118,6 +118,11 @@ describe('studio document', () => {
     expect(n.format).toBe('1080p');
     expect(n.fps).toBe(30);
     expect(n.transition).toEqual({ kind: 'fade', ms: 3000 });
+    // Ids that could break out of an HTML attribute are regenerated; plain tokens are kept.
+    const bad = normalizeDoc({ scenes: [{ id: '"><img src=x onerror=alert(1)>', layers: [{ kind: 'text', id: 'x" onmouseover="y' }, { kind: 'text', id: 'ok_id-1' }] }] })!;
+    expect(bad.scenes[0].id).toMatch(/^[\w-]{1,40}$/);
+    expect(bad.scenes[0].layers[0].id).toMatch(/^[\w-]{1,40}$/);
+    expect(bad.scenes[0].layers[1].id).toBe('ok_id-1');
     // Only real image data URLs are kept.
     const img = normalizeDoc({ scenes: [{ layers: [{ kind: 'image', p: { src: 'javascript:alert(1)' } }, { kind: 'image', p: { src: 'data:image/png;base64,AAAA' } }] }] })!;
     expect(img.scenes[0].layers.map((l) => (l.p as { src: string }).src)).toEqual(['', 'data:image/png;base64,AAAA']);

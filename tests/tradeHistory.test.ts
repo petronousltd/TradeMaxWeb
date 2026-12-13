@@ -110,6 +110,9 @@ describe('trade history parsers: units and aggressor side match the live feeds',
       ['buy', 0.0195, 76918],
       ['sell', 0.0065, 76918],
     ]);
+    // Inverse PI_ contracts: qty is USD → coins, as the live feed sizes them.
+    expect(parseKrakenExecutions([el('x3', 'Buy', '7691.8')], 'PI_XBTUSD')[0].size).toBeCloseTo(0.1, 12);
+    expect(parseKrakenExecutions([el('x4', 'Buy', '0.0195')], 'PF_XBTUSD')[0].size).toBe(0.0195);
   });
 
   it('Deribit: inverse perps amount USD / price → coins; linear instruments unchanged', () => {

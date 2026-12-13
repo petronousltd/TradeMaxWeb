@@ -14,6 +14,7 @@
  */
 import { API, API_BY_NAME, memberExists, NAMESPACES, suggest } from './api';
 import { PARAMS, syntaxLine, type Lang } from './runtime';
+import { usesDynamicImport } from '../sandbox/sandboxCore';
 
 export interface Diag {
   line: number;
@@ -1055,6 +1056,8 @@ export function compileSource(lang: Lang, src: string): CompileOut {
     const diags: Diag[] = [];
     const bad = syntaxLine(src);
     if (bad) diags.push({ line: bad, severity: 'error', msg: 'Brackets or quotes do not balance around here' });
+    // Same rule as the indicator sandbox: no module loading from user code.
+    if (usesDynamicImport(src)) diags.push({ line: Math.max(1, src.split('\n').findIndex((l) => /\bimport\b/.test(l)) + 1), severity: 'error', msg: 'import() / import.meta are not available to custom code' });
     if (!/\b(indicator|strategy)\s*\(/.test(src)) diags.push({ line: 1, severity: 'warning', msg: "Start the script with indicator('Name') or strategy('Name')" });
     const vars = [...src.matchAll(/watch\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
     // Common slips from Pine habits.

@@ -330,6 +330,13 @@ describe('serialisation', () => {
     const round = parseAnyVersion(serializeV2('X', [ok], 1));
     expect(round.drawings[0]).toEqual(ok);
   });
+
+  it('keeps the DRT Predictor target across save / load', () => {
+    const d = makeObj('drtpredfib', [S(0, 1), S(1, 2)]);
+    d.style.drtTarget = 'range';
+    expect(validateObj(JSON.parse(JSON.stringify(d)))?.style.drtTarget).toBe('range');
+    expect(validateObj({ ...d, style: { ...d.style, drtTarget: 'bogus' } })?.style.drtTarget).toBe('50');
+  });
 });
 
 // ── Alerts ───────────────────────────────────────────────────────────────────

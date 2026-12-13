@@ -558,6 +558,39 @@ describe('Alpaca broker (src/exec/brokers/alpaca.ts)', () => {
     await settle();
     expect(t.calls[0]).toMatchObject({ method: 'DELETE', path: '/v2/positions', query: { cancel_orders: true } });
   });
+
+  it('OTO: later stop moves replace the standalone stop; a refused move is reported (stop-modify-rejected)', async () => {
+    const OTO = '77777777-7777-4bfd-b9c3-01e75843f47d';
+    const OTO_SL = '77777777-8888-4bfd-b9c3-01e75843f47d';
+    const NEW_SL = 'bbbbbbbb-0000-4bfd-b9c3-01e75843f47d';
+    let patchOk = true;
+    const t = alpacaFake()
+      .on('GET', /^\/v2\/orders$/, {
+        status: 200,
+        // after the first move Alpaca shows the leg cancelled
+        body: [{ id: OTO, client_order_id: 'TM2', status: 'filled', symbol: 'AAPL', order_class: 'oto', type: 'market', filled_qty: '5', legs: [{ id: OTO_SL, type: 'stop', status: 'new', qty: '5', side: 'sell' }] }],
+      })
+      .on('DELETE', /^\/v2\/orders\/[0-9a-f-]+$/, { status: 204, body: '' })
+      .on('POST', /^\/v2\/orders$/, { status: 200, body: { id: NEW_SL, status: 'accepted' } })
+      .on('PATCH', /^\/v2\/orders\/[0-9a-f-]+$/, () => (patchOk ? { status: 200, body: { id: 'eeeeeeee-0000-4bfd-b9c3-01e75843f47d', status: 'accepted' } } : { status: 422, body: { code: 42210000, message: 'order is not replaceable' } }));
+    const { b, of } = await startAlpaca(t);
+    b.command({ t: 'modify', id: 'TM2', account: 'PA3XYZ123', sl: 228.5 });
+    await settle();
+    b.command({ t: 'modify', id: 'TM2', account: 'PA3XYZ123', sl: 229 });
+    await settle();
+    // the second move replaces the standalone stop (not the cancelled leg, not a second DELETE + POST)
+    expect(t.find('DELETE', /^\/v2\/orders\//).map((c) => c.path)).toEqual([`/v2/orders/${OTO_SL}`]);
+    expect(t.find('PATCH', /.*/).map((c) => [c.path, c.body])).toEqual([[`/v2/orders/${NEW_SL}`, { stop_price: '229.00' }]]);
+    patchOk = false;
+    b.command({ t: 'modify', id: 'TM2', account: 'PA3XYZ123', sl: 229.5 });
+    await settle();
+    expect(t.find('PATCH', /.*/).at(-1)?.path).toBe('/v2/orders/eeeeeeee-0000-4bfd-b9c3-01e75843f47d');
+    expect(of('order-ack').map((e) => [e.id, e.status])).toEqual([
+      ['TM2', 'modified'],
+      ['TM2', 'modified'],
+      ['TM2', 'stop-modify-rejected'],
+    ]);
+  });
 });
 
 // ───────────────────────────── main-process modules (electron/brokers/*.cjs) ─────────────────────────────

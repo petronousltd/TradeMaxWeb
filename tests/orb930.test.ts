@@ -78,6 +78,14 @@ describe('9:30 Opening Range (video rules)', () => {
     expect(runOrb930(day([...RANGE, ...AFTER]), { ...ORB930_DEFAULTS, tz: 'America/New_York' })).toHaveLength(0);
   });
 
+  it('range completeness by time: a missing minute keeps the day, a gap at the history start fakes nothing', () => {
+    const full = day([...RANGE, ...AFTER]);
+    const gap = full.filter((b) => b.t !== at(9, 32));
+    expect(runOrb930(gap)[0]).toMatchObject({ day: '2026-11-24', hi: 106, lo: 99.5 });
+    // History opens at 8:00, then 9:30 / 9:31: the range (to 9:35) is still forming.
+    expect(runOrb930([{ t: at(8, 0), o: 102, h: 102, l: 102, c: 102 }, ...full.filter((b) => b.t >= at(9, 30) && b.t <= at(9, 31))])).toEqual([]);
+  });
+
   it('no look-ahead: cutting the bars at any point never changes what was already decided', () => {
     const bars = day([...RANGE, ...AFTER]);
     const full = runOrb930(bars)[0];

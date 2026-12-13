@@ -98,6 +98,22 @@ describe('prop challenge simulator', () => {
     expect(b.stats.passRate).toBeGreaterThanOrEqual(mc.passRate - 0.05);
   });
 
+  it('tradingDays keeps empty weekends so MC day limits stay calendar days (as in historicalPass)', () => {
+    // Weekday-only trading (1970-01-01 is a Thursday): days 2,3 and 9,10 are Sat/Sun.
+    const ts = daily([1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1]).filter((_, i) => ![2, 3, 9, 10].includes(i));
+    const days = tradingDays(ts, 0, 14 * DAY);
+    expect(days.length).toBe(14);
+    expect(days[2]).toEqual([]);
+    expect(days[10]).toEqual([]);
+    // +2R/weekday at 1 % → +10 % needs 5 trading days ≈ 7 calendar days: a 5-day limit can never pass.
+    const rules = prog([ph({ maxDays: 5 })]);
+    const wk = daily(Array.from({ length: 70 }, () => 2)).filter((t) => ![0, 6].includes(new Date(t.tExit).getUTCDay()));
+    const hist = historicalPass(wk, rules, 0, 70 * DAY, o1);
+    const mc = monteCarloPass(tradingDays(wk, 0, 70 * DAY), rules, o1, 200);
+    expect(mc.passRate).toBeLessThan(0.5);
+    expect(Math.abs(mc.passRate - hist.passRate)).toBeLessThan(0.25);
+  });
+
   it('your plan: pass within N days, trades a day, day stop / lock, compounding', () => {
     const rules = prog([ph({ target: 0.1 })]);
     const ts = daily([2, 2, 2, 2, 2, 2]);

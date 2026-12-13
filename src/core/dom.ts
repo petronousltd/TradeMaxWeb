@@ -50,7 +50,12 @@ export class DomState {
     for (const [p, s] of b.bids) sizes.set(this.grid.row(p), (sizes.get(this.grid.row(p)) ?? 0) + s);
     for (const [p, s] of b.asks) sizes.set(this.grid.row(p), (sizes.get(this.grid.row(p)) ?? 0) + s);
 
-    for (const [row, c] of this.change) this.change.set(row, c * 0.9);
+    // Drop fully decayed rows so the map does not grow with every price ever visited.
+    for (const [row, c] of this.change) {
+      const d = c * 0.9;
+      if (Math.abs(d) < 1e-9) this.change.delete(row);
+      else this.change.set(row, d);
+    }
     for (const [row, s] of sizes) {
       const prev = this.prevSizes.get(row);
       if (prev !== undefined) this.change.set(row, (this.change.get(row) ?? 0) + (s - prev));

@@ -28,6 +28,9 @@ export interface LiveBrokerDeps {
 }
 
 /** Order-ack statuses after which an order can no longer fill (bridges and broker adapters spell them differently). */
+/** order-ack status of a stop move (modify sl) the broker adapter could not apply. */
+export const STOP_MODIFY_REJECTED = 'stop-modify-rejected';
+
 const TERMINAL_ACK = new Set(['expired', 'cancelled', 'canceled', 'rejected', 'done_for_day', 'stopped', 'expired_in_match', 'deactivated']);
 
 let seq = 0;
@@ -52,8 +55,18 @@ export class LiveBroker implements Broker {
   private entryId?: string;
   /** Stop of the entry as first placed: R multiples and the "never loosen past it" check use it (moveStop trails). */
   private initialStop?: number;
-  /** Signed qty of market child orders sent but not filled yet (max-position check of the next child). */
-  private inFlight = 0;
+  /** Stop before the first stop move the broker has not confirmed yet (restored if the adapter reports the move failed). */
+  private stopBeforeMove?: number;
+  /**
+   * Signed qty of market child orders sent but not filled yet, per order id (max-position check of the next child):
+   * a reject / terminal ack of one child drops only that child, the others are still working.
+   */
+  private inFlightById = new Map<string, number>();
+  private get inFlight(): number {
+    let sum = 0;
+    for (const q of this.inFlightById.values()) sum += q;
+    return sum;
+  }
   private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number; filledAck?: boolean };
   /** The position a flat position snapshot just closed (for a protective fill that arrives after the snapshot). */
   private lastClosed?: { netQty: number; avg: number; risk: number; owner?: string; at: number };
@@ -65,6 +78,25 @@ export class LiveBroker implements Broker {
   private readonly rejectCbs: Array<(id: string, reason: string) => void> = [];
 
   constructor(private readonly d: LiveBrokerDeps) {}
+
+  /**
+   * Re-arm on the same account and symbol: take over what the previous broker knew (open position, working entry,
+   * in-flight children, a just-closed position), since brokers / bridges re-send a position only when it changes.
+   */
+  adoptFrom(prev: LiveBroker): void {
+    if (prev === this || prev.account !== this.account || prev.symbol !== this.symbol) return;
+    this.position = prev.position;
+    this.netQty = prev.netQty;
+    this.avg = prev.avg;
+    this.upnl = prev.upnl;
+    this.owner = prev.owner;
+    this.entryId = prev.entryId;
+    this.initialStop = prev.initialStop;
+    this.stopBeforeMove = prev.stopBeforeMove;
+    this.inFlightById = new Map(prev.inFlightById);
+    this.pending = prev.pending;
+    this.lastClosed = prev.lastClosed;
+  }
 
   get account(): string {
     return this.d.account;
@@ -141,6 +173,7 @@ export class LiveBroker implements Broker {
     this.pending = { id, side, qty, stop: stop as number, target, tag, source, limit };
     this.entryId = id;
     this.initialStop = stop;
+    this.stopBeforeMove = undefined;
     return undefined;
   }
 
@@ -175,6 +208,7 @@ export class LiveBroker implements Broker {
     const cmd: BridgeCommand = { t: 'modify', id: this.entryId, account: this.d.account, sl: price };
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
+      this.stopBeforeMove ??= pos.stop;
       pos.stop = price;
     } else no('bridge not connected — the old stop is still in place');
   }
@@ -204,7 +238,7 @@ export class LiveBroker implements Broker {
     if (this.d.send(cmd)) {
       this.d.sent(cmd);
       this.pending = undefined;
-      this.inFlight = 0;
+      this.inFlightById.clear();
     } else this.d.refused?.('FLATTEN', `bridge not connected — the live position on ${this.d.symbol} is still OPEN (${reason}); flatten it in your platform`);
   }
 
@@ -227,11 +261,12 @@ export class LiveBroker implements Broker {
     const cmd: BridgeCommand = { t: 'order', id, account: this.d.account, symbol: this.d.symbol, side: intent.side, qty, type: 'market', sl: stop, tif: 'day', tag: `${source}:${tag}`.slice(0, 60) };
     if (!this.d.send(cmd)) return false;
     this.d.sent(cmd, intent);
-    this.inFlight += side === 'long' ? qty : -qty;
+    this.inFlightById.set(id, side === 'long' ? qty : -qty);
     if (!this.position) {
       this.pending = { id, side, qty, stop: stop as number, tag, source };
       this.entryId = id;
       this.initialStop = stop;
+      this.stopBeforeMove = undefined;
     }
     return true;
   }
@@ -250,11 +285,21 @@ export class LiveBroker implements Broker {
   onExec(ev: ExecEvent): void {
     if (ev.t === 'order-reject') {
       if (this.pending && ev.id === this.pending.id) this.pending = undefined;
-      this.inFlight = 0; // a rejected child will not fill
+      this.inFlightById.delete(ev.id); // that rejected child will not fill; other children are still working
       for (const cb of this.rejectCbs) cb(ev.id, ev.reason);
       return;
     }
     if (ev.t === 'order-ack') {
+      if (TERMINAL_ACK.has(ev.status.toLowerCase())) this.inFlightById.delete(ev.id);
+      if (ev.id === this.entryId && ev.status === 'modified') this.stopBeforeMove = undefined;
+      if (ev.id === this.entryId && ev.status === STOP_MODIFY_REJECTED) {
+        // The stop at the broker did not move: never show (or trail from) a stop that is not there.
+        const prev = this.stopBeforeMove;
+        this.stopBeforeMove = undefined;
+        if (this.position && prev !== undefined) this.position.stop = prev;
+        this.d.refused?.('stop move', `the broker did not apply the stop change${prev !== undefined ? ` — the last confirmed stop is ${prev}` : ''}; check the stop at the broker`);
+        return;
+      }
       // An entry that ended without (completely) filling — expired DAY / FOK order, cancelled at the broker — is no
       // longer working; otherwise every later entry would be refused as "already open". Fills arrive as fill events.
       if (this.pending && ev.id === this.pending.id && TERMINAL_ACK.has(ev.status.toLowerCase())) this.pending = undefined;
@@ -298,8 +343,7 @@ export class LiveBroker implements Broker {
   private applyFill(ev: Extract<ExecEvent, { t: 'fill' }>): void {
     if (!(ev.qty > 0) || !Number.isFinite(ev.price)) return; // a zero / malformed fill would make avg NaN
     const delta = ev.side === 'buy' ? ev.qty : -ev.qty;
-    // Fills use up in-flight child qty (same direction), never past zero.
-    if (this.inFlight && Math.sign(this.inFlight) === Math.sign(delta)) this.inFlight = Math.sign(this.inFlight) * Math.max(0, Math.abs(this.inFlight) - ev.qty);
+    this.useInFlight(ev.id, delta);
     this.upnl = undefined; // the reported open P&L was for the position before this fill
     // A protective / exit fill while flat closes what a position snapshot already zeroed — never a new position
     // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
@@ -365,6 +409,25 @@ export class LiveBroker implements Broker {
       this.avg = 0;
       this.applyFill({ ...ev, qty: rest, role: 'entry' });
     }
+  }
+
+  /**
+   * A fill uses up in-flight child qty (same direction), never past zero: its own order's; a fill whose id is not a
+   * tracked child (bridge did not echo it) uses up the oldest same-direction children.
+   */
+  private useInFlight(id: string, delta: number): void {
+    let left = Math.abs(delta);
+    const take = (oid: string, q: number) => {
+      if (left <= 0 || Math.sign(q) !== Math.sign(delta)) return;
+      const used = Math.min(left, Math.abs(q));
+      left -= used;
+      const rest = Math.abs(q) - used;
+      if (rest > 1e-9) this.inFlightById.set(oid, Math.sign(q) * rest);
+      else this.inFlightById.delete(oid);
+    };
+    const own = this.inFlightById.get(id);
+    if (own !== undefined) return take(id, own);
+    for (const [oid, q] of [...this.inFlightById]) take(oid, q);
   }
 
   private emit(f: Fill, source: string | undefined): void {

@@ -119,7 +119,12 @@ export class Ribbon {
     $('wsSave').addEventListener('click', () => void this.saveWorkspace());
     $('wsLoad').addEventListener('click', () => {
       const ws = this.workspaces().find((w) => w.name === $<HTMLSelectElement>('wsList').value);
-      if (ws) applyWorkspace(ws);
+      if (!ws) return;
+      try {
+        applyWorkspace(ws);
+      } catch (err) {
+        alert(`Load failed: ${String(err)}`);
+      }
     });
     $('wsDelete').addEventListener('click', () => {
       const name = $<HTMLSelectElement>('wsList').value;
@@ -171,7 +176,7 @@ export class Ribbon {
   private refreshWorkspaceList(): void {
     const list = this.workspaces();
     $<HTMLSelectElement>('wsList').innerHTML = list.length
-      ? list.map((w) => `<option>${w.name.replace(/</g, '&lt;')}</option>`).join('')
+      ? list.map((w) => `<option>${w.name.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</option>`).join('')
       : '<option value="">(none saved)</option>';
   }
 
@@ -246,11 +251,13 @@ function applyWorkspace(ws: Workspace): void {
     else el.value = String(v);
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
+  if (!ws.values || typeof ws.values !== 'object') throw new Error('workspace has no settings');
   const feed = $<HTMLSelectElement>('feed');
   if (typeof ws.values.feed === 'string') set(feed, ws.values.feed);
   for (const el of settingElements()) if (el !== feed && el.id in ws.values) set(el, ws.values[el.id]);
   if (ws.mode) {
-    const radio = document.querySelector<HTMLInputElement>(`input[name="mode"][value="${ws.mode}"]`);
+    // Match by value, not a selector: an imported mode string could be an invalid/injected selector.
+    const radio = [...document.querySelectorAll<HTMLInputElement>('input[name="mode"]')].find((r) => r.value === ws.mode);
     if (radio) {
       radio.checked = true;
       radio.dispatchEvent(new Event('change', { bubbles: true }));

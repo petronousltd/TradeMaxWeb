@@ -137,7 +137,9 @@ export class AnalysisPanels {
         fetch(`${B}/fapi/v1/klines?symbol=${sym}&interval=5m&limit=500`).then((r) => r.json()) as Promise<Array<Array<string | number>>>,
       ]);
       const byTs = new Map(oi.map((o) => [o.timestamp, Number(o.sumOpenInterest)]));
-      const model = new LiqLevelModel({ rowSize: Math.max(this.app.grid.rowSize, 1) * 5 });
+      // Bucket ≈ 0.1 % of this symbol's price (the chart grid can be another instrument, and a ≥ 5 floor merged every level of a sub-$5 coin).
+      const lastPx = Number(kl[kl.length - 1]?.[4]);
+      const model = new LiqLevelModel({ rowSize: lastPx > 0 ? lastPx * 0.001 : Math.max(this.app.grid.rowSize, 1) * 5 });
       let prevOi: number | undefined;
       for (const k of kl) {
         // OI history is stamped at the bar end → match with the kline's close time + 1 ms.

@@ -18,7 +18,7 @@ import { SendLog, wrapNotifySend } from '../server/sendLog';
 import { AlertWorker, type BrowserLike, type PageLike } from '../server/worker';
 import { WebSso, type SsoCore } from '../server/sso';
 import { desktopLoginPage, safeNext, staticFile } from '../server/http';
-import { upstreamFor, weltradeUpstream, XREST_HOSTS } from '../server/proxy';
+import { proxiedHeaders, upstreamFor, weltradeUpstream, XREST_HOSTS } from '../server/proxy';
 import { PUBLIC_REST_HOSTS } from '../src/feeds/publicRest';
 import { buildDnsQuery, createDohLookup, parseDnsAnswer } from '../server/doh';
 import { Outbox, type SendPayload, type Transport } from '../src/notify/outbox';
@@ -136,6 +136,19 @@ describe('workspace mirror', () => {
     s.flush();
     expect(new StateStore(file).snapshot()).toEqual({ rev: s.rev, items: { 'trademax.b': '2' } });
   });
+
+  it('server store: "__proto__" / "constructor" keys are refused and cannot disable the size cap', () => {
+    const s = new StateStore(path.join(tmp('tmstate-'), 'state.json'), 10);
+    const r = s.apply(JSON.parse('{"set":{"__proto__":"x","constructor":"y","prototype":"z","trademax.a":"1"},"del":["constructor","__proto__","toString"]}'));
+    expect(r.rejected.sort()).toEqual(['__proto__', 'constructor', 'prototype']);
+    expect(Object.keys(s.items)).toEqual(['trademax.a']);
+    expect(Object.getPrototypeOf(s.items)).toBeNull();
+    // The total stays a number: a value past the cap is still refused.
+    const big = 'x'.repeat(8 * 1024 * 1024 - 16);
+    const set: Record<string, string> = {};
+    for (let i = 0; i < 9; i++) set[`trademax.big${i}`] = big;
+    expect(s.apply({ set }).rejected.length).toBeGreaterThan(0);
+  });
 });
 
 describe('desktop API in the browser', () => {
@@ -205,6 +218,17 @@ describe('server sessions', () => {
     expect(upstreamFor('/xrest/evil/x')).toBeUndefined();
     expect(upstreamFor('/api/state')).toBeUndefined();
     expect(upstreamFor('/xrest/vest/v3/exchangeInfo')).toBe('https://api-gateway.hz.vestmarkets.com/v3/exchangeInfo');
+  });
+
+  it('proxied bodies are never rendered as a TradeMax page (HTML → text/plain, sandbox CSP, nosniff)', () => {
+    const h = proxiedHeaders('text/html; charset=utf-8');
+    expect(h['Content-Type']).toBe('text/plain; charset=utf-8');
+    expect(h['Content-Security-Policy']).toBe("sandbox; default-src 'none'");
+    expect(h['X-Content-Type-Options']).toBe('nosniff');
+    expect(h['X-Frame-Options']).toBe('DENY');
+    expect(proxiedHeaders('image/svg+xml')['Content-Type']).toBe('text/plain; charset=utf-8');
+    expect(proxiedHeaders('application/json')['Content-Type']).toBe('application/json');
+    expect(proxiedHeaders(null)['Content-Type']).toBe('application/octet-stream');
   });
 
   it('the Weltrade socket relay only ever connects to Weltrade', () => {
@@ -294,6 +318,27 @@ describe('Petronous SSO on the server (desktop flow, web redirect)', () => {
     await sso.recheckDue();
     expect(revoked).toEqual([sid]);
     expect(sso.user(sid)).toBeUndefined();
+  });
+
+  it('sign-in starts are rate-limited per address; a user past their own cap signs out only their oldest session', async () => {
+    let t = 0;
+    const kc = fakeKeycloak(core);
+    const sso = new WebSso({ core, safe: createSafeStorage(crypto.randomBytes(32)), file: path.join(tmp('tmsso-'), 's.json'), redirectUri: 'https://x/auth/callback', fetchFn: kc.fetchFn as unknown as typeof fetch, now: () => Date.now() + t, loginBurst: 3, loginRefillMs: 1000, maxSessionsPerUser: 2 });
+    expect([1, 2, 3, 4].map(() => sso.allowLogin('1.2.3.4'))).toEqual([true, true, true, false]);
+    expect(sso.allowLogin('5.6.7.8')).toBe(true); // another address is not affected
+    t += 1000;
+    expect(sso.allowLogin('1.2.3.4')).toBe(true);
+    expect(sso.allowLogin('1.2.3.4')).toBe(false);
+    const revoked: string[] = [];
+    sso.onRevoked((s) => revoked.push(s));
+    const sids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const b = start(sso, kc);
+      sids.push(((await sso.finish(new URLSearchParams({ state: b.state, code: 'c' }), b.state)) as { sid: string }).sid);
+    }
+    expect(revoked).toEqual([sids[0]]);
+    expect(sso.user(sids[0])).toBeUndefined();
+    expect(sso.user(sids[2])?.username).toBe('ada');
   });
 });
 

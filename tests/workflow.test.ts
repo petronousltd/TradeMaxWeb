@@ -279,6 +279,15 @@ describe('alert engine', () => {
     expect(e.onTrade(tr(2002, 93))).toEqual([]); // already inside
   });
 
+  it('a rule without actions (old / imported JSON) fires without throwing', () => {
+    const e = new AlertEngine();
+    const r = rule('na', { type: 'price-cross', level: 100, direction: 'up' }) as Partial<AlertRule>;
+    delete r.actions;
+    e.setRule(r as AlertRule);
+    e.onTrade(tr(0, 99));
+    expect(e.onTrade(tr(1, 101)).map((x) => x.ruleId)).toEqual(['na']);
+  });
+
   it('absorption, large print, liquidation, divergence, strategy regex', () => {
     const notify = vi.fn();
     const e = new AlertEngine({ notify });

@@ -284,6 +284,8 @@ export class ChartView {
   private dragTime = false;
   /** Vertical pan in scale units (0 = auto-centred). */
   vShift = 0;
+  /** Scale type vShift was measured in: a linear↔log switch resets it (a price shift added to ln(price) blows up). */
+  private vShiftLog?: boolean;
   /** Feed + symbol last drawn (a change resets the view). */
   private lastInstrument?: string;
   /** Zoomed-in vertical centre (scale units), moved only when the live bar nears the edge — see render(). */
@@ -756,6 +758,10 @@ export class ChartView {
       } else half = ((this.lockK / this.barW) * paneH) / 2;
     } else this.lockK = undefined;
     // Vertical pan from dragging (scale units: price, or ln(price) on a log scale).
+    if (this.vShiftLog !== useLog) {
+      this.vShift = 0;
+      this.vShiftLog = useLog;
+    }
     this.pxToScale = paneH > 0 ? (2 * half) / paneH : 0;
     const pMin = sfi(sMid + this.vShift - half);
     const pMax = sfi(sMid + this.vShift + half);
@@ -1915,12 +1921,12 @@ export class ChartView {
       const d = (l.ask - l.bid) / Math.max(v, 1e-9);
       const a = 0.15 + 0.85 * (v / max);
       g.fillStyle = d >= 0 ? `rgba(43,217,159,${a})` : `rgba(255,93,115,${a})`;
-      g.fillRect(x + this.barW * 0.1, y(price(row) + rs / 2), w, Math.max(1, rowH - 0.5));
+      g.fillRect(x + this.barW * 0.1, Math.min(y(price(row) + rs / 2), y(price(row) - rs / 2)), w, Math.max(1, rowH - 0.5));
     }
     const poc = barPoc(b);
     if (poc !== undefined) {
       g.strokeStyle = C.poc;
-      g.strokeRect(x + this.barW * 0.1, y(price(poc) + rs / 2), w, Math.max(1, rowH));
+      g.strokeRect(x + this.barW * 0.1, Math.min(y(price(poc) + rs / 2), y(price(poc) - rs / 2)), w, Math.max(1, rowH));
     }
   }
 
@@ -1948,7 +1954,7 @@ export class ChartView {
     const font = (bold: boolean) => `${bold ? 'bold ' : ''}${fs}px ui-monospace, Consolas, monospace`;
     g.textBaseline = 'middle';
     for (const [row, l] of b.levels) {
-      const top = y(price(row) + rs / 2);
+      const top = Math.min(y(price(row) + rs / 2), y(price(row) - rs / 2)); // inverted scale: + rs/2 is the lower edge
       const v = l.bid + l.ask;
       const d = (l.ask - l.bid) / Math.max(v, 1e-9);
       const a = 0.08 + 0.45 * (v / max);
@@ -1974,7 +1980,7 @@ export class ChartView {
     // Stacked imbalances: bracket on the right edge of the bar.
     for (const st of stackedImbalances(imbs, 3)) {
       g.fillStyle = st.side === 'buy' ? C.buy : C.sell;
-      g.fillRect(cx + cw + 1, y(price(st.to) + rs / 2), 3, (st.to - st.from + 1) * rowH);
+      g.fillRect(cx + cw + 1, Math.min(y(price(st.to) + rs / 2), y(price(st.from) - rs / 2)), 3, (st.to - st.from + 1) * rowH);
     }
 
     // Delta / volume footer.
@@ -2015,7 +2021,7 @@ export class ChartView {
       const merge = rowH < 1;
       const cells = new Map<number, { bid: number; ask: number; inVa: boolean; poc: boolean }>();
       for (const [row, l] of d.profile.rows) {
-        const yy = y(grid.price(row) + grid.rowSize / 2);
+        const yy = Math.min(y(grid.price(row) + grid.rowSize / 2), y(grid.price(row) - grid.rowSize / 2));
         if (yy > bottom || yy + h < top) continue;
         const key = merge ? Math.floor(yy) : yy;
         const inVa = d.va !== undefined && row <= d.va.vah && row >= d.va.val;

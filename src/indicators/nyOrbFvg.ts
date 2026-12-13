@@ -69,7 +69,10 @@ export function runOrb(bars: readonly OrbBar[], p: OrbParams = DEFAULT_ORB): Orb
   const out: OrbDay[] = [];
   if (bars.length < 3) return out;
   const ny = bars.map((b) => nyTime(b.t));
-  const step = Math.max(1, Math.round((bars[1].t - bars[0].t) / 60_000));
+  // Bar length: the smallest positive gap of the first bars (the very first gap may span a weekend / missing data).
+  let stepMs = Infinity;
+  for (let k = 1; k < Math.min(bars.length, 50); k++) if (bars[k].t > bars[k - 1].t) stepMs = Math.min(stepMs, bars[k].t - bars[k - 1].t);
+  const step = Number.isFinite(stepMs) ? Math.max(1, Math.round(stepMs / 60_000)) : 1;
   const open = (rec: OrbDay, dir: 1 | -1, i: number, entry: number, stop: number) => {
     if ((entry - stop) * dir <= 0) {
       rec.status = 'no-trade';
@@ -86,7 +89,13 @@ export function runOrb(bars: readonly OrbBar[], p: OrbParams = DEFAULT_ORB): Orb
     for (let i = d; i <= e; i++) idx.push(i);
     d = e + 1;
     const rIdx = idx.filter((i) => ny[i].min >= p.start && ny[i].min < p.start + p.rangeMin);
-    if (rIdx.length * step < p.rangeMin) continue; // the range is not complete (yet)
+    if (!rIdx.length) continue;
+    // Complete by time, not bar count (a missing minute must not skip the day): a bar after the window exists, or the
+    // last range bar ends at the window end; and the window start is not cut off (bars before it, or one at its start).
+    const rEnd = p.start + p.rangeMin;
+    const done = idx.some((i) => ny[i].min >= rEnd) || ny[rIdx[rIdx.length - 1]].min + step >= rEnd;
+    const started = idx[0] < rIdx[0] || ny[rIdx[0]].min < p.start + step;
+    if (!done || !started) continue; // the range is not complete (yet)
     const hi = Math.max(...rIdx.map((i) => bars[i].h));
     const lo = Math.min(...rIdx.map((i) => bars[i].l));
     const rec: OrbDay = { day, r0: rIdx[0], r1: rIdx[rIdx.length - 1], hi, lo, status: 'waiting' };

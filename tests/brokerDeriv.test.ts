@@ -24,6 +24,8 @@ class FakeDeriv {
   portfolio: Json[] = [];
   proposalError?: Json;
   buyError?: Json;
+  /** Never answer buy requests (the socket drops before the reply). */
+  holdBuy = false;
   authorize: Json = { loginid: 'VRTC1234', balance: 10000, currency: 'USD', scopes: ['read', 'trade'], is_virtual: 1 };
   authorizeError?: Json;
   requests: BrokerRequest[] = [];
@@ -79,6 +81,7 @@ class FakeDeriv {
       return this.reply(req, 'proposal', { proposal: { id: 'c84a793b8a877999ce109b22f7ceead3', ask_price: req.amount, date_start: 1793305824, longcode: 'x', payout: 0, spot: 1000, spot_time: 1793305824 } });
     }
     if (typeof req.buy === 'string') {
+      if (this.holdBuy) return;
       if (this.buyError) return this.reply(req, 'buy', { error: this.buyError });
       const id = ++this.contractSeq;
       return this.reply(req, 'buy', { buy: { balance_after: 9990, buy_price: req.price, contract_id: id, longcode: 'x', payout: 0, purchase_time: 1793305825, shortcode: 'MULTUP_R_75', start_time: 1793305825, transaction_id: 1 } });
@@ -271,6 +274,24 @@ describe('DerivBroker (v1 API: REST OTP + websocket)', () => {
     expect(statuses.some(([l]) => l === 'error')).toBe(true);
     expect(f.channels).toHaveLength(0);
     expect(b.command(order())).toBe(false);
+  });
+
+  it('socket drop after the buy was written: outcome UNKNOWN, not a reject; before it: reject', async () => {
+    const { f, b, of, statuses } = await setup();
+    f.holdBuy = true;
+    b.command(order());
+    await flush();
+    expect(f.sent.some((m) => typeof m.buy === 'string')).toBe(true);
+    f.h!.onState('closed');
+    expect(of('order-reject')).toHaveLength(0);
+    expect(statuses.some(([l, t]) => l === 'error' && /TM1: outcome UNKNOWN/.test(t))).toBe(true);
+  });
+
+  it('socket drop while waiting for the proposal rejects the order (no buy was sent)', async () => {
+    const { f, b, of } = await setup();
+    b.command(order());
+    f.h!.onState('closed'); // before the proposal answer (queued microtask) arrives
+    expect(of('order-reject')[0]).toMatchObject({ id: 'TM1', reason: expect.stringContaining('before the contract was bought') });
   });
 
   it('order before the socket is ready cannot be sent', () => {

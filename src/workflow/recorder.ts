@@ -252,6 +252,7 @@ export class RecordingFeed extends FeedBase {
     const speed = this.opts.speed ?? 1;
     const tickMs = this.opts.tickMs ?? 30;
     this.clock = this.nextTs();
+    clearInterval(this.timer); // start() twice must not leave an orphan interval (double speed)
     this.timer = setInterval(() => {
       if (speed === Infinity) this.step(this.opts.chunk ?? 20_000);
       else {

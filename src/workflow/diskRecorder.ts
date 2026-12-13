@@ -28,6 +28,7 @@ export class DiskRecorder {
   private buf: string[] = [];
   private lastBook = -Infinity;
   private generation = 0;
+  private readonly timer?: ReturnType<typeof setInterval>;
   enabled = false;
   trades = 0;
   books = 0;
@@ -37,7 +38,7 @@ export class DiskRecorder {
     private readonly bookIntervalMs = 250,
     private readonly bookDepth = 50,
   ) {
-    if (this.api) setInterval(() => this.flush(), 1000);
+    if (this.api) this.timer = setInterval(() => this.flush(), 1000);
   }
 
   get available(): boolean {
@@ -51,6 +52,7 @@ export class DiskRecorder {
     this.file = undefined;
     if (!this.api || !this.enabled) return;
     this.trades = this.books = 0;
+    this.lastBook = -Infinity; // a new feed may start at an earlier timestamp
     this.file = await this.api.open(feed.symbol, { t: 'H', v: 1, symbol: feed.symbol, rowSizeHint, startedAt: Date.now() });
     feed.onTrade((t) => {
       if (gen !== this.generation) return;
@@ -70,6 +72,12 @@ export class DiskRecorder {
     this.flush();
     await this.api?.close();
     this.file = undefined;
+  }
+
+  /** Stops recording and the flush timer. */
+  async dispose(): Promise<void> {
+    if (this.timer !== undefined) clearInterval(this.timer);
+    await this.stop();
   }
 
   list() {

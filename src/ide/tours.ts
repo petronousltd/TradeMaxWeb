@@ -192,25 +192,34 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void): void {
     const below = y1 + 12 + 190 < H;
     Object.assign(bubble.style, { left: `${Math.max(8, Math.min(W - bw - 8, x0))}px`, top: below ? `${y1 + 12}px` : `${Math.max(8, y0 - 12 - bubble.offsetHeight)}px` });
   };
+  // The delayed render below must not outlive the step (Next pressed fast) or the tour (onEnd fired twice).
+  let showTimer: ReturnType<typeof setTimeout> | undefined;
+  let ended = false;
   const show = () => {
     unlisten();
+    clearTimeout(showTimer);
     const s = tour.steps[k];
     target = document.querySelector<HTMLElement>(s.sel);
     if (target) reveal(target);
     // Re-query after the tab switch (some panes render on open).
-    setTimeout(() => {
+    showTimer = setTimeout(() => {
+      if (ended) return;
       target = document.querySelector<HTMLElement>(s.sel);
       const ok = visible(target);
       bubble.innerHTML = `<div class="tour-step">${tour.title} · ${k + 1} / ${tour.steps.length}</div><h4>${s.title}</h4><p>${s.text}</p>${!ok ? '<p class="tour-miss">This control is not visible in your current layout — it may be inside a collapsed group or another chart window.</p>' : s.tryIt ? '<p class="tour-try">👉 Try it: click the highlighted control.</p>' : ''}<div class="tour-btns"><button data-t="skip">End tour</button><span></span>${k ? '<button data-t="back">Back</button>' : ''}<button data-t="next" class="tour-go">${k === tour.steps.length - 1 ? 'Finish' : 'Next'}</button></div>`;
       place();
       if (ok && s.tryIt) {
+        const el = target!;
         const h = () => setTimeout(() => go(1), 250);
-        target!.addEventListener('click', h, { once: true });
-        unlisten = () => target?.removeEventListener('click', h);
+        el.addEventListener('click', h, { once: true });
+        unlisten = () => el.removeEventListener('click', h);
       }
     }, 120);
   };
   const end = (finished: boolean) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(showTimer);
     unlisten();
     removeEventListener('resize', place);
     removeEventListener('keydown', key, true);
@@ -220,6 +229,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void): void {
     onEnd?.(finished);
   };
   const go = (d: number) => {
+    if (ended) return;
     k += d;
     if (k >= tour.steps.length) return end(true);
     if (k < 0) k = 0;

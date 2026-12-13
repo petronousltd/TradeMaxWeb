@@ -460,6 +460,8 @@ interface Position {
   risk?: number;
   best: number;
   comment?: string;
+  /** Same-direction entries in this position (1 + adds), capped by meta.pyramiding. */
+  entries: number;
 }
 
 export function strategyStats(trades: TradeOut[], equity: number[], initial: number, commission: number): StrategyStats {
@@ -1442,7 +1444,7 @@ export function runScript(js: string, bars: IdeBars, opts: RunOpts = {}): IdeRes
   };
   const openPos = (j: number, o: PendingOrder, price: number) => {
     if (pos && pos.dir === o.dir) {
-      if (meta.pyramiding <= 1) return;
+      if (pos.entries >= meta.pyramiding) return;
       const add = sizeFor(price, o.qty);
       const px = slip(price, o.dir);
       const fee = (add * px * meta.commissionPct) / 100;
@@ -1450,6 +1452,7 @@ export function runScript(js: string, bars: IdeBars, opts: RunOpts = {}): IdeRes
       commissionPaid += fee;
       pos.avg = (pos.avg * pos.qty + px * add) / (pos.qty + add);
       pos.qty += add;
+      pos.entries++;
       return;
     }
     if (pos) closePos(j, price, `reverse → ${o.id}`);
@@ -1459,7 +1462,7 @@ export function runScript(js: string, bars: IdeBars, opts: RunOpts = {}): IdeRes
     const fee = (qty * px * meta.commissionPct) / 100;
     cash -= fee;
     commissionPaid += fee;
-    pos = { id: o.id, dir: o.dir, qty, avg: px, entryI: j, entryT: bars.time[j], best: px, comment: o.comment };
+    pos = { id: o.id, dir: o.dir, qty, avg: px, entryI: j, entryT: bars.time[j], best: px, comment: o.comment, entries: 1 };
   };
   /** Exit levels of the open position from its strategy.exit order (absolute, or ticks from the entry). */
   const exitLevels = () => {

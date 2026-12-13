@@ -3,7 +3,7 @@ import { MarketFeed } from './feed';
 import { BinanceFuturesFeed } from './binance';
 import { BybitLinearFeed } from './bybit';
 import { ccxtCandles, CcxtFeed } from './ccxtFeed';
-import { BitgetFeed, CoinbaseFeed, DeribitFeed, HyperliquidFeed, KrakenFuturesFeed, OkxFeed } from './exchanges';
+import { BitgetFeed, CoinbaseFeed, DeribitFeed, HyperliquidFeed, KrakenFuturesFeed, krakenInverse, OkxFeed } from './exchanges';
 import { fetchVestKlines, fetchVestTrades, vestCandles, VestFeed, VEST_KLINE_INTERVALS } from './vest';
 import { BitstampFeed } from './bitstamp';
 import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
@@ -373,7 +373,12 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         const from = to - Math.floor((ms / 1000) * n);
         // No CORS header on the charts API: publicFetch → desktop / dev proxy.
         const r = await getJson<{ candles: Array<Record<string, string | number>> }>(`https://futures.kraken.com/api/charts/v1/trade/${sym}/${code(map, ms)}?from=${from}&to=${to}`, s, undefined, publicFetch);
-        return r.candles.map((k) => ({ t: num(k.time), o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume) }));
+        // Inverse PI_/FI_ volume is in USD contracts; the live feed sizes in coins, so divide by the bar's mid price.
+        const inverse = krakenInverse(feed.symbol);
+        return r.candles.map((k) => {
+          const o = num(k.open), c = num(k.close), v = num(k.volume);
+          return { t: num(k.time), o, h: num(k.high), l: num(k.low), c, v: inverse && o + c > 0 ? v / ((o + c) / 2) : v };
+        });
       }
     }
   }
@@ -830,7 +835,14 @@ async function pageOlder(src: Source, native: number, before: number, want: numb
     const pages = await Promise.all(
       Array.from({ length: n }, (_, i) => {
         const t = top - i * span;
-        return withRetry(() => older(native, per, t, signal), signal).then((r) => r.filter((k) => okCandle(k) && k.t < t));
+        // A page that still fails after retries ends the paging but keeps the pages above it (and the caller's first page).
+        return withRetry(() => older(native, per, t, signal), signal).then(
+          (r) => r.filter((k) => okCandle(k) && k.t < t),
+          (e) => {
+            if (signal.aborted) throw e;
+            return undefined;
+          },
+        );
       }),
     );
     // Keep pages only while they join up: a page that returned fewer candles than asked (OKX history pages hold
@@ -839,8 +851,8 @@ async function pageOlder(src: Source, native: number, before: number, want: numb
     let ended = false;
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
-      if (!p.length) {
-        ended = true; // the venue has nothing older
+      if (!p?.length) {
+        ended = true; // the venue has nothing older (or the page failed)
         break;
       }
       const low = p.reduce((m, k) => Math.min(m, k.t), Infinity);

@@ -5,7 +5,7 @@ import { BinanceFuturesFeed } from './binance';
 import { BybitLinearFeed } from './bybit';
 import { BitstampFeed } from './bitstamp';
 import { DerivFeed, DERIV_PUBLIC_WS } from './deriv';
-import { BitgetFeed, CoinbaseFeed, DeribitFeed, deribitInverse, HyperliquidFeed, KrakenFuturesFeed, OKX_CTVAL, OkxFeed } from './exchanges';
+import { BitgetFeed, CoinbaseFeed, DeribitFeed, deribitInverse, HyperliquidFeed, KrakenFuturesFeed, krakenInverse, OKX_CTVAL, OkxFeed } from './exchanges';
 import { TickRule } from './sideRules';
 import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, BitmexFeed, parseBitfinexTrade, parseBitmexTrade, parsePhemexTrade, parseWhitebitTrade, PhemexFeed, WhitebitFeed } from './moreCrypto';
@@ -133,15 +133,18 @@ export function parseBybitRecent(rows: Array<Record<string, unknown>>): HTrade[]
     .filter(ok);
 }
 
-/** Kraken Futures market executions (taker = takerOrder.direction). */
-export function parseKrakenExecutions(elements: Array<Record<string, unknown>>): HTrade[] {
+/** Kraken Futures market executions (taker = takerOrder.direction; inverse PI_/FI_ USD qty → coins like KrakenFuturesFeed). */
+export function parseKrakenExecutions(elements: Array<Record<string, unknown>>, symbol = ''): HTrade[] {
   const n = elements.length;
+  const inverse = krakenInverse(symbol);
   const out: HTrade[] = [];
   elements.forEach((el, i) => {
     const ex = ((el.event as Record<string, unknown> | undefined)?.Execution as Record<string, unknown> | undefined)?.execution as Record<string, unknown> | undefined;
     if (!ex) return;
     const taker = ex.takerOrder as Record<string, unknown> | undefined;
-    const t = { ts: Number(ex.timestamp ?? el.timestamp), price: Number(ex.price), size: Number(ex.quantity), side: side(String(taker?.direction).toLowerCase() === 'buy'), id: String(ex.uid ?? el.uid), seq: n - i };
+    const price = Number(ex.price);
+    const qty = Number(ex.quantity);
+    const t = { ts: Number(ex.timestamp ?? el.timestamp), price, size: inverse ? qty / price : qty, side: side(String(taker?.direction).toLowerCase() === 'buy'), id: String(ex.uid ?? el.uid), seq: n - i };
     if (ok(t)) out.push(t);
   });
   return out;
@@ -742,7 +745,7 @@ async function kraken(c0: Ctx, symbol: string): Promise<HTrade[]> {
       if (page === 0 || c.outer.aborted) throw e;
       break;
     }
-    const p = parseKrakenExecutions(json.elements ?? []);
+    const p = parseKrakenExecutions(json.elements ?? [], symbol);
     out.push(...p);
     c.progress(out.length, minTs(out));
     token = json.continuationToken;

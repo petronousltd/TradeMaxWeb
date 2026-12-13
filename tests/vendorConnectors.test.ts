@@ -748,8 +748,21 @@ describe('vendorNet hardening (audit)', () => {
     // IB only on this PC / the local network.
     expect(vn.save('ib', { host: 'example.com' }).ok).toBe(false);
     expect(vn.save('ib', { host: '192.168.1.20' }).ok).toBe(true);
+    // A name that only LOOKS private (prefix / suffix) is not an IP literal: refused.
+    expect(vn.save('ib', { host: '10.evil.example' }).ok).toBe(false);
+    expect(vn.save('ib', { host: '192.168.1.evil.example' }).ok).toBe(false);
+    expect(vn.save('ib', { host: 'tws.local' }).ok).toBe(false);
+    expect(vn.save('ib', { host: '169.254.169.254' }).ok).toBe(false);
     // Without OS encryption nothing readable reaches the disk.
     expect(fs.readFileSync(path.join(dir, 'v.json'), 'utf8')).not.toMatch(/cHc=|"pw"/);
     vn.closeAll();
+  });
+
+  it('isPrivateHost accepts only localhost and private IP literals; raw-socket vendors are listed for the web build', async () => {
+    const { createRequire } = await import('node:module');
+    const { isPrivateHost, RAW_SOCKET_VENDORS } = createRequire(import.meta.url)('../electron/vendorNet.cjs') as { isPrivateHost: (h: string) => boolean; RAW_SOCKET_VENDORS: string[] };
+    for (const h of ['127.0.0.1', 'localhost', '::1', '[::1]', '10.1.2.3', '172.16.0.9', '192.168.0.1', '169.254.10.1', 'fd00::1', '::ffff:10.0.0.1']) expect(isPrivateHost(h)).toBe(true);
+    for (const h of ['10.evil.example', '172.16.evil.example', 'x.local', 'fc00.evil.com', '8.8.8.8', '172.32.0.1', '169.254.169.254', '::ffff:8.8.8.8', 'example.com']) expect(isPrivateHost(h)).toBe(false);
+    expect(RAW_SOCKET_VENDORS).toEqual(expect.arrayContaining(['ib', 'iqfeed', 'lmax', 'cboefx']));
   });
 });

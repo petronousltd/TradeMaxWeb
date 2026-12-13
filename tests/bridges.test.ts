@@ -121,6 +121,24 @@ describe('bridge protocol v2: history', () => {
       vi.useRealTimers();
     }
   });
+
+  it('live frames during a history do not postpone the history timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const got: number[] = [];
+      const link = new BridgeLink('mt5', () => true, { historyTimeoutMs: 1000 });
+      link.onHistory((h) => got.push(h.trades.length));
+      link.handle(MT5_HELLO);
+      link.handle({ t: 'hticks', d: [[1, 1, 1, 1]] });
+      for (let i = 0; i < 5; i++) {
+        vi.advanceTimersByTime(400);
+        link.handle({ t: 'ping' });
+      }
+      expect(got).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('bridge protocol: backward compatibility with v1 bridges', () => {

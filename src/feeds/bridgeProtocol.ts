@@ -728,7 +728,9 @@ export class BridgeLink {
         for (const cb of this.execCbs) cb(o.ev);
       }
     }
-    if (this.session.inHistory) this.armHistoryTimer();
+    // Only history frames extend the window: live trades/pings must not keep a lost history-end from timing out.
+    const t = (m as { t?: unknown } | null)?.t;
+    if (this.session.inHistory && (t === 'hticks' || t === 'hbars' || t === 'hclusters')) this.armHistoryTimer();
     return out;
   }
 

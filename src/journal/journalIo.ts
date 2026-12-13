@@ -9,10 +9,14 @@ import type { XSheet } from './xlsx';
 // ── CSV ──
 
 /** RFC-4180 CSV parser (quotes, escaped quotes, CRLF / LF, ; or , or tab auto-detected). */
+function detectSep(src: string): string {
+  const firstLine = src.split(/\r?\n/, 1)[0] ?? '';
+  return [',', ';', '\t'].map((s) => [s, firstLine.split(s).length] as const).sort((a, b) => b[1] - a[1])[0][0];
+}
+
 export function parseCsv(text: string): string[][] {
   const src = text.replace(/^﻿/, '');
-  const firstLine = src.split(/\r?\n/, 1)[0] ?? '';
-  const sep = [',', ';', '\t'].map((s) => [s, firstLine.split(s).length] as const).sort((a, b) => b[1] - a[1])[0][0];
+  const sep = detectSep(src);
   const rows: string[][] = [];
   let row: string[] = [], cell = '', q = false;
   for (let i = 0; i < src.length; i++) {
@@ -99,12 +103,14 @@ const ALIASES: Record<string, string[]> = {
   exit: ['exit', 'exitprice', 'closeprice', 'priceclose', 'sellprice', 'avgexit', 'avgexitprice'],
   stop: ['stop', 'stoploss', 'sl'],
   target: ['target', 'takeprofit', 'tp'],
-  pnl: ['pnl', 'grosspnl', 'profit', 'profitloss', 'pl', 'realizedpnl', 'realisedpnl', 'netprofit', 'netpnl', 'result', 'gain'],
+  pnl: ['pnl', 'grosspnl', 'grosspl', 'netpl', 'profit', 'profitloss', 'pl', 'realizedpnl', 'realisedpnl', 'netprofit', 'netpnl', 'result', 'gain'],
   fees: ['fees', 'commission', 'commissions', 'fee', 'swap', 'costs'],
   r: ['r', 'rmultiple', 'rr'],
   account: ['account', 'accountname', 'accountid'],
   notes: ['notes', 'note', 'comment', 'comments', 'description'],
   tags: ['tags', 'tag', 'labels'],
+  grade: ['grade'],
+  mistakes: ['mistakes', 'mistake'],
 };
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -115,8 +121,11 @@ export interface ImportResult {
   mapping: Record<string, string>;
 }
 
-/** Parses a number like "1,234.50", "(12.5)", "$-3", "−4". */
-export function num(s: string | undefined): number {
+/**
+ * Parses a number like "1,234.50", "(12.5)", "$-3", "−4", "1.234,56", "4512,25". Dot-thousands without a comma
+ * decimal ("1.234") is only read as European when the CSV separator is ';' — otherwise "1.085" is a price.
+ */
+export function num(s: string | undefined, sep?: string): number {
   if (s === undefined) return NaN;
   let t = s.trim().replace(/[\s$€£¥]/g, '').replace('−', '-');
   if (t === '' || t === '-') return NaN; // an empty cell is "missing", not 0
@@ -125,7 +134,10 @@ export function num(s: string | undefined): number {
     neg = true;
     t = t.slice(1, -1);
   }
-  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, '').replace(',', '.'); // 1.234,56
+  const euro = sep === ';';
+  if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(t) || (euro && /^-?\d{1,3}(\.\d{3})+$/.test(t))) t = t.replace(/\./g, '').replace(',', '.'); // 1.234,56
+  // Lone comma decimal: always with ';', otherwise only when the group can't be US thousands (not 3 digits).
+  else if (euro ? /^-?\d+,\d+$/.test(t) : /^-?\d+,(\d{1,2}|\d{4,})$/.test(t)) t = t.replace(',', '.'); // 4512,25
   else t = t.replace(/,/g, '');
   const n = Number(t);
   return neg ? -n : n;
@@ -152,12 +164,13 @@ export function parseDate(s: string | undefined, time?: string): number {
 
 export function importCsv(text: string, fields: readonly FieldDef[], defaults: { pointValue?: number } = {}): ImportResult {
   const rows = parseCsv(text);
+  const sep = detectSep(text.replace(/^﻿/, ''));
   if (rows.length < 2) return { entries: [], skipped: 0, mapping: {} };
   const head = rows[0].map(norm);
   const mapping: Record<string, string> = {};
   const col: Record<string, number> = {};
   const taken = new Set<number>();
-  for (const key of ['date', 'exitTime', 'time', 'symbol', 'side', 'qty', 'exit', 'entry', 'stop', 'target', 'pnl', 'fees', 'r', 'account', 'notes', 'tags']) {
+  for (const key of ['date', 'exitTime', 'time', 'symbol', 'side', 'qty', 'exit', 'entry', 'stop', 'target', 'pnl', 'fees', 'r', 'account', 'notes', 'tags', 'grade', 'mistakes']) {
     const idx = head.findIndex((h, i) => !taken.has(i) && ALIASES[key].includes(h));
     if (idx >= 0) {
       col[key] = idx;
@@ -182,18 +195,18 @@ export function importCsv(text: string, fields: readonly FieldDef[], defaults: {
     const sideRaw = (g('side') ?? '').trim().toLowerCase();
     const side: 'long' | 'short' | undefined = /^(buy|long|b|bot|bought|l)/.test(sideRaw) ? 'long' : /^(sell|short|s|sld|sold)/.test(sideRaw) ? 'short' : undefined;
     const symbol = (g('symbol') ?? '').trim();
-    const qty = Math.abs(num(g('qty')));
-    const entry = num(g('entry')), exit = num(g('exit'));
-    let pnl = num(g('pnl'));
+    const qty = Math.abs(num(g('qty'), sep));
+    const entry = num(g('entry'), sep), exit = num(g('exit'), sep);
+    let pnl = num(g('pnl'), sep);
     if (!Number.isFinite(ts) || !symbol) {
       skipped++;
       continue;
     }
     const s = side ?? (Number.isFinite(pnl) && Number.isFinite(entry) && Number.isFinite(exit) && exit !== entry ? (Math.sign(pnl) === Math.sign(exit - entry) ? 'long' : 'short') : 'long');
-    const stop = num(g('stop'));
+    const stop = num(g('stop'), sep);
     const calc = Number.isFinite(entry) && Number.isFinite(exit) ? autoCalc({ side: s, qty: Number.isFinite(qty) && qty > 0 ? qty : 1, entry, exit, stop: Number.isFinite(stop) ? stop : undefined, pointValue: defaults.pointValue }) : { pnl: 0, r: 0 };
     if (!Number.isFinite(pnl)) pnl = calc.pnl;
-    const rr = num(g('r'));
+    const rr = num(g('r'), sep);
     const custom: Record<string, ReturnType<typeof coerce>> = {};
     for (const f of fields) if (fcol.has(f.id)) custom[f.id] = coerce(f, r[fcol.get(f.id)!]);
     const exitTs = parseDate(g('exitTime'));
@@ -207,15 +220,15 @@ export function importCsv(text: string, fields: readonly FieldDef[], defaults: {
       entry: Number.isFinite(entry) ? entry : 0,
       exit: Number.isFinite(exit) ? exit : 0,
       stop: Number.isFinite(stop) ? stop : undefined,
-      target: Number.isFinite(num(g('target'))) ? num(g('target')) : undefined,
+      target: Number.isFinite(num(g('target'), sep)) ? num(g('target'), sep) : undefined,
       pnl,
-      fees: Number.isFinite(num(g('fees'))) ? Math.abs(num(g('fees'))) : 0,
+      fees: Number.isFinite(num(g('fees'), sep)) ? Math.abs(num(g('fees'), sep)) : 0,
       r: Number.isFinite(rr) ? rr : calc.r,
       account: g('account')?.trim() || undefined,
       tags: (g('tags') ?? '').split(/[|;,]/).map((x) => x.trim()).filter(Boolean),
-      grade: 'B',
+      grade: (/^[ABC]$/i.test((g('grade') ?? '').trim()) ? (g('grade') ?? '').trim().toUpperCase() : 'B') as JEntry['grade'],
       notes: g('notes') ?? '',
-      mistakes: [],
+      mistakes: (g('mistakes') ?? '').split(/[|;,]/).map((x) => x.trim()).filter(Boolean),
       custom,
       source: 'import',
     });

@@ -342,7 +342,9 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
   };
 
   // ── Paper trading + chart lines ───────────────────────────────────────────
-  const armed = new Set<string>();
+  /** Setups armed with "Paper trade" before they filled → the route ('manual' source) they were armed on. */
+  const armed = new Map<string, 'paper' | 'live'>();
+  const manualRoute = (): 'paper' | 'live' => (app.router?.for('manual').isLive ? 'live' : 'paper');
   const papered = new Set<string>();
   const shown = new Set<string>();
   const K_AUTO_CHART = 'trademax.setups.autoChart.v1';
@@ -394,8 +396,9 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
       const lv = app.router?.for('manual').isLive ? 'LIVE' : 'Paper';
       toast(err ? `${lv} trade not placed: ${err}` : `${lv} ${t.signal.dir} ${qtyStr(t.plan.qty)} placed (market) with SL ${fmtPrice(t.signal.stop, t.tick)}`);
     } else {
-      armed.add(t.id);
-      toast(`Paper order armed: enters when the ${t.signal.entry.type} level ${fmtPrice(t.signal.entry.price, t.tick)} fills.`);
+      const route = manualRoute();
+      armed.set(t.id, route);
+      toast(`${route === 'live' ? 'LIVE' : 'Paper'} order armed: enters when the ${t.signal.entry.type} level ${fmtPrice(t.signal.entry.price, t.tick)} fills.`);
     }
     dirty.live = true;
   };
@@ -543,9 +546,16 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
       app.pushEvent({ ts: Date.now(), level: 'signal', text: err ? `[LIVE AUTO ${t.detector}] not placed: ${err}` : `[LIVE AUTO ${t.detector}] ${t.signal.dir} ${t.plan.qty} sent with SL ${t.signal.stop}` });
     }
     if (e.type === 'filled' && armed.has(t.id)) {
+      const route = armed.get(t.id);
       armed.delete(t.id);
-      const err = placePaper(t);
-      if (err) toast(`Armed paper order skipped: ${err}`);
+      // Send only on the route it was armed on: a paper arm must never become a LIVE order because live was armed meanwhile.
+      const now = manualRoute();
+      if (t.paused) toast('Armed order skipped: the setup is a shadow trade (paused)');
+      else if (now !== route) toast(`Armed ${route === 'live' ? 'LIVE' : 'paper'} order skipped: routing is now ${now === 'live' ? 'LIVE' : 'PAPER'} — place it again if you still want it`);
+      else {
+        const err = placePaper(t);
+        if (err) toast(`Armed ${route === 'live' ? 'LIVE' : 'paper'} order skipped: ${err}`);
+      }
     }
     if (e.type === 'be' && papered.has(t.id)) {
       for (const src of ['manual', `setups:${t.detector}`]) {

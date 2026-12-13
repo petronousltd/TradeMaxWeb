@@ -1,6 +1,7 @@
 import type { Side } from '../../core/types';
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import type { VendorConn } from '../../feeds/vendors/common';
+import { unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind } from './types';
 
 /**
@@ -87,6 +88,8 @@ interface PendingOrder {
   cmd: OrderCommand;
   stake: number;
   cancelled: boolean;
+  /** The buy request was written: if the connection drops now, the contract may exist (outcome unknown). */
+  buySent?: boolean;
 }
 
 interface DerivAccount {
@@ -298,7 +301,11 @@ export class DerivBroker implements BrokerAdapter {
     this.open = false;
     this.handlers.clear();
     this.selling.clear();
-    for (const [id, p] of this.pendingOrders) this.reject(id, p.cmd.account, 'Deriv: connection lost before the contract was bought');
+    for (const [id, p] of this.pendingOrders) {
+      // Unknown ≠ rejected: a buy already written may have executed; the portfolio after reconnect shows it.
+      if (p.buySent) this.ctx?.status('error', unknownText(id, 'Deriv', 'connection lost after the buy request was sent'));
+      else this.reject(id, p.cmd.account, 'Deriv: connection lost before the contract was bought');
+    }
     this.pendingOrders.clear();
     const c = this.conn;
     this.conn = undefined;
@@ -529,6 +536,7 @@ export class DerivBroker implements BrokerAdapter {
       if (typeof pid !== 'string') return this.finish(cmd, 'Deriv: no proposal id');
       const ok = this.send({ buy: pid, price: stake }, (b) => this.onBuy(cmd, pending, b));
       if (ok === undefined) this.finish(cmd, 'Deriv: connection lost before the contract was bought');
+      else pending.buySent = true;
     });
     if (sent === undefined) {
       this.pendingOrders.delete(cmd.id);

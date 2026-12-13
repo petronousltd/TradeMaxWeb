@@ -115,6 +115,28 @@ describe('import / export', () => {
     expect(num('$−3')).toBe(-3);
   });
 
+  it('does not read FX prices as European thousands; comma decimals parse', () => {
+    expect(num('1.085')).toBe(1.085);
+    expect(num('151.234')).toBe(151.234);
+    expect(num('4512,25')).toBe(4512.25);
+    expect(num('1,234')).toBe(1234);
+    expect(num('1.234', ';')).toBe(1234);
+    expect(num('4512,25', ';')).toBe(4512.25);
+    const r = importCsv('Date;Symbol;Side;Entry;Exit;Profit\n2026-03-02 09:30;ES;buy;4512,25;4515,50;1.234,50\n', DEFAULT_FIELDS);
+    expect(r.entries[0]).toMatchObject({ entry: 4512.25, exit: 4515.5, pnl: 1234.5 });
+    const fx = importCsv('Date,Symbol,Side,Entry,Exit\n2026-03-02 09:30,EURUSD,buy,1.085,1.087\n', DEFAULT_FIELDS);
+    expect(fx.entries[0]).toMatchObject({ entry: 1.085, exit: 1.087 });
+  });
+
+  it('re-imports its own CSV export without losing P&L, rating, grade or mistakes', () => {
+    const e = E(T(2026, 3, 2), 250, { fees: 5, grade: 'A', mistakes: ['chased', 'early exit'], tags: ['x'], custom: { rating: 3, setup: 'Breakout' } });
+    const r = importCsv(toCsv([e], DEFAULT_FIELDS), DEFAULT_FIELDS);
+    expect(r.mapping.pnl).toBe('Gross P&L');
+    expect(r.entries[0]).toMatchObject({ pnl: 250, fees: 5, grade: 'A', mistakes: ['chased', 'early exit'], tags: ['x'] });
+    expect(r.entries[0].custom?.rating).toBe(3);
+    expect(coerce({ id: 'r', label: 'R', type: 'rating' }, '★★★★☆')).toBe(4);
+  });
+
   it('parses common date formats', () => {
     expect(parseDate('2026-03-05 14:30')).toBe(new Date(2026, 2, 5, 14, 30).getTime());
     expect(parseDate('25/03/2026')).toBe(new Date(2026, 2, 25).getTime());

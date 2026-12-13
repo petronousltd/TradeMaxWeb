@@ -131,6 +131,16 @@ strategy.exit("x", "L", stop=strategy.position_avg_price - 1, limit=strategy.pos
     expect(r.equity.length).toBe(bars.close.length);
   });
 
+  it('strategy: pyramiding caps same-direction entries', () => {
+    const src = `strategy("p", pyramiding=2, default_qty_type=strategy.fixed, default_qty_value=1)
+if bar_index >= 10 and bar_index <= 15
+    strategy.entry("L", strategy.long)`;
+    const { r } = run('tms', src, bars);
+    expect(r.error).toBeUndefined();
+    expect(r.trades.length).toBe(1);
+    expect(r.trades[0].qty).toBe(2);
+  });
+
   it('strategy: EMA cross reverses long / short and every closed trade is consistent', () => {
     const src = `strategy("x", default_qty_type=strategy.fixed, default_qty_value=1)\nf = ta.ema(close, 9)\ns = ta.ema(close, 21)\nif ta.crossover(f, s)\n    strategy.entry("L", strategy.long)\nif ta.crossunder(f, s)\n    strategy.entry("S", strategy.short)`;
     const { r } = run('tms', src, bars);

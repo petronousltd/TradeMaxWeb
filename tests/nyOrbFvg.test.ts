@@ -44,6 +44,12 @@ describe('NY 9:00 range + FVG scalp', () => {
     expect(d.trade).toMatchObject({ dir: -1, how: 'target', r: 2 });
   });
 
+  it('range completeness by time: a missing minute keeps the day, a gap at the history start fakes nothing', () => {
+    const [d] = runOrb(day.filter((x) => x.t !== T0 + M));
+    expect(d).toMatchObject({ hi: 101, lo: 99 });
+    expect(runOrb([bar(-60, 100, 100, 100, 100), day[0], day[1]])).toEqual([]);
+  });
+
   it('no look-ahead: a day still in progress shows the FVG and waits', () => {
     const [d] = runOrb(day.slice(0, 9)); // up to the tap, before the engulfing candle
     expect(d.status).toBe('fvg');

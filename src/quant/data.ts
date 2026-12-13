@@ -237,15 +237,18 @@ export function logReturnPanel(closes: readonly number[][]): number[][] {
   return closes.map((row, t) => (t === 0 ? row.map(() => 0) : row.map((c, j) => Math.log(c / closes[t - 1][j]))));
 }
 
-/** Sums funding rates into bars: funding[t][j] covers (times[t−1], times[t]]. Missing → 0. */
-export function alignFunding(times: readonly number[], points: ReadonlyArray<FundingPoint[] | undefined>): number[][] {
+/**
+ * Sums funding rates into bars. times[] are candle OPEN times, so row t's return runs from
+ * close[t−1] to close[t]: funding[t][j] covers (times[t−1]+I, times[t]+I]. Missing → 0.
+ */
+export function alignFunding(times: readonly number[], points: ReadonlyArray<FundingPoint[] | undefined>, intervalMs: number): number[][] {
   const out = times.map(() => points.map(() => 0));
   points.forEach((pts, j) => {
     if (!pts) return;
     const sorted = [...pts].sort((a, b) => a.time - b.time);
     let t = 0;
     for (const p of sorted) {
-      while (t < times.length && times[t] < p.time) t++;
+      while (t < times.length && times[t] + intervalMs < p.time) t++;
       if (t >= times.length) break;
       if (t === 0) continue; // before the first bar's close
       out[t][j] += p.rate;
@@ -437,7 +440,7 @@ export async function loadUniverse(o: LoadOptions): Promise<LoadResult> {
         return undefined;
       }
     });
-    data.funding = alignFunding(data.times, pts);
+    data.funding = alignFunding(data.times, pts, INTERVAL_MS[o.interval]);
     data.fundingOk = pts.map((x) => x !== undefined && x.length > 0);
     const k = data.times.findIndex((t) => t > start);
     data.fundingFrom = k < 0 ? data.times.length : k;

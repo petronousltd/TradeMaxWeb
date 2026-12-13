@@ -1,4 +1,5 @@
 import { oiRegime, OiRegime } from '../core/institutional';
+import { annualiseFunding, closedKlines, fundingIntervalOf, type RawFundingInfo, type RawKline } from '../analysis/scanner';
 
 /**
  * Crowd vs. large-trader positioning from free exchange statistics (crypto perpetuals).
@@ -55,6 +56,17 @@ async function json<T>(url: string): Promise<T> {
   return (await r.json()) as T;
 }
 
+// Funding intervals change rarely; one all-symbol fetch an hour is plenty.
+let fundingInfoCache: { at: number; p: Promise<RawFundingInfo[]> } | undefined;
+function fundingInfo(): Promise<RawFundingInfo[]> {
+  if (!fundingInfoCache || Date.now() - fundingInfoCache.at > 3_600_000) {
+    const p = json<RawFundingInfo[]>(`${BIN}/fapi/v1/fundingInfo`);
+    fundingInfoCache = { at: Date.now(), p };
+    p.catch(() => (fundingInfoCache = undefined));
+  }
+  return fundingInfoCache.p;
+}
+
 export async function fetchCrowd(symbol: string): Promise<CrowdSnapshot> {
   const s = toBinanceSymbol(symbol);
   const snap: CrowdSnapshot = { symbol: s, at: Date.now(), oiHistory: [], notes: [], errors: [] };
@@ -80,13 +92,16 @@ export async function fetchCrowd(symbol: string): Promise<CrowdSnapshot> {
       if (last !== undefined && oi.length > 12) snap.oiChange1h = last / oi[oi.length - 13] - 1;
       if (last !== undefined && oi.length > 48) snap.oiChange4h = last / oi[oi.length - 49] - 1;
     }),
-    json<{ lastFundingRate: string; markPrice: string }>(`${BIN}/fapi/v1/premiumIndex?symbol=${s}`).then((d) => {
+    json<{ lastFundingRate: string; markPrice: string }>(`${BIN}/fapi/v1/premiumIndex?symbol=${s}`).then(async (d) => {
       snap.fundingRate = Number(d.lastFundingRate);
       snap.markPrice = Number(d.markPrice);
-      // Most Binance USDⓈ-M symbols fund every 8h → 3× daily.
-      snap.fundingAnnualPct = snap.fundingRate * 3 * 365 * 100;
+      // Most symbols fund every 8h, but some every 4h/1h (listed in fundingInfo); fall back to 8h if it fails.
+      const info = await fundingInfo().catch(() => [] as RawFundingInfo[]);
+      snap.fundingAnnualPct = annualiseFunding(snap.fundingRate, fundingIntervalOf(info, s));
     }),
-    json<Array<Array<string | number>>>(`${BIN}/fapi/v1/klines?symbol=${s}&interval=5m&limit=13`).then((d) => {
+    // 14 bars: the last is still forming and is dropped, leaving 13 closed closes spanning 1h.
+    json<RawKline[]>(`${BIN}/fapi/v1/klines?symbol=${s}&interval=5m&limit=14`).then((raw) => {
+      const d = closedKlines(raw).slice(-13);
       if (d.length === 13) snap.priceChange1h = Number(d[12][4]) / Number(d[0][4]) - 1; // index 4 = close
     }),
     json<Array<{ buySellRatio: string }>>(`${BIN}/futures/data/takerlongshortRatio?symbol=${s}&period=5m&limit=1`).then((d) => {

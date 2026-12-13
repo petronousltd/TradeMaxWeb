@@ -508,13 +508,25 @@ export class CreamerEngine {
     }
   }
 
+  /** P&L of the exit prints of the current trade so far (a trade can close in several fills). */
+  private exitPnl = 0;
+
   private onFill(f: Fill): void {
     if (f.kind === 'entry') {
       this.emit('trade', `Filled ${f.side} ${f.qty} @ ${round(f.price)}`);
       return;
     }
     const pnl = (f.points ?? 0) * this.risk.cfg.pointValue;
-    this.risk.onExit(pnl);
+    // A multi-lot exit can fill in several prints / a partial target: one trade = one risk result, and the stop
+    // management (ctx) stays while lots remain open.
+    this.exitPnl += pnl;
+    if (this.broker.position) {
+      this.emit('trade', `Partial exit (${f.kind}) ${f.qty} @ ${round(f.price)}  ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`);
+      return;
+    }
+    const total = this.exitPnl;
+    this.exitPnl = 0;
+    this.risk.onExit(total);
     this.emit('trade', `EXIT (${f.kind}${f.reason ? `: ${f.reason}` : ''}) @ ${round(f.price)}  ${f.r!.toFixed(2)}R  ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`);
     const lock = this.risk.blocked();
     if (lock) this.emit('warn', `Trading locked: ${lock}`);

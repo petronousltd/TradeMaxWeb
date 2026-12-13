@@ -113,6 +113,17 @@ describe('naked POC', () => {
     // Cached closed session object is reused.
     expect(eng.update([...day1, ...day2, touch], cfg, 1, touch.start)[0]).toBe(s[0]);
   });
+
+  it('rescans the forming bar: a touch later in the same bar is found', () => {
+    const day1 = [mk(T0, 100, 101, 99, 100, [[99, 1, 1], [100, 10, 10], [101, 1, 1]]), mk(T0 + HOUR, 100, 101, 100, 101, [[100, 5, 5], [101, 1, 1]])];
+    const day2 = [mk(T0 + 24 * HOUR, 110, 112, 108, 111, [[110, 3, 3]])];
+    const eng = new SessionProfileEngine();
+    const cfg = { ...svpCfg, session: daily };
+    const t = T0 + 25 * HOUR;
+    // The forming bar first trades 106–107 (no touch), then extends down through the POC (100).
+    expect(eng.update([...day1, ...day2, mk(t, 106, 107, 106, 107, [[106, 1, 1]])], cfg, 1, t)[0].pocTouchTs).toBeUndefined();
+    expect(eng.update([...day1, ...day2, mk(t, 106, 107, 99.5, 101, [[100, 2, 2]])], cfg, 1, t + MIN)[0].pocTouchTs).toBe(t);
+  });
 });
 
 describe('swing profiles', () => {

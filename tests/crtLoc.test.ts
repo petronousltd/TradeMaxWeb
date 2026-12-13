@@ -335,6 +335,23 @@ describe('CRT Model + Location: higher timeframes, rules on a long series, hones
     }
   });
 
+  it('live mode with the chop filter: no look-ahead into the forming sweep candle, and no crash at the live edge', () => {
+    const live = { pip: 0.0001, waitClose: false, chop: true, chopAdx: 15, chopAlt: 2 };
+    // Truncate at every bar of a few days: at the live edge the sweep candle is not in H yet (this used to throw), and a
+    // live setup must be decided exactly as in the full run (where H[jr + 1] holds the sweep candle's future).
+    const a = runCrtLoc(bars, live);
+    const key = (S: (typeof a.setups)[number]) => `${S.dir}|${S.tRange}|${S.iArm}`;
+    const full = new Map(a.setups.filter((S) => S.live).map((S) => [key(S), S.rejects.join(',')]));
+    let liveAtEdge = 0;
+    for (let n = 12 * 24 * 20; n < 12 * 24 * 20 + 96; n++) {
+      for (const S of runCrtLoc(bars.slice(0, n), live).setups.filter((x) => x.live && x.iArm === n - 1)) {
+        liveAtEdge++;
+        expect(full.get(key(S))).toBe(S.rejects.join(','));
+      }
+    }
+    expect(liveAtEdge).toBeGreaterThan(0);
+  });
+
   it('no edge from nowhere: on driftless random walks the result is not significantly positive', () => {
     for (const extra of [BARE, { ...BARE, trendMode: 'with' as const }, { ...BARE, entryMode: 'market' as const }]) {
       const rs: number[] = [];

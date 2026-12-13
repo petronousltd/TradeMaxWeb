@@ -22,6 +22,7 @@ export class BinanceFuturesFeed extends FeedBase {
   private snapshotId?: number;
   private buffer: DepthDiff[] = [];
   private syncing = false;
+  private snapshotFailed = false;
   private stopped = true;
   private readonly status: Record<'trades' | 'depth', FeedStatus> = { trades: 'connecting', depth: 'connecting' };
   private lastBookEmit = 0;
@@ -133,6 +134,7 @@ export class BinanceFuturesFeed extends FeedBase {
       this.buffer = [];
       for (const d of pending) if (this.snapshotId !== undefined) this.apply(d);
     } catch (e) {
+      this.snapshotFailed = true;
       this.emitStatus('error', `depth snapshot failed (${String(e)}) — retrying`);
       setTimeout(() => {
         this.syncing = false;
@@ -141,6 +143,11 @@ export class BinanceFuturesFeed extends FeedBase {
       return;
     }
     this.syncing = false;
+    // The failure above reported 'error'; the sockets stayed live, so nothing else would restore 'live'.
+    if (this.snapshotFailed && !this.stopped) {
+      this.snapshotFailed = false;
+      if (this.status.trades === 'live' && this.status.depth === 'live') this.emitStatus('live', 'trades + full depth');
+    }
   }
 }
 

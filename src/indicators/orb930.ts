@@ -122,7 +122,10 @@ export function runOrb930(bars: readonly Orb930Bar[], p: Orb930Params = ORB930_D
   const out: Orb930Day[] = [];
   if (bars.length < 3) return out;
   const z = bars.map((b) => zoneTime(b.t, p.tz));
-  const step = Math.max(1, Math.round((bars[1].t - bars[0].t) / 60_000));
+  // Bar length: the smallest positive gap of the first bars (the very first gap may span a weekend / missing data).
+  let stepMs = Infinity;
+  for (let k = 1; k < Math.min(bars.length, 50); k++) if (bars[k].t > bars[k - 1].t) stepMs = Math.min(stepMs, bars[k].t - bars[k - 1].t);
+  const step = Number.isFinite(stepMs) ? Math.max(1, Math.round(stepMs / 60_000)) : 1;
   const allow = (dir: 1 | -1) => p.dirs === 'both' || (p.dirs === 'long' ? dir === 1 : dir === -1);
   let d = 0;
   while (d < bars.length) {
@@ -133,7 +136,13 @@ export function runOrb930(bars: readonly Orb930Bar[], p: Orb930Params = ORB930_D
     for (let i = d; i <= e; i++) idx.push(i);
     d = e + 1;
     const rIdx = idx.filter((i) => z[i].min >= p.start && z[i].min < p.start + p.rangeMin);
-    if (!rIdx.length || rIdx.length * step < p.rangeMin) continue; // the range is not complete (yet)
+    if (!rIdx.length) continue;
+    // Complete by time, not bar count (a missing minute must not skip the day): a bar after the window exists, or the
+    // last range bar ends at the window end; and the window start is not cut off (bars before it, or one at its start).
+    const rEnd = p.start + p.rangeMin;
+    const done = idx.some((i) => z[i].min >= rEnd) || z[rIdx[rIdx.length - 1]].min + step >= rEnd;
+    const started = idx[0] < rIdx[0] || z[rIdx[0]].min < p.start + step;
+    if (!done || !started) continue; // the range is not complete (yet)
     const hi = Math.max(...rIdx.map((i) => bars[i].h));
     const lo = Math.min(...rIdx.map((i) => bars[i].l));
     const rec: Orb930Day = { day, r0: rIdx[0], r1: rIdx[rIdx.length - 1], hi, lo, stage: 1, status: 'waiting' };

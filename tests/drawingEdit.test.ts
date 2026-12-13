@@ -37,6 +37,10 @@ describe('drawing visibility on timeframes', () => {
     expect(tfUnitOf(3_600_000)).toEqual({ unit: 'hour', n: 1 });
     expect(tfUnitOf(14_400_000)).toEqual({ unit: 'hour', n: 4 });
     expect(tfUnitOf(86_400_000)).toEqual({ unit: 'day', n: 1 });
+    expect(tfUnitOf(5_400_000)).toEqual({ unit: 'hour', n: 2 }); // 90m: minutes cap at 59
+    const vis = defaultVisibility();
+    vis.min = { on: true, from: 1, to: 5 };
+    expect(visibleOnTf({ vis }, 5_400_000)).toBe(true);
   });
 
   it('shows everywhere by default; a range limits it (Minutes 1–15, no hours)', () => {

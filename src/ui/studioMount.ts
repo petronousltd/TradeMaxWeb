@@ -500,7 +500,7 @@ export function mountStudio(o: { app: OrderflowApp }): void {
   const renderScenes = () => {
     q('scenes').innerHTML = doc.scenes
       .map(
-        (s, i) => `<div class="lvs-row${s.id === doc.editId ? ' sel' : ''}" data-scene="${s.id}" title="Click: edit in preview · double-click: put on air">
+        (s, i) => `<div class="lvs-row${s.id === doc.editId ? ' sel' : ''}" data-scene="${esc(s.id)}" title="Click: edit in preview · double-click: put on air">
           <span class="hk">${i < 9 ? i + 1 : ''}</span><span class="nm">${esc(s.name)}</span>${s.id === doc.programId ? '<span class="on">LIVE</span>' : ''}
           <button data-sa="up" title="Move up">↑</button><button data-sa="down" title="Move down">↓</button><button data-sa="dup" title="Duplicate">⧉</button><button data-sa="ren" title="Rename">✎</button><button data-sa="del" title="Delete">🗑</button></div>`,
       )
@@ -513,7 +513,7 @@ export function mountStudio(o: { app: OrderflowApp }): void {
           .slice()
           .reverse()
           .map(
-            (l) => `<div class="lvs-row${l.id === selId ? ' sel' : ''}${l.visible ? '' : ' dim'}" data-layer="${l.id}">
+            (l) => `<div class="lvs-row${l.id === selId ? ' sel' : ''}${l.visible ? '' : ' dim'}" data-layer="${esc(l.id)}">
             <button data-la="vis" title="${l.visible ? 'Hide' : 'Show'}">${l.visible ? '👁' : '◌'}</button><span class="nm">${esc(l.name)}</span>
             <button data-la="lock" title="${l.locked ? 'Unlock' : 'Lock (cannot be moved on the preview)'}">${l.locked ? '🔒' : '🔓'}</button></div>`,
           )

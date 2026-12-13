@@ -38,6 +38,8 @@ export interface BtPlanTrade {
   zoneHi: number;
   entry: number;
   stop: number;
+  /** Planned risk |entry − stop| at the signal; every R uses it, also after a gap fill moves entry. */
+  risk: number;
   targets: TpTarget[];
   why: string;
   iFill?: number;
@@ -71,7 +73,7 @@ export function backtestPlans(bars: readonly FootprintBar[], rowSize: number, op
   const manage = (t: BtPlanTrade, k: number) => {
     const b = bars[k];
     const d = t.dir;
-    const risk = Math.abs(t.entry - t.stop);
+    const risk = t.risk;
     if (t.iFill === undefined) {
       if (k - t.iSignal > B.expiryBars) {
         t.outcome = 'expired';
@@ -127,7 +129,7 @@ export function backtestPlans(bars: readonly FootprintBar[], rowSize: number, op
       if (!B.grades.includes(s.grade) || s.status !== 'waiting') continue;
       const dup = live.some((t) => t.dir === s.dir && t.zoneLo <= s.zone.hi + 1e-9 && s.zone.lo <= t.zoneHi + 1e-9);
       if (dup) continue;
-      const t: BtPlanTrade = { grade: s.grade, dir: s.dir, iSignal: i, zoneLo: s.zone.lo, zoneHi: s.zone.hi, entry: s.entry, stop: s.stop, targets: s.targets, why: s.why[0], outcome: 'open', reached: 0, r: 0, mfeR: 0 };
+      const t: BtPlanTrade = { grade: s.grade, dir: s.dir, iSignal: i, zoneLo: s.zone.lo, zoneHi: s.zone.hi, entry: s.entry, stop: s.stop, risk: Math.abs(s.entry - s.stop), targets: s.targets, why: s.why[0], outcome: 'open', reached: 0, r: 0, mfeR: 0 };
       trades.push(t);
       live.push(t);
     }

@@ -1,4 +1,4 @@
-import { FeedBase, FeedStatus, ReconnectingSocket } from './feed';
+import { FeedBase, ReconnectingSocket } from './feed';
 import { TickRule } from './sideRules';
 
 /**
@@ -37,13 +37,18 @@ export function parseFinnhub(msg: unknown, symbol?: string): FinnhubTrade[] {
   return out.sort((a, b) => a.ts - b.ts);
 }
 
+/** Failed handshakes in a row (never opened since start) before the feed gives up. */
+export const FINNHUB_MAX_HANDSHAKE_FAILURES = 5;
+
 export class FinnhubFeed extends FeedBase {
   readonly name = 'Finnhub (free key)';
   readonly hasDepth = false;
   readonly symbol: string;
   private readonly socket: ReconnectingSocket;
   private readonly rule = new TickRule();
+  /** Handshakes in a row that closed without ever opening (a bad key is rejected at the handshake). */
   private failures = 0;
+  private everOpened = false;
 
   constructor(
     symbol = 'AAPL',
@@ -55,15 +60,19 @@ export class FinnhubFeed extends FeedBase {
     this.socket = new ReconnectingSocket(() => `wss://ws.finnhub.io?token=${encodeURIComponent(this.apiKey.trim())}`, {
       onOpen: (ws) => {
         this.failures = 0;
+        this.everOpened = true;
         ws.send(JSON.stringify({ type: 'subscribe', symbol: this.symbol }));
       },
       onMessage: (m) => this.onMessage(m),
-      onStatus: (s, d) => this.onSocketStatus(s, d),
+      onStatus: (s, d) => this.emitStatus(s, d),
+      onClose: () => this.onSocketClose(),
     });
   }
 
   start(): void {
     if (!this.apiKey.trim()) return this.emitStatus('error', 'enter your free Finnhub API key (finnhub.io) first');
+    this.failures = 0;
+    this.everOpened = false;
     this.socket.start();
   }
 
@@ -72,13 +81,15 @@ export class FinnhubFeed extends FeedBase {
     this.emitStatus('stopped');
   }
 
-  private onSocketStatus(s: FeedStatus, d?: string): void {
-    // A bad key fails the handshake every time; stop retrying instead of hammering the endpoint.
-    if (s === 'reconnecting' && ++this.failures >= 8) { // ≈4 failed handshakes (2 statuses each)
-      this.socket.stop();
-      return this.emitStatus('error', 'cannot connect to Finnhub — check the API key, plan limits or network');
-    }
-    this.emitStatus(s, d);
+  /**
+   * A bad key fails the handshake every time; stop retrying instead of hammering the endpoint. Only handshakes
+   * that never opened count, and only until the key has worked once: a later network drop just keeps retrying.
+   */
+  private onSocketClose(): void {
+    if (this.everOpened || ++this.failures < FINNHUB_MAX_HANDSHAKE_FAILURES) return;
+    this.failures = 0; // socket.stop() calls onClose again
+    this.socket.stop();
+    this.emitStatus('error', 'cannot connect to Finnhub — check the API key, plan limits or network');
   }
 
   private onMessage(msg: unknown): void {

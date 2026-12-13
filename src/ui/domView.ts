@@ -63,6 +63,8 @@ export class DomView {
     g.font = '11px ui-monospace, Consolas, monospace';
     g.textBaseline = 'middle';
 
+    // No ladder drawn = nothing clickable: a stale layout would send the previous symbol's prices to click-to-trade.
+    this.layout = undefined;
     if (!app.feed?.hasDepth) {
       g.fillStyle = '#8b9bb4';
       g.fillText('No depth in this feed', 10, 20);

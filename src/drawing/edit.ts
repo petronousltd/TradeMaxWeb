@@ -35,10 +35,14 @@ export function defaultVisibility(): Visibility {
   };
 }
 
-/** Unit and count of a bar timeframe (5 min → {min, 5}); a timeframe of 60 min counts as 1 hour. */
+/**
+ * Unit and count of a bar timeframe (5 min → {min, 5}); a timeframe of 60 min counts as 1 hour. A count beyond the
+ * unit's range (90 min) moves up to the next unit, rounded (→ 2 hours), so it stays inside the visibility ranges.
+ */
 export function tfUnitOf(tfMs: number): { unit: TfUnit; n: number } {
-  const u = [...TF_UNITS].reverse().find((x) => tfMs >= x.ms && tfMs % x.ms === 0) ?? TF_UNITS[0];
-  return { unit: u.unit, n: Math.max(1, Math.round(tfMs / u.ms)) };
+  const desc = [...TF_UNITS].reverse();
+  const u = desc.find((x) => tfMs >= x.ms && tfMs % x.ms === 0 && tfMs / x.ms <= x.max) ?? desc.find((x) => tfMs >= x.ms) ?? TF_UNITS[0];
+  return { unit: u.unit, n: Math.max(1, Math.min(u.max, Math.round(tfMs / u.ms))) };
 }
 
 /** Is the object shown on a chart with bars of `tfMs`? (no visibility settings = everywhere) */

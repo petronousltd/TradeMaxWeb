@@ -200,7 +200,11 @@ const pivLo = (b: readonly CrtBar[], i: number, k: number) => {
 export function closedHtf(bars: readonly CrtBar[], tf: number): { htf: CrtBar[]; closeT: number[] } {
   const htf = resampleCrt(bars, tf);
   if (bars.length > 1 && htf.length) {
-    const barMs = bars[bars.length - 1].t - bars[bars.length - 2].t;
+    // Median positive gap of the last 200 bars: a gap before the last bar must not make the forming candle look closed.
+    const g: number[] = [];
+    for (let i = Math.max(1, bars.length - 200); i < bars.length; i++) if (bars[i].t > bars[i - 1].t) g.push(bars[i].t - bars[i - 1].t);
+    g.sort((x, y) => x - y);
+    const barMs = g.length ? g[g.length >> 1] : 0;
     const last = htf[htf.length - 1];
     if (tfNextStart(last.t, tf) > bars[bars.length - 1].t + barMs) htf.pop();
   }

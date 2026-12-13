@@ -79,7 +79,9 @@ export function coerce(f: FieldDef, v: unknown): CustomValue {
       return Number.isFinite(n) ? n : null;
     }
     case 'rating': {
-      const n = Math.round(Number(v));
+      // Our own CSV export writes ratings as "★★★☆☆".
+      const stars = typeof v === 'string' && /^[★☆]+$/.test(v.trim()) ? [...v].filter((c) => c === '★').length : undefined;
+      const n = stars ?? Math.round(Number(v));
       return Number.isFinite(n) && n >= 1 && n <= 5 ? n : null;
     }
     case 'checkbox':

@@ -305,11 +305,13 @@ export function monteCarlo(rets: readonly number[], o: { paths?: number; block?:
     const eq = [1];
     let e = 1;
     let i = 0;
+    let k = 0; // steps since the current block started (not the data index)
     while (eq.length <= n) {
-      if (i % block === 0 || i >= n) i = Math.floor(rand() * n);
+      if (k % block === 0 || i >= n) (i = Math.floor(rand() * n)), (k = 0);
       e *= 1 + (n ? rets[i % n] : 0);
       eq.push(e);
       i++;
+      k++;
     }
     curves.push(eq);
     dds.push(maxDrawdown(eq));

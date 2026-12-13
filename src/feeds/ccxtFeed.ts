@@ -112,9 +112,15 @@ export class CcxtFeed extends FeedBase {
       else if (p.k === 'book') this.emitBook({ ts: p.ts, bids: p.bids, asks: p.asks });
       else if (p.k === 'status') this.emitStatus(p.s, p.d);
     });
-    void a.start({ sid, exchange: this.venue.id, symbol: this.symbol }).then((r) => {
-      if (r.error && this.sid === sid) this.emitStatus('error', r.error);
-    });
+    void a.start({ sid, exchange: this.venue.id, symbol: this.symbol }).then(
+      (r) => {
+        if (r.error && this.sid === sid) this.emitStatus('error', r.error);
+      },
+      (e) => {
+        // IPC failure (main process gone / handler threw): report it instead of staying "connecting".
+        if (this.sid === sid) this.emitStatus('error', `${this.venue.label}: ${e instanceof Error ? e.message : String(e)}`);
+      },
+    );
   }
 
   stop(): void {

@@ -6,6 +6,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import { SECURITY_HEADERS } from './http';
 
 export const XREST_HOSTS: Record<string, string> = {
   bitfinex: 'api-pub.bitfinex.com',
@@ -30,6 +31,22 @@ export function upstreamFor(url: string): string | undefined {
 
 const MAX_BYTES = 16 * 1024 * 1024;
 
+/**
+ * Headers for a proxied third-party body served from the TradeMax origin: never rendered as a page (sandboxed, no
+ * subresources, no framing, no sniffing); HTML (or anything that sniffs as markup) goes out as text/plain.
+ */
+export function proxiedHeaders(upstreamType: string | null): Record<string, string> {
+  const t = upstreamType ?? 'application/octet-stream';
+  const markup = /^\s*(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml)\b/i.test(t) || !/^[\w.+-]+\/[\w.+-]+/.test(t);
+  return {
+    ...SECURITY_HEADERS,
+    'Content-Security-Policy': "sandbox; default-src 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Type': markup ? 'text/plain; charset=utf-8' : t,
+    'Cache-Control': 'no-store',
+  };
+}
+
 export async function proxyHttp(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const target = upstreamFor(req.url ?? '/');
   if (!target) return false;
@@ -41,7 +58,7 @@ export async function proxyHttp(req: IncomingMessage, res: ServerResponse): Prom
     const r = await fetch(target, { headers: { Accept: String(req.headers.accept ?? '*/*'), 'User-Agent': 'TradeMax' }, redirect: 'error', signal: AbortSignal.timeout(20_000) });
     const body = Buffer.from(await r.arrayBuffer());
     if (body.length > MAX_BYTES) throw new Error('response too large');
-    const h: Record<string, string> = { 'Content-Type': r.headers.get('content-type') ?? 'application/octet-stream', 'Cache-Control': 'no-store' };
+    const h = proxiedHeaders(r.headers.get('content-type'));
     const ra = r.headers.get('retry-after');
     if (ra) h['Retry-After'] = ra;
     res.writeHead(r.status, h).end(body);
@@ -72,12 +89,12 @@ export function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer)
   }
   relay.handleUpgrade(req, socket, head, (client) => {
     const up = new WebSocket(target, { headers: { Origin: 'https://weltradecharts.com' }, handshakeTimeout: 15_000 });
-    const queue: Buffer[] = [];
+    const queue: string[] = []; // text, like the frames sent once the upstream is open
     up.on('open', () => {
       for (const m of queue.splice(0)) up.send(m);
     });
     up.on('message', (d) => client.readyState === WebSocket.OPEN && client.send(d.toString()));
-    client.on('message', (d) => (up.readyState === WebSocket.OPEN ? up.send(d.toString()) : queue.length < 100 && queue.push(d)));
+    client.on('message', (d) => (up.readyState === WebSocket.OPEN ? up.send(d.toString()) : queue.length < 100 && queue.push(d.toString())));
     const end = () => {
       try {
         up.close();

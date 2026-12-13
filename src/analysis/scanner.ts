@@ -111,8 +111,19 @@ export function createLimiter(max: number, delayMs = 0): <T>(task: () => Promise
     });
 }
 
+/** Drops klines whose close time (index 6) is still ahead of `now` — the forming bar would skew "last hour" stats. */
+export function closedKlines(k: RawKline[], now = Date.now()): RawKline[] {
+  return k.filter((b) => !(Number(b[6]) > now));
+}
+
+/** Funding interval of `symbol` from /fapi/v1/fundingInfo (which lists only non-8h symbols); 8h otherwise. */
+export function fundingIntervalOf(info: readonly RawFundingInfo[], symbol: string): number {
+  const h = info.find((f) => f.symbol === symbol)?.fundingIntervalHours;
+  return h && h > 0 ? h : 8;
+}
+
 /**
- * Relative volume from 5m klines (oldest first, last one may be still open):
+ * Relative volume from 5m klines (oldest first, closed bars — see closedKlines):
  * rv = Σ quoteVol(last 12 bars) ÷ (Σ quoteVol(last 288 bars) ÷ 24). Needs ≥ 24 bars; uses what is there up to 288.
  */
 export function relVolumeFromKlines(k: RawKline[], barsPerHour = 12): number | undefined {
@@ -153,8 +164,9 @@ export function annualiseFunding(rate: number, intervalHours = 8): number {
  * Fills the per-symbol columns from OI history (5m, oldest first) and 5m klines:
  * OI change 1h/4h = 12/48 bars back, price change 1h = close vs close 12 bars back, regime = oiRegime(Δprice, ΔOI) over 1h.
  */
-export function enrichRow(row: ScanRow, oi: RawOiHist[] | undefined, k: RawKline[] | undefined): ScanRow {
+export function enrichRow(row: ScanRow, oi: RawOiHist[] | undefined, klines: RawKline[] | undefined, now = Date.now()): ScanRow {
   const out = { ...row };
+  const k = klines && closedKlines(klines, now);
   if (oi) {
     const v = oi.map((x) => Number(x.sumOpenInterest));
     const c1 = changeOver(v, 12);
@@ -208,7 +220,7 @@ export function baseRows(
 }
 
 /**
- * Scans all USDⓈ-M perpetuals: 3 bulk calls, then OI history (49 × 5m) and klines (288 × 5m) for the top-N by
+ * Scans all USDⓈ-M perpetuals: 3 bulk calls, then OI history (49 × 5m) and klines (288 closed × 5m) for the top-N by
  * quote volume through a limiter (≤ 10 in flight). Rows outside the top-N keep only the bulk columns.
  * Per-symbol failures are collected in `errors`, never thrown.
  */
@@ -241,7 +253,8 @@ export async function scanMarkets(opts: ScanOptions = {}): Promise<ScanResult> {
           errors.push(`${s} OI: ${String(e)}`);
           return undefined;
         }),
-        limit(() => get<RawKline[]>(`/fapi/v1/klines?symbol=${s}&interval=5m&limit=288`)).catch((e) => {
+        // 289: the last bar is still forming and gets dropped, leaving a full day of closed bars.
+        limit(() => get<RawKline[]>(`/fapi/v1/klines?symbol=${s}&interval=5m&limit=289`)).catch((e) => {
           errors.push(`${s} klines: ${String(e)}`);
           return undefined;
         }),

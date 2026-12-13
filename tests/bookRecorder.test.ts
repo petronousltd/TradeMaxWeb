@@ -90,4 +90,21 @@ describe('order-book recorder (heatmap history)', () => {
     expect(Array.from(d.slice(10, 12))).toEqual([1000, 0]); // nothing changed
     expect(Array.from(d.slice(12))).toEqual([2000, 1, 99, -2]);
   });
+
+  it('keeps pruning chunks older than keepMs on a long-running connection (hourly)', async () => {
+    const store = memStore();
+    const keepMs = 2 * 3600_000;
+    const rec = new BookRecorder(store, 'k', { sampleMs: 1000, chunkMs: 60_000, keepMs });
+    const t0 = 1_700_000_000_000;
+    for (let h = 0; h <= 6; h++) {
+      const t = t0 + h * 3600_000;
+      rec.onBook(book(t, 10));
+      rec.onBook(book(t + 1000, 10));
+      rec.flush();
+      await Promise.resolve();
+    }
+    const last = t0 + 6 * 3600_000 + 1000;
+    expect(store.rows.every((r) => r.t1 >= last - keepMs - 3600_000)).toBe(true);
+    expect(store.rows.length).toBeLessThan(7);
+  });
 });

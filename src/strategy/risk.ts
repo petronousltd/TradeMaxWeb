@@ -67,9 +67,10 @@ export class RiskManager {
   onExit(pnl: number): void {
     this.pnl += pnl;
     this.consecutiveLosses = pnl < 0 ? this.consecutiveLosses + 1 : 0;
-    if (this.consecutiveLosses >= this.cfg.maxConsecutiveLosses)
+    // 0 = rule off (as in the live limits): "0 losses" / "0 loss" would lock after any exit, even a winner.
+    if (this.cfg.maxConsecutiveLosses > 0 && this.consecutiveLosses >= this.cfg.maxConsecutiveLosses)
       this.lockReason = `${this.consecutiveLosses} losses in a row — done for the session`;
-    else if (this.pnl <= -this.cfg.dailyLossLimit) this.lockReason = `daily loss limit hit (${this.pnl.toFixed(2)})`;
+    else if (this.cfg.dailyLossLimit > 0 && this.pnl <= -this.cfg.dailyLossLimit) this.lockReason = `daily loss limit hit (${this.pnl.toFixed(2)})`;
   }
 
   get sessionPnl(): number {

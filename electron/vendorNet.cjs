@@ -87,7 +87,12 @@ const SCHEMA = {
 const FIX_VENUES = ['lmax', 'cboefx'];
 for (const k of FIX_VENUES)
   SCHEMA[k] = { fields: { host: '', port: 443, tls: true, senderCompId: '', targetCompId: '', senderSubId: '', targetSubId: '', heartBtInt: 30, depth: 10, instruments: '' }, secrets: ['username', 'password'] };
-for (const k of DX_PRESETS) SCHEMA[k] = { fields: { endpoint: k === 'dxfeed' ? 'wss://demo.dxfeed.com/dxlink-ws' : '', orderSource: '' }, secrets: ['token'] };
+/**
+ * Vendors whose connection is a raw socket the renderer writes arbitrary bytes into and reads replies from (IB API,
+ * IQConnect, FIX). Fine on the user's own PC; the web server refuses them (they would be a TCP relay into its network).
+ */
+const RAW_SOCKET_VENDORS = ['ib', 'iqfeed', ...FIX_VENUES];
+for (const k of DX_PRESETS) SCHEMA[k] ={ fields: { endpoint: k === 'dxfeed' ? 'wss://demo.dxfeed.com/dxlink-ws' : '', orderSource: '' }, secrets: ['token'] };
 for (const [id, m] of Object.entries(BROKERS)) SCHEMA[id] = { fields: { ...m.schema.fields }, secrets: [...m.schema.secrets] };
 
 const isLoopbackHost = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
@@ -194,10 +199,23 @@ function validField(vendor, name, v) {
   }
 }
 
-/** This PC or a private network (RFC 1918, link-local, IPv6 ULA, mDNS .local). */
+/**
+ * This PC or a private network: "localhost" or an IP literal (net.isIP) in loopback, RFC 1918, link-local (not the
+ * cloud metadata address 169.254.169.254) or IPv6 ULA / link-local. Host NAMES never pass (a name like
+ * "10.evil.example" or "x.local" can resolve anywhere).
+ */
 function isPrivateHost(h) {
-  const x = String(h).replace(/^\[|\]$/g, '').toLowerCase();
-  return isLoopbackHost(x) || /^10\./.test(x) || /^192\.168\./.test(x) || /^172\.(1[6-9]|2\d|3[01])\./.test(x) || /^169\.254\./.test(x) || /^f[cd][0-9a-f]{2}:/.test(x) || /\.local$/.test(x);
+  let x = String(h).replace(/^\[|\]$/g, '').toLowerCase();
+  if (x === 'localhost') return true;
+  const v = net.isIP(x);
+  if (v === 6) {
+    const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(x); // IPv4-mapped
+    if (!m) return x === '::1' || /^f[cd][0-9a-f]{2}:/.test(x) || /^fe[89ab][0-9a-f]:/.test(x);
+    x = m[1];
+  } else if (v !== 4) return false;
+  const [a, b] = x.split('.').map(Number);
+  if (x === '169.254.169.254') return false;
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
 }
 
 /** The vendor's own domains (plus loopback for local tests); other hosts are allowed but drop stored secrets. */
@@ -851,4 +869,4 @@ function createVendorNet(opts) {
   return { view, save, open, write, close, closeAll, request, brokerRequest, connectionCount: () => conns.size };
 }
 
-module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES };
+module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES, RAW_SOCKET_VENDORS, isPrivateHost };

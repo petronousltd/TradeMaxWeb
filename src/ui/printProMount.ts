@@ -881,29 +881,36 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
     const hit = hitAt(ev);
     if (hit) openLoupe(hit.h.fpIndex, hit.rc.left + hit.h.x1, ev.clientY);
   };
+  // Named so destroy() can remove them.
+  let attachedCanvas: HTMLCanvasElement | undefined;
+  const onCanvasLeave = () => {
+    document.body.dataset.ppHover = '';
+    chartHot = false;
+    if (frameHot) {
+      frameHot = false;
+      linger();
+    }
+    hideTip();
+    hideHover();
+  };
+  const onWinPointerDown = (ev: PointerEvent) => ev.target === attachedCanvas && onDown(ev);
+  const onWinPointerUp = (ev: PointerEvent) => ev.target === attachedCanvas && onUp(ev);
   const attach = () => {
+    if (dead) return;
     const c = canvas();
     if (!c) return void setTimeout(attach, 500);
+    attachedCanvas = c;
     // Capture phase: runs before Pulse V2's handler so it sees this event's ppHover.
     c.addEventListener('mousemove', onMove, true);
-    c.addEventListener('mouseleave', () => {
-      document.body.dataset.ppHover = '';
-      chartHot = false;
-      if (frameHot) {
-        frameHot = false;
-        linger();
-      }
-      hideTip();
-      hideHover();
-    });
+    c.addEventListener('mouseleave', onCanvasLeave);
     // Loupe Frame: drag / resize / wheel. Capture phase on the window so the chart's own pan / zoom never sees them.
     window.addEventListener('mousedown', onFrameDown, true);
     window.addEventListener('mousemove', onFrameMove, true);
     window.addEventListener('mouseup', onFrameUp, true);
     window.addEventListener('wheel', onFrameWheel, { capture: true, passive: false });
     // Capture phase on the window: the chart's own drag handling consumes the canvas's mouse events.
-    window.addEventListener('pointerdown', (ev) => ev.target === c && onDown(ev), true);
-    window.addEventListener('pointerup', (ev) => ev.target === c && onUp(ev), true);
+    window.addEventListener('pointerdown', onWinPointerDown, true);
+    window.addEventListener('pointerup', onWinPointerUp, true);
   };
   const localXY = (ev: MouseEvent) => {
     const rc = canvas()!.getBoundingClientRect();
@@ -1318,6 +1325,7 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
   };
   const mo = new MutationObserver(placeLegend);
   const watch = () => {
+    if (dead) return;
     const ml = document.querySelector<HTMLElement>('.indMainLegend');
     if (!ml) return void setTimeout(watch, 500);
     mo.observe(ml, { childList: true });
@@ -1393,6 +1401,8 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       dead = true;
       clearInterval(liveTimer);
       clearInterval(symTimer);
+      clearTimeout(lingerT);
+      clearTimeout(tipTimer);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keydown', onFrameKey, true);
       window.removeEventListener('mousedown', onFrameDown, true);
@@ -1400,6 +1410,13 @@ export function mountPrintPro(ctx: { app: OrderflowApp; chart: ChartView }): { d
       window.removeEventListener('mouseup', onFrameUp, true);
       window.removeEventListener('wheel', onFrameWheel, true);
       window.removeEventListener('mousemove', onCursor);
+      window.removeEventListener('pointerdown', onWinPointerDown, true);
+      window.removeEventListener('pointerup', onWinPointerUp, true);
+      window.removeEventListener('mousemove', onCardMove);
+      window.removeEventListener('mouseup', onCardUp);
+      window.removeEventListener('resize', placeCard);
+      attachedCanvas?.removeEventListener('mousemove', onMove, true);
+      attachedCanvas?.removeEventListener('mouseleave', onCanvasLeave);
       chart.lowerPane = undefined;
       mo.disconnect();
       for (const el of [card, leg, tip, loupe, dock, hov, mtip, item, style]) el.remove();

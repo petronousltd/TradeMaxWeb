@@ -537,8 +537,11 @@ export class OrderflowApp {
         }
       }
     } finally {
-      this.replaying = false;
-      this.replayFp = undefined;
+      // Only if this replay still owns the state (or just swapped it in): a newer replay that took over keeps its target.
+      if (this.replayFp === fp || this.fp === fp) {
+        this.replaying = false;
+        this.replayFp = undefined;
+      }
       if (this.backfill === bf) {
         // Synchronously after the last buffered print: the next live trade goes straight to the pipeline.
         this.backfill = undefined;

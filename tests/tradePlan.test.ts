@@ -189,7 +189,7 @@ describe('Kumo Plan backtest', () => {
     expect(tr.every((t) => t.grade === 'A+')).toBe(true);
     for (const t of tr) {
       if (t.iFill !== undefined) expect(t.iFill).toBeGreaterThan(t.iSignal);
-      if (t.outcome === 'T2') expect(t.r).toBeCloseTo((t.dir * (t.targets[1].price - t.entry)) / Math.abs(t.entry - t.stop), 6);
+      if (t.outcome === 'T2') expect(t.r).toBeCloseTo((t.dir * (t.targets[1].price - t.entry)) / t.risk, 6);
       if (t.outcome === 'stop') expect(t.r).toBeLessThan(0);
       if (t.outcome === 'expired') expect(t.iFill).toBeUndefined();
     }

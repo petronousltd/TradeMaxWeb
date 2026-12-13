@@ -194,7 +194,8 @@ export class DrawingAlertEvaluator {
       if (!r.enabled) continue;
       const d = resolve(r.drawingId);
       if (!d || d.hidden) continue;
-      if (r.lastFired !== undefined && tr.ts - r.lastFired < (r.cooldownMs ?? 30_000)) {
+      // tr.ts < lastFired = replay rewound: the cooldown no longer applies.
+      if (r.lastFired !== undefined && tr.ts >= r.lastFired && tr.ts - r.lastFired < (r.cooldownMs ?? 30_000)) {
         // Still track zone state during cooldown so a later enter/exit is detected correctly.
         if (r.condition === 'enter' || r.condition === 'exit' || r.condition === 'enter-exit') this.zoneState(r, d, tr, ctx);
         continue;

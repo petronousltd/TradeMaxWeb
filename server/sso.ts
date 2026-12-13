@@ -49,7 +49,13 @@ export interface WebSsoOpts {
   fetchFn?: typeof fetch;
   now?: () => number;
   recheckMs?: number;
+  /** All browser sessions (default 500); the oldest is signed out past it. */
   maxSessions?: number;
+  /** Sessions of one user (default 10): their own oldest is signed out, never someone else's. */
+  maxSessionsPerUser?: number;
+  /** Sign-in starts per client address: burst (default 10), then one per `loginRefillMs` (default 6 s). */
+  loginBurst?: number;
+  loginRefillMs?: number;
 }
 
 const b64url = (b: Buffer) => b.toString('base64url');
@@ -65,6 +71,7 @@ export class WebSso {
   private readonly now: () => number;
   private readonly revokedCbs = new Set<(sid: string) => void>();
   private checking = new Set<string>();
+  private loginBuckets = new Map<string, { tokens: number; at: number }>();
 
   constructor(private readonly o: WebSsoOpts) {
     this.clientId = o.clientId || o.core.CLIENT_ID;
@@ -91,6 +98,28 @@ export class WebSso {
     } catch (e) {
       console.error('sso sessions:', e instanceof Error ? e.message : e);
     }
+  }
+
+  /**
+   * Token bucket per client address for /auth/login (unauthenticated): a flood from one address cannot push other
+   * people's pending sign-ins out of the bounded `pending` map. Returns false when this address must wait.
+   */
+  allowLogin(addr: string): boolean {
+    const burst = this.o.loginBurst ?? 10;
+    const refill = this.o.loginRefillMs ?? 6_000;
+    const t = this.now();
+    let b = this.loginBuckets.get(addr);
+    if (b) b.tokens = Math.min(burst, b.tokens + (t - b.at) / refill);
+    else {
+      if (this.loginBuckets.size >= 10_000) for (const [k, x] of this.loginBuckets) if (x.tokens + (t - x.at) / refill >= burst) this.loginBuckets.delete(k);
+      if (this.loginBuckets.size >= 10_000) return false;
+      b = { tokens: burst, at: t };
+      this.loginBuckets.set(addr, b);
+    }
+    b.at = t;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
   }
 
   /** Starts a sign-in: the Keycloak URL to go to and the state to bind to this browser (cookie). */
@@ -178,9 +207,19 @@ export class WebSso {
       const sid = rand();
       const t = this.now();
       this.sessions.set(sid, { user: a.user, refresh: r.tokens.refresh_token ? this.o.safe.encryptString(r.tokens.refresh_token).toString('base64') : undefined, createdAt: t, checkedAt: t });
-      const max = this.o.maxSessions ?? 50;
-      while (this.sessions.size > max) this.sessions.delete(this.sessions.keys().next().value as string);
+      // Per user first (their oldest browser), then globally: one user signing in again and again never signs others out.
+      const perUser = this.o.maxSessionsPerUser ?? 10;
+      const mine = [...this.sessions].filter(([, x]) => x.user.username === a.user.username).map(([k]) => k);
+      const evicted = mine.slice(0, Math.max(0, mine.length - perUser));
+      for (const k of evicted) this.sessions.delete(k);
+      const max = this.o.maxSessions ?? 500;
+      while (this.sessions.size > max) {
+        const k = this.sessions.keys().next().value as string;
+        this.sessions.delete(k);
+        evicted.push(k);
+      }
       this.save();
+      for (const k of evicted) for (const cb of this.revokedCbs) cb(k);
       return { ok: true, sid, user: a.user, next: p.next };
     } catch (e) {
       return { ok: false, reason: 'unreachable', detail: e instanceof Error ? e.message : String(e) };

@@ -221,7 +221,7 @@ export class LiveRiskGate {
       this.consecLosses = this.tradePnl < 0 ? this.consecLosses + 1 : 0;
       this.tradePnl = 0;
     }
-    if (this.prop) this.propLive.push({ ts: now, day: new Date(now).toISOString().slice(0, 10), pnl, contracts });
+    if (this.prop) this.propLive.push({ ts: now, day: this.dayKey(now), pnl, contracts });
     return this.evaluate(now);
   }
 

@@ -105,4 +105,19 @@ describe('quant walk-forward, grid and Monte Carlo', () => {
     expect(a.maxDD.p50).toBeLessThanOrEqual(a.maxDD.p95);
     expect(a.bands.p50.length).toBe(n + 1);
   });
+
+  it('bootstrap blocks run the full block length wherever they start', () => {
+    const n = 97;
+    const rets = Array.from({ length: n }, (_, i) => (i + 1) / 1e4); // distinct → recoverable indices
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const eq = monteCarlo(rets, { paths: 1, block: 5, seed }).bands.p50;
+      const idx = eq.slice(1).map((e, t) => Math.round((e / eq[t] - 1) * 1e4) - 1);
+      let k = 0;
+      for (let t = 0; t < idx.length; t++) {
+        if (k % 5 === 0 || idx[t - 1] === n - 1) k = 0; // new block (or wrapped past the end)
+        else expect(idx[t]).toBe(idx[t - 1] + 1);
+        k++;
+      }
+    }
+  });
 });

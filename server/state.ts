@@ -13,10 +13,14 @@ export interface StatePatch {
 
 export const MAX_KEY_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+/** Keys that are object machinery, never a workspace key (refused even though the map has no prototype). */
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 export class StateStore {
   rev = 0;
-  items: Record<string, string> = {};
+  /** Prototype-less: a client key such as "__proto__" or "constructor" is never an inherited property. */
+  items: Record<string, string> = Object.create(null);
   private total = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly listeners = new Set<(keys: string[], from?: number) => void>();
@@ -28,7 +32,7 @@ export class StateStore {
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { rev?: number; items?: Record<string, string> };
       this.rev = Number(j.rev) || 0;
-      this.items = j.items && typeof j.items === 'object' ? j.items : {};
+      if (j.items && typeof j.items === 'object') for (const [k, v] of Object.entries(j.items)) if (typeof v === 'string' && !RESERVED_KEYS.has(k)) this.items[k] = v;
     } catch {
       /* first start */
     }
@@ -45,7 +49,7 @@ export class StateStore {
     const changed: string[] = [];
     for (const k of Array.isArray(p.del) ? p.del : []) {
       const key = String(k);
-      if (key in this.items) {
+      if (has(this.items, key)) {
         this.total -= key.length + this.items[key].length;
         delete this.items[key];
         changed.push(key);
@@ -53,11 +57,11 @@ export class StateStore {
     }
     for (const [key, raw] of Object.entries(p.set && typeof p.set === 'object' ? p.set : {})) {
       const v = typeof raw === 'string' ? raw : String(raw);
-      if (!syncable(key) || key.length > 512 || v.length > MAX_KEY_BYTES) {
+      if (RESERVED_KEYS.has(key) || !syncable(key) || key.length > 512 || v.length > MAX_KEY_BYTES) {
         rejected.push(key);
         continue;
       }
-      const old = this.items[key];
+      const old = has(this.items, key) ? this.items[key] : undefined;
       if (old === v) continue;
       const next = this.total - (old === undefined ? 0 : key.length + old.length) + key.length + v.length;
       if (next > MAX_TOTAL_BYTES) {

@@ -211,7 +211,11 @@ export function historicalPass(trades: readonly SimTradeR[], rules: ProgramRules
   return summarise(rs);
 }
 
-/** Days of the period with their trades (R values in order), empty days included (Mon–Fri only). */
+/**
+ * Calendar days of the period with their trades (R values in order), empty days included — weekends too:
+ * monteCarloPass lays sampled days out as consecutive calendar days, so dropping empty weekends would
+ * stretch every "N days" limit to N trading days and inflate the pass rate vs historicalPass.
+ */
 export function tradingDays(trades: readonly SimTradeR[], from: number, to: number): number[][] {
   const by = new Map<number, number[]>();
   for (const t of trades) {
@@ -221,12 +225,7 @@ export function tradingDays(trades: readonly SimTradeR[], from: number, to: numb
     else by.set(d, [t.r]);
   }
   const out: number[][] = [];
-  for (let d = dayOf(from); d < dayOf(to); d++) {
-    const wd = new Date(d * DAY).getUTCDay();
-    const rs = by.get(d);
-    if (rs) out.push(rs);
-    else if (wd !== 0 && wd !== 6) out.push([]);
-  }
+  for (let d = dayOf(from); d < dayOf(to); d++) out.push(by.get(d) ?? []);
   return out;
 }
 

@@ -344,6 +344,15 @@ interface Candle {
   k: number;
 }
 
+/** Chart bar length (ms): the median positive gap over the last 200 bars, so a weekend / session gap before the last bar
+ *  does not change it (the last gap alone would make a forming higher-TF candle look complete). */
+export function crtLocBarMs(bars: readonly { t: number }[]): number {
+  const g: number[] = [];
+  for (let i = Math.max(1, bars.length - 200); i < bars.length; i++) if (bars[i].t > bars[i - 1].t) g.push(bars[i].t - bars[i - 1].t);
+  g.sort((x, y) => x - y);
+  return g.length ? g[g.length >> 1] : 0;
+}
+
 /**
  * Closed candles of `tf`: the given real history (`ext`) for the times before the chart's first complete bucket, then
  * the chart's own complete buckets; each processed at the close of the last chart bar ending at or before its close.
@@ -351,7 +360,7 @@ interface Candle {
 export function crtLocCandles(bars: readonly CrtLocBar[], tf: number, ext?: readonly CrtLocBar[]): Candle[] {
   const n = bars.length;
   if (!n) return [];
-  const barMs = n > 1 ? bars[n - 1].t - bars[n - 2].t : tf;
+  const barMs = crtLocBarMs(bars) || tf;
   const own: Array<Candle & { i0: number }> = [];
   for (let i = 0; i < n; i++) {
     const b = bars[i];
@@ -501,7 +510,7 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
   const XH = adxSeries(H);
   const pip = p.pip > 0 ? p.pip : autoPip(bars[n - 1]?.c ?? 1);
   const buf = p.slBufPips * pip;
-  const barMs = n > 1 ? bars[n - 1].t - bars[n - 2].t : 60_000;
+  const barMs = crtLocBarMs(bars) || 60_000;
   const allow = (d: 1 | -1) => p.dirs === 'both' || (p.dirs === 'long' ? d === 1 : d === -1);
   const blk = o.blackouts ?? [];
   const inNews = (t: number) => p.news && blk.some((w) => t >= w.from && t < w.to);
@@ -798,9 +807,11 @@ export function runCrtLoc(bars: readonly CrtLocBar[], params: Partial<CrtLocPara
     }
     // Mistakes.
     if (p.chop) {
-      const adx = XH[jr + 1] ?? XH[jr];
+      // Live: the sweep candle is still forming (H[jr + 1] is its future, or missing at the live edge) → candles ≤ jr only.
+      const top = live ? jr : jr + 1;
+      const adx = XH[top] ?? XH[jr];
       let alt = 0;
-      for (let y = jr + 1; y >= 1 && alt < p.chopAlt; y--) {
+      for (let y = top; y >= 1 && alt < p.chopAlt; y--) {
         const c0 = H[y - 1];
         const c1 = H[y];
         const flip = c0.c >= c0.o !== c1.c >= c1.o;

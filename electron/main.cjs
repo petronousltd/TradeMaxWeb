@@ -771,21 +771,46 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('dtc-status', () => dtc.clientCount());
   // Continuous recorder: Documents\TradeMax\recordings\<SYMBOL>\*.ndjson.gz
-  const rec = createRecorderStore({ root: path.join(app.getPath('documents'), 'TradeMax', 'recordings') });
-  ipcMain.handle('rec-open', (_e, symbol, header) => rec.open(symbol, header));
-  ipcMain.on('rec-append', (_e, lines) => rec.append(lines));
-  ipcMain.handle('rec-close', () => rec.close());
-  ipcMain.handle('rec-list', () => ({ root: rec.root, current: rec.current(), files: rec.list() }));
+  // One recording per window (sender): a second window's rec-open / rec-append never touches another's file.
+  const recRoot = path.join(app.getPath('documents'), 'TradeMax', 'recordings');
+  const rec = createRecorderStore({ root: recRoot }); // list / read / delete only (never opens a recording)
+  const recBySender = new Map();
+  const recFor = (e) => recBySender.get(e.sender) || rec;
+  ipcMain.handle('rec-open', (e, symbol, header) => {
+    const sender = e.sender;
+    let r = recBySender.get(sender);
+    if (!r) {
+      const mine = createRecorderStore({ root: recRoot });
+      r = mine;
+      recBySender.set(sender, mine);
+      sender.once('destroyed', () => {
+        if (recBySender.get(sender) === mine) recBySender.delete(sender);
+        Promise.resolve(mine.close()).catch(() => undefined);
+      });
+    }
+    return r.open(symbol, header);
+  });
+  ipcMain.on('rec-append', (e, lines) => {
+    const r = recBySender.get(e.sender);
+    if (r) r.append(lines);
+  });
+  ipcMain.handle('rec-close', (e) => recFor(e).close());
+  ipcMain.handle('rec-list', (e) => ({ root: rec.root, current: recFor(e).current(), files: rec.list() }));
   ipcMain.handle('rec-read', (_e, id) => rec.read(id));
-  ipcMain.handle('rec-delete', (_e, id) => rec.remove(id));
+  ipcMain.handle('rec-delete', (_e, id) => {
+    const target = path.resolve(recRoot, String(id));
+    for (const r of recBySender.values()) if (r.current() === target) r.close();
+    return rec.remove(id);
+  });
   ipcMain.handle('rec-reveal', () => shell.openPath(rec.root));
   // An open recording delays the quit until its last gzip block is on disk (at most 3 s), then quits again.
   let recClosing = false;
   app.on('before-quit', (event) => {
-    if (recClosing || !rec.current()) return;
+    const open = [...recBySender.values()].filter((r) => r.current());
+    if (recClosing || !open.length) return;
     recClosing = true;
     event.preventDefault();
-    Promise.race([rec.close(), new Promise((r) => setTimeout(r, 3000))])
+    Promise.race([Promise.all(open.map((r) => r.close())), new Promise((r) => setTimeout(r, 3000))])
       .catch(() => undefined)
       .then(() => app.quit());
   });

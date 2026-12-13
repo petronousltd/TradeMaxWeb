@@ -477,7 +477,8 @@ export class SessionProfileEngine {
             if (sp.pocTouchTs === undefined && sp.vol && b.low <= sp.vol.poc && b.high >= sp.vol.poc) sp.pocTouchTs = b.start;
             if (sp.tpocTouchTs === undefined && sp.tpo && b.low <= sp.tpo.poc && b.high >= sp.tpo.poc) sp.tpocTouchTs = b.start;
           }
-          sp.scannedTs = Math.max(sp.scannedTs, bars[bars.length - 1]?.start ?? sp.scannedTs);
+          // Only up to the last closed bar: the last one may still be forming, so it is rescanned on the next update.
+          sp.scannedTs = Math.max(sp.scannedTs, bars[bars.length - 2]?.start ?? sp.scannedTs);
         }
       }
       out.push(sp);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BridgeCommand, BridgeLink, OrderCommand } from '../src/feeds/bridgeProtocol';
-import { LiveBroker } from '../src/exec/liveBroker';
+import { LiveBroker, STOP_MODIFY_REJECTED } from '../src/exec/liveBroker';
 import type { OrderIntent } from '../src/exec/liveRisk';
 import { Fill, PaperBroker } from '../src/exec/paper';
 import { LiveTrading, MANUAL_SOURCE, OrderRouter, memoryKV } from '../src/exec/routing';
@@ -47,6 +47,22 @@ describe('LiveBroker.moveStop', () => {
     expect(lb.position?.stop).toBe(19_995);
   });
 
+  it('a stop move the broker reports as not applied restores the last confirmed stop and alerts', () => {
+    const refused: string[] = [];
+    const { lb } = liveBroker();
+    (lb as unknown as { d: { refused: (w: string, why: string) => void } }).d.refused = (w, why) => refused.push(`${w}: ${why}`);
+    lb.enterFor('manual', 'long', 1, 19_990, undefined, 't');
+    const id = (lb as unknown as { entryId: string }).entryId;
+    lb.onExec(fill('buy', 1, 20_000));
+    lb.moveStop(19_992);
+    lb.onExec({ t: 'order-ack', id, status: 'modified' });
+    lb.moveStop(19_995);
+    lb.moveStop(19_997);
+    lb.onExec({ t: 'order-ack', id, status: STOP_MODIFY_REJECTED });
+    expect(lb.position?.stop).toBe(19_992);
+    expect(refused.at(-1)).toMatch(/did not apply the stop change — the last confirmed stop is 19992/);
+  });
+
   it('R of the exit uses the stop the entry was approved with, not the trailed one', () => {
     const { lb, fills } = liveBroker(20_010);
     lb.enterFor('manual', 'long', 1, 19_990, undefined, 't');
@@ -77,6 +93,21 @@ describe('LiveBroker entries and fills', () => {
     lb.onExec(fill('buy', 1, 20_001));
     lb.marketChildFor('algo', 'long', 1, 'c3');
     expect(intents.at(-1)?.positionQty).toBe(3); // netQty 2 + one child still in flight
+  });
+
+  it("one rejected child does not zero the other children's in-flight qty", () => {
+    const { lb, intents, sent } = liveBroker();
+    lb.enterFor('manual', 'long', 1, 19_990, undefined, 't');
+    lb.onExec(fill('buy', 1, 20_000));
+    lb.marketChildFor('algo', 'long', 1, 'c1');
+    lb.marketChildFor('algo', 'long', 2, 'c2');
+    const [c1, c2] = sent.slice(1).map((c) => (c as OrderCommand).id);
+    lb.onExec({ t: 'order-reject', id: c1, reason: 'x' });
+    lb.marketChildFor('algo', 'long', 1, 'c3');
+    expect(intents.at(-1)?.positionQty).toBe(3); // netQty 1 + c2 (2) still working
+    lb.onExec({ ...fill('buy', 2, 20_001), id: c2 });
+    lb.marketChildFor('algo', 'long', 1, 'c4');
+    expect(intents.at(-1)?.positionQty).toBe(4); // netQty 3 + c3 (1)
   });
 
   it('ignores zero-qty and non-finite fills (no NaN average)', () => {

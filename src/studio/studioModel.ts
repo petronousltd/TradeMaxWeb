@@ -213,13 +213,16 @@ function cleanProps<K extends LayerKind>(kind: K, raw: unknown): PropsMap[K] {
   return out as unknown as PropsMap[K];
 }
 
+/** Ids end up in HTML attributes and selectors: imported ones must be plain tokens. */
+const safeId = (v: unknown, prefix: string): string => (typeof v === 'string' && /^[\w-]{1,40}$/.test(v) ? v : newId(prefix));
+
 function cleanLayer(raw: unknown): Layer | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   const kind = r.kind as LayerKind;
   if (!(kind in DEFAULT_PROPS)) return undefined;
   return {
-    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 40) : newId(),
+    id: safeId(r.id, 'l'),
     name: str(r.name, 60, LAYER_LABELS[kind]),
     x: num(r.x, -1, 2, 0.1),
     y: num(r.y, -1, 2, 0.1),
@@ -250,7 +253,7 @@ export function normalizeDoc(raw: unknown): StudioDoc | undefined {
   for (const s of r.scenes.slice(0, 40)) {
     if (!s || typeof s !== 'object') continue;
     const so = s as Record<string, unknown>;
-    let id = typeof so.id === 'string' && so.id ? so.id.slice(0, 40) : newId('s');
+    let id = safeId(so.id, 's');
     if (ids.has(id)) id = newId('s');
     ids.add(id);
     const layers = Array.isArray(so.layers) ? (so.layers.slice(0, 60).map(cleanLayer).filter(Boolean) as Layer[]) : [];

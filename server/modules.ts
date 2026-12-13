@@ -47,6 +47,8 @@ export const WEB_NETWORK_DEFAULT = { mode: 'secure', servers: ['https://cloudfla
 
 export const BROKER_READ_ONLY = 'Broker trading connections are not available in the TradeMax web version (market data only).';
 
+export const RAW_SOCKET_DESKTOP_ONLY = 'This connection (a local TWS / IB Gateway, IQConnect or FIX socket) is only available in the TradeMax desktop app.';
+
 export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   installElectronShim();
   const req = createRequire(path.join(d.appDir, 'electron', 'main.cjs'));
@@ -99,10 +101,15 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   ipc.handle('vendor-config-get', () => vendorNet.view());
   ipc.handle('vendor-config-save', (_e, vendor, patch) => vendorNet.save(String(vendor), patch && typeof patch === 'object' ? patch : {}));
   // Broker APIs and FIX venues can place orders by writing raw frames: not opened at all in the web build.
-  const tradingVendors = new Set<string>([...Object.keys(req('./vendorNet.cjs').BROKERS ?? {}), ...(req('./vendorNet.cjs').FIX_VENUES ?? [])]);
+  const vn = req('./vendorNet.cjs');
+  const tradingVendors = new Set<string>([...Object.keys(vn.BROKERS ?? {}), ...(vn.FIX_VENUES ?? [])]);
+  // Raw-socket vendors (IB API, IQConnect, FIX): the page writes arbitrary bytes and reads the replies — on the server
+  // that is a TCP relay into its own network (loopback, containers, cloud metadata). Desktop only.
+  const rawSocketVendors = new Set<string>(vn.RAW_SOCKET_VENDORS ?? ['ib', 'iqfeed', ...(vn.FIX_VENUES ?? [])]);
   ipc.handle('vendor-open', (e, id, vendor, channel, opts) => {
     const ev = e as { sender: WebSender };
     if (tradingVendors.has(String(vendor))) return { error: BROKER_READ_ONLY };
+    if (rawSocketVendors.has(String(vendor))) return { error: RAW_SOCKET_DESKTOP_ONLY };
     if (!ownsVendor(ev, id)) return { error: 'This connection id belongs to another window.' };
     vendorOwner.set(String(id), ev.sender);
     ev.sender.once('destroyed', () => {
@@ -130,13 +137,36 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
   });
 
   // Continuous recorder: <data>/documents/TradeMax/recordings (the desktop app uses Documents\TradeMax\recordings).
-  const rec = req('./recorderStore.cjs').createRecorderStore({ root: path.join(shim.app.getPath('documents'), 'TradeMax', 'recordings') });
-  ipc.handle('rec-open', (_e, symbol, header) => rec.open(symbol, header));
-  ipc.on('rec-append', (_e, lines) => rec.append(lines));
-  ipc.handle('rec-close', () => rec.close());
-  ipc.handle('rec-list', () => ({ root: 'server: data/documents/TradeMax/recordings', current: rec.current(), files: rec.list() }));
+  // One recording per page: a second page's rec-open / rec-append never touches another page's file.
+  type RecStore = { open(s: unknown, h: unknown): string; append(l: unknown): void; close(): Promise<void>; current(): string | undefined; list(): unknown[]; read(id: unknown): Buffer; remove(id: unknown): void };
+  const recRoot = path.join(shim.app.getPath('documents'), 'TradeMax', 'recordings');
+  const { createRecorderStore } = req('./recorderStore.cjs') as { createRecorderStore(o: { root: string }): RecStore };
+  const rec = createRecorderStore({ root: recRoot }); // list / read / delete only (never opens a recording)
+  const recBySender = new Map<WebSender, RecStore>();
+  const recFor = (e: unknown) => recBySender.get((e as { sender: WebSender }).sender) ?? rec;
+  ipc.handle('rec-open', (e, symbol, header) => {
+    const sender = (e as { sender: WebSender }).sender;
+    let r = recBySender.get(sender);
+    if (!r) {
+      const mine = createRecorderStore({ root: recRoot });
+      r = mine;
+      recBySender.set(sender, mine);
+      sender.once('destroyed', () => {
+        if (recBySender.get(sender) === mine) recBySender.delete(sender);
+        void Promise.resolve(mine.close()).catch(() => undefined);
+      });
+    }
+    return r.open(symbol, header);
+  });
+  ipc.on('rec-append', (e, lines) => recBySender.get((e as { sender: WebSender }).sender)?.append(lines));
+  ipc.handle('rec-close', (e) => recFor(e).close());
+  ipc.handle('rec-list', (e) => ({ root: 'server: data/documents/TradeMax/recordings', current: recFor(e).current(), files: rec.list() }));
   ipc.handle('rec-read', (_e, id) => rec.read(id));
-  ipc.handle('rec-delete', (_e, id) => rec.remove(id));
+  ipc.handle('rec-delete', (_e, id) => {
+    const target = path.resolve(recRoot, String(id));
+    for (const r of recBySender.values()) if (r.current() === target) void r.close();
+    return rec.remove(id);
+  });
   ipc.handle('rec-reveal', () => false);
 
   // Economic calendar: same fixed URL as the desktop app.
@@ -174,7 +204,7 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
       } catch {
         /* already stopped */
       }
-      void Promise.resolve(rec.close()).catch(() => undefined);
+      for (const r of recBySender.values()) void Promise.resolve(r.close()).catch(() => undefined);
     },
   };
 }

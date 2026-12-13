@@ -33,6 +33,9 @@ export interface BookRecOptions {
 
 export const BOOKREC_DEFAULTS = { sampleMs: 1000, chunkMs: 30_000, keepMs: 6 * 3600_000, maxLevels: 100, gapMs: 5000, minChange: 0.02 };
 
+/** Minimum (recording-time) interval between two prunes of the store. */
+export const BOOKREC_PRUNE_EVERY_MS = 3600_000;
+
 export class BookRecorder {
   readonly sampleMs: number;
   readonly chunkMs: number;
@@ -43,7 +46,7 @@ export class BookRecorder {
   private chunkT0 = NaN;
   private lastSample = -Infinity;
   private lastTs = NaN;
-  private pruned = false;
+  private lastPruneAt = -Infinity;
 
   constructor(
     private readonly store: BookRecStore,
@@ -103,8 +106,9 @@ export class BookRecorder {
     this.buf = [];
     this.chunkT0 = NaN;
     void this.store.put(this.key, t0, t1, data).catch(() => undefined);
-    if (!this.pruned) {
-      this.pruned = true;
+    // Prune on the first flush and then hourly, so a connection left open for days still drops old chunks.
+    if (t1 - this.lastPruneAt >= BOOKREC_PRUNE_EVERY_MS) {
+      this.lastPruneAt = t1;
       void this.store.prune(t1 - this.keepMs).catch(() => undefined);
     }
   }

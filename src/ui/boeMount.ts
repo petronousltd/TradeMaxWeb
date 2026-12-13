@@ -12,7 +12,7 @@ import type { OrderflowApp } from '../app';
 import { HOUR } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
-import { BOE_DEFAULTS, BoeAlert, boeAlertJson, BoeBar, boeChecklist, BoeParams, BoeResult, BoeTrade, BoeZone, runBoe } from '../indicators/boe';
+import { BOE_DEFAULTS, BoeAlert, boeAlertJson, BoeBar, boeBarMs, boeChecklist, BoeParams, BoeResult, BoeTrade, BoeZone, runBoe } from '../indicators/boe';
 import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
@@ -157,7 +157,8 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const fp = ((app.fp?.bars ?? []) as FootprintBar[]).slice(0, -1).slice(-6000);
     if (fp.length < 60) return undefined;
     const last = fp[fp.length - 1];
-    const barMs = fp[fp.length - 1].start - fp[fp.length - 2].start;
+    // Median step, not the last gap: one weekend gap must not blank the indicator.
+    const barMs = boeBarMs(fp.slice(-201).map((b) => ({ t: b.start })));
     if (!(barMs > 0 && barMs < S.ofTf && S.ofTf < S.biasTf)) return undefined;
     loadHtf();
     const sym = app.feed?.symbol ?? '';
@@ -236,7 +237,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
    *  panel stays visible, so the user is never left with nothing on the chart. */
   const idleReason = (): string => {
     const fp = (app.fp?.bars ?? []) as FootprintBar[];
-    const barMs = fp.length > 2 ? fp[fp.length - 2].start - fp[fp.length - 3].start : 0;
+    const barMs = boeBarMs(fp.slice(-202, -1).map((b) => ({ t: b.start })));
     if (!(S.ofTf < S.biasTf)) return `The order-flow timeframe must be below the bias timeframe (settings).`;
     if (barMs > 0 && barMs >= S.ofTf) return `This chart is ${tfShort(barMs)}: BOE enters on a chart below ${tfShort(S.ofTf)}.\nSwitch the chart to 1m (the model's entry timeframe).`;
     return `Waiting for at least 60 closed bars on this chart.`;

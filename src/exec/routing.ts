@@ -279,6 +279,9 @@ export class LiveTrading {
     if (!p.symbol) return { ok: false, reason: 'no chart symbol' };
     const prop = this.isProp(p.feedKind, p.account);
     if (p.mode === 'live-auto' && prop && !p.propAck) return { ok: false, reason: `prop account: acknowledge the warning first — ${PROP_WARNING}` };
+    // The previous broker (kept after disarm to audit late events) knows the open position on this account:
+    // a fresh one would start flat and let a second full entry past the max-position / "already open" checks.
+    const prev = this.broker;
     this.detach();
     const id = ++this.armId;
     this.mode = p.mode;
@@ -309,6 +312,7 @@ export class LiveTrading {
     });
     broker.onSourceFill((f, source) => this.onBrokerFill(f, source ?? 'external'));
     broker.onReject((oid, reason) => this.alert('warn', `LIVE order ${oid} rejected by the bridge: ${reason}`));
+    if (prev) broker.adoptFrom(prev);
     this.broker = broker;
     this.offExec = p.link.onExec((ev) => {
       if (id === this.armId) this.onExec(ev);

@@ -268,10 +268,11 @@ export class AlertEngine {
         /* a broken callback must not break the feed */
       }
     };
-    if (rule.actions.sound) safe(this.opts.sound);
-    if (rule.actions.desktop) safe(this.opts.notify);
-    if (rule.actions.webhook) {
-      a.webhook = this.sendWebhook(rule.actions.webhook, a).then((r) => {
+    const act: AlertActions = rule.actions ?? {}; // persisted / imported rules may lack actions
+    if (act.sound) safe(this.opts.sound);
+    if (act.desktop) safe(this.opts.notify);
+    if (act.webhook) {
+      a.webhook = this.sendWebhook(act.webhook, a).then((r) => {
         try {
           this.opts.onWebhookResult?.(a, r);
         } catch {
@@ -351,6 +352,7 @@ export function validateRule(r: AlertRule): string | undefined {
       return 'invalid regex';
     }
   }
+  if (r.actions !== undefined && (typeof r.actions !== 'object' || r.actions === null)) return 'actions must be an object';
   if (r.actions?.webhook && !isHttpUrl(r.actions.webhook.url)) return 'webhook url must be http(s)';
   return undefined;
 }

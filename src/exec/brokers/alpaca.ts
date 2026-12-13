@@ -2,6 +2,7 @@ import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, Order
 import { parseRfc3339Ms } from '../../feeds/alpaca';
 import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerResponse } from './types';
+import { STOP_MODIFY_REJECTED } from '../liveBroker';
 
 /**
  * Alpaca Trading API v2 (US stocks). Docs: https://docs.alpaca.markets/reference
@@ -89,6 +90,8 @@ export class AlpacaBroker implements BrokerAdapter {
   private posSymbols = new Set<string>();
   private net = new Map<string, number>();
   private slSeq = 0;
+  /** TradeMax id → Alpaca id of the standalone stop that replaced its OTO stop leg (later stop moves replace it). */
+  private readonly replacedStops = new Map<string, string>();
   private chain: Promise<void> = Promise.resolve();
   /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
   private readonly unresolved = new Set<string>();
@@ -398,18 +401,22 @@ export class AlpacaBroker implements BrokerAdapter {
 
   private async modify(cmd: ModifyCommand): Promise<void> {
     const parent = await this.findOrder(cmd.id);
-    if (!parent) return this.ctx?.status('warn', `modify ${cmd.id}: order not found`);
+    if (!parent) {
+      this.ctx?.status('warn', `modify ${cmd.id}: order not found`);
+      return this.stopNotMoved(cmd);
+    }
     const legs = ((parent.legs as Json[] | undefined) ?? []).filter((l) => !DONE.has(String(l.status)));
     const ok: string[] = [];
-    const patch = async (orderId: string, body: Json, role: OrderRef['role']): Promise<boolean> => {
+    /** PATCH (replace) an order; the replacement's Alpaca id, or undefined when refused. */
+    const patch = async (orderId: string, body: Json, role: OrderRef['role']): Promise<string | undefined> => {
       const r = await this.req({ method: 'PATCH', path: `/v2/orders/${orderId}`, body });
       const o = parse(r) as Json | undefined;
       if (r.status === 200 && o?.id) {
         this.orders.set(String(o.id), { cmdId: cmd.id, role });
-        return true;
+        return String(o.id);
       }
       this.ctx?.status('warn', `modify ${cmd.id}: ${alpacaError(r)}`);
-      return false;
+      return undefined;
     };
     if (cmd.price! > 0 && !DONE.has(String(parent.status)) && !(num(parent.filled_qty) > 0)) {
       const key = parent.type === 'stop' ? 'stop_price' : 'limit_price';
@@ -417,10 +424,19 @@ export class AlpacaBroker implements BrokerAdapter {
     }
     if (cmd.sl! > 0) {
       const leg = legs.find((l) => l.type === 'stop' || l.type === 'stop_limit');
-      if (!leg) this.ctx?.status('warn', `modify ${cmd.id}: no open stop-loss leg`);
+      const replaced = parent.order_class === 'oto' ? this.replacedStops.get(cmd.id) : undefined;
+      if (replaced) {
+        // The OTO stop leg was already swapped for a standalone stop (cancelled leg): move that stop instead.
+        const nid = await patch(replaced, { stop_price: alpacaPrice(cmd.sl!) }, 'sl');
+        if (nid) {
+          this.replacedStops.set(cmd.id, nid);
+          ok.push('sl');
+        }
+      } else if (!leg) this.ctx?.status('warn', `modify ${cmd.id}: no open stop-loss leg`);
       else if (parent.order_class !== 'oto') {
         if (await patch(String(leg.id), { stop_price: alpacaPrice(cmd.sl!) }, 'sl')) ok.push('sl');
       } else if (await this.replaceOtoStop(cmd.id, parent, leg, cmd.sl!)) ok.push('sl');
+      if (!ok.includes('sl')) this.stopNotMoved(cmd);
     }
     if (cmd.tp! > 0) {
       const leg = legs.find((l) => l.type === 'limit');
@@ -447,12 +463,18 @@ export class AlpacaBroker implements BrokerAdapter {
       const o = parse(r) as Json | undefined;
       if (r.status === 200 && o?.id) {
         this.orders.set(String(o.id), { cmdId, role: 'sl' });
+        this.replacedStops.set(cmdId, String(o.id));
         return true;
       }
       if (i === 2) this.ctx?.status('error', `modify ${cmdId}: the old stop was cancelled but the new stop was refused (${alpacaError(r)}) — POSITION UNPROTECTED, flatten or set a stop at Alpaca`);
       else await this.sleep();
     }
     return false;
+  }
+
+  /** A requested stop move did not happen: tell LiveBroker, which already showed the new stop. */
+  private stopNotMoved(cmd: ModifyCommand): void {
+    if (cmd.sl! > 0) this.emit({ t: 'order-ack', id: cmd.id, account: this.accountId, status: STOP_MODIFY_REJECTED });
   }
 
   private sleep(): Promise<void> {
