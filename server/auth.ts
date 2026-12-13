@@ -11,7 +11,7 @@ export const SESSION_TTL = 30 * 24 * 3600_000;
 
 export interface TokenInfo {
   kind: TokenKind;
-  /** SSO session id (tabs). */
+  /** SSO session id (tabs); for the alert engine, the workspace it runs (`ws:<id>`, none = the admin's). */
   sid?: string;
 }
 
@@ -38,7 +38,7 @@ export function createAuth(o: { key: Buffer; now?: () => number }): Auth {
       try {
         const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { k: string; s?: string; e: number };
         if (!(p.e > now())) return undefined;
-        if (p.k === 'worker') return { kind: 'worker' };
+        if (p.k === 'worker') return { kind: 'worker', sid: typeof p.s === 'string' ? p.s : undefined };
         if (p.k === 'tab') return { kind: 'tab', sid: typeof p.s === 'string' ? p.s : undefined };
         return undefined;
       } catch {

@@ -1,0 +1,248 @@
+/**
+ * One workspace per signed-in user on the web server, with the admin's settings as everyone's defaults.
+ *
+ *  - The admin's workspace is the server's original one (<data>/state.json, <data>/userData): nothing moves on upgrade.
+ *    The admin also sets up the market-data feeds (API keys, data-vendor connections) for everybody.
+ *  - Every other user creates their workspace on first sign-in: <data>/users/<id>/ with their own mirrored settings,
+ *    notification channels, AI key, recordings, send log and alert engine.
+ *  - A user's settings view = the admin's settings, overlaid with what that user changed (LayeredState). A user's
+ *    change only touches their own layer; an admin change still reaches every user who has not changed that key.
+ *  - Personal data (alerts, drawings, journal, notification rules, IDE scripts, paper trades…) is never inherited:
+ *    the admin's alerts must not fire into other people's channels, and nobody sees another user's journal.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StateStore, type StatePatch } from './state';
+
+/** Keys that are a user's own data, never taken from the admin's workspace. */
+export const PERSONAL_KEYS: RegExp[] = [
+  /^trademax\.alerts/,
+  /^trademax\.drawalerts/,
+  /^trademax\.drawings\.(?!templates|prefs|defaults)/,
+  /^trademax\.journal/,
+  /^trademax\.notifyOut/,
+  /^trademax\.setups\.(history|notify|muted|watchlist|prop)/,
+  /^trademax\.paperLedger/,
+  /^trademax\.simTrades/,
+  /^trademax\.stats\.log/,
+  /^trademax\.report\.saved/,
+  /^trademax\.ide\./,
+  /^trademax\.ruleStrategies/,
+  /^trademax\.liveStrategy/,
+  /^trademax\.tvWebhook/,
+  /^trademax\.firstRun/,
+  /^trademax\.lessons/,
+  /^trademax\.news\.archive/,
+  /^trademax\.replay\.raw/,
+  /^trademax\.bookrec/,
+  /^trademax\.diskRec/,
+  /^trademax\.propCalc\.v1$/,
+  /^trademax\.tradeCalc\.v1$/,
+  /^trademax\.kumoPlan/,
+  /^trademax\.quant\.forwardSince/,
+  /^trademax\.bridgeHello/,
+  /^trademax\.mt5\./,
+];
+export const inheritable = (key: string): boolean => !PERSONAL_KEYS.some((r) => r.test(key));
+
+/** A safe folder name for a user (their Keycloak username, lower-cased; anything odd is hashed). */
+export function userKey(username: string): string {
+  const u = username.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9._@-]{0,63}$/.test(u) && !u.includes('..') ? u : `u-${crypto.createHash('sha256').update(u).digest('hex').slice(0, 24)}`;
+}
+
+export interface WorkspaceState {
+  readonly rev: number;
+  snapshot(): { rev: number; items: Record<string, string> };
+  apply(p: StatePatch, from?: number): { rev: number; rejected: string[] };
+  onChange(cb: (keys: string[], from?: number) => void): () => void;
+  get(k: string): string | undefined;
+  flush(): void;
+}
+
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+/** A user's settings: the admin's (base) overlaid with their own changes; deletions of inherited keys are remembered. */
+export class LayeredState implements WorkspaceState {
+  private readonly removed = new Set<string>();
+  private readonly listeners = new Set<(keys: string[], from?: number) => void>();
+
+  constructor(
+    readonly own: StateStore,
+    private readonly base: StateStore,
+    private readonly removedFile: string,
+  ) {
+    try {
+      const j = JSON.parse(fs.readFileSync(removedFile, 'utf8')) as unknown;
+      if (Array.isArray(j)) for (const k of j) if (typeof k === 'string') this.removed.add(k);
+    } catch {
+      /* none yet */
+    }
+    own.onChange((keys, from) => this.emit(keys, from));
+    // An admin change reaches this user only where they still use the admin's value.
+    base.onChange((keys) => {
+      const mine = keys.filter((k) => this.inherits(k));
+      if (mine.length) this.emit(mine);
+    });
+  }
+
+  get rev(): number {
+    return this.own.rev + this.base.rev;
+  }
+
+  /** True when this key's value comes from the admin's workspace. */
+  private inherits(k: string): boolean {
+    return inheritable(k) && !has(this.own.items, k) && !this.removed.has(k);
+  }
+
+  get(k: string): string | undefined {
+    if (has(this.own.items, k)) return this.own.items[k];
+    return this.inherits(k) && has(this.base.items, k) ? this.base.items[k] : undefined;
+  }
+
+  snapshot(): { rev: number; items: Record<string, string> } {
+    const items: Record<string, string> = Object.create(null);
+    for (const [k, v] of Object.entries(this.base.items)) if (this.inherits(k)) items[k] = v;
+    for (const [k, v] of Object.entries(this.own.items)) items[k] = v;
+    return { rev: this.rev, items };
+  }
+
+  apply(p: StatePatch, from?: number): { rev: number; rejected: string[] } {
+    const set: Record<string, string> = {};
+    const del: string[] = [];
+    const removedNow: string[] = [];
+    let removedChanged = false;
+    for (const raw of Array.isArray(p.del) ? p.del : []) {
+      const k = String(raw);
+      if (has(this.own.items, k)) del.push(k);
+      if (inheritable(k) && has(this.base.items, k) && !this.removed.has(k)) {
+        this.removed.add(k);
+        removedChanged = true;
+        if (!has(this.own.items, k)) removedNow.push(k);
+      }
+    }
+    for (const [k, raw] of Object.entries(p.set && typeof p.set === 'object' ? p.set : {})) {
+      const v = typeof raw === 'string' ? raw : String(raw);
+      // The page re-saving the admin's value is not a change of its own (it keeps following the admin).
+      if (this.inherits(k) && has(this.base.items, k) && this.base.items[k] === v) continue;
+      if (this.removed.delete(k)) removedChanged = true;
+      set[k] = v;
+    }
+    if (removedChanged) this.saveRemoved();
+    const r = this.own.apply({ set, del }, from);
+    if (removedNow.length) this.emit(removedNow, from);
+    return { rev: this.rev, rejected: r.rejected };
+  }
+
+  onChange(cb: (keys: string[], from?: number) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  flush(): void {
+    this.own.flush();
+  }
+
+  private emit(keys: string[], from?: number): void {
+    for (const l of this.listeners) l(keys, from);
+  }
+
+  private saveRemoved(): void {
+    fs.mkdirSync(path.dirname(this.removedFile), { recursive: true });
+    const tmp = `${this.removedFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify([...this.removed]));
+    fs.renameSync(tmp, this.removedFile);
+  }
+}
+
+/** The admin's own workspace: their store, with the same interface. */
+export class OwnState implements WorkspaceState {
+  constructor(readonly own: StateStore) {}
+  get rev(): number {
+    return this.own.rev;
+  }
+  get(k: string): string | undefined {
+    return has(this.own.items, k) ? this.own.items[k] : undefined;
+  }
+  snapshot() {
+    return this.own.snapshot();
+  }
+  apply(p: StatePatch, from?: number) {
+    return this.own.apply(p, from);
+  }
+  onChange(cb: (keys: string[], from?: number) => void): () => void {
+    return this.own.onChange(cb);
+  }
+  flush(): void {
+    this.own.flush();
+  }
+}
+
+/** A user's workspace record (<data>/users/<id>/workspace.json), written when they create it on first sign-in. */
+export interface WorkspaceInfo {
+  name: string;
+  username: string;
+  createdAt: string;
+}
+export function readWorkspaceInfo(dir: string): WorkspaceInfo | undefined {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8')) as Partial<WorkspaceInfo>;
+    return typeof j.name === 'string' && j.name ? { name: j.name, username: String(j.username ?? ''), createdAt: String(j.createdAt ?? '') } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function cleanWorkspaceName(raw: unknown): string | undefined {
+  const s = String(raw ?? '')
+    .replace(/[\u0000-\u001f<>]/g, '')
+    .trim()
+    .slice(0, 60);
+  return s.length >= 2 ? s : undefined;
+}
+export function createWorkspace(dir: string, name: string, username: string): WorkspaceInfo {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = { name, username, createdAt: new Date().toISOString() };
+  fs.writeFileSync(path.join(dir, 'workspace.json'), JSON.stringify(info), { mode: 0o600 });
+  return info;
+}
+
+export interface AccessConfig {
+  /** TRADEMAX_ALLOWED_USERS (lower-case usernames or e-mails). */
+  allowed: string[];
+  /** TRADEMAX_ADMIN_USERS (lower-case); the first one owns the admin workspace. Empty: the first sign-in claims it. */
+  admins: string[];
+}
+const idsOf = (u: { username: string; email?: string }) => [u.username, u.email].filter((s): s is string => !!s).map((s) => s.toLowerCase());
+
+/** True for the primary admin: the account whose workspace holds everyone's default settings and the feed keys. */
+export function isPrimaryAdmin(u: { username: string; email?: string }, cfg: AccessConfig, owner: () => string | undefined): boolean {
+  const p = cfg.admins[0] ?? owner();
+  return !!p && idsOf(u).includes(p);
+}
+
+export function isAdmin(u: { username: string; email?: string }, cfg: AccessConfig, owner: () => string | undefined): boolean {
+  const ids = idsOf(u);
+  if (cfg.admins.length) return ids.some((i) => cfg.admins.includes(i));
+  const o = owner();
+  return !!o && ids.includes(o);
+}
+
+/**
+ * Who may sign in: admins, and the accounts in the allowed list. With no admin named, the first allowed account to
+ * sign in (interactively, `claim`) becomes the admin; with no allowed list either, only that admin may sign in.
+ * Returns why not, or undefined.
+ */
+export function workspaceAccess(user: { username: string; email?: string }, claim: boolean, cfg: AccessConfig, owner: () => string | undefined, setOwner: (u: { username: string; email?: string }) => void): string | undefined {
+  const ids = idsOf(user);
+  if (ids.some((i) => cfg.admins.includes(i))) return undefined;
+  const listed = ids.some((i) => cfg.allowed.includes(i));
+  const notListed = 'This TradeMax server is private: your account is not on its list of allowed users.';
+  if (cfg.admins.length) return listed ? undefined : notListed;
+  const o = owner();
+  if (o) return ids.includes(o) || listed ? undefined : cfg.allowed.length ? notListed : 'This TradeMax server is private to the account that set it up.';
+  if (cfg.allowed.length && !listed) return notListed;
+  if (!claim) return listed ? undefined : 'This TradeMax server has no admin yet: sign in again to claim it.';
+  setOwner(user);
+  return undefined;
+}

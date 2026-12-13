@@ -8,6 +8,8 @@ import { SyntheticFeed } from '../feeds/synthetic';
 import { AlertEngine, AlertRule } from '../workflow/alerts';
 import { BRACKET_PRESETS, BracketManager, BracketPaperBroker } from '../workflow/brackets';
 import { COMMON_MISTAKES, Grade, TradeJournal } from '../workflow/journal';
+// Local calendar day, as the journal dashboard uses (the journal's UTC default put trades near midnight on another day).
+import { dayKey as localDayKey } from '../journal/journalStats';
 import { MarketRecorder, parseRecording, RecordingFeed } from '../workflow/recorder';
 import { ChartView, fmt } from './chart';
 import { maxOf, minOf } from '../core/arrayStats';
@@ -78,7 +80,7 @@ export class Panels {
     app.onEvent((e) => this.alerts.onStrategyEvent(e));
     this.chart.extraLines = () => this.manualLines();
 
-    void TradeJournal.open(undefined, { pointValue: ctx.config().risk.pointValue }).then((j) => {
+    void TradeJournal.open(undefined, { pointValue: ctx.config().risk.pointValue, dayKey: localDayKey }).then((j) => {
       this.journal = j;
       this.renderJournal();
     });

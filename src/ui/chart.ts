@@ -2,7 +2,7 @@ import { OrderflowApp } from '../app';
 import { barPoc, barSpecLabel } from '../core/footprint';
 import { findImbalances, stackedImbalances } from '../core/imbalance';
 import { VwapPoint } from '../core/institutional';
-import { HeatmapLayer } from './heatmapLayer';
+import { HeatmapLayer, heatSegments } from './heatmapLayer';
 import { ChartDensity, DENSITY, DensityLevel, displayTick, formatPrice, LabelBoard, LABEL_FONT, LP, makeDensity } from './labelBoard';
 import { localTime } from '../core/session';
 import { FootprintBar, LevelVolume } from '../core/types';
@@ -818,6 +818,9 @@ export class ChartView {
       const rs = grid.rowSize;
       const rowHi = grid.row(pMax) + 1;
       const rowLo = grid.row(pMin) - 1;
+      // Bars are index-based (closed sessions / weekends / halts take no space): one linear time run per
+      // contiguous stretch of bars. y is the chart's own price scale (log and/or inverted).
+      const segments = heatSegments(first, last, (i) => bars[i].start, (i) => barAfter(bars[i].start, tf), xLeft, this.barW);
       this.heatLayer.draw(
         g,
         app.heatHi,
@@ -830,6 +833,8 @@ export class ChartView {
           rowHi,
           yTop: y(grid.price(rowHi) + rs / 2),
           yBottom: y(grid.price(rowLo) - rs / 2),
+          pToY: y,
+          segments,
         },
         {
           mode: 'avg',

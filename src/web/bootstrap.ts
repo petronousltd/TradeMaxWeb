@@ -69,6 +69,91 @@ export function adaptDesktopApi(d: Record<string, unknown>, win: Pick<Window, 'o
   };
 }
 
+interface MeInfo {
+  user: unknown;
+  admin?: boolean;
+  workspace?: { name: string } | null;
+}
+
+/** What other users (not the admin) never see: the setup of feed keys, notification channels and the AI key. */
+export const MEMBER_HIDDEN_CSS = [
+  'html[data-tm-role=member] #finnhubKeyWrap, html[data-tm-role=member] #alpacaKeyWrap',
+  'html[data-tm-role=member] .ntf-card .ntf-steps, html[data-tm-role=member] .ntf-card .ntf-grid, html[data-tm-role=member] .ntf-card .ntf-seg, html[data-tm-role=member] .ntf-card .ntf-chips',
+  'html[data-tm-role=member] .ntf-card [data-a=tgSave], html[data-tm-role=member] .ntf-card [data-a=waSave], html[data-tm-role=member] .ntf-card [data-a=emSave], html[data-tm-role=member] .ntf-card [data-a=tgImport], html[data-tm-role=member] .ntf-card [data-a=test]',
+  'html[data-tm-role=member] [data-kai=key], html[data-tm-role=member] [data-kai=savekey], html[data-tm-role=member] [data-kai=forget], html[data-tm-role=member] .kai-muted, html[data-tm-role=member] details.ai-key',
+].join(',\n') + ' { display: none !important; }\nhtml[data-tm-role=member] .ntf-card h4::after { content: " · set up by the admin"; font-weight: 400; opacity: .65; font-size: .85em; }';
+
+/**
+ * Who this browser is: the admin sets up the feeds, notification channels and AI key for everyone; other users
+ * ("member") use them and never see that setup. A user's first visit asks them to create their workspace first.
+ */
+async function setupAccount(base: string): Promise<void> {
+  let info: MeInfo | undefined;
+  try {
+    const r = await fetch(`${base}api/me`, { credentials: 'same-origin', cache: 'no-store' });
+    if (r.status === 401) toLogin();
+    if (r.ok) info = (await r.json()) as MeInfo;
+  } catch {
+    return; // offline: the state pull below reports it
+  }
+  if (!info?.user) return; // the alert engine (or signed out: the state pull sends the page to sign-in)
+  document.documentElement.dataset.tmRole = info.admin ? 'admin' : 'member';
+  if (!info.admin) {
+    const st = document.createElement('style');
+    st.textContent = MEMBER_HIDDEN_CSS;
+    document.head.append(st);
+  }
+  if (!info.workspace) await createWorkspaceScreen(base, info.user as { name?: string; username?: string });
+}
+
+const escHtml = (s: string) => s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c] as string);
+
+/** First visit: a full-screen form; the app loads only after the workspace exists (exported for tests). */
+export function createWorkspaceScreen(base: string, user: { name?: string; username?: string }, doc: Document = document, fetchFn: typeof fetch = fetch.bind(window)): Promise<void> {
+  return new Promise((resolve) => {
+    const wrap = doc.createElement('div');
+    wrap.id = 'tmCreateWorkspace';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-labelledby', 'tmWsTitle');
+    wrap.style.cssText =
+      'position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;background:radial-gradient(1200px 700px at 30% 20%,rgba(255,170,90,.18),transparent 60%),rgba(10,7,5,.92);backdrop-filter:blur(14px);font-family:system-ui,sans-serif;color:#efe4da';
+    const who = escHtml(String(user.name || user.username || ''));
+    wrap.innerHTML = `<form style="width:min(420px,92vw);padding:28px 28px 22px;border-radius:18px;background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.18);box-shadow:0 24px 70px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.25)">
+<h2 id="tmWsTitle" style="margin:0 0 6px;font-size:22px">Create your workspace</h2>
+<p style="margin:0 0 18px;opacity:.8;font-size:13.5px;line-height:1.5">Welcome${who ? ', ' + who : ''}. Your workspace keeps your own charts, settings, alerts and journal. It starts from the admin's setup, and your changes never affect other users.</p>
+<label style="display:block;font-size:12.5px;opacity:.85;margin-bottom:6px" for="tmWsName">Workspace name</label>
+<input id="tmWsName" required minlength="2" maxlength="60" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.35);color:inherit;font-size:15px">
+<div id="tmWsErr" role="alert" style="min-height:18px;color:#ff9d8a;font-size:12.5px;margin:8px 0 4px"></div>
+<button type="submit" style="width:100%;padding:11px;border-radius:10px;border:0;font-weight:600;font-size:15px;cursor:pointer;color:#1a120c;background:linear-gradient(180deg,#ffc58a,#ff9a4a);box-shadow:0 8px 22px rgba(255,140,60,.35),inset 0 1px 0 rgba(255,255,255,.6)">Create workspace</button>
+</form>`;
+    doc.body.append(wrap);
+    const form = wrap.querySelector('form') as HTMLFormElement;
+    const input = wrap.querySelector('#tmWsName') as HTMLInputElement;
+    const err = wrap.querySelector('#tmWsErr') as HTMLElement;
+    const btn = wrap.querySelector('button') as HTMLButtonElement;
+    input.focus();
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const name = input.value.trim();
+      if (name.length < 2) return void (err.textContent = 'Give your workspace a name (2–60 characters).');
+      err.textContent = '';
+      btn.disabled = true;
+      void fetchFn(`${base}api/workspace`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-TradeMax': '1' }, body: JSON.stringify({ name }) })
+        .then(async (r) => {
+          const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+          if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+          wrap.remove();
+          resolve();
+        })
+        .catch((e: unknown) => {
+          btn.disabled = false;
+          err.textContent = e instanceof Error ? e.message : String(e);
+        });
+    });
+  });
+}
+
 function toLogin(): never {
   location.replace(`./login?next=${encodeURIComponent(location.pathname + location.search)}`);
   throw new AuthRequired('sign in');
@@ -94,6 +179,7 @@ export async function bootWeb(): Promise<void> {
     location.reload();
   });
   const base = new URL('./', location.href).pathname;
+  await setupAccount(base);
   let role: WebStatus['role'] = 'tab';
   try {
     const snap = await pullState({ storage: localStorage, fetchFn: fetch.bind(window), base });

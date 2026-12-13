@@ -9,6 +9,10 @@ services:
       TRADEMAX_DOMAIN: ${TRADEMAX_DOMAIN:?set TRADEMAX_DOMAIN in .env}
       TRADEMAX_PUBLIC_URL: https://${TRADEMAX_DOMAIN}
       TRADEMAX_TZ: ${TRADEMAX_TZ:-UTC}
+      # Who may sign in (usernames or e-mails, comma-separated); each gets their own workspace. Empty: only the admin.
+      TRADEMAX_ALLOWED_USERS: ${TRADEMAX_ALLOWED_USERS:-}
+      # Admin(s): feeds, keys, notification channels, AI key for everyone. Empty: the first account to sign in.
+      TRADEMAX_ADMIN_USERS: ${TRADEMAX_ADMIN_USERS:-}
       TRADEMAX_ALERT_ENGINE: ${TRADEMAX_ALERT_ENGINE:-on}
       TRADEMAX_SECRET_KEY: ${TRADEMAX_SECRET_KEY:-}
       TRADEMAX_SSO_CLIENT_ID: ${TRADEMAX_SSO_CLIENT_ID:-}

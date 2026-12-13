@@ -107,7 +107,8 @@ const hasKey = (s: string) => `has${s[0].toUpperCase()}${s.slice(1)}`;
 
 export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destroy(): void } {
   const tools = document.getElementById('toolsTab');
-  if (!tools || document.getElementById('vendorConnections')) return { destroy() {} };
+  // Web: the admin sets up the data connections for everyone; other users never see this setup.
+  if (!tools || document.getElementById('vendorConnections') || document.documentElement.dataset.tmRole === 'member') return { destroy() {} };
   const root = el('div', { id: 'vendorConnections' });
   const anchor = document.getElementById(ctx.anchorId ?? 'bridgeSetup');
   if (anchor?.nextSibling) tools.insertBefore(root, anchor.nextSibling);

@@ -49,7 +49,11 @@ export const BROKER_READ_ONLY = 'Broker trading connections are not available in
 
 export const RAW_SOCKET_DESKTOP_ONLY = 'This connection (a local TWS / IB Gateway, IQConnect or FIX socket) is only available in the TradeMax desktop app.';
 
-export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
+/**
+ * The modules every user shares: market data (CCXT, public REST, archives), Secure DNS, and what the admin sets up
+ * for everyone: feed API keys and data-vendor connections (secret vault, vendorNet), notification channels, AI key. Per-user modules: registerPersonalModules.
+ */
+export function registerSharedModules(d: ModuleDeps): { stop(): void } {
   installElectronShim();
   const req = createRequire(path.join(d.appDir, 'electron', 'main.cjs'));
   const { ipc, safe } = d;
@@ -72,12 +76,12 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
     fs.writeFileSync(onceFile, new Date().toISOString());
   }
   req('./secureDns.cjs').registerSecureDns(ipc);
-  req('./aiForecast.cjs').registerAiForecast({ ipcMain: ipc, net: shim.net, safeStorage: safe, userData });
   req('./secretVault.cjs').registerSecretVault({ ipcMain: ipc, safeStorage: safe, userData });
+  // Notification channels and the AI key: set up once by the admin, used by everyone's alerts and AI tools.
+  req('./aiForecast.cjs').registerAiForecast({ ipcMain: ipc, net: shim.net, safeStorage: safe, userData });
   req('./notifyOut.cjs').registerNotifyOut({ ipcMain: ipc, net: shim.net, safeStorage: safe, userData });
   req('./publicRest.cjs').registerPublicRest(ipc);
   req('./propRules.cjs').registerPropRules(ipc);
-  req('./userStore.cjs').registerUserStore(ipc, userData);
   req('./tradeArchive.cjs').registerTradeArchive(ipc, { cacheDir: p('archives'), send: d.broadcast });
   const ccxt = req('./ccxtFeeds.cjs');
   ccxt.registerCcxt(ipc, { send: d.broadcast, fxArchiveDir: p('fx-archive'), resolveHost: shim.net.resolveHost });
@@ -136,38 +140,6 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
     return vendorNet.brokerRequest(String(broker), rq);
   });
 
-  // Continuous recorder: <data>/documents/TradeMax/recordings (the desktop app uses Documents\TradeMax\recordings).
-  // One recording per page: a second page's rec-open / rec-append never touches another page's file.
-  type RecStore = { open(s: unknown, h: unknown): string; append(l: unknown): void; close(): Promise<void>; current(): string | undefined; list(): unknown[]; read(id: unknown): Buffer; remove(id: unknown): void };
-  const recRoot = path.join(shim.app.getPath('documents'), 'TradeMax', 'recordings');
-  const { createRecorderStore } = req('./recorderStore.cjs') as { createRecorderStore(o: { root: string }): RecStore };
-  const rec = createRecorderStore({ root: recRoot }); // list / read / delete only (never opens a recording)
-  const recBySender = new Map<WebSender, RecStore>();
-  const recFor = (e: unknown) => recBySender.get((e as { sender: WebSender }).sender) ?? rec;
-  ipc.handle('rec-open', (e, symbol, header) => {
-    const sender = (e as { sender: WebSender }).sender;
-    let r = recBySender.get(sender);
-    if (!r) {
-      const mine = createRecorderStore({ root: recRoot });
-      r = mine;
-      recBySender.set(sender, mine);
-      sender.once('destroyed', () => {
-        if (recBySender.get(sender) === mine) recBySender.delete(sender);
-        void Promise.resolve(mine.close()).catch(() => undefined);
-      });
-    }
-    return r.open(symbol, header);
-  });
-  ipc.on('rec-append', (e, lines) => recBySender.get((e as { sender: WebSender }).sender)?.append(lines));
-  ipc.handle('rec-close', (e) => recFor(e).close());
-  ipc.handle('rec-list', (e) => ({ root: 'server: data/documents/TradeMax/recordings', current: recFor(e).current(), files: rec.list() }));
-  ipc.handle('rec-read', (_e, id) => rec.read(id));
-  ipc.handle('rec-delete', (_e, id) => {
-    const target = path.resolve(recRoot, String(id));
-    for (const r of recBySender.values()) if (r.current() === target) void r.close();
-    return rec.remove(id);
-  });
-  ipc.handle('rec-reveal', () => false);
 
   // Economic calendar: same fixed URL as the desktop app.
   ipc.handle('calendar', async () => {
@@ -204,7 +176,76 @@ export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
       } catch {
         /* already stopped */
       }
+    },
+  };
+}
+
+export interface PersonalDeps {
+  ipc: IpcMainShim;
+  safe: SafeStorageShim;
+  appDir: string;
+  /** This user's folder for module files (saved templates). */
+  userData: string;
+  /** This user's documents folder (recordings). */
+  documents: string;
+}
+
+/** One user's own modules: saved templates and recordings. */
+export function registerPersonalModules(d: PersonalDeps): { stop(): void } {
+  installElectronShim();
+  const req = createRequire(path.join(d.appDir, 'electron', 'main.cjs'));
+  const { ipc, userData } = d;
+  fs.mkdirSync(userData, { recursive: true });
+  req('./userStore.cjs').registerUserStore(ipc, userData);
+
+  // Continuous recorder: <data>/documents/TradeMax/recordings (the desktop app uses Documents\TradeMax\recordings).
+  // One recording per page: a second page's rec-open / rec-append never touches another page's file.
+  type RecStore = { open(s: unknown, h: unknown): string; append(l: unknown): void; close(): Promise<void>; current(): string | undefined; list(): unknown[]; read(id: unknown): Buffer; remove(id: unknown): void };
+  const recRoot = path.join(d.documents, 'TradeMax', 'recordings');
+  const { createRecorderStore } = req('./recorderStore.cjs') as { createRecorderStore(o: { root: string }): RecStore };
+  const rec = createRecorderStore({ root: recRoot }); // list / read / delete only (never opens a recording)
+  const recBySender = new Map<WebSender, RecStore>();
+  const recFor = (e: unknown) => recBySender.get((e as { sender: WebSender }).sender) ?? rec;
+  ipc.handle('rec-open', (e, symbol, header) => {
+    const sender = (e as { sender: WebSender }).sender;
+    let r = recBySender.get(sender);
+    if (!r) {
+      const mine = createRecorderStore({ root: recRoot });
+      r = mine;
+      recBySender.set(sender, mine);
+      sender.once('destroyed', () => {
+        if (recBySender.get(sender) === mine) recBySender.delete(sender);
+        void Promise.resolve(mine.close()).catch(() => undefined);
+      });
+    }
+    return r.open(symbol, header);
+  });
+  ipc.on('rec-append', (e, lines) => recBySender.get((e as { sender: WebSender }).sender)?.append(lines));
+  ipc.handle('rec-close', (e) => recFor(e).close());
+  ipc.handle('rec-list', (e) => ({ root: 'server: your recordings folder', current: recFor(e).current(), files: rec.list() }));
+  ipc.handle('rec-read', (_e, id) => rec.read(id));
+  ipc.handle('rec-delete', (_e, id) => {
+    const target = path.resolve(recRoot, String(id));
+    for (const r of recBySender.values()) if (r.current() === target) void r.close();
+    return rec.remove(id);
+  });
+  ipc.handle('rec-reveal', () => false);
+
+  return {
+    stop() {
       for (const r of recBySender.values()) void Promise.resolve(r.close()).catch(() => undefined);
+    },
+  };
+}
+
+/** Shared and personal modules on one ipcMain (a single-user server, and tests). */
+export function registerDesktopModules(d: ModuleDeps): { stop(): void } {
+  const a = registerSharedModules(d);
+  const b = registerPersonalModules({ ipc: d.ipc, safe: d.safe, appDir: d.appDir, userData: shim.app.getPath('userData'), documents: shim.app.getPath('documents') });
+  return {
+    stop() {
+      a.stop();
+      b.stop();
     },
   };
 }

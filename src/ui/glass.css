@@ -216,3 +216,111 @@ kbd { background: rgba(255, 255, 255, 0.06); border-color: var(--glass-line); }
   align-self: center;
   margin-bottom: 0;
 }
+
+/* ── Solid 3D glass: depth on every surface ───────────────────────────────────────────────────
+ * Surfaces are thick glass slabs: a lit top edge (bevel), a shaded bottom edge, a soft specular sheen across the
+ * top, and layered drop shadows that lift them off the backdrop. Controls are raised (buttons, tiles, tabs) or
+ * recessed (inputs, selects); pressing a button pushes it in. No extra blur layers: only gradients and shadows, so
+ * the chart keeps its frame rate. */
+:root {
+  --bevel-hi: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --bevel-lo: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.025) 38%, rgba(255, 255, 255, 0) 60%);
+  --lift-1: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 10px rgba(0, 0, 0, 0.30);
+  --lift-2: 0 2px 4px rgba(0, 0, 0, 0.40), 0 10px 24px rgba(0, 0, 0, 0.38);
+  --lift-3: 0 4px 10px rgba(0, 0, 0, 0.45), 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+/* The ribbon: one glass slab with a lit top edge and a deep shadow under it. */
+.ribbon {
+  background: var(--sheen), linear-gradient(180deg, rgba(30, 34, 47, 0.78), rgba(13, 15, 22, 0.70));
+  box-shadow: var(--bevel-hi), var(--bevel-lo), 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+.ribbonTop { box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35); }
+.rgroup { border-right: 1px solid rgba(0, 0, 0, 0.35); box-shadow: 1px 0 0 rgba(255, 255, 255, 0.05); }
+
+/* Tabs: the active one stands up out of the ribbon. */
+.rtab.active {
+  background: var(--sheen), linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
+  box-shadow: var(--bevel-hi), 0 -4px 14px rgba(0, 0, 0, 0.30), 0 2px 0 var(--accent) inset;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* Big ribbon tiles: raised glass keys. */
+.rbig {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.01));
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: var(--bevel-hi), var(--bevel-lo), 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: background .15s, border-color .15s, transform .12s, box-shadow .15s;
+}
+.rbig:hover {
+  background: var(--sheen), linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.03));
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: var(--bevel-hi), var(--bevel-lo), var(--lift-1);
+  transform: translateY(-1px);
+}
+.rbig:active { transform: translateY(1px); box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(255, 255, 255, 0.06); }
+.rbig.active, .rbig.primary {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #ffcf4d, #e89a00);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), inset 0 -2px 0 rgba(120, 70, 0, 0.45), 0 4px 16px rgba(245, 179, 1, 0.32);
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.6);
+}
+
+/* Buttons: raised, glossy, press in. */
+button {
+  background: var(--sheen), linear-gradient(180deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-bottom-color: rgba(0, 0, 0, 0.45);
+  box-shadow: var(--bevel-hi), 0 1px 2px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.45);
+  transition: border-color .15s, background .15s, box-shadow .15s, transform .1s, filter .15s;
+}
+button:hover:not(:disabled) { filter: brightness(1.15); box-shadow: var(--bevel-hi), var(--lift-1); }
+button:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55); filter: brightness(.95); }
+button:disabled { opacity: .5; box-shadow: none; }
+button.primary {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 50%), linear-gradient(180deg, #ffcf4d, #e89a00);
+  border-color: rgba(255, 220, 140, 0.6) rgba(200, 130, 0, 0.6) rgba(120, 70, 0, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 3px 12px rgba(245, 179, 1, 0.30);
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.6);
+}
+
+/* Fields: recessed into the glass. */
+select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), textarea {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0.14));
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  border-bottom-color: rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.40), 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+select:focus, input:focus, textarea:focus { border-color: rgba(245, 179, 1, 0.7); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.40), 0 0 0 3px rgba(245, 179, 1, 0.16); }
+
+/* Side panels: stacked glass plates. */
+.side { background: linear-gradient(90deg, rgba(0, 0, 0, 0.25), rgba(10, 12, 18, 0.30)); box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.05), -10px 0 28px rgba(0, 0, 0, 0.35); }
+.panel {
+  background: var(--sheen), linear-gradient(180deg, rgba(26, 29, 40, 0.70), rgba(14, 16, 23, 0.62));
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: var(--radius);
+  margin: 6px;
+  box-shadow: var(--bevel-hi), var(--bevel-lo), var(--lift-2);
+}
+.panel h3 { text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6); }
+
+/* Menus, popovers, windows, dialogs: the highest plates, deepest shadow. */
+.rdd-menu, .mini-win, .mini-menu, .symList, dialog, .ce-tzmenu, .rfit-menu {
+  background: var(--sheen), linear-gradient(180deg, rgba(28, 31, 43, 0.92), rgba(11, 13, 19, 0.90)) !important;
+  box-shadow: var(--bevel-hi), var(--bevel-lo), var(--lift-3) !important;
+}
+
+/* The chart sits in a glass bezel. */
+.chartWrap .cell { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 2px 10px rgba(0, 0, 0, 0.45); border-radius: 6px; }
+.chartWrap { padding: 4px; }
+
+/* Status badge and checkboxes / switches pick up the same light. */
+.ribbonTop .status.sbadge { box-shadow: var(--bevel-hi), var(--bevel-lo), var(--lift-1); background: var(--sheen), rgba(255, 255, 255, 0.05); }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5)); }
+::-webkit-scrollbar-thumb { background: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.10)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rbig, button { transition: none; }
+  .rbig:hover { transform: none; }
+}

@@ -81,6 +81,7 @@ const VERDICT_TEXT: Record<Verdict, string> = {
 const api = (): NetApi | undefined => (window as unknown as { trademaxNet?: NetApi }).trademaxNet;
 
 export function mountNetwork(): void {
+  if (document.documentElement.dataset.tmRole === 'member') return; // web: the server's network settings are the admin's
   const net = api();
   let cfg: NetCfg | undefined;
   let last: Array<{ kind: string; label: string; p: Probe }> = [];

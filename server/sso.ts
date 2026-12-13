@@ -56,6 +56,11 @@ export interface WebSsoOpts {
   /** Sign-in starts per client address: burst (default 10), then one per `loginRefillMs` (default 6 s). */
   loginBurst?: number;
   loginRefillMs?: number;
+  /**
+   * Who may use this workspace beyond the Keycloak role (returns why not, or undefined = allowed). `claim` is true for a
+   * fresh interactive sign-in (it may claim an unowned workspace), false for the periodic re-check of a session.
+   */
+  allowUser?: (user: SsoUser, claim: boolean) => string | undefined;
 }
 
 const b64url = (b: Buffer) => b.toString('base64url');
@@ -164,7 +169,7 @@ export class WebSso {
   }
 
   /** Verifies tokens exactly like electron/sso.cjs acceptTokens(). */
-  private async accept(tokens: Record<string, string>, nonce?: string): Promise<{ user: SsoUser } | { reason: 'accessDenied' | 'sessionExpired'; detail: string; user?: SsoUser }> {
+  private async accept(tokens: Record<string, string>, nonce?: string, claim = false): Promise<{ user: SsoUser } | { reason: 'accessDenied' | 'sessionExpired'; detail: string; user?: SsoUser }> {
     const { core } = this.o;
     const keys = await this.jwks();
     let access: Record<string, unknown>;
@@ -185,6 +190,8 @@ export class WebSso {
     } else if (nonce) return { reason: 'sessionExpired', detail: 'no ID token returned' };
     const user = core.userFrom(identity, access);
     if (!core.hasRequiredRole(access)) return { reason: 'accessDenied', detail: `Needs the Keycloak role ${core.REQUIRED_ROLE}.`, user };
+    const deny = this.o.allowUser?.(user, claim);
+    if (deny) return { reason: 'accessDenied', detail: deny, user };
     return { user };
   }
 
@@ -202,7 +209,7 @@ export class WebSso {
     try {
       const r = await this.post({ grant_type: 'authorization_code', client_id: this.clientId, code, redirect_uri: this.o.redirectUri, code_verifier: p.verifier });
       if (!('ok' in r)) return { ok: false, reason: 'notSignedIn', detail: r.rejected };
-      const a = await this.accept(r.tokens, p.nonce);
+      const a = await this.accept(r.tokens, p.nonce, true);
       if (!('user' in a) || 'reason' in a) return { ok: false, reason: (a as { reason: 'accessDenied' }).reason, detail: (a as { detail: string }).detail };
       const sid = rand();
       const t = this.now();

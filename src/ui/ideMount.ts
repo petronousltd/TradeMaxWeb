@@ -1868,6 +1868,16 @@ ${TOUR_CSS}
     };
     pane.querySelector('#ideLearnBtn')?.addEventListener('click', sideOpen('learn'));
     pane.querySelector('#ideTourBtn')?.addEventListener('click', sideOpen('tour'));
+    // App tour lives on the Home tab (a Help group at its end), where new users look first.
+    const tourBtn = pane.querySelector<HTMLElement>('#ideTourBtn');
+    const home = document.querySelector<HTMLElement>('[data-rpane="home"]');
+    if (tourBtn && home) {
+      const g = document.createElement('div');
+      g.className = 'rgroup';
+      g.innerHTML = '<div class="rrow"></div><div class="rcap">Help</div>';
+      g.firstElementChild?.append(tourBtn);
+      home.append(g);
+    }
     pane.querySelector('#ideRefBtn')?.addEventListener('click', sideOpen('ref'));
     pane.querySelector('#ideAiBtn')?.addEventListener('click', () => {
       S.ai = true;
