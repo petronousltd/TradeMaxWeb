@@ -73,13 +73,13 @@ export const HEAT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
 
 /** Bookmap-style palette: thin liquidity dark navy / blue, building liquidity cyan, large walls yellow → orange → red. */
 export const BOOKMAP_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-  [6, 22, 48],
-  [12, 62, 120],
-  [24, 120, 190],
-  [80, 190, 230],
-  [250, 240, 120],
-  [255, 170, 30],
-  [240, 40, 20],
+  [10, 16, 28],
+  [14, 38, 72],
+  [18, 70, 125],
+  [30, 120, 175],
+  [215, 200, 100],
+  [240, 145, 40],
+  [225, 50, 30],
 ];
 
 export type HeatPalette = 'classic' | 'bookmap';
@@ -98,7 +98,7 @@ export function buildRamp(opacity = 0.9, palette: HeatPalette = 'classic'): Uint
     out[i * 4] = Math.round(a[0] + (b[0] - a[0]) * f);
     out[i * 4 + 1] = Math.round(a[1] + (b[1] - a[1]) * f);
     out[i * 4 + 2] = Math.round(a[2] + (b[2] - a[2]) * f);
-    out[i * 4 + 3] = i === 0 ? 0 : Math.round(255 * opacity * (palette === 'bookmap' ? 1 : Math.min(1, 0.35 + t * 4)));
+    out[i * 4 + 3] = i === 0 ? 0 : Math.round(255 * opacity * (palette === 'bookmap' ? Math.min(1, 0.12 + t * 1.6) : Math.min(1, 0.35 + t * 4)));
   }
   return out;
 }

@@ -270,8 +270,12 @@ export class ChartView {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly heatCanvas = document.createElement('canvas');
   private readonly heatLayer = new HeatmapLayer();
+  /** Bookmap view: candles hidden (trade bubbles + best bid/ask over the heatmap), a right strip of stripW px reserved. */
+  bookmapView = { on: false, stripW: 0, candles: true };
+  /** Where the Bookmap strip sits this frame (CSS px); x1 = x0 = 0 when off. */
+  bookmapStrip = { x0: 0, x1: 0 };
   /** Liquidity heatmap look (palette, opacity, contrast); set by the heatmap settings window. */
-  heatOpts: { palette: 'classic' | 'bookmap'; opacity: number; gamma: number; percentile: number } = { palette: 'bookmap', opacity: 0.8, gamma: 0.6, percentile: 0.98 };
+  heatOpts: { palette: 'classic' | 'bookmap'; opacity: number; gamma: number; percentile: number } = { palette: 'bookmap', opacity: 0.6, gamma: 0.9, percentile: 0.98 };
   private dragX?: number;
   private dragY?: number;
   /** The drag started on the price scale (stretch / squeeze instead of pan). */
@@ -612,8 +616,10 @@ export class ChartView {
 
     // Visible bars.
     // The same right margin at the live edge and scrolled back: returning to the live bar no longer shifts every bar.
-    this.padR = PAD_RIGHT + this.gutter;
+    this.padR = PAD_RIGHT + this.gutter + (this.bookmapView.on ? this.bookmapView.stripW : 0);
     const padR = this.padR;
+    // Bookmap view: a strip right of the live bar for the current order book (COB) and session volume (SVP).
+    this.bookmapStrip = this.bookmapView.on ? { x0: plotR - padR + PAD_RIGHT / 2, x1: plotR - padR + PAD_RIGHT / 2 + this.bookmapView.stripW } : { x0: 0, x1: 0 };
     const count = Math.max(1, Math.floor((plotR - padR) / this.barW));
     this.visibleCount = count;
     // Future space: `futureBars` empty slots after the live bar at the live edge (offset 0); dragging further left
@@ -819,7 +825,13 @@ export class ChartView {
           yTop: y(grid.price(rowHi) + rs / 2),
           yBottom: y(grid.price(rowLo) - rs / 2),
         },
-        { mode: 'avg', showTrades: this.opts.mode === 'candles', showBbo: true, ...this.heatOpts },
+        {
+          mode: 'avg',
+          showTrades: this.opts.mode === 'candles' || this.bookmapView.on,
+          showBbo: true,
+          ...this.heatOpts,
+          ...(this.bookmapView.on ? { maxDotRadius: 14 } : {}),
+        },
       );
     } else if (this.opts.heatmap && app.heatmap.columns.length) this.drawHeatmap(g, app, first, last, xLeft, plotR, y, scale.fromY);
 
@@ -941,7 +953,7 @@ export class ChartView {
         g.textBaseline = 'bottom';
         g.fillText(`Footprint: ${k} ticks / row (zoom in for single ticks)`, 8, priceBottom - 4);
       }
-    } else this.drawSeries(g, bars, first, last, xLeft, y, priceTop, priceBottom);
+    } else if (!this.bookmapView.on || this.bookmapView.candles) this.drawSeries(g, bars, first, last, xLeft, y, priceTop, priceBottom);
 
     // Absorption markers.
     for (const a of priceBased ? [] : app.absorptions) {

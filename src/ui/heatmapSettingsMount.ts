@@ -7,8 +7,8 @@ import type { ChartView } from './chart';
  */
 
 type Opts = ChartView['heatOpts'];
-const STORAGE_KEY = 'trademax.heatmap.v1';
-const DEFAULTS: Opts = { palette: 'bookmap', opacity: 0.8, gamma: 0.6, percentile: 0.98 };
+const STORAGE_KEY = 'trademax.heatmap.v2';
+const DEFAULTS: Opts = { palette: 'bookmap', opacity: 0.6, gamma: 0.9, percentile: 0.98 };
 const RANGES: Record<'opacity' | 'gamma' | 'percentile', [number, number]> = { opacity: [0.1, 1], gamma: [0.2, 2], percentile: [0.5, 1] };
 
 export function mountHeatmapSettings(ctx: { app: OrderflowApp; chart: ChartView }): void {
