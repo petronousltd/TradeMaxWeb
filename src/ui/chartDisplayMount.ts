@@ -13,6 +13,7 @@ import type { OrderflowApp } from '../app';
 import { zoned } from '../indicators/tradeSaber';
 import { ChartColorKey, ChartTransform, ChartView, DEFAULT_CHART_COLORS, setChartColors } from './chart';
 import { barAfter, tfLabel as coreTfLabel } from '../core/timeframes';
+import { registerTemplatePart } from './templateRegistry';
 
 const KEY = 'trademax.chartDisplay.v1';
 const TZS = ['America/New_York', 'America/Chicago', 'Europe/London', 'Europe/Berlin', 'Asia/Tokyo', 'Australia/Sydney', 'UTC'];
@@ -125,6 +126,20 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
       st.colors[k] = el.value;
       setChartColors({ [k]: el.value });
       save();
+    });
+    // Templates / layouts carry the chart colours.
+    registerTemplatePart('colors', {
+      label: 'Chart colours',
+      kind: 'display',
+      get: () => ({ ...st.colors }),
+      apply: (v) => {
+        const c: Partial<Record<ChartColorKey, string>> = {};
+        if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k in DEFAULT_CHART_COLORS && typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)) c[k as ChartColorKey] = x;
+        st.colors = c;
+        setChartColors({ ...DEFAULT_CHART_COLORS, ...c });
+        for (const el of colBody.querySelectorAll<HTMLInputElement>('[data-cc]')) el.value = c[el.dataset.cc as ChartColorKey] ?? DEFAULT_CHART_COLORS[el.dataset.cc as ChartColorKey];
+        save();
+      },
     });
     colBody.addEventListener('click', (e) => {
       if (!(e.target as HTMLElement).closest('[data-cc-reset]')) return;

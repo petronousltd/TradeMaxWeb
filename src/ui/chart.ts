@@ -79,6 +79,10 @@ const C = {
 /** Chart colour settings (Chart → Colours): applied on the next redraw. */
 export type ChartColorKey = 'bg' | 'grid' | 'text' | 'up' | 'down';
 export const DEFAULT_CHART_COLORS: Readonly<Record<ChartColorKey, string>> = { bg: C.bg, grid: C.grid, text: C.text, up: C.up, down: C.down };
+/** Current chart colours (sub-panes follow them). */
+export function chartColors(): Readonly<Record<ChartColorKey, string>> {
+  return C;
+}
 export function setChartColors(p: Partial<Record<ChartColorKey, string>>): void {
   for (const [k, v] of Object.entries(p)) if (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) C[k as ChartColorKey] = v;
 }

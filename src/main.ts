@@ -857,6 +857,8 @@ import './indicators/reversalPack';
 import './indicators/reversalTrade';
 import './indicators/platformPack';
 const indicatorsHandle = mountIndicators({ app, chart });
+import { mountSidePanelLayout } from './ui/sidePanelLayout';
+mountSidePanelLayout({ markDirty: () => (app.dirty = true) });
 
 import { mountOrderflowSuite } from './ui/orderflowSuiteMount';
 mountOrderflowSuite({ app, chart });

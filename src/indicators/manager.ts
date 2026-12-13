@@ -33,6 +33,8 @@ export interface IndicatorInstance {
   paneId: string;
   /** Sub-pane height, CSS px. */
   paneHeight?: number;
+  /** Sub-pane collapsed to its legend bar. */
+  collapsed?: boolean;
   /** Set when the instance was auto-disabled after repeated compute errors. */
   error?: string;
 }
@@ -168,7 +170,7 @@ export class IndicatorManager {
     for (const i of this.instances.filter((x) => x.indicatorId === indicatorId)) this.remove(i.id);
   }
 
-  update(id: string, patch: Partial<Pick<IndicatorInstance, 'inputs' | 'style' | 'visible' | 'paneHeight'>>): void {
+  update(id: string, patch: Partial<Pick<IndicatorInstance, 'inputs' | 'style' | 'visible' | 'paneHeight' | 'collapsed'>>): void {
     const inst = this.get(id);
     if (!inst) return;
     const def = this.defOf(inst.indicatorId);
@@ -182,6 +184,7 @@ export class IndicatorManager {
       }
     }
     if (patch.paneHeight !== undefined) inst.paneHeight = Math.max(40, Math.round(patch.paneHeight));
+    if (patch.collapsed !== undefined) inst.collapsed = patch.collapsed || undefined;
     if (patch.inputs || patch.visible) this.cache.delete(id);
     this.changed();
   }
@@ -215,6 +218,18 @@ export class IndicatorManager {
 
   panes(): IndicatorInstance[] {
     return this.instances.filter((i) => i.paneId !== 'main');
+  }
+
+  /** Moves a sub-pane one place up (-1) or down (+1) among the sub-panes. */
+  movePane(id: string, dir: -1 | 1): void {
+    const panes = this.panes();
+    const k = panes.findIndex((p) => p.id === id);
+    const j = k + dir;
+    if (k < 0 || j < 0 || j >= panes.length) return;
+    const a = this.instances.indexOf(panes[k]);
+    const b = this.instances.indexOf(panes[j]);
+    [this.instances[a], this.instances[b]] = [this.instances[b], this.instances[a]];
+    this.changed();
   }
 
   // ── Data + computation ───────────────────────────────────────────────────
@@ -338,6 +353,7 @@ export class IndicatorManager {
       visible: x.visible !== false,
       paneId: def.placement === 'overlay' ? 'main' : typeof x.paneId === 'string' && x.paneId !== 'main' ? x.paneId : id,
       paneHeight: def.placement === 'overlay' ? undefined : Number(x.paneHeight) || DEFAULT_PANE_H,
+      collapsed: x.collapsed === true || undefined,
       error: typeof x.error === 'string' ? x.error : undefined,
     };
   }
@@ -354,6 +370,7 @@ export class IndicatorManager {
       visible: i.visible,
       paneId: i.paneId,
       paneHeight: i.paneHeight,
+      collapsed: i.collapsed,
     }));
   }
 

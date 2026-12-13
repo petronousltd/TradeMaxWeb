@@ -273,14 +273,17 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   const sym = encodeURIComponent(feed.symbol);
   if (feed instanceof BinanceFuturesFeed) {
+    const rows = async (ms: number, n: number, extra: string, s: AbortSignal): Promise<Candle[]> =>
+      (await getJson<Array<Array<string | number>>>(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${code(map, ms)}&limit=${n}${extra}`, s)).map((k) => ({
+        t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]), trades: num(k[8]), buy: num(k[9]),
+      }));
     const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [6 * H]: '6h', [12 * H]: '12h', [D]: '1d', [TF_WEEK]: '1w', [TF_MONTH]: '1M' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 1500,
-      fetch: async (ms, n, s) =>
-        (await getJson<Array<Array<string | number>>>(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${code(map, ms)}&limit=${n}`, s)).map((k) => ({
-          t: num(k[0]), o: num(k[1]), h: num(k[2]), l: num(k[3]), c: num(k[4]), v: num(k[5]), trades: num(k[8]), buy: num(k[9]),
-        })),
+      fetch: (ms, n, s) => rows(ms, n, '', s),
+      // endTime = candles that open before `before` (older pages for the 6-month background history).
+      older: (ms, n, before, s) => rows(ms, n, `&endTime=${before - 1}`, s),
     };
   }
   if (feed instanceof BybitLinearFeed) {
@@ -361,14 +364,18 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     return {
       intervals: Object.keys(map).map(Number),
       max: 2000,
-      fetch: async (ms, n, s) => {
-        const to = Math.floor(Date.now() / 1000);
+      fetch: (ms, n, s) => kr(ms, n, Date.now(), s),
+      older: (ms, n, before, s) => kr(ms, n, before - 1000, s),
+    };
+    async function kr(ms: number, n: number, end: number, s: AbortSignal): Promise<Candle[]> {
+      {
+        const to = Math.floor(end / 1000);
         const from = to - Math.floor((ms / 1000) * n);
         // No CORS header on the charts API: publicFetch → desktop / dev proxy.
         const r = await getJson<{ candles: Array<Record<string, string | number>> }>(`https://futures.kraken.com/api/charts/v1/trade/${sym}/${code(map, ms)}?from=${from}&to=${to}`, s, undefined, publicFetch);
         return r.candles.map((k) => ({ t: num(k.time), o: num(k.open), h: num(k.high), l: num(k.low), c: num(k.close), v: num(k.volume) }));
-      },
-    };
+      }
+    }
   }
   if (feed instanceof DeribitFeed) {
     const map: Record<number, string> = { [M]: '1', [3 * M]: '3', [5 * M]: '5', [10 * M]: '10', [15 * M]: '15', [30 * M]: '30', [H]: '60', [2 * H]: '120', [3 * H]: '180', [6 * H]: '360', [12 * H]: '720', [D]: '1D' };
@@ -376,8 +383,11 @@ function sourceFor(feed: MarketFeed): Source | undefined {
       intervals: Object.keys(map).map(Number),
       max: 5000,
       // REST has no CORS header, so ask over the public JSON-RPC WebSocket (same method).
-      fetch: async (ms, n, s) => {
-        const end = Date.now();
+      fetch: (ms, n, s) => db(ms, n, Date.now(), s),
+      older: (ms, n, before, s) => db(ms, n, before - 1, s),
+    };
+    async function db(ms: number, n: number, end: number, s: AbortSignal): Promise<Candle[]> {
+      {
         const params = { instrument_name: feed.symbol, start_timestamp: end - ms * n, end_timestamp: end, resolution: code(map, ms) };
         const x = await wsRequest<{ ticks: number[]; open: number[]; high: number[]; low: number[]; close: number[]; volume: number[] }>(
           'wss://www.deribit.com/ws/api/v2',
@@ -387,8 +397,8 @@ function sourceFor(feed: MarketFeed): Source | undefined {
         );
         // `volume` is in base currency (coins), matching the feed's inverse-contract conversion.
         return x.ticks.map((t, i) => ({ t, o: x.open[i], h: x.high[i], l: x.low[i], c: x.close[i], v: x.volume[i] }));
-      },
-    };
+      }
+    }
   }
   if (feed instanceof HyperliquidFeed) {
     const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1h', [2 * H]: '2h', [4 * H]: '4h', [8 * H]: '8h', [12 * H]: '12h', [D]: '1d', [TF_WEEK]: '1w', [TF_MONTH]: '1M' };
@@ -701,7 +711,7 @@ export function resample(candles: Candle[], tfMs: number, nativeMs = 0): Candle[
 export const MAX_APPROX_LEVELS = 120;
 
 /** Approximate footprint bar from one candle (see module comment). */
-export function candleToBar(k: Candle, grid: PriceGrid): FootprintBar {
+export function candleToBar(k: Candle, grid: PriceGrid, maxLevels = MAX_APPROX_LEVELS): FootprintBar {
   const lo = grid.row(k.l);
   const hi = grid.row(k.h);
   const n = Math.max(1, hi - lo + 1);
@@ -711,7 +721,7 @@ export function candleToBar(k: Candle, grid: PriceGrid): FootprintBar {
   // At most MAX_APPROX_LEVELS rows per bar: a candle spanning more rows (tiny tick vs. a wide range, e.g. an MT5
   // index with a 0.001 tick) spreads its volume over evenly spaced rows instead of one entry per row — one entry
   // per row made millions of cells and froze the app.
-  const stride = Math.ceil(n / MAX_APPROX_LEVELS);
+  const stride = Math.ceil(n / Math.max(1, maxLevels));
   const m = Math.ceil(n / stride);
   const per = k.v / m;
   const levels = new Map<number, { bid: number; ask: number }>();
@@ -734,6 +744,11 @@ export function candleToBar(k: Candle, grid: PriceGrid): FootprintBar {
 }
 
 /** True if this feed has a candle-history source. */
+/** True when the feed's candle source pages older candles (else one request is all it gives). */
+export function hasOlderPages(feed: MarketFeed): boolean {
+  return !!sourceFor(feed)?.older;
+}
+
 export function hasHistory(feed: MarketFeed): boolean {
   return sourceFor(feed) !== undefined;
 }
@@ -769,12 +784,12 @@ export async function fetchHistoryBars(
  * chart backwards in the background (seconds charts from 1-second candles: OKX pages 100 at a time). [] when the
  * venue has no older pages for this timeframe.
  */
-export async function fetchHistoryBarsBefore(feed: MarketFeed, tfMs: number, grid: PriceGrid, beforeTs: number, bars: number, signal: AbortSignal, budgetMs = 30_000): Promise<FootprintBar[]> {
+export async function fetchHistoryBarsBefore(feed: MarketFeed, tfMs: number, grid: PriceGrid, beforeTs: number, bars: number, signal: AbortSignal, budgetMs = 30_000, maxLevels = MAX_APPROX_LEVELS): Promise<FootprintBar[]> {
   const src = sourceFor(feed);
   const native = src && nativeFor(src, tfMs);
   if (!src || !native || !src.older) return [];
   const raw = await pageOlder(src, native, beforeTs, Math.ceil((bars * tfMs) / native), signal, Date.now() + budgetMs);
-  const out = toBars(raw, native, tfMs, grid).filter((b) => b.start < beforeTs);
+  const out = toBars(raw, native, tfMs, grid, maxLevels).filter((b) => b.start < beforeTs);
   // Resampled: the oldest bucket may hold only part of its candles — drop it rather than show a cut bar.
   return native !== tfMs && out.length > 1 ? out.slice(1) : out;
 }
@@ -791,10 +806,10 @@ export function nativeFor(src: Pick<Source, 'intervals'>, tfMs: number): number 
   return desc.find((iv) => iv <= tfMs && tfMs % iv === 0 && !isCalendarTf(iv));
 }
 
-function toBars(raw: Candle[], native: number, tfMs: number, grid: PriceGrid): FootprintBar[] {
+function toBars(raw: Candle[], native: number, tfMs: number, grid: PriceGrid, maxLevels = MAX_APPROX_LEVELS): FootprintBar[] {
   // Calendar candles are always re-bucketed: the bar starts on Monday / the 1st UTC whatever the venue's anchor.
   const candles = native === tfMs && !isCalendarTf(tfMs) ? raw : resample(raw, tfMs, native);
-  return candles.map((k) => candleToBar(k, grid));
+  return candles.map((k) => candleToBar(k, grid, maxLevels));
 }
 
 /**

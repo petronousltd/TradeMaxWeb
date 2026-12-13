@@ -9,10 +9,14 @@ import { DEFAULT_RISK } from '../src/strategy/risk';
 // The chart's candle history: a busy venue (Deriv refusing a socket while scanners hold many) failed once and the chart
 // was left with only the live bar. The history now retries with backoff.
 const fetchMock = vi.fn();
+const beforeMock = vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []);
 vi.mock('../src/feeds/history', async (orig) => ({
   ...(await orig<typeof import('../src/feeds/history')>()),
   hasHistory: () => true,
   fetchHistoryBars: (...a: unknown[]) => fetchMock(...a),
+  // The 6-month background paging finds nothing older here, so only the retries call fetchHistoryBars.
+  hasOlderPages: () => true,
+  fetchHistoryBarsBefore: (...a: unknown[]) => beforeMock(...a),
 }));
 vi.mock('../src/feeds/tradeHistory', async (orig) => ({ ...(await orig<typeof import('../src/feeds/tradeHistory')>()), hasTradeHistory: () => false }));
 
@@ -85,5 +89,24 @@ describe('chart candle history retries', () => {
     await flush();
     await vi.advanceTimersByTimeAsync(200_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('6-month background candle history', () => {
+  it('pages older candles in front of the chart until the venue has nothing older', async () => {
+    fetchMock.mockResolvedValue(hist(50));
+    const app = makeApp();
+    await flush();
+    await new Promise((r) => setTimeout(r, 0));
+    const first = app.fp.bars[0].start;
+    const grid = new PriceGrid(0.01);
+    const older = Array.from({ length: 30 }, (_, k) => candleToBar({ t: first - (30 - k) * TF, o: 90, h: 91, l: 89, c: 90.5, v: 5 }, grid, 16));
+    beforeMock.mockResolvedValueOnce(older).mockResolvedValue([]);
+    const n0 = app.fp.bars.length;
+    const added = await app.deepenCandleHistory(app.feed!, new AbortController().signal);
+    expect(added).toBe(30);
+    expect(app.fp.bars.length).toBe(n0 + 30);
+    expect(app.fp.bars[0].start).toBe(first - 30 * TF);
+    expect(app.events.some((e) => /chart now reaches back/.test(e.text))).toBe(true);
   });
 });

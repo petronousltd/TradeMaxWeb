@@ -132,7 +132,7 @@ kbd { background: #110c0a; border: 1px solid var(--border); border-radius: 3px; 
 
 .layout {
   display: grid;
-  grid-template-columns: 1fr 340px;
+  grid-template-columns: 1fr var(--side-w, 340px);
   flex: 1;
   min-height: 0;
 }
@@ -205,3 +205,12 @@ small { color: var(--muted); font-weight: normal; }
   .layout { grid-template-columns: 1fr; grid-template-rows: 1fr 300px; }
   .side { border-left: 0; border-top: 1px solid var(--border); }
 }
+
+/* Side panel resize grip (src/ui/sidePanelLayout.ts) */
+.layout > .side { position: relative; }
+.sideGrip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 20; touch-action: none; }
+.sideGrip:hover, .sideGrip.on { background: rgba(255, 152, 0, 0.45); }
+@media (max-width: 900px) { .sideGrip { display: none; } }
+/* Collapsed indicator pane: just its legend bar */
+.indPane.collapsed .indPaneHandle { cursor: row-resize; }
+.indLegBtn:disabled { opacity: 0.3; cursor: default; }

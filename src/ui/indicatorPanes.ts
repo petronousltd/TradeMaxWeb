@@ -7,15 +7,16 @@
  * main chart's last ChartTransform (barIndexToX / first / last) so bars line up exactly; each has its
  * own auto-scaled (or fixed-range) y-axis on the right, level lines, a drag handle and a close button.
  */
-import type { ChartTransform } from './chart';
+import { chartColors, type ChartTransform } from './chart';
 import { bookLiquiditySplit, getLatestBook } from '../indicators/liveBook';
 import { IndicatorDef, Ohlcv, SeriesOut } from '../indicators/library';
 import { IndicatorInstance, IndicatorManager, InstanceStyle } from '../indicators/manager';
 
 const AXIS_FONT = '10px system-ui, sans-serif';
-const BG = '#0e0a09';
-const GRID = '#172030';
-const TEXT = '#8b9bb4';
+/** Sub-panes follow Chart → Colours. */
+const col = () => chartColors();
+/** Height of a collapsed / hidden pane: just its legend bar. */
+const HDR = 22;
 const MAX_PANES_FRACTION = 0.65;
 
 export type XFn = (i: number) => number;
@@ -657,6 +658,8 @@ export class IndicatorPanes {
   private views = new Map<string, PaneView>();
   private lastT?: ChartTransform;
   private layoutKey = '';
+  /** Pane shown large (the others collapse to their legend bar); not persisted. */
+  private maxId?: string;
 
   constructor(
     private readonly cell: HTMLElement,
@@ -686,9 +689,42 @@ export class IndicatorPanes {
         this.views.set(inst.paneId, v);
       }
       this.wrap.appendChild(v.el); // keeps instance order
-      v.legend.replaceChildren(this.host.legendRow(inst, true));
+      const row = this.host.legendRow(inst, true);
+      this.addPaneButtons(row, inst);
+      v.legend.replaceChildren(row);
+      v.el.classList.toggle('collapsed', !!inst.collapsed);
     }
+    if (this.maxId && !wanted.some((w) => w.paneId === this.maxId)) this.maxId = undefined;
     this.layout();
+  }
+
+  /** ▲ ▼ move, ▁ collapse / expand, ⤢ maximise / restore: added to the pane's legend buttons. */
+  private addPaneButtons(row: HTMLElement, inst: IndicatorInstance): void {
+    const box = row.querySelector('.indLegBtns') ?? row;
+    const panes = this.mgr.panes();
+    const k = panes.findIndex((p) => p.id === inst.id);
+    const mk = (txt: string, title: string, fn: () => void, disabled = false) => {
+      const b = document.createElement('button');
+      b.className = 'indLegBtn';
+      b.textContent = txt;
+      b.title = title;
+      b.disabled = disabled;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fn();
+      });
+      return b;
+    };
+    const maxed = this.maxId === inst.paneId;
+    box.prepend(
+      mk('▲', 'Move pane up', () => this.mgr.movePane(inst.id, -1), k <= 0),
+      mk('▼', 'Move pane down', () => this.mgr.movePane(inst.id, 1), k < 0 || k >= panes.length - 1),
+      mk(inst.collapsed ? '▣' : '▁', inst.collapsed ? 'Expand pane' : 'Collapse pane to its title bar', () => this.mgr.update(inst.id, { collapsed: !inst.collapsed })),
+      mk(maxed ? '❐' : '⤢', maxed ? 'Restore pane sizes' : 'Maximise this pane (others collapse)', () => {
+        this.maxId = maxed ? undefined : inst.paneId;
+        this.rebuild();
+      }),
+    );
   }
 
   private createPane(inst: IndicatorInstance): PaneView {
@@ -710,6 +746,8 @@ export class IndicatorPanes {
       handle.setPointerCapture(e.pointerId);
       const y0 = e.clientY;
       const cur = this.mgr.get(inst.id);
+      if (cur?.collapsed) this.mgr.update(cur.id, { collapsed: false });
+      this.maxId = undefined;
       const h0 = cur?.paneHeight ?? 120;
       const move = (ev: PointerEvent) => {
         const h = Math.max(40, Math.min(this.cell.clientHeight * MAX_PANES_FRACTION, h0 + (y0 - ev.clientY)));
@@ -744,14 +782,16 @@ export class IndicatorPanes {
   layout(): void {
     const panes = this.mgr.panes();
     const cellH = this.cell.clientHeight;
-    let total = panes.reduce((s, p) => s + (p.paneHeight ?? 120), 0);
-    const maxTotal = Math.max(0, cellH * MAX_PANES_FRACTION);
+    const small = (p: IndicatorInstance) => (this.maxId !== undefined && this.maxId !== p.paneId) || !!p.collapsed || !p.visible;
+    const want = (p: IndicatorInstance) => (small(p) ? HDR : this.maxId === p.paneId ? Math.max(80, cellH * 0.7) : (p.paneHeight ?? 120));
+    let total = panes.reduce((s, p) => s + want(p), 0);
+    const maxTotal = Math.max(0, cellH * (this.maxId ? 0.85 : MAX_PANES_FRACTION));
     const k = total > maxTotal && total > 0 ? maxTotal / total : 1;
     total = 0;
     for (const p of panes) {
       const v = this.views.get(p.paneId);
       if (!v) continue;
-      const h = Math.max(30, Math.floor((p.paneHeight ?? 120) * k));
+      const h = small(p) ? HDR : Math.max(30, Math.floor(want(p) * k));
       v.el.style.height = `${h}px`;
       total += h;
     }
@@ -794,7 +834,7 @@ export class IndicatorPanes {
     }
     const g = v.ctx;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = BG;
+    g.fillStyle = col().bg;
     g.fillRect(0, 0, W, H);
     g.strokeStyle = '#3a2a20';
     g.beginPath();
@@ -802,11 +842,12 @@ export class IndicatorPanes {
     g.lineTo(W, 0.5);
     g.stroke();
 
+    if (H <= HDR + 2) return;
     const def = this.mgr.defOf(inst.indicatorId);
     const out = def ? this.mgr.result(inst.id) : undefined;
     const plotR = t.plotRight;
     if (!def || !out || !inst.visible) {
-      g.fillStyle = TEXT;
+      g.fillStyle = col().text;
       g.font = AXIS_FONT;
       g.fillText(inst.error ? `⚠ ${inst.error}` : inst.visible ? 'Waiting for data…' : 'Hidden', 8, H - 10);
       return;
@@ -861,12 +902,12 @@ export class IndicatorPanes {
     const step = niceStep(hi - lo, Math.max(2, Math.floor((bottom - top) / 28)));
     for (let val = Math.ceil(lo / step) * step; val <= hi; val += step) {
       const yy = Math.round(y(val)) + 0.5;
-      g.strokeStyle = GRID;
+      g.strokeStyle = col().grid;
       g.beginPath();
       g.moveTo(0, yy);
       g.lineTo(plotR, yy);
       g.stroke();
-      g.fillStyle = TEXT;
+      g.fillStyle = col().text;
       g.fillText(fmtVal(Math.abs(val) < step / 1e6 ? 0 : val), plotR + 6, yy);
     }
     g.strokeStyle = '#3a2a20';

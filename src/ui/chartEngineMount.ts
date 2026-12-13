@@ -294,6 +294,21 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
     cross.value = chart.crosshair;
   };
   syncScale();
+  // Templates / layouts also carry the price scale (auto / log / % / indexed, invert, lock ratio).
+  registerTemplatePart('scale', {
+    label: 'Price scale',
+    kind: 'display',
+    get: () => ({ scaleMode: chart.scaleMode, invert: chart.invertScale, lockRatio: chart.lockRatio }),
+    apply: (st) => {
+      const v = (st && typeof st === 'object' ? st : {}) as { scaleMode?: unknown; invert?: unknown; lockRatio?: unknown };
+      if (typeof v.scaleMode === 'string' && Array.from(scaleSel.options).some((o) => o.value === v.scaleMode)) chart.scaleMode = v.scaleMode as ScaleMode;
+      if (typeof v.invert === 'boolean') chart.invertScale = v.invert;
+      if (typeof v.lockRatio === 'boolean') chart.lockRatio = v.lockRatio;
+      syncScale();
+      persist();
+      dirty();
+    },
+  });
   scaleSel.addEventListener('change', () => {
     chart.scaleMode = scaleSel.value as ScaleMode;
     persist();
