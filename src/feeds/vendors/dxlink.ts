@@ -152,7 +152,7 @@ export class DxFeedFeed extends VendorFeed {
     private readonly opts: { now?: () => number; orderSource?: string; hasToken?: boolean } = {},
   ) {
     super(label, vendor, symbol, rowSizeHint, transport);
-    const v = vendorSymbol('dxfeed', symbol);
+    const v = vendorSymbol('dxfeed', symbol, opts.now?.());
     this.dxSymbol = v.symbol;
     this.root = v.root ?? rootOfVendorSymbol(v.symbol);
   }

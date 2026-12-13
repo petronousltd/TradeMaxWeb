@@ -192,7 +192,7 @@ export class IqFeedFeed extends VendorFeed {
 
   constructor(symbol: string, rowSizeHint: number, transport: VendorTransport | undefined, private readonly opts: { now?: () => number } = {}) {
     super('IQFeed', 'iqfeed', symbol, rowSizeHint, transport);
-    const v = vendorSymbol('iqfeed', symbol);
+    const v = vendorSymbol('iqfeed', symbol, opts.now?.());
     this.iqSymbol = v.symbol.toUpperCase();
     this.root = v.root ?? rootOfVendorSymbol(this.iqSymbol);
   }

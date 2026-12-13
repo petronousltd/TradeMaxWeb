@@ -191,8 +191,9 @@ ${
       return void change('PUT', `/${encodeURIComponent(u.id)}`, { rights: { [k]: !u.rights[k] } }, `${u.id}: ${RIGHT_ICON[k][1]} ${u.rights[k] ? 'blocked' : 'allowed'}.`);
     }
     if (a.dataset.a === 'note') {
-      const note = prompt(`Note for ${u.id}`, u.note);
-      if (note !== null) void change('PUT', `/${encodeURIComponent(u.id)}`, { note }, 'Note saved.');
+      return void askText(`Note for ${u.id}`, u.note, { okLabel: 'Save', placeholder: 'Visible to admins only' }).then((note) => {
+        if (note !== null) void change('PUT', `/${encodeURIComponent(u.id)}`, { note }, 'Note saved.');
+      });
     }
     if (a.dataset.a === 'remove') {
       if (!confirm(`Remove ${u.id}? They can no longer sign in.`)) return;
@@ -261,3 +262,4 @@ ${
   );
   g.querySelector('#admUsersBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'admin-users' } })));
 }
+import { askText } from './askText';

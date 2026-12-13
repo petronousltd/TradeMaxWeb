@@ -124,7 +124,7 @@ export class ExanteFeed extends VendorFeed {
 
   constructor(symbol: string, rowSizeHint: number, transport: VendorTransport | undefined, private readonly opts: { now?: () => number } = {}) {
     super('Exante', 'exante', symbol, rowSizeHint, transport);
-    const v = vendorSymbol('exante', symbol);
+    const v = vendorSymbol('exante', symbol, opts.now?.());
     this.exSymbol = v.symbol;
     this.root = v.root ?? rootOfVendorSymbol(v.symbol);
   }

@@ -1123,6 +1123,8 @@ lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, ch
 lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
 lazyMounts.push(import('./ui/statsMount').then((m) => m.mountStats({ app, chart })));
 lazyMounts.push(import('./ui/flowGlobe').then((m) => m.mountFlowGlobe()));
+// Coin ribbon tab: DEX / meme-coin scanner with anti-honeypot deep scan, contract code review and screening scores.
+lazyMounts.push(import('./ui/coinMount').then((m) => m.mountCoin()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

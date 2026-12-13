@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const NAMES = new Set(['finnhubKey', 'alpacaKey', 'alpacaSecret']);
+const NAMES = new Set(['finnhubKey', 'alpacaKey', 'alpacaSecret', 'dextoolsKey', 'birdeyeKey', 'bitqueryKey']);
 const MAX_LEN = 512;
 
 /**
