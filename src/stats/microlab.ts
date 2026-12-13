@@ -17,7 +17,7 @@
 import { normCdf } from '../report/metrics';
 import { normInv } from '../report/optimizer';
 import { benfordDistance, blockEntropy, burstRatio, isRoundSize, kyleLambda, runsZ, signPersistence } from '../indicators/quantumFlow';
-import { adfTest, halfLife, hurst, mean, multiOls, std } from '../quant/stats';
+import { adfTest, halfLife, hurst, mackinnonCrit, mean, multiOls, std } from '../quant/stats';
 
 // ── Config (the prompt's config.yaml) ───────────────────────────────────────
 
@@ -1163,8 +1163,8 @@ export function profileLevels(bars: readonly MlBar[], rows = 120): Omit<ProfileL
   const step = high > low ? (high - low) / rows : 1;
   const hist = new Float64Array(rows + 1);
   for (const b of bs) {
-    const i0 = Math.floor((b.l - low) / step);
-    const i1 = Math.min(rows, Math.floor((b.h - low) / step));
+    const i0 = Math.min(rows - 1, Math.floor((b.l - low) / step));
+    const i1 = Math.min(rows - 1, Math.floor((b.h - low) / step));
     const share = b.v / (i1 - i0 + 1);
     for (let i = i0; i <= i1; i++) hist[i] += share;
   }
@@ -1500,7 +1500,7 @@ export interface PairStat {
   z: number;
   /** Engle-Granger: Dickey-Fuller t-statistic of the spread (more negative = more mean-reverting). */
   adfT: number;
-  /** Cointegrated at about 5 % (t < −3.37, two-variable Engle-Granger critical value). */
+  /** Cointegrated at 5 %: t below the two-variable Engle-Granger critical value, MacKinnon (2010) for n − 1 (≈ −3.39 at n = 120). */
   coint: boolean;
   /** Mean-reversion half-life of the spread, in bars (NaN when it does not revert). */
   halfLife: number;
@@ -1561,7 +1561,7 @@ export function pairStats(a: readonly number[], b: readonly number[], n = 120): 
     c2 += (ra[i] - mra) ** 2;
     c3 += (rb[i] - mrb) ** 2;
   }
-  return { n: len, beta, z, adfT, coint: adfT < -3.37, halfLife, corr: c2 > 0 && c3 > 0 ? c1 / Math.sqrt(c2 * c3) : NaN };
+  return { n: len, beta, z, adfT, coint: adfT < mackinnonCrit(len - 1, 2)['5%'], halfLife, corr: c2 > 0 && c3 > 0 ? c1 / Math.sqrt(c2 * c3) : NaN };
 }
 
 // ── Economic surprise index per currency (like the Citi Economic Surprise Index) ──

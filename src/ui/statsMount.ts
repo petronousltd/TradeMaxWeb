@@ -189,6 +189,23 @@ export function mountStats(ctx: { app: OrderflowApp; chart?: ChartView }): void 
   let dailyCloses: number[] = [];
   /** Daily bars with times, per symbol (seasonality). */
   const dailyBars = new Map<string, Array<{ t: number; c: number }>>();
+  /** Daily closes of two assets on the UTC days both have a bar, oldest first. */
+  const alignDaily = (a: string, b: string): [number[], number[]] | undefined => {
+    const A = dailyBars.get(a);
+    const B = dailyBars.get(b);
+    if (!A?.length || !B?.length) return undefined;
+    const mb = new Map(B.map((x) => [Math.floor(x.t / 86_400_000), x.c]));
+    const xa: number[] = [];
+    const xb: number[] = [];
+    for (const x of A) {
+      const v = mb.get(Math.floor(x.t / 86_400_000));
+      if (v !== undefined) {
+        xa.push(x.c);
+        xb.push(v);
+      }
+    }
+    return [xa, xb];
+  };
   let lastBars: MlBar[] = [];
   let flow: ReturnType<typeof flowByTier>;
   let fprint: Fingerprint | undefined;
@@ -1068,9 +1085,20 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   // ── Terminal-style functions ──
   const pctS = (x: number) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : '–');
   const corrCard = () => {
-    const series: Record<string, number[]> = {};
-    for (const b of board) if (b.closes && b.closes.length >= 12) series[b.symbol] = b.closes;
-    const r = corrMatrix(series, 60);
+    // Pairwise on the days both assets traded (a 7-day crypto series against a 5-day stock series must not be paired by position).
+    const syms = board.filter((b) => b.closes && b.closes.length >= 12).map((b) => b.symbol);
+    let nMin = Infinity;
+    const m = syms.map((x, i) =>
+      syms.map((y, j) => {
+        if (i === j) return 1;
+        const al = alignDaily(x, y);
+        if (!al || al[0].length < 12) return NaN;
+        const c = corrMatrix({ a: al[0], b: al[1] }, 60);
+        nMin = Math.min(nMin, c.n);
+        return c.m[0][1];
+      }),
+    );
+    const r = { syms, m, n: Number.isFinite(nMin) ? nMin : 0 };
     if (r.syms.length < 2) return `<div class="stx-card stx-wide" data-card="corr"><h4>CORR — correlation matrix</h4>${(autoPeers(), peersMsg('The correlation matrix'))}</div>`;
     const bg = (v: number) => (Number.isFinite(v) ? (v >= 0 ? `rgba(38,166,154,${(Math.abs(v) * 0.55).toFixed(2)})` : `rgba(239,83,80,${(Math.abs(v) * 0.55).toFixed(2)})`) : 'transparent');
     const nm = (x: string) => esc(symName(x) || x);
@@ -1168,10 +1196,13 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   };
   // ── Relative value: the selected asset against every scanned asset ──
   const rvCard = () => {
-    const me = board.find((b) => b.symbol === sym)?.closes ?? dailyCloses;
+    // Both legs on the same dates (aligned by day), not by array position.
     const rows = board
       .filter((b) => b.symbol !== sym && (b.closes?.length ?? 0) >= 60)
-      .map((b) => ({ s: b.symbol, p: pairStats(me, b.closes!, 120) }))
+      .map((b) => {
+        const al = alignDaily(sym, b.symbol);
+        return { s: b.symbol, p: al && al[0].length >= 60 ? pairStats(al[0], al[1], 120) : undefined };
+      })
       .filter((x): x is { s: string; p: NonNullable<ReturnType<typeof pairStats>> } => !!x.p)
       .sort((a, b) => Number(b.p.coint) - Number(a.p.coint) || Math.abs(b.p.z) - Math.abs(a.p.z));
     if (!rows.length) return `<div class="stx-card stx-wide" data-card="rv"><h4>RV — relative value / pairs</h4>${(autoPeers(), peersMsg('Relative value'))}</div>`;
@@ -1183,7 +1214,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
         const read = !p.coint ? '<span class="stx-m">not cointegrated: no pair trade</span>' : rich ? `spread rich: sell ${nm(sym)} / buy ${fx(p.beta)}× ${nm(o)}` : cheap ? `spread cheap: buy ${nm(sym)} / sell ${fx(p.beta)}× ${nm(o)}` : '<span class="stx-m">inside ±2σ: wait</span>';
         return `<tr class="${p.coint && Math.abs(p.z) >= 2 ? 'stx-live' : ''}"><td><b>${nm(sym)}</b> / ${nm(o)}</td><td>${fx(p.corr)}</td><td>${fx(p.beta)}</td><td class="${Math.abs(p.z) >= 2 ? 'stx-warnt' : ''}"><b>${fx(p.z)}</b></td><td>${fx(p.adfT)}</td><td>${p.coint ? '<span class="stx-pill stx-ok">yes</span>' : '<span class="stx-pill">no</span>'}</td><td>${Number.isFinite(p.halfLife) ? `${p.halfLife.toFixed(1)} d` : '–'}</td><td>${read}</td></tr>`;
       })
-      .join('')}</tbody></table></div><p class="stx-m">Spread = log price − β × log price of the other asset. Cointegrated = Engle-Granger t below −3.37 (about 5 %): the spread has tended to come back. Half-life = days to close half the gap. Correlation alone is not enough for a pair trade.</p></div>`;
+      .join('')}</tbody></table></div><p class="stx-m">Spread = log price − β × log price of the other asset. Cointegrated = Engle-Granger t below the 5 % MacKinnon critical value for the sample (≈ −3.39 at 120 days): the spread has tended to come back. Half-life = days to close half the gap. Correlation alone is not enough for a pair trade.</p></div>`;
   };
   // ── WIRP: the policy-rate path priced by Fed funds futures ──
   const wirpCard = () => {
@@ -1712,7 +1743,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
   const pane = document.querySelector<HTMLElement>('[data-rpane="stats"]');
   if (pane) {
     pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="stOpenBtn" title="The no-chart desk: who is positioned, who is trading, toxicity, regime, models and the decision"><span>📊</span>Desk</button><button class="rbig" id="stRefBtn" title="Reload and recompute"><span>↻</span>Refresh</button><button class="rbig" id="stChartBtn" title="S: show Stats on the chart — VWAP ±σ, POC / VAH / VAL, the decision's entry / stop / target and a panel with the action, market state, toxicity, big players, news and the outlook (now → year)"><span style="font-weight:800">S</span>On chart</button></div><div class="rcap">Stats</div></div>
-<div class="rgroup"><div class="rrow"><button class="rbig" id="stPlanBtn" title="Plans on / off: show planned setups (not a signal yet) on the chart and page. Off = only live signals (and trap trades)."><span>⏳</span>Plans</button>${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('rv', '⚖', 'RV Pairs', 'RV: relative value — hedge ratio, spread z-score and cointegration of the selected asset against every scanned asset')}${fnBtn('wirp', '🏦', 'WIRP', 'WIRP: the Fed rate path priced by Fed funds futures, and the odds for the next FOMC meeting')}${fnBtn('esi', '📈', 'ESI', 'ESI: economic surprise index by currency — are numbers beating or missing forecasts')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
+<div class="rgroup"><div class="rrow"><button class="rbig" id="stPlanBtn" title="Plans on / off: show planned setups (not a signal yet) on the chart and page. Off = only live signals (and trap trades)."><span>⏳</span>Plans</button>${fnBtn('range', '📦', 'Range', 'Range Detector: trading ranges on the chart with start / end points, edge zones, fades and breakouts, graded with these Stats tests (Hurst, ADF, half-life, market state)')}${fnBtn('radar', '🎯', 'Radar', 'Reversal Radar: extreme points, reversals and points of interest from these Stats statistics (z-score, VWAP ±2σ, Hurst, daily σ, session levels) and the Pro platforms oscillators')}${fnBtn('stops', '🛑', 'Stops Pro', 'Stop Tracker Pro: estimated resting stop pools, hunts / runs and trailing-stop bands, graded with these Stats volatility measures and the Pro platforms Relative Volume, VIX Fix and Z-Score')}${fnBtn('fairliq', '🏦', 'Fair & Liq', 'Next Liquidity & Fair Price: the institutional fair price (VWAPs, POC, half-life mean + Pro McGinley / LSMA), premium / discount and the next liquidity target')}${fnBtn('eqs', '🔎', 'EQS Scan', 'EQS: scan every asset on the feed (most active first) — action, market state, toxicity and outlook from now to a year')}${fnBtn('setup', '🎯', 'Setup', 'Trade setup: entry, stop-loss and take-profit from the Stats, with where each comes from')}${fnBtn('rv', '⚖', 'RV Pairs', 'RV: relative value — hedge ratio, spread z-score and cointegration of the selected asset against every scanned asset')}${fnBtn('wirp', '🏦', 'WIRP', 'WIRP: the Fed rate path priced by Fed funds futures, and the odds for the next FOMC meeting')}${fnBtn('esi', '📈', 'ESI', 'ESI: economic surprise index by currency — are numbers beating or missing forecasts')}${fnBtn('corr', '🔗', 'CORR', 'CORR: correlation matrix of daily returns across the scanned assets (duplicates and hedges)')}${fnBtn('hvt', '〽', 'HVT Vol', 'HVT: realised volatility cone, 10 to 120 days, with the percentile of today')}${fnBtn('seag', '📅', 'SEAG', 'SEAG: seasonality, average return and hit rate by weekday and by hour')}${fnBtn('eco', '📰', 'ECO', 'ECO: the economic calendar and news impact (News tab)')}</div><div class="rcap">Functions</div></div>
 <div class="rgroup"><div class="rrow"><button class="rbig" id="stAlrtBtn" title="ALRT: desktop alert when Stats turns LONG / SHORT, VPIN CDF reaches 0.90 or a high-impact news window opens"><span>🔔</span>ALRT</button><button class="rbig" id="stCopyBtn" title="Copy the trade setup (entry, SL, TP, R:R) to the clipboard"><span>📋</span>Copy setup</button><button class="rbig" id="stCsvBtn" title="Export the scanner (every asset, action, state, toxicity and outlook) as CSV for Excel"><span>⤓</span>Export</button><button class="rbig" id="stPopBtn" title="Open the Stats desk in its own window (move it to another screen)"><span>⧉</span>Pop out</button></div><div class="rcap">Risk &amp; output</div></div>`;
     pane.querySelector('#stOpenBtn')?.addEventListener('click', openView);
     const cb = pane.querySelector<HTMLElement>('#stChartBtn');
@@ -1724,6 +1755,22 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
         if (id === 'eco') {
           document.querySelector<HTMLElement>('.rtab[data-rtab="news"]')?.click();
           document.getElementById('nwDashBtn')?.click();
+          return;
+        }
+        if (id === 'fairliq') {
+          document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'fair-liquidity' } }));
+          return;
+        }
+        if (id === 'stops') {
+          document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'stop-tracker-pro' } }));
+          return;
+        }
+        if (id === 'radar') {
+          document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'reversal-radar' } }));
+          return;
+        }
+        if (id === 'range') {
+          document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'range-detector' } }));
           return;
         }
         if (id === 'eqs') {

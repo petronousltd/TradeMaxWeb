@@ -5,6 +5,7 @@
  * (NaN gaps) are skipped like mean() does; paired functions skip a pair when either side is non-finite.
  */
 import { minOf } from '../core/arrayStats';
+import { normCdf } from '../report/metrics';
 
 export const mean = (x: readonly number[]): number => {
   let s = 0;
@@ -192,56 +193,58 @@ export interface AdfResult {
   lags: number;
   nobs: number;
   crit: CriticalValues;
-  /** Rough p-value interpolated between the critical values (clamped to [0.001, 0.5+]). */
+  /** MacKinnon (1994) asymptotic p-value from the response surface (as statsmodels' mackinnonp). */
   pApprox: number;
   /** Unit root rejected at 5% (series looks stationary). */
   stationary: boolean;
 }
 
 /**
- * MacKinnon (2010) response-surface coefficients, constant / no trend: cv(T) = b0 + b1/T + b2/T².
+ * MacKinnon (2010) response-surface coefficients, constant / no trend: cv(T) = b0 + b1/T + b2/T² + b3/T³.
  * N = 1 is the plain ADF case; N = 2 is the Engle-Granger residual test with one regressor.
  * Values are the published approximations, so treat results near the boundary as indicative.
  */
-const MACKINNON: Record<1 | 2, Record<keyof CriticalValues, [number, number, number]>> = {
-  1: { '1%': [-3.43035, -6.5393, -16.786], '5%': [-2.86154, -2.8903, -4.234], '10%': [-2.56677, -1.5384, -2.809] },
-  2: { '1%': [-3.89644, -10.9519, -22.527], '5%': [-3.33613, -6.1101, -6.823], '10%': [-3.04445, -4.2412, -2.72] },
+const MACKINNON: Record<1 | 2, Record<keyof CriticalValues, [number, number, number, number]>> = {
+  1: { '1%': [-3.43035, -6.5393, -16.786, -79.433], '5%': [-2.86154, -2.8903, -4.234, -40.04], '10%': [-2.56677, -1.5384, -2.809, 0] },
+  2: { '1%': [-3.89644, -10.9519, -33.527, 0], '5%': [-3.33613, -6.1101, -6.823, 0], '10%': [-3.04445, -4.2412, -2.72, 0] },
 };
 
 export function mackinnonCrit(nobs: number, nVars: 1 | 2 = 1): CriticalValues {
   const c = MACKINNON[nVars];
-  const f = ([b0, b1, b2]: [number, number, number]) => b0 + b1 / nobs + b2 / nobs ** 2;
+  const f = ([b0, b1, b2, b3]: [number, number, number, number]) => b0 + b1 / nobs + b2 / nobs ** 2 + b3 / nobs ** 3;
   return { '1%': f(c['1%']), '5%': f(c['5%']), '10%': f(c['10%']) };
 }
 
-function approxP(stat: number, crit: CriticalValues): number {
-  // Piecewise-linear interpolation between (1%, 5%, 10%) and a loose anchor at ~50% for stat ≈ crit10 + 1.5.
-  const pts: Array<[number, number]> = [
-    [crit['1%'] - 1, 0.001],
-    [crit['1%'], 0.01],
-    [crit['5%'], 0.05],
-    [crit['10%'], 0.1],
-    [crit['10%'] + 1.5, 0.5],
-    [crit['10%'] + 4, 0.99],
-  ];
-  if (stat <= pts[0][0]) return pts[0][1];
-  for (let i = 1; i < pts.length; i++) {
-    if (stat <= pts[i][0]) {
-      const [x0, y0] = pts[i - 1];
-      const [x1, y1] = pts[i];
-      return y0 + ((stat - x0) / (x1 - x0)) * (y1 - y0);
-    }
-  }
-  return 0.99;
+/**
+ * MacKinnon (1994) approximate asymptotic p-value of a (A)DF / Engle-Granger t-statistic, constant case:
+ * p = Φ(Σ γ_k τ^k) with the small-p polynomial for τ ≤ τ*, the large-p one above it (coefficients as in statsmodels).
+ */
+const MACKINNON_P: Record<1 | 2, { max: number; min: number; star: number; small: number[]; large: number[] }> = {
+  1: { max: 2.74, min: -18.83, star: -1.61, small: [2.1659, 1.4412, 0.038269], large: [1.7339, 0.93202, -0.12745, -0.010368] },
+  2: { max: 0.92, min: -18.86, star: -2.62, small: [2.92, 1.5012, 0.039796], large: [2.1945, 0.64695, -0.29198, -0.042377] },
+};
+
+export function mackinnonP(stat: number, nVars: 1 | 2 = 1): number {
+  if (!Number.isFinite(stat)) return NaN;
+  const c = MACKINNON_P[nVars];
+  if (stat > c.max) return 1;
+  if (stat < c.min) return 0;
+  const k = stat <= c.star ? c.small : c.large;
+  let z = 0;
+  for (let i = k.length - 1; i >= 0; i--) z = z * stat + k[i];
+  return normCdf(z);
 }
 
-/** Augmented Dickey-Fuller test with a constant and `lags` lagged differences. */
-export function adfTest(series: readonly number[], lags = 1, nVars: 1 | 2 = 1): AdfResult {
+/**
+ * Augmented Dickey-Fuller test with `lags` lagged differences, with a constant ('c') or without one ('n': the
+ * Engle-Granger residual test, as statsmodels' coint). Critical values / p-value use the constant tables for N = nVars.
+ */
+export function adfTest(series: readonly number[], lags = 1, nVars: 1 | 2 = 1, regression: 'c' | 'n' = 'c'): AdfResult {
   const dy = series.slice(1).map((v, i) => v - series[i]);
   const y: number[] = [];
   const X: number[][] = [];
   for (let t = lags; t < dy.length; t++) {
-    const row = [1, series[t]];
+    const row = regression === 'c' ? [1, series[t]] : [series[t]];
     for (let i = 1; i <= lags; i++) row.push(dy[t - i]);
     y.push(dy[t]);
     X.push(row);
@@ -252,9 +255,10 @@ export function adfTest(series: readonly number[], lags = 1, nVars: 1 | 2 = 1): 
     return { stat: NaN, gamma: NaN, lags, nobs, crit, pApprox: NaN, stationary: false };
   }
   const { b, se } = multiOls(y, X);
-  const stat = se[1] > 0 ? b[1] / se[1] : NaN;
+  const g = regression === 'c' ? 1 : 0;
+  const stat = se[g] > 0 ? b[g] / se[g] : NaN;
   const crit = mackinnonCrit(nobs, nVars);
-  return { stat, gamma: b[1], lags, nobs, crit, pApprox: approxP(stat, crit), stationary: stat < crit['5%'] };
+  return { stat, gamma: b[g], lags, nobs, crit, pApprox: mackinnonP(stat, nVars), stationary: stat < crit['5%'] };
 }
 
 export interface CointResult {
@@ -266,10 +270,10 @@ export interface CointResult {
   cointegrated: boolean;
 }
 
-/** Engle-Granger two-step: OLS y on x, then ADF on the residuals with EG (N = 2) critical values. */
+/** Engle-Granger two-step: OLS y on x, then ADF (no constant) on the residuals with EG (N = 2) critical values. */
 export function engleGranger(y: readonly number[], x: readonly number[], lags = 1): CointResult {
   const r = ols(y, x);
-  const adf = adfTest(r.resid, lags, 2);
+  const adf = adfTest(r.resid, lags, 2, 'n');
   return { beta: r.beta, alpha: r.alpha, adf, resid: r.resid, cointegrated: adf.stationary };
 }
 

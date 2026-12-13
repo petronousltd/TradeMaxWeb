@@ -158,16 +158,17 @@ export function sessionVwap(price: readonly number[], volume: readonly number[],
 /** ta.sma — NaN while the window holds any NaN. */
 export function sma(src: number[], len: number): number[] {
   const out = NaNs(src.length);
-  let sum = 0;
   let bad = 0;
   for (let i = 0; i < src.length; i++) {
-    if (ok(src[i])) sum += src[i];
-    else bad++;
-    if (i >= len) {
-      if (ok(src[i - len])) sum -= src[i - len];
-      else bad--;
+    if (!ok(src[i])) bad++;
+    if (i >= len && !ok(src[i - len])) bad--;
+    if (i >= len - 1 && bad === 0) {
+      // Fresh window sum: a running add/subtract sum leaves float residue (~1e-10) where the window sums to 0
+      // (e.g. MFI / RVGI over flat bars gave a number instead of na).
+      let sum = 0;
+      for (let k = i - len + 1; k <= i; k++) sum += src[k];
+      out[i] = sum / len;
     }
-    if (i >= len - 1 && bad === 0) out[i] = sum / len;
   }
   return out;
 }
@@ -273,7 +274,8 @@ export const meanDev = (src: number[], len: number) =>
     m /= len;
     let v = 0;
     for (let k = a; k <= b; k++) v += Math.abs(src[k] - m);
-    return v / len;
+    // A constant window has deviation 0; the mean's 1-ulp rounding left ~1e-15 (CCI then read ±66.7 instead of na).
+    return v / len <= 1e-12 * Math.abs(m) ? 0 : v / len;
   });
 
 export function change(src: number[], k = 1): number[] {
@@ -523,15 +525,16 @@ export function supertrend(d: Ohlcv, factor: number, period: number): { up: numb
   const dir = NaNs(n);
   let upPrev = NaN;
   let dnPrev = NaN;
-  let trend = 1;
+  // ta.supertrend starts in a down-trend (direction := 1 while atr[1] is na) and ratchets while close[1] ≥ / ≤ the band.
+  let trend = -1;
   for (let i = 0; i < n; i++) {
     if (!ok(a[i])) continue;
     const src = (d.high[i] + d.low[i]) / 2;
     let u = src - factor * a[i];
     let dd = src + factor * a[i];
     const c1 = i > 0 ? d.close[i - 1] : NaN;
-    if (ok(upPrev) && c1 > upPrev) u = Math.max(u, upPrev);
-    if (ok(dnPrev) && c1 < dnPrev) dd = Math.min(dd, dnPrev);
+    if (ok(upPrev) && c1 >= upPrev) u = Math.max(u, upPrev);
+    if (ok(dnPrev) && c1 <= dnPrev) dd = Math.min(dd, dnPrev);
     if (ok(upPrev)) {
       // As TradingView's ta.supertrend: the close is compared with this bar's FINAL bands (not the previous bar's).
       if (trend === -1 && d.close[i] > dd) trend = 1;
@@ -713,9 +716,14 @@ export function zigzag(d: Ohlcv, devPct: number, depth: number): number[] {
   // Depth: a reversal must come at least ⌊depth/2⌋ bars after the extreme (simplified TV depth rule).
   const minGap = Math.max(0, Math.floor(depth / 2));
   out[0] = d.close[0];
+  // Deepest opposite-side bar since the extreme (low while tracking a high, high while tracking a low); −1 = none.
+  // The reversal is tested on it and it becomes the new vertex, so a leg ends at its true extreme even when the
+  // depth rule delayed the reversal past that bar.
+  let opp = -1;
   for (let i = 1; i < n; i++) {
     const hi = d.high[i];
     const lo = d.low[i];
+    const prevExt = extIdx;
     if (dir >= 0 && hi >= extVal && (dir === 1 || hi > extVal)) {
       if (dir === 0) dir = 1;
       extIdx = i;
@@ -726,18 +734,25 @@ export function zigzag(d: Ohlcv, devPct: number, depth: number): number[] {
       extIdx = i;
       extVal = lo;
     }
-    if (dir === 1 && lo <= extVal * (1 - devPct / 100) && i - extIdx >= minGap) {
+    if (extIdx !== prevExt) opp = -1;
+    else if (dir === 1 ? opp < 0 || lo <= d.low[opp] : dir === -1 && (opp < 0 || hi >= d.high[opp])) opp = i;
+    if (opp < 0 || i - extIdx < minGap) continue;
+    if (dir === 1 && d.low[opp] <= extVal * (1 - devPct / 100)) {
       out[extIdx] = extVal;
       lastPivot = extIdx;
       dir = -1;
-      extIdx = i;
-      extVal = lo;
-    } else if (dir === -1 && hi >= extVal * (1 + devPct / 100) && i - extIdx >= minGap) {
+      extIdx = opp;
+      extVal = d.low[opp];
+      opp = -1;
+      for (let k = extIdx + 1; k <= i; k++) if (opp < 0 || d.high[k] >= d.high[opp]) opp = k;
+    } else if (dir === -1 && d.high[opp] >= extVal * (1 + devPct / 100)) {
       out[extIdx] = extVal;
       lastPivot = extIdx;
       dir = 1;
-      extIdx = i;
-      extVal = hi;
+      extIdx = opp;
+      extVal = d.high[opp];
+      opp = -1;
+      for (let k = extIdx + 1; k <= i; k++) if (opp < 0 || d.low[k] <= d.low[opp]) opp = k;
     }
   }
   // Provisional last leg to the running extreme.
@@ -1064,7 +1079,8 @@ export const INDICATORS: IndicatorDef[] = [
         len,
       );
       const str = sum(trueRange(d, true), len);
-      return { plus: vmp.map((x, i) => x / str[i]), minus: vmm.map((x, i) => x / str[i]) };
+      // ΣTR = 0 (flat window after a gap) leaves VI undefined: na, not ±Infinity.
+      return { plus: vmp.map((x, i) => (str[i] === 0 ? NaN : x / str[i])), minus: vmm.map((x, i) => (str[i] === 0 ? NaN : x / str[i])) };
     },
   },
 

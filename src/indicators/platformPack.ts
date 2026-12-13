@@ -359,8 +359,11 @@ const PACK: IndicatorDef[] = [
     const c = N(p, 'cycle');
     const f = N(p, 'factor');
     const smooth = (x: number[]) => recur(x, (v, pr) => pr + f * (v - pr));
-    const f1 = smooth(selfStoch(m, c).map((x) => (ok(x) ? x : NaN)));
-    return { stc: smooth(selfStoch(f1, c)) };
+    // Schaff: a flat window (zero range) keeps the previous %K (f := f[1]) instead of breaking the line.
+    let held = NaN;
+    const hold = (x: number[]) => ((held = NaN), x.map((v) => (ok(v) ? (held = v) : held)));
+    const f1 = smooth(hold(selfStoch(m, c)));
+    return { stc: smooth(hold(selfStoch(f1, c))) };
   }, { range: [0, 100], levels: [{ value: 75, color: RED, dash: true }, { value: 25, color: GREEN, dash: true }] }),
   pane('pp_kdj', 'KDJ', 'KDJ', 'RSV = Stoch(len); K = ⅔K[1] + ⅓RSV; D = ⅔D[1] + ⅓K; J = 3K − 2D.', [int('length', 'Length', 9), int('k', 'K smoothing', 3), int('d', 'D smoothing', 3)], [line('k', 'K', ORANGE), line('d', 'D', BLUE), line('j', 'J', PURPLE)], (d, p) => {
     const rsv = stoch(d.close, d.high, d.low, N(p, 'length'));
@@ -441,7 +444,8 @@ const PACK: IndicatorDef[] = [
     const s = sourceOf(d, p.source);
     const m = sma(s, N(p, 'length'));
     const sd = stdev(s, N(p, 'length'));
-    return { z: s.map((x, i) => (sd[i] > 0 ? (x - m[i]) / sd[i] : NaN)) };
+    // σ below 1e-10 of the level is rounding noise of a flat window (TV's ta.stdev snaps it to 0): z undefined.
+    return { z: s.map((x, i) => (sd[i] > 1e-10 * Math.abs(m[i]) ? (x - m[i]) / sd[i] : NaN)) };
   }, { levels: [{ value: 2, color: RED, dash: true }, { value: 0, color: GREY }, { value: -2, color: GREEN, dash: true }] }),
   pane('pp_vhf', 'Vertical Horizontal Filter', 'VHF', 'VHF = (highest close − lowest close)/Σ|ΔC| over len. High = trending, low = ranging.', [int('length', 'Length', 28)], [line('vhf', 'VHF', '#FFB74D')], (d, p) => {
     const n = N(p, 'length');
@@ -483,7 +487,7 @@ const PACK: IndicatorDef[] = [
     const m = sma(s, N(p, 'length'));
     const sd = stdev(s, N(p, 'length'));
     const k = N(p, 'mult');
-    return { b: s.map((x, i) => (sd[i] > 0 ? (x - (m[i] - k * sd[i])) / (2 * k * sd[i]) : NaN)) };
+    return { b: s.map((x, i) => (sd[i] > 1e-10 * Math.abs(m[i]) ? (x - (m[i] - k * sd[i])) / (2 * k * sd[i]) : NaN)) };
   }, { levels: [{ value: 1, color: RED, dash: true }, { value: 0.5, color: GREY, dash: true }, { value: 0, color: GREEN, dash: true }] }),
   pane('pp_bbw', 'Bollinger Bandwidth', 'BBW', 'BBW = (upper − lower)/basis with BB(len, mult).', [int('length', 'Length', 20), flt('mult', 'StdDev', 2, 0.1, 10), srcIn()], [line('w', 'Bandwidth', '#FF7043')], (d, p) => {
     const s = sourceOf(d, p.source);
@@ -503,7 +507,7 @@ const PACK: IndicatorDef[] = [
     const noise = sum(change(s).map((x) => Math.abs(x)), n);
     return { er: s.map((x, i) => (noise[i] > 0 ? Math.abs(x - s[i - n]) / noise[i] : NaN)) };
   }, { range: [0, 1] }),
-  pane('pp_rei', 'Range Expansion Index (DeMark)', 'REI', 'Σ conditional (H − H[2]) + (L − L[2]) over len ÷ Σ |…| × 100; a bar counts only when it overlaps the bars 5–8 back.', [int('length', 'Length', 5)], [line('rei', 'REI', '#4DD0E1')], (d, p) => {
+  pane('pp_rei', 'Range Expansion Index (DeMark)', 'REI', 'Σ conditional (H − H[2]) + (L − L[2]) over len ÷ Σ |…| × 100; a bar counts only when (H[2] ≥ C[7] or C[8], or H ≥ L[5] or L[6]) and (L[2] ≤ C[7] or C[8], or L ≤ H[5] or H[6]).', [int('length', 'Length', 5)], [line('rei', 'REI', '#4DD0E1')], (d, p) => {
     const n = N(p, 'length');
     const H = d.high;
     const L = d.low;
@@ -512,7 +516,8 @@ const PACK: IndicatorDef[] = [
     const den: number[] = NaNs(C.length);
     for (let i = 8; i < C.length; i++) {
       const v = H[i] - H[i - 2] + (L[i] - L[i - 2]);
-      const cond = (H[i] >= L[i - 5] || H[i] >= L[i - 6]) && (L[i] <= H[i - 5] || L[i] <= H[i - 6]) && (H[i - 2] >= C[i - 7] || H[i - 2] >= C[i - 8]) && (L[i - 2] <= C[i - 7] || L[i - 2] <= C[i - 8]);
+      // DeMark: the high-side test passes on either alternative, and so does the low-side test; both must pass.
+      const cond = (H[i - 2] >= C[i - 7] || H[i - 2] >= C[i - 8] || H[i] >= L[i - 5] || H[i] >= L[i - 6]) && (L[i - 2] <= C[i - 7] || L[i - 2] <= C[i - 8] || L[i] <= H[i - 5] || L[i] <= H[i - 6]);
       num[i] = cond ? v : 0;
       den[i] = Math.abs(H[i] - H[i - 2]) + Math.abs(L[i] - L[i - 2]);
     }
@@ -558,9 +563,10 @@ const PACK: IndicatorDef[] = [
     const smi = map2(num, den, (a, b) => (b ? (100 * a) / (0.5 * b) : NaN));
     return { smi, sig: ema(smi, N(p, 'signal')) };
   }, { levels: [{ value: 40, color: RED, dash: true }, { value: 0, color: GREY }, { value: -40, color: GREEN, dash: true }] }),
-  pane('pp_premier', 'Premier Stochastic Oscillator', 'PSO', 'NormStoch = 0.1·(Stoch(len) − 50); S = EMA(EMA(NormStoch, k), k); PSO = (eˢ − 1)/(eˢ + 1).', [int('length', 'Stoch length', 8), int('smooth', 'Smoothing', 25)], [line('pso', 'PSO', '#00E5FF', 2)], (d, p) => {
+  pane('pp_premier', 'Premier Stochastic Oscillator', 'PSO', 'NormStoch = 0.1·(Stoch(len) − 50); k = round(√period); S = EMA(EMA(NormStoch, k), k); PSO = (eˢ − 1)/(eˢ + 1) (Leibfarth 2008).', [int('length', 'Stoch length', 8), int('smooth', 'Smoothing', 25)], [line('pso', 'PSO', '#00E5FF', 2)], (d, p) => {
     const st = stoch(d.close, d.high, d.low, N(p, 'length')).map((x) => (ok(x) ? 0.1 * (x - 50) : NaN));
-    const sm = ema(ema(st, N(p, 'smooth')), N(p, 'smooth'));
+    const k = Math.max(1, Math.round(Math.sqrt(N(p, 'smooth'))));
+    const sm = ema(ema(st, k), k);
     return { pso: sm.map((x) => (ok(x) ? (Math.exp(x) - 1) / (Math.exp(x) + 1) : NaN)) };
   }, { range: [-1, 1], levels: [{ value: 0.9, color: RED, dash: true }, { value: 0.2, color: GREY, dash: true }, { value: -0.2, color: GREY, dash: true }, { value: -0.9, color: GREEN, dash: true }] }),
   pane('pp_dstoch', 'Double Stochastic', 'DSS', 'Stochastic of the EMA-smoothed stochastic (Bressert DSS).', [int('length', 'Length', 10), int('smooth', 'EMA smoothing', 3)], [line('k', 'DSS', '#FFA726', 2), line('sig', 'Signal', BLUE)], (d, p) => {
@@ -575,7 +581,8 @@ const PACK: IndicatorDef[] = [
     const cci = (n: number) => {
       const m = sma(tp, n);
       const md = meanDev(tp, n);
-      return tp.map((x, i) => (md[i] > 0 ? (x - m[i]) / (0.015 * md[i]) : NaN));
+      // A flat window leaves only rounding noise in md (and in x − SMA): treat it as zero → undefined.
+      return tp.map((x, i) => (md[i] > 1e-10 * Math.abs(m[i]) ? (x - m[i]) / (0.015 * md[i]) : NaN));
     };
     return { cci: cci(N(p, 'length')), turbo: cci(N(p, 'turbo')) };
   }, { levels: [{ value: 200, color: GREY, dash: true }, { value: 100, color: GREY, dash: true }, { value: 0, color: GREY }, { value: -100, color: GREY, dash: true }, { value: -200, color: GREY, dash: true }] }),
