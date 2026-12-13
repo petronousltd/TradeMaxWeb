@@ -270,6 +270,8 @@ export class ChartView {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly heatCanvas = document.createElement('canvas');
   private readonly heatLayer = new HeatmapLayer();
+  /** Liquidity heatmap look (palette, opacity, contrast); set by the heatmap settings window. */
+  heatOpts: { palette: 'classic' | 'bookmap'; opacity: number; gamma: number; percentile: number } = { palette: 'bookmap', opacity: 0.8, gamma: 0.6, percentile: 0.98 };
   private dragX?: number;
   private dragY?: number;
   /** The drag started on the price scale (stretch / squeeze instead of pan). */
@@ -817,7 +819,7 @@ export class ChartView {
           yTop: y(grid.price(rowHi) + rs / 2),
           yBottom: y(grid.price(rowLo) - rs / 2),
         },
-        { mode: 'avg', gamma: 0.6, showTrades: this.opts.mode === 'candles', showBbo: true, opacity: 0.55 },
+        { mode: 'avg', showTrades: this.opts.mode === 'candles', showBbo: true, ...this.heatOpts },
       );
     } else if (this.opts.heatmap && app.heatmap.columns.length) this.drawHeatmap(g, app, first, last, xLeft, plotR, y, scale.fromY);
 
@@ -1834,17 +1836,35 @@ export class ChartView {
   private drawCandle(g: CanvasRenderingContext2D, b: OhlcBar, x: number, y: (p: number) => number): void {
     const up = b.close >= b.open;
     const cx = Math.round(x + this.barW / 2) + 0.5;
+    const hasWick = b.high > Math.max(b.open, b.close) || b.low < Math.min(b.open, b.close);
+    const bw = Math.max(1, this.barW * 0.7);
+    const ya = y(Math.max(b.open, b.close));
+    const yb = y(Math.min(b.open, b.close));
+    const top = Math.min(ya, yb);
+    const h = Math.max(1, Math.abs(yb - ya));
+    // Over the liquidity heatmap: a dark halo and a thicker wick so the candles stay readable on bright heat.
+    const halo = this.opts.heatmap;
+    if (halo) {
+      g.strokeStyle = g.fillStyle = 'rgba(0,0,0,0.9)';
+      if (hasWick) {
+        g.lineWidth = 4;
+        g.beginPath();
+        g.moveTo(cx, y(b.high) - 1);
+        g.lineTo(cx, y(b.low) + 1);
+        g.stroke();
+      }
+      g.fillRect(cx - bw / 2 - 1.5, top - 1.5, bw + 3, h + 3);
+    }
     g.strokeStyle = g.fillStyle = up ? C.up : C.down;
-    if (b.high > Math.max(b.open, b.close) || b.low < Math.min(b.open, b.close)) {
+    if (hasWick) {
+      g.lineWidth = halo ? 2 : 1;
       g.beginPath();
       g.moveTo(cx, y(b.high));
       g.lineTo(cx, y(b.low));
       g.stroke();
+      g.lineWidth = 1;
     }
-    const bw = Math.max(1, this.barW * 0.7);
-    const ya = y(Math.max(b.open, b.close));
-    const yb = y(Math.min(b.open, b.close));
-    g.fillRect(cx - bw / 2, Math.min(ya, yb), bw, Math.max(1, Math.abs(yb - ya)));
+    g.fillRect(cx - bw / 2, top, bw, h);
   }
 
   /** A candle-history bar in footprint mode: plain candle, dimmed, with a ≈ mark (no per-price data exists for it). */

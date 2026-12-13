@@ -41,6 +41,8 @@ export interface HeatmapDrawOptions {
   maxDotRadius?: number;
   /** Force the Canvas 2D path. */
   forceCpu?: boolean;
+  /** Colour ramp. Default 'classic'. */
+  palette?: HeatPalette;
 }
 
 export interface HeatmapLayerStats {
@@ -69,20 +71,34 @@ export const HEAT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
   [255, 255, 255],
 ];
 
+/** Bookmap-style palette: thin liquidity dark navy / blue, building liquidity cyan, large walls yellow → orange → red. */
+export const BOOKMAP_STOPS: ReadonlyArray<readonly [number, number, number]> = [
+  [6, 22, 48],
+  [12, 62, 120],
+  [24, 120, 190],
+  [80, 190, 230],
+  [250, 240, 120],
+  [255, 170, 30],
+  [240, 40, 20],
+];
+
+export type HeatPalette = 'classic' | 'bookmap';
+
 /** 256-entry RGBA ramp (non-premultiplied). Alpha fades in over the bottom of the range so thin liquidity stays subtle. */
-export function buildRamp(opacity = 0.9): Uint8Array {
+export function buildRamp(opacity = 0.9, palette: HeatPalette = 'classic'): Uint8Array {
+  const STOPS = palette === 'bookmap' ? BOOKMAP_STOPS : HEAT_STOPS;
   const out = new Uint8Array(256 * 4);
   for (let i = 0; i < 256; i++) {
     const t = i / 255;
-    const x = Math.min(0.9999, t) * (HEAT_STOPS.length - 1);
+    const x = Math.min(0.9999, t) * (STOPS.length - 1);
     const s = Math.floor(x);
     const f = x - s;
-    const a = HEAT_STOPS[s];
-    const b = HEAT_STOPS[s + 1];
+    const a = STOPS[s];
+    const b = STOPS[s + 1];
     out[i * 4] = Math.round(a[0] + (b[0] - a[0]) * f);
     out[i * 4 + 1] = Math.round(a[1] + (b[1] - a[1]) * f);
     out[i * 4 + 2] = Math.round(a[2] + (b[2] - a[2]) * f);
-    out[i * 4 + 3] = i === 0 ? 0 : Math.round(255 * opacity * Math.min(1, 0.35 + t * 4));
+    out[i * 4 + 3] = i === 0 ? 0 : Math.round(255 * opacity * (palette === 'bookmap' ? 1 : Math.min(1, 0.35 + t * 4)));
   }
   return out;
 }
@@ -128,7 +144,7 @@ interface GlState {
   maxTex: number;
   texW: number;
   texH: number;
-  rampOpacity: number;
+  rampKey: string;
   lost: boolean;
 }
 
@@ -163,6 +179,7 @@ export class HeatmapLayer {
   private cpuImg: ImageData | null = null;
   private lut = new Uint32Array(1024);
   private lutKey = '';
+  private palette: HeatPalette = 'classic';
   private scale = 0;
   private scaleAt = -Infinity;
   private scaleKey = '';
@@ -199,6 +216,7 @@ export class HeatmapLayer {
     const mode = opts.mode ?? 'avg';
     const gamma = opts.gamma ?? 0.6;
     const opacity = opts.opacity ?? 0.9;
+    this.palette = opts.palette ?? 'classic';
     const wPx = view.x1 - view.x0;
     const hPx = view.yBottom - view.yTop;
     const span = view.t1 - view.t0;
@@ -377,7 +395,7 @@ export class HeatmapLayer {
         maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
         texW: 0,
         texH: 0,
-        rampOpacity: -1,
+        rampKey: '',
         lost: false,
       };
       canvas.addEventListener('webglcontextlost', (e) => {
@@ -433,9 +451,9 @@ export class HeatmapLayer {
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, st.rampTex);
-    if (st.rampOpacity !== opacity) {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildRamp(opacity));
-      st.rampOpacity = opacity;
+    if (st.rampKey !== `${opacity}|${this.palette}`) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildRamp(opacity, this.palette));
+      st.rampKey = `${opacity}|${this.palette}`;
     }
 
     const dpr = (globalThis as { devicePixelRatio?: number }).devicePixelRatio || 1;
@@ -487,9 +505,9 @@ export class HeatmapLayer {
     if (typeof document === 'undefined') return;
     c.dirty.length = 0;
     c.gpuStale = true; // the GPU path (if it comes back) must re-upload everything
-    const lutKey = `${gamma}|${opacity}`;
+    const lutKey = `${gamma}|${opacity}|${this.palette}`;
     if (lutKey !== this.lutKey) {
-      const ramp = buildRamp(opacity);
+      const ramp = buildRamp(opacity, this.palette);
       for (let i = 0; i < 1024; i++) {
         const t = i === 0 ? 0 : Math.pow(i / 1023, gamma);
         const ri = i === 0 ? 0 : Math.max(1, Math.min(255, Math.round(t * 255)));

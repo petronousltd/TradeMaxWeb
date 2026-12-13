@@ -963,6 +963,8 @@ import { mountStopTrackerPro } from './ui/stopTrackerProMount';
 mountStopTrackerPro({ app, chart });
 import { mountFairLiquidity } from './ui/fairLiquidityMount';
 mountFairLiquidity({ app, chart });
+import { mountHeatmapSettings } from './ui/heatmapSettingsMount';
+mountHeatmapSettings({ app, chart });
 import { mountPatternTrader } from './ui/patternTraderMount';
 mountPatternTrader({ app, chart });
 lazyMounts.push(import('./ui/liquidityScanMount').then((m) => m.mountLiquidityScan({ app })));
