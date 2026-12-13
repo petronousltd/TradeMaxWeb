@@ -622,7 +622,7 @@ ${recent ? `<table class="szs-t"><tr><th>Session</th><th>Side</th><th>Entry</th>
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="szsModelBtn" title="SZS Model (Story · Zone · Strat): session bias from the previous daily + 4H candle, daily / 4H body support &amp; resistance, and the intra-session range breakout → dip → stop-order entry with a 1:1 target. Click again to remove; right-click for settings."><span>📖</span>SZS Model</button></div>' +
+      '<div class="rrow"><button class="rbig" id="szsModelBtn" title="SZS: session bias, zones and breakout entry. Right-click: settings."><span>📖</span>SZS Model</button></div>' +
       '<div class="rcap">SZS Model</div>';
     pane.append(group);
     btn = group.querySelector('#szsModelBtn');

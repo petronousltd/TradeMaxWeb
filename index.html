@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="tm-booting">
   <head>
     <meta charset="UTF-8" />
     <!-- No remote or inline scripts: an HTML-injection bug cannot load code into the page that holds the trading API. unsafe-eval is for user-compiled custom indicators. -->
@@ -15,9 +15,10 @@
     <link rel="apple-touch-icon" href="./icon-192.png" />
   </head>
   <body>
+    <div id="tmBoot" role="progressbar" aria-label="Loading TradeMax"><div class="tmb-card"><div class="tmb-logo"><i class="tmb-ring"></i><img src="./logo.svg" alt="" width="56" height="56" /></div><div class="tmb-word"><b>Trade</b><i>Max</i></div><div class="tmb-candles" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><div class="tmb-bar"><span></span></div><div class="tmb-msg">Loading your workspace…</div></div></div>
     <header class="ribbon" id="ribbon">
       <div class="ribbonTop">
-        <div class="brand tm-brand"><i class="tm-logo"><img src="./logo.svg" alt="" width="24" height="24" /></i><span class="tm-word"><b class="tm-trade">Trade</b><b class="tm-max">Max</b></span><small class="poweredBy" title="TradeMax is powered by Petronous Ltd">Powered by Petronous Ltd</small></div>
+        <div class="brand tm-brand"><i class="tm-logo"><img src="./logo.svg" alt="" width="24" height="24" /></i><span class="tm-word"><b class="tm-trade">Trade</b><b class="tm-max">Max</b></span><small class="poweredBy" title="Powered by Petronous Ltd">Powered by Petronous Ltd</small></div>
         <nav class="rtabs" role="tablist">
           <button class="rtab" data-rtab="file">File</button>
           <button class="rtab active" data-rtab="home">Home</button>
@@ -25,18 +26,18 @@
           <button class="rtab" data-rtab="indicators">Indicators</button>
           <button class="rtab" data-rtab="drawing">Drawing</button>
           <button class="rtab" data-rtab="tradeR">Trade</button>
-          <button class="rtab" data-rtab="simTrades" title="Sim trades: quick-scalp simulator — set a $ stop loss and a $ target, auto-sized for the chart's asset (lots / perp / prop futures); paper only">Sim trades</button>
+          <button class="rtab" data-rtab="simTrades" title="Paper scalping: set a $ stop and $ target, auto-sized">Sim trades</button>
           <button class="rtab" data-rtab="analysis">Analysis</button>
           <button class="rtab" data-rtab="toolsR">Tools</button>
           <button class="rtab" data-rtab="view">View</button>
-          <button class="rtab" data-rtab="report" title="Backtest report: run strategies over many markets and dates, with account results, KPIs and comparisons">Report</button>
-          <button class="rtab" data-rtab="tradmax" title="TradMax: TradeMax’s own strategies by trading style, with rules checkers, settings, scanners and results on real history">TradMax</button>
-          <button class="rtab" data-rtab="news" title="News: the economic-calendar impact desk — releases, measured reactions on your asset, traps, forecasts, statistics, and news zones on the chart">News</button>
-          <button class="rtab" data-rtab="stats" title="Stats: the no-chart desk — who is positioned (COT), who is trading (tape by participant), VPIN toxicity, regime, PSR-weighted models and the decision table">Stats</button>
-          <button class="rtab" data-rtab="ide" title="IDE: write, test and debug your own indicators and strategies (TMScript, JavaScript, Pine import), with lessons, app tours and Kumo AI">IDE</button>
+          <button class="rtab" data-rtab="report" title="Backtest strategies across markets and dates">Report</button>
+          <button class="rtab" data-rtab="tradmax" title="Built-in strategies with rule checks, scanners and results">TradMax</button>
+          <button class="rtab" data-rtab="news" title="Economic calendar and measured news reactions">News</button>
+          <button class="rtab" data-rtab="stats" title="Positioning (COT), tape by participant, VPIN, regime and models">Stats</button>
+          <button class="rtab" data-rtab="ide" title="Write and test your own indicators and strategies">IDE</button>
           <button class="rtab" data-rtab="help">Help</button>
         </nav>
-        <button class="rcollapse" id="ribbonCollapse" title="Collapse / expand the ribbon (Ctrl+F1)">⌃</button>
+        <button class="rcollapse" id="ribbonCollapse" title="Collapse or expand the ribbon (Ctrl+F1)">⌃</button>
         <div class="status" id="status">stopped</div>
       </div>
 
@@ -168,18 +169,18 @@
         </label>
         <label id="symbolWrap" hidden>Symbol
           <span class="symPick"><input id="symbol" value="BTCUSDT" size="14" placeholder="search…" /><button type="button" id="symDrop" title="Browse symbols">▾</button><div id="symList" class="symList" hidden></div></span>
-          <button type="button" id="openTv" title="Open this symbol in TradingView (your browser)">TV ↗</button>
+          <button type="button" id="openTv" title="Open this symbol in TradingView">TV ↗</button>
         </label>
         <label id="speedWrap">Speed
           <select id="speed"><option value="30">30×</option><option value="60" selected>60×</option><option value="180">180×</option><option value="600">600×</option></select>
         </label>
         <label id="fileWrap" hidden>File <input id="file" type="file" accept=".csv,.txt" /></label>
-        <label id="finnhubKeyWrap" hidden title="Free key from finnhub.io — stored only in this browser, sent only to Finnhub">Finnhub key <input id="finnhubKey" type="password" autocomplete="off" spellcheck="false" size="14" placeholder="API key" /></label>
-        <label id="alpacaKeyWrap" hidden title="Free paper-account keys from alpaca.markets — stored only in this browser, sent only to Alpaca">Alpaca <input id="alpacaKey" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="key ID" /> <input id="alpacaSecret" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="secret" /></label>
+        <label id="finnhubKeyWrap" hidden title="Finnhub API key. Stored locally, sent only to Finnhub.">Finnhub key <input id="finnhubKey" type="password" autocomplete="off" spellcheck="false" size="14" placeholder="API key" /></label>
+        <label id="alpacaKeyWrap" hidden title="Alpaca paper keys. Stored locally, sent only to Alpaca.">Alpaca <input id="alpacaKey" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="key ID" /> <input id="alpacaSecret" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="secret" /></label>
         </div><div class="rcap">Data feed</div></div>
         <div class="rgroup"><div class="rrow">
         <label>TF
-          <select id="tf" title="Bar timeframe. Seconds build from live trades; minutes and above also load venue history. Non-time bars close on activity (trades, volume, notional or net delta) and build from trades only."><optgroup label="Seconds"><option value="1000">1s</option><option value="5000">5s</option><option value="10000">10s</option><option value="15000">15s</option><option value="30000">30s</option></optgroup><optgroup label="Minutes"><option value="60000">1m</option><option value="120000">2m</option><option value="180000">3m</option><option value="300000" selected>5m</option><option value="600000">10m</option><option value="900000">15m</option><option value="1800000">30m</option><option value="2700000">45m</option></optgroup><optgroup label="Hours"><option value="3600000">1h</option><option value="7200000">2h</option><option value="10800000">3h</option><option value="14400000">4h</option><option value="21600000">6h</option><option value="28800000">8h</option><option value="43200000">12h</option></optgroup><optgroup label="Days · weeks · months"><option value="86400000">1D</option><option value="259200000">3D</option><option value="604800000">1W</option><option value="2629746000">1M</option></optgroup><optgroup label="Non-time bars (from trades)"><option value="bars:tick:100:1">100 ticks</option><option value="bars:tick:500:1">500 ticks</option><option value="bars:tick:1000:1">1000 ticks</option><option value="bars:tick:0:1">Tick ≈1m (auto)</option><option value="bars:volume:0:1">Volume ≈1m (auto)</option><option value="bars:volume:0:5">Volume ≈5m (auto)</option><option value="bars:dollar:0:1">Dollar ≈1m (auto)</option><option value="bars:dollar:0:5">Dollar ≈5m (auto)</option><option value="bars:imbalance:0:1">Imbalance ≈1m (auto)</option><option value="bars:imbalance:0:5">Imbalance ≈5m (auto)</option></optgroup></select>
+          <select id="tf" title="Bar timeframe. Seconds and non-time bars use live trades only."><optgroup label="Seconds"><option value="1000">1s</option><option value="5000">5s</option><option value="10000">10s</option><option value="15000">15s</option><option value="30000">30s</option></optgroup><optgroup label="Minutes"><option value="60000">1m</option><option value="120000">2m</option><option value="180000">3m</option><option value="300000" selected>5m</option><option value="600000">10m</option><option value="900000">15m</option><option value="1800000">30m</option><option value="2700000">45m</option></optgroup><optgroup label="Hours"><option value="3600000">1h</option><option value="7200000">2h</option><option value="10800000">3h</option><option value="14400000">4h</option><option value="21600000">6h</option><option value="28800000">8h</option><option value="43200000">12h</option></optgroup><optgroup label="Days · weeks · months"><option value="86400000">1D</option><option value="259200000">3D</option><option value="604800000">1W</option><option value="2629746000">1M</option></optgroup><optgroup label="Non-time bars (from trades)"><option value="bars:tick:100:1">100 ticks</option><option value="bars:tick:500:1">500 ticks</option><option value="bars:tick:1000:1">1000 ticks</option><option value="bars:tick:0:1">Tick ≈1m (auto)</option><option value="bars:volume:0:1">Volume ≈1m (auto)</option><option value="bars:volume:0:5">Volume ≈5m (auto)</option><option value="bars:dollar:0:1">Dollar ≈1m (auto)</option><option value="bars:dollar:0:5">Dollar ≈5m (auto)</option><option value="bars:imbalance:0:1">Imbalance ≈1m (auto)</option><option value="bars:imbalance:0:5">Imbalance ≈5m (auto)</option></optgroup></select>
         </label>
         <label>Row <input id="row" type="number" step="any" min="0" value="0" title="Price per footprint row (0 = auto)" style="width:64px" /></label>
         <label>Layout
@@ -219,16 +220,16 @@
         </div><div class="rcap">Order flow</div></div>
         <div class="rgroup"><div class="rcol2">
           <label><input type="checkbox" id="vwap" checked /> VWAP ±σ</label>
-          <label title="The previous session's value area high / low and POC (pVAH / pVAL / pPOC, dashed)"><input type="checkbox" id="prevVA" checked /> Prev. value area</label>
+          <label title="Previous session VAH, VAL and POC (dashed)"><input type="checkbox" id="prevVA" checked /> Prev. value area</label>
           <label><input type="checkbox" id="prints" /> Big prints / sweeps</label>
           <label><input type="checkbox" id="liqs" /> Liquidations</label>
-          <label title="Iceberg, stop-run and power-trade markers on the chart"><input type="checkbox" id="detMarks" /> Icebergs / stop runs</label>
-          <label title="Text next to chart markers (dots stay)"><input type="checkbox" id="markLabels" checked /> Marker labels</label>
+          <label title="Show iceberg, stop-run and power-trade markers"><input type="checkbox" id="detMarks" /> Icebergs / stop runs</label>
+          <label title="Show text next to chart markers"><input type="checkbox" id="markLabels" checked /> Marker labels</label>
         </div><div class="rcap">Institutional</div></div>
         <div class="rgroup"><div class="rcol2">
-          <label title="Estimated liquidation clusters (model, not observed data)"><input type="checkbox" id="liqEst" /> Liq levels (est.)</label>
-          <label title="Auto-Fib, harmonic and Elliott candidates (heuristic)"><input type="checkbox" id="patterns" /> Patterns</label>
-          <label title="The TM Creamer strategy's Fibonacci entry zone (0.705 / 0.786 / 0.886) on the current leg"><input type="checkbox" id="stratZone" /> Strategy zone</label>
+          <label title="Estimated liquidation clusters (modelled)"><input type="checkbox" id="liqEst" /> Liq levels (est.)</label>
+          <label title="Auto-Fib, harmonic and Elliott candidates"><input type="checkbox" id="patterns" /> Patterns</label>
+          <label title="TM Creamer Fib entry zone on the current leg"><input type="checkbox" id="stratZone" /> Strategy zone</label>
           <label><input type="checkbox" id="newsLines" checked /> News events</label>
         </div><div class="rcap">Models</div></div>
       </section>
@@ -278,7 +279,7 @@
       <!-- VIEW -->
       <section class="rpane" data-rpane="view" hidden>
         <div class="rgroup"><div class="rrow">
-          <button class="rbig" id="fullscreen" title="F11"><span>⛶</span>Full screen</button>
+          <button class="rbig" id="fullscreen" title="Full screen (F11)"><span>⛶</span>Full screen</button>
           <button class="rbig" id="toggleSide"><span>◨</span>Side panel</button>
           <button class="rbig" data-click="domMode"><span>🧊</span>DOM 2D / 3D</button>
         </div><div class="rcap">Window</div></div>
@@ -289,7 +290,7 @@
           <button class="rbig" data-layout="4"><span>⊞</span>4</button>
           <button class="rbig" data-layout="6" title="6 charts (3×2)"><span>⊞</span>6</button>
           <button class="rbig" data-layout="9" title="9 charts (3×3)"><span>⊞</span>9</button>
-          <button class="rbig" id="newChartWindow" title="Open another full chart window — its own feed, indicators, scanners and strategies. Drag it to any monitor; it reopens where you left it."><span>⧉</span>New window</button>
+          <button class="rbig" id="newChartWindow" title="Open another chart window"><span>⧉</span>New window</button>
         </div><div class="rcap">Layout (Ctrl+1…4)</div></div>
       </section>
 
@@ -373,7 +374,7 @@
           <div class="form"><label>Minutes before / after <span><input id="calBefore" type="number" value="5" style="width:44px" /> / <input id="calAfter" type="number" value="5" style="width:44px" /></span></label></div>
           <div id="calNext" class="crowd"></div>
           <div id="calList" class="crowd muted">Loading…</div>
-          <div class="muted">Data: ForexFactory weekly calendar (faireconomy.media) + actual values from the Nasdaq calendar; times shown in your local time.</div>
+          <div class="muted">Data: ForexFactory calendar + Nasdaq actuals. Times are local.</div>
         </div>
         <div class="panel tabPane scroll" id="tradeTab" hidden>
           <h3>Manual paper trading — ATM brackets</h3>
@@ -393,7 +394,7 @@
           </div>
           <div class="btnrow"><button id="btSaveTpl">Save template</button><button id="btDelTpl">Delete custom</button></div>
           <div id="btTplMsg" class="crowd"></div>
-          <div class="muted">Stops/targets are in price rows (the footprint row size). Partial targets, breakeven and trailing are managed automatically; fills are simulated on the live tape.</div>
+          <div class="muted">Stops and targets are in footprint rows. Partials, breakeven and trailing are automatic; fills are simulated.</div>
         </div>
         <div class="panel tabPane scroll" id="journalTab" hidden>
           <h3>Journal</h3>
@@ -451,7 +452,7 @@
         </div>
         <div class="panel tabPane scroll" id="optionsTab" hidden>
           <h3>Options · GEX (Deribit, free)</h3>
-          <div class="btnrow"><select id="optCcy"><option>BTC</option><option>ETH</option></select><button id="optLoad" class="primary">Load chain</button><button id="optApply" title="Set the strategy's gamma regime from spot vs. gamma flip">Use regime</button></div>
+          <div class="btnrow"><select id="optCcy"><option>BTC</option><option>ETH</option></select><button id="optLoad" class="primary">Load chain</button><button id="optApply" title="Set gamma regime from spot vs. gamma flip">Use regime</button></div>
           <label><span><input id="optLines" type="checkbox" checked /> Show walls / flip on chart</span></label>
           <div id="optSummary" class="crowd muted">Load the chain to compute call/put walls, gamma flip and max pain.</div>
           <canvas id="optGex" style="width:100%;height:220px"></canvas>
@@ -519,7 +520,7 @@
             <label>Report file <input id="cotFile" type="file" accept=".txt,.csv" /></label>
             <label>Market <select id="cotMarket"></select></label>
           </div>
-          <div id="cot" class="crowd muted">Download "Traders in Financial Futures – Futures Only" from cftc.gov (free) and load it here.</div>
+          <div id="cot" class="crowd muted">Load the CFTC "Traders in Financial Futures – Futures Only" file.</div>
         </div>
         <div class="panel tabPane" id="strategyTab">
           <h3>Strategy — TM Creamer process (paper)</h3>

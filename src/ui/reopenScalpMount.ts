@@ -528,7 +528,7 @@ ${recent ? `<table class="rs-t"><tr><th>Day</th><th>Reopen</th><th>Candle range 
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="reopenScalpBtn" title="Reopen Scalp (gold, 1-second chart): at the 18:00 New York reopen after the daily break, enter in the direction of the first explosive tick travel, add while it works (stop to the average), exit everything at once when it stalls or after 74 s; if it fails, cut within seconds and flip once; a second failure ends the day. Click again to remove; right-click for settings."><span>🔔</span>Reopen Scalp</button></div>' +
+      '<div class="rrow"><button class="rbig" id="reopenScalpBtn" title="Gold 18:00 NY reopen scalp (1s chart). Right-click: settings."><span>🔔</span>Reopen Scalp</button></div>' +
       '<div class="rcap">Reopen Scalp</div>';
     pane.append(group);
     btn = group.querySelector('#reopenScalpBtn');

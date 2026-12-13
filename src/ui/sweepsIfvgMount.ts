@@ -546,7 +546,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="sweepsIfvgBtn" title="Liquidity Sweeps + Inverse FVGs: swing-level sweeps (wick through, close back), fair value gaps that price closes through drawn from the original gap, and the sweep → IFVG trades with stop / target. Click again to remove; right-click for settings."><span>💧</span>Sweeps+IFVG</button></div>' +
+      '<div class="rrow"><button class="rbig" id="sweepsIfvgBtn" title="Liquidity sweeps and inverse FVG trades. Right-click: settings."><span>💧</span>Sweeps+IFVG</button></div>' +
       '<div class="rcap">Sweeps &amp; IFVGs</div>';
     pane.append(group);
     btn = group.querySelector('#sweepsIfvgBtn');

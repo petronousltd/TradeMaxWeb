@@ -630,7 +630,7 @@ ${recent ? `<table class="dv-t"><tr><th>Day</th><th>Side</th><th>Entry</th><th>S
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="driftVwapBtn" title="Drift VWAP Pullback: 15-minute VWAP from the 09:30 New York open; with price above a rising VWAP and ≥ 0.1 % up over the past hour, buy the first red candle at the next open (mirror for shorts); fixed stop, smaller target, 4 trades / 2 losses a day, flat 15:55. Includes the prop-firm pass simulation. Click again to remove; right-click for settings."><span>🧭</span>Drift VWAP</button></div>' +
+      '<div class="rrow"><button class="rbig" id="driftVwapBtn" title="Buy the first pullback to a rising session VWAP. Right-click: settings."><span>🧭</span>Drift VWAP</button></div>' +
       '<div class="rcap">Drift VWAP</div>';
     pane.append(group);
     btn = group.querySelector('#driftVwapBtn');

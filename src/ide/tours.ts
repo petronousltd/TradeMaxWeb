@@ -1,15 +1,22 @@
 /**
- * App tours: interactive lessons on TradeMax's own features. Each step spotlights a real control (opening
- * its ribbon tab or side-panel tab first), says what it does, and — for "try it" steps — waits until the
- * user clicks it. Progress is remembered; tours can be restarted any time from IDE → Learn → App tour.
+ * App tours: animated, guided walk-throughs of TradeMax itself. A glass backdrop dims the app and a rounded, glowing
+ * spotlight glides from control to control (opening the ribbon tab, side-panel tab or ⋯ More menu that holds it),
+ * with a glass card beside it: title, a sentence or two, progress, Back / Next / Skip and ← → Esc. Steps whose
+ * control is missing (admin-only items, modules not loaded) are skipped. Honours prefers-reduced-motion.
+ *
+ * APP_TOUR is the quick tour of the whole app (Home → App tour, and offered once on first run via offerTourOnce);
+ * the other TOURS are topic tours listed in IDE → App tour. Progress is remembered in localStorage.
+ * Styles live here (injected <style id="tour-style">), not in glass.css.
  */
 export interface TourStep {
-  /** CSS selector of the control to spotlight. */
-  sel: string;
+  /** CSS selector(s) of the control to spotlight; the first one found wins. None: a centred card. */
+  sel?: string | string[];
   title: string;
   text: string;
   /** Wait for the user to click the control before moving on. */
   tryIt?: boolean;
+  /** Ribbon tab (data-rtab) to open first, e.g. for a control that sits in that tab's ⋯ More menu. */
+  tab?: string;
 }
 export interface Tour {
   id: string;
@@ -17,8 +24,38 @@ export interface Tour {
   desc: string;
   steps: TourStep[];
 }
+export interface TourOptions {
+  /** Shows a "More tours" button on the last step. */
+  onMore?: () => void;
+}
 
+/** The quick tour of the whole app. */
+export const APP_TOUR: Tour = {
+  id: 'welcome',
+  title: 'Quick tour',
+  desc: 'A one-minute look at the main areas of TradeMax.',
+  steps: [
+    { title: 'Welcome to TradeMax', text: 'A one-minute look around. Use → and ← or the buttons below; Esc ends the tour.' },
+    { sel: '.rtabs', tab: 'home', title: 'Ribbon tabs', text: 'Every tool lives in these tabs: Home, Chart, Trade, Stats, Tools and more. Double-click a tab to fold the ribbon.' },
+    { sel: ['#cxBtn', '#feed'], tab: 'home', title: 'Connect a feed', text: 'Pick where prices come from (exchange, broker or file) and start streaming.' },
+    { sel: '.rpane[data-rpane="chartR"]', tab: 'chartR', title: 'Chart tab', text: 'Chart type, timeframe and display options for the chart below.' },
+    { sel: ['#charts', '#chart'], title: 'The chart', text: 'Candles with order flow on top. Scroll to zoom, drag to pan.' },
+    { sel: '.domPanel', title: 'DOM', text: 'Live depth of market: the resting orders at each price. 3D surface shows how depth changed over time.' },
+    { sel: '.side .tabs', title: 'Side panels', text: 'Strategy signals, order ticket, alerts, journal, backtest and more, one tab each.' },
+    { sel: '.rpane[data-rpane="tradeR"]', tab: 'tradeR', title: 'Trade tab', text: 'Orders, positions and accounts. Try ideas on paper first.' },
+    { sel: '#stOpenBtn', tab: 'stats', title: 'Stats desk', text: 'The no-chart desk: who is positioned, who is trading, toxicity and regime in one view.' },
+    { sel: '#fgBtn', tab: 'stats', title: 'Flow Globe', text: 'A live 3D globe of where orders trade right now: whales, liquidations and market sessions.' },
+    { sel: '.rpane[data-rpane="toolsR"]', tab: 'toolsR', title: 'Tools tab', text: 'Notifications, network checks, risk and other utilities.' },
+    { sel: '#vendorConnections', title: 'Tools → Connections', text: 'Add your own data vendors and broker accounts here, then choose them in Home → Connect.' },
+    { sel: ['.domPanel .mini-popbtn', '.mini-popbtn', '.mini-hpop'], title: 'Mini windows', text: '⧉ opens a panel in its own mini window. Drag any popup by its header to move it.' },
+    { sel: '.rtab[data-rtab="help"]', title: 'Help', text: 'Shortcuts, lessons and docs. Replay this tour any time from Home → App tour.' },
+    { title: 'You’re set', text: 'That’s the tour. Connect a feed and start exploring.' },
+  ],
+};
+
+/** Topic tours (IDE → App tour), the quick tour first. */
 export const TOURS: Tour[] = [
+  APP_TOUR,
   {
     id: 'start',
     title: 'Getting started: data on the chart',
@@ -122,6 +159,7 @@ export const TOURS: Tour[] = [
 ];
 
 const KEY = 'trademax.ide.tours.v1';
+const OFFER_KEY = 'trademax.tour.offered.v1';
 export function toursDone(): string[] {
   try {
     return JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[];
@@ -137,126 +175,507 @@ function markDone(id: string) {
   }
 }
 
-/** Makes an element reachable: opens the ribbon tab / side tab that contains it. */
-function reveal(el: HTMLElement): void {
-  const pane = el.closest<HTMLElement>('.rpane');
-  if (pane?.hidden && pane.dataset.rpane) document.querySelector<HTMLElement>(`.rtab[data-rtab="${pane.dataset.rpane}"]`)?.click();
-  document.getElementById('ribbon')?.classList.remove('collapsed');
-  for (let p = el.parentElement; p; p = p.parentElement) {
-    if (p.id && p.hidden) document.querySelector<HTMLElement>(`.tab[data-tab="${p.id}"]`)?.click();
-  }
-  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-}
-const visible = (el: HTMLElement | null): el is HTMLElement => {
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sels = (s: TourStep) => (s.sel === undefined ? [] : Array.isArray(s.sel) ? s.sel : [s.sel]);
+const visible = (el: Element | null | undefined): el is HTMLElement => {
   if (!el) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 };
+/** First matching element (visible one preferred) of the step's selectors. */
+function find(s: TourStep): HTMLElement | null {
+  let any: HTMLElement | null = null;
+  for (const q of sels(s)) {
+    let els: HTMLElement[] = [];
+    try {
+      els = [...document.querySelectorAll<HTMLElement>(q)];
+    } catch {
+      continue;
+    }
+    const v = els.find(visible);
+    if (v) return v;
+    any ??= els[0] ?? null;
+  }
+  return any;
+}
+const clickRibbonTab = (id: string) => {
+  const t = document.querySelector<HTMLElement>(`.rtab[data-rtab="${id}"]`);
+  if (t && !t.classList.contains('active')) t.click();
+};
+
+/** Makes an element reachable: opens its ribbon tab, side-panel tab or ⋯ More menu. Returns an undo for the menu. */
+function reveal(el: HTMLElement, s: TourStep): () => void {
+  document.getElementById('ribbon')?.classList.remove('collapsed');
+  const menu = el.closest<HTMLElement>('.rfit-menu');
+  let pane = el.closest<HTMLElement>('.rpane');
+  if (!pane && s.tab) pane = document.querySelector<HTMLElement>(`.rpane[data-rpane="${s.tab}"]`);
+  if (!pane && menu) pane = document.querySelectorAll<HTMLElement>('.rpane')[[...document.querySelectorAll('.rfit-menu')].indexOf(menu)] ?? null;
+  if (s.tab) clickRibbonTab(s.tab);
+  else if (pane?.hidden && pane.dataset.rpane) clickRibbonTab(pane.dataset.rpane);
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (p.id && p.hidden) document.querySelector<HTMLElement>(`.tab[data-tab="${p.id}"]`)?.click();
+  }
+  let undo = () => {};
+  if (menu?.hidden && pane) {
+    const btn = pane.querySelector<HTMLElement>('.rfit-btn');
+    btn?.click();
+    undo = () => {
+      if (!menu.hidden) btn?.click();
+    };
+  }
+  try {
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  } catch {
+    /* old engines */
+  }
+  return undo;
+}
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+const PAD = 6;
+const GLIDE_MS = 460;
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const lerp = (a: Box, b: Box, t: number): Box => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, w: a.w + (b.w - a.w) * t, h: a.h + (b.h - a.h) * t });
+const same = (a: Box, b: Box) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.w - b.w) < 1 && Math.abs(a.h - b.h) < 1;
+/** The spotlight box of an element (padded, clipped to the window), or a zero box in the middle for centred steps. */
+function boxOf(el: HTMLElement | null): Box {
+  const W = innerWidth;
+  const H = innerHeight;
+  if (!visible(el)) return { x: W / 2, y: H / 2.4, w: 0, h: 0 };
+  const r = el.getBoundingClientRect();
+  const x0 = Math.max(2, r.left - PAD);
+  const y0 = Math.max(2, r.top - PAD);
+  const x1 = Math.min(W - 2, r.right + PAD);
+  const y1 = Math.min(H - 2, r.bottom + PAD);
+  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+/** SVG path of a rounded rectangle. */
+function rrect(b: Box, rad: number): string {
+  const r = Math.max(0, Math.min(rad, b.w / 2, b.h / 2));
+  const { x, y, w, h } = b;
+  return `M${x + r},${y}H${x + w - r}A${r},${r} 0 0 1 ${x + w},${y + r}V${y + h - r}A${r},${r} 0 0 1 ${x + w - r},${y + h}H${x + r}A${r},${r} 0 0 1 ${x},${y + h - r}V${y + r}A${r},${r} 0 0 1 ${x + r},${y}Z`;
+}
+
+function ensureStyle(): void {
+  if (document.getElementById('tour-style')) return;
+  const st = document.createElement('style');
+  st.id = 'tour-style';
+  st.textContent = STYLE;
+  document.head.append(st);
+}
 
 let active: { stop: () => void } | undefined;
+/** True while a tour runs. */
+export const tourRunning = () => !!active;
 
 /** Runs a tour; `onEnd` gets true when every step was seen. */
-export function runTour(tour: Tour, onEnd?: (finished: boolean) => void): void {
+export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: TourOptions = {}): void {
   active?.stop();
-  let k = 0;
+  ensureStyle();
+  // Steps whose control does not exist at all (admin-only, module not loaded) are left out up front; a control
+  // that exists but cannot be shown is skipped when reached.
+  const steps = tour.steps.filter((s) => !s.sel || find(s));
+  if (!steps.length) return onEnd?.(false);
+  const restore = !steps.some((s) => s.tryIt);
+  const startRibbon = document.querySelector<HTMLElement>('.rtab.active')?.dataset.rtab;
+  const startSide = document.querySelector<HTMLElement>('.side .tab.active')?.dataset.tab;
+  const focusBack = document.activeElement as HTMLElement | null;
+
   const root = document.createElement('div');
-  root.className = 'tour-root';
-  root.innerHTML = '<div class="tour-dim t"></div><div class="tour-dim l"></div><div class="tour-dim r"></div><div class="tour-dim b"></div><div class="tour-ring"></div><div class="tour-bubble"></div>';
+  root.className = 'tt-root';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', tour.title);
+  root.innerHTML =
+    '<div class="tt-glass"></div><div class="tt-block"></div><div class="tt-block"></div><div class="tt-block"></div><div class="tt-block"></div><div class="tt-block tt-hole"></div>' +
+    '<div class="tt-spot"></div><div class="tt-card" tabindex="-1"></div><div class="tt-live" aria-live="polite"></div>';
   document.body.append(root);
-  const bubble = root.querySelector<HTMLElement>('.tour-bubble')!;
-  const ring = root.querySelector<HTMLElement>('.tour-ring')!;
-  const dims = [...root.querySelectorAll<HTMLElement>('.tour-dim')];
+  const glass = root.querySelector<HTMLElement>('.tt-glass')!;
+  const blocks = [...root.querySelectorAll<HTMLElement>('.tt-block')];
+  const spot = root.querySelector<HTMLElement>('.tt-spot')!;
+  const card = root.querySelector<HTMLElement>('.tt-card')!;
+  const live = root.querySelector<HTMLElement>('.tt-live')!;
+
+  let k = 0;
+  let dir = 1;
+  let token = 0;
+  let ended = false;
   let target: HTMLElement | null = null;
+  let cur: Box | undefined;
+  let to: Box = boxOf(null);
+  let raf = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let undoReveal = () => {};
   let unlisten = () => {};
-  const place = () => {
-    const r = visible(target) ? target!.getBoundingClientRect() : undefined;
+  let barW = 0;
+
+  /** Draws the backdrop hole, the click blockers and the glowing ring for box `b`. */
+  const draw = (b: Box) => {
     const W = innerWidth;
     const H = innerHeight;
-    if (!r) {
-      dims.forEach((d, i) => Object.assign(d.style, i === 0 ? { left: '0', top: '0', width: `${W}px`, height: `${H}px` } : { width: '0', height: '0' }));
-      ring.style.display = 'none';
-      Object.assign(bubble.style, { left: `${W / 2 - 180}px`, top: `${H / 3}px` });
+    const hole = b.w >= 1 && b.h >= 1;
+    const rad = Math.min(12, b.h / 2);
+    glass.style.clipPath = `path(evenodd, 'M0,0H${W}V${H}H0Z${hole ? rrect(b, rad) : ''}')`;
+    const set = (el: HTMLElement, x: number, y: number, w: number, h: number) => Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${Math.max(0, w)}px`, height: `${Math.max(0, h)}px` });
+    set(blocks[0], 0, 0, W, b.y);
+    set(blocks[1], 0, b.y, b.x, b.h);
+    set(blocks[2], b.x + b.w, b.y, W - b.x - b.w, b.h);
+    set(blocks[3], 0, b.y + b.h, W, H - b.y - b.h);
+    set(blocks[4], b.x, b.y, b.w, b.h);
+    set(spot, b.x, b.y, b.w, b.h);
+    spot.style.borderRadius = `${rad}px`;
+    spot.classList.toggle('tt-off', !hole || b.w < 8);
+  };
+  /** Moves the spotlight to `b`, gliding unless reduced motion or `snap`. */
+  const moveTo = (b: Box, snap = false) => {
+    to = b;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    if (snap || !cur || reducedMotion()) {
+      cur = b;
+      draw(b);
       return;
     }
-    const p = 6;
-    const x0 = Math.max(0, r.left - p);
-    const y0 = Math.max(0, r.top - p);
-    const x1 = Math.min(W, r.right + p);
-    const y1 = Math.min(H, r.bottom + p);
-    Object.assign(dims[0].style, { left: '0', top: '0', width: `${W}px`, height: `${y0}px` });
-    Object.assign(dims[1].style, { left: '0', top: `${y0}px`, width: `${x0}px`, height: `${y1 - y0}px` });
-    Object.assign(dims[2].style, { left: `${x1}px`, top: `${y0}px`, width: `${W - x1}px`, height: `${y1 - y0}px` });
-    Object.assign(dims[3].style, { left: '0', top: `${y1}px`, width: `${W}px`, height: `${H - y1}px` });
-    Object.assign(ring.style, { display: 'block', left: `${x0}px`, top: `${y0}px`, width: `${x1 - x0}px`, height: `${y1 - y0}px` });
-    const bw = 360;
-    const below = y1 + 12 + 190 < H;
-    Object.assign(bubble.style, { left: `${Math.max(8, Math.min(W - bw - 8, x0))}px`, top: below ? `${y1 + 12}px` : `${Math.max(8, y0 - 12 - bubble.offsetHeight)}px` });
+    const from = cur;
+    const t0 = performance.now();
+    const frame = (now: number) => {
+      const p = Math.min(1, (now - t0) / GLIDE_MS);
+      cur = lerp(from, b, ease(p));
+      draw(cur);
+      raf = p < 1 ? requestAnimationFrame(frame) : 0;
+    };
+    raf = requestAnimationFrame(frame);
   };
-  // The delayed render below must not outlive the step (Next pressed fast) or the tour (onEnd fired twice).
-  let showTimer: ReturnType<typeof setTimeout> | undefined;
-  let ended = false;
+  /** Puts the card beside the (final) spotlight box: below, above, right, left, else centred. */
+  const placeCard = (glide: boolean) => {
+    const W = innerWidth;
+    const H = innerHeight;
+    const cw = card.offsetWidth || 340;
+    const ch = card.offsetHeight || 180;
+    const g = 14;
+    const b = to;
+    let x: number;
+    let y: number;
+    const clampX = (v: number) => Math.max(12, Math.min(W - cw - 12, v));
+    const clampY = (v: number) => Math.max(12, Math.min(H - ch - 12, v));
+    if (b.w < 1) {
+      x = (W - cw) / 2;
+      y = Math.max(12, (H - ch) / 2.4);
+    } else if (b.y + b.h + g + ch <= H - 8) {
+      x = clampX(b.x + b.w / 2 - cw / 2);
+      y = b.y + b.h + g;
+    } else if (b.y - g - ch >= 8) {
+      x = clampX(b.x + b.w / 2 - cw / 2);
+      y = b.y - g - ch;
+    } else if (b.x + b.w + g + cw <= W - 8) {
+      x = b.x + b.w + g;
+      y = clampY(b.y + b.h / 2 - ch / 2);
+    } else if (b.x - g - cw >= 8) {
+      x = b.x - g - cw;
+      y = clampY(b.y + b.h / 2 - ch / 2);
+    } else {
+      // The target fills the window (e.g. the chart): float the card inside it, bottom right.
+      x = W - cw - 24;
+      y = H - ch - 24;
+    }
+    card.classList.toggle('tt-glide', glide && !reducedMotion());
+    card.style.left = `${Math.round(x)}px`;
+    card.style.top = `${Math.round(y)}px`;
+  };
+
+  const render = () => {
+    const s = steps[k];
+    const last = k === steps.length - 1;
+    const pct = ((k + 1) / steps.length) * 100;
+    const dots =
+      steps.length <= 18 ? `<div class="tt-dots">${steps.map((_, i) => `<button data-j="${i}" class="${i === k ? 'on' : i < k ? 'done' : ''}" aria-label="Step ${i + 1}"></button>`).join('')}</div>` : '';
+    const check = last && !s.sel ? '<svg class="tt-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l7 7 15-16"/></svg>' : '';
+    card.innerHTML =
+      `${check}<div class="tt-top"><span class="tt-kicker">${esc(tour.title)}</span><span class="tt-count">${k + 1} / ${steps.length}</span></div>` +
+      `<h4>${esc(s.title)}</h4><p>${esc(s.text)}</p>${s.tryIt && visible(target) ? '<p class="tt-try">Try it: click the highlighted control.</p>' : ''}` +
+      `<div class="tt-bar"><i style="width:${barW}%"></i></div>${dots}` +
+      `<div class="tt-btns">${last ? '' : '<button data-t="skip" class="tt-ghost">Skip</button>'}<span></span>${opts.onMore && last ? '<button data-t="more">More tours</button>' : ''}${k ? '<button data-t="back">Back</button>' : ''}<button data-t="next" class="tt-go">${last ? 'Done' : 'Next'}</button></div>`;
+    card.classList.remove('tt-in');
+    void card.offsetWidth;
+    card.classList.add('tt-in');
+    const bar = card.querySelector<HTMLElement>('.tt-bar i')!;
+    requestAnimationFrame(() => (bar.style.width = `${pct}%`));
+    barW = pct;
+    live.textContent = `${s.title}. ${s.text}`;
+  };
+
   const show = () => {
+    const my = ++token;
     unlisten();
-    clearTimeout(showTimer);
-    const s = tour.steps[k];
-    target = document.querySelector<HTMLElement>(s.sel);
-    if (target) reveal(target);
-    // Re-query after the tab switch (some panes render on open).
-    showTimer = setTimeout(() => {
-      if (ended) return;
-      target = document.querySelector<HTMLElement>(s.sel);
-      const ok = visible(target);
-      bubble.innerHTML = `<div class="tour-step">${tour.title} · ${k + 1} / ${tour.steps.length}</div><h4>${s.title}</h4><p>${s.text}</p>${!ok ? '<p class="tour-miss">This control is not visible in your current layout — it may be inside a collapsed group or another chart window.</p>' : s.tryIt ? '<p class="tour-try">👉 Try it: click the highlighted control.</p>' : ''}<div class="tour-btns"><button data-t="skip">End tour</button><span></span>${k ? '<button data-t="back">Back</button>' : ''}<button data-t="next" class="tour-go">${k === tour.steps.length - 1 ? 'Finish' : 'Next'}</button></div>`;
-      place();
-      if (ok && s.tryIt) {
-        const el = target!;
-        const h = () => setTimeout(() => go(1), 250);
-        el.addEventListener('click', h, { once: true });
-        unlisten = () => el.removeEventListener('click', h);
-      }
-    }, 120);
+    unlisten = () => {};
+    undoReveal();
+    undoReveal = () => {};
+    clearTimeout(timer);
+    const s = steps[k];
+    target = s.sel ? find(s) : null;
+    if (target) undoReveal = reveal(target, s);
+    else if (s.tab) clickRibbonTab(s.tab);
+    // Wait for the tab switch / render / scroll, then look again (some panes render on open).
+    timer = setTimeout(
+      () => {
+        if (ended || my !== token) return;
+        target = s.sel ? find(s) : null;
+        if (s.sel && !visible(target)) {
+          // Cannot be shown here: skip it in the direction of travel.
+          const n = k + dir;
+          if (n >= steps.length) return end(true);
+          if (n < 0) {
+            dir = 1;
+            return go(1);
+          }
+          k = n;
+          return show();
+        }
+        render();
+        moveTo(boxOf(target));
+        placeCard(true);
+        card.focus({ preventScroll: true });
+        blocks[4].style.pointerEvents = s.tryIt ? 'none' : 'auto';
+        if (target && s.tryIt) {
+          const el = target;
+          const h = () => setTimeout(() => go(1), 250);
+          el.addEventListener('click', h, { once: true });
+          unlisten = () => el.removeEventListener('click', h);
+        }
+      },
+      s.sel || s.tab ? 160 : 0,
+    );
+  };
+  const go = (d: number) => {
+    if (ended) return;
+    const n = k + d;
+    if (n >= steps.length) return end(true);
+    if (n < 0) return;
+    dir = d >= 0 ? 1 : -1;
+    k = n;
+    show();
+  };
+  const jump = (i: number) => {
+    if (ended || i === k || i < 0 || i >= steps.length) return;
+    dir = i > k ? 1 : -1;
+    k = i;
+    show();
   };
   const end = (finished: boolean) => {
     if (ended) return;
     ended = true;
-    clearTimeout(showTimer);
+    token++;
+    clearTimeout(timer);
+    clearInterval(watch);
+    cancelAnimationFrame(raf);
     unlisten();
-    removeEventListener('resize', place);
+    undoReveal();
+    removeEventListener('resize', onResize);
+    removeEventListener('scroll', onScroll, true);
     removeEventListener('keydown', key, true);
-    root.remove();
     active = undefined;
+    if (restore) {
+      if (startRibbon) clickRibbonTab(startRibbon);
+      if (startSide) {
+        const t = document.querySelector<HTMLElement>(`.side .tab[data-tab="${startSide}"]`);
+        if (t && !t.classList.contains('active')) t.click();
+      }
+    }
     if (finished) markDone(tour.id);
+    const done = () => root.remove();
+    if (reducedMotion()) done();
+    else {
+      root.classList.add('tt-out');
+      setTimeout(done, 240);
+    }
+    try {
+      focusBack?.focus?.({ preventScroll: true });
+    } catch {
+      /* element gone */
+    }
     onEnd?.(finished);
   };
-  const go = (d: number) => {
+
+  /** Modules re-render their controls: when the spotlit element went away, look the step's control up again. */
+  const refind = () => {
+    const s = steps[k];
+    if (s.sel && !visible(target)) {
+      const t = find(s);
+      if (visible(t)) target = t;
+    }
+    return target;
+  };
+  const onResize = () => {
     if (ended) return;
-    k += d;
-    if (k >= tour.steps.length) return end(true);
-    if (k < 0) k = 0;
-    show();
+    refind();
+    moveTo(boxOf(target), true);
+    placeCard(false);
   };
+  const onScroll = (e: Event) => {
+    if (ended || (e.target instanceof Node && root.contains(e.target))) return;
+    if (steps[k].sel && !visible(refind())) return;
+    const b = boxOf(target);
+    if (!raf && !same(b, to)) {
+      moveTo(b, true);
+      placeCard(false);
+    }
+  };
+  // Layout shifts (a pane that renders late, smooth scrolling): follow the target.
+  const watch = setInterval(() => {
+    if (ended || raf || !target || !visible(refind())) return;
+    const b = boxOf(target);
+    if (!same(b, to)) {
+      moveTo(b);
+      placeCard(true);
+    }
+  }, 300);
   const key = (e: KeyboardEvent) => {
+    const typing = e.target instanceof HTMLElement && !root.contains(e.target) && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
     if (e.key === 'Escape') end(false);
-    else if (e.key === 'ArrowRight') go(1);
+    else if (typing) return;
+    else if (e.key === 'ArrowRight' || (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement))) go(1);
     else if (e.key === 'ArrowLeft') go(-1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   };
-  bubble.addEventListener('click', (e) => {
-    const a = (e.target as HTMLElement).dataset.t;
+  card.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('button');
+    if (!b) return;
+    if (b.dataset.j !== undefined) return jump(Number(b.dataset.j));
+    const a = b.dataset.t;
     if (a === 'next') go(1);
     else if (a === 'back') go(-1);
     else if (a === 'skip') end(false);
+    else if (a === 'more') {
+      end(true);
+      opts.onMore?.();
+    }
   });
-  addEventListener('resize', place);
+  // A click on the dimmed app nudges the card instead of doing anything.
+  root.addEventListener('pointerdown', (e) => {
+    if (!(e.target as HTMLElement).classList.contains('tt-block')) return;
+    card.classList.remove('tt-nudge');
+    void card.offsetWidth;
+    card.classList.add('tt-nudge');
+  });
+  addEventListener('resize', onResize);
+  addEventListener('scroll', onScroll, true);
   addEventListener('keydown', key, true);
   active = { stop: () => end(false) };
+  cur = boxOf(null);
+  draw(cur);
   show();
 }
 
-export const TOUR_CSS = `.tour-root{position:fixed;inset:0;z-index:12000;pointer-events:none}
-.tour-dim{position:fixed;background:rgba(5,8,14,.62);pointer-events:auto}
-.tour-ring{position:fixed;border:2px solid #f2b705;border-radius:6px;box-shadow:0 0 0 4px rgba(242,183,5,.25),0 0 24px rgba(242,183,5,.5);pointer-events:none;animation:tourPulse 1.6s infinite}
-@keyframes tourPulse{50%{box-shadow:0 0 0 7px rgba(242,183,5,.12),0 0 30px rgba(242,183,5,.6)}}
-.tour-bubble{position:fixed;width:360px;background:#141a24;color:#e6edf3;border:1px solid #f2b705;border-radius:10px;padding:12px 14px;box-shadow:0 12px 40px #000a;pointer-events:auto;font:13px/1.45 Inter,system-ui,sans-serif}
-.tour-bubble h4{margin:2px 0 6px;font-size:15px}.tour-bubble p{margin:0 0 8px}.tour-step{color:#8b98a9;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
-.tour-try{color:#f2b705}.tour-miss{color:#ff9e80;font-size:12px}.tour-btns{display:flex;gap:6px;align-items:center}.tour-btns span{flex:1}
-.tour-btns button{background:transparent;border:1px solid #344054;color:#e6edf3;border-radius:5px;padding:4px 10px;cursor:pointer}.tour-btns .tour-go{background:#f2b705;color:#1a1205;border:0;font-weight:700}`;
+/** Starts the quick tour of the app. */
+export function runAppTour(onEnd?: (finished: boolean) => void, opts?: TourOptions): void {
+  runTour(APP_TOUR, onEnd, opts);
+}
+
+/**
+ * First run: once the app has booted, offers the quick tour in a small glass card (once per install, remembered in
+ * localStorage; never when the tour was already done).
+ */
+export function offerTourOnce(start: () => void = () => runAppTour()): void {
+  try {
+    if (localStorage.getItem(OFFER_KEY) || toursDone().includes(APP_TOUR.id)) return;
+  } catch {
+    return;
+  }
+  let tries = 0;
+  const tick = () => {
+    const booting = document.getElementById('tmBoot') || document.documentElement.classList.contains('tm-booting');
+    if ((booting || document.querySelector('dialog[open]')) && tries++ < 60) return void setTimeout(tick, 1000);
+    if (active || document.querySelector('.tt-offer')) return;
+    try {
+      localStorage.setItem(OFFER_KEY, String(Date.now()));
+    } catch {
+      /* storage unavailable */
+    }
+    ensureStyle();
+    const box = document.createElement('div');
+    box.className = 'tt-offer';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'App tour');
+    box.innerHTML =
+      '<div class="tt-offer-ic" aria-hidden="true">🧭</div><div class="tt-offer-tx"><b>New to TradeMax?</b><span>Take a one-minute tour of the main tools.</span></div>' +
+      '<div class="tt-offer-btns"><button data-o="no" class="tt-ghost">Not now</button><button data-o="go" class="tt-go">Start tour</button></div>';
+    document.body.append(box);
+    const close = () => {
+      box.classList.add('tt-out');
+      setTimeout(() => box.remove(), reducedMotion() ? 0 : 240);
+    };
+    box.addEventListener('click', (e) => {
+      const o = (e.target as HTMLElement).closest<HTMLElement>('[data-o]')?.dataset.o;
+      if (!o) return;
+      close();
+      if (o === 'go') start();
+    });
+    setTimeout(() => box.isConnected && close(), 30000);
+  };
+  setTimeout(tick, 2500);
+}
+
+const STYLE = `
+.tt-root{position:fixed;inset:0;z-index:2147483000;pointer-events:none;color:var(--text,#e8eaf0);font:13px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;animation:ttFade .3s ease both}
+.tt-root.tt-out{animation:ttFadeOut .24s ease both}
+.tt-glass{position:fixed;inset:0;pointer-events:none;background:radial-gradient(1100px 700px at 50% 35%,rgba(12,16,28,.48),rgba(3,5,10,.74));-webkit-backdrop-filter:blur(3px) saturate(120%);backdrop-filter:blur(3px) saturate(120%)}
+.tt-block{position:fixed;pointer-events:auto;background:transparent}
+.tt-spot{position:fixed;pointer-events:none;box-sizing:border-box;border:1.5px solid var(--accent,#f5b301);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent,#f5b301) 16%,transparent),0 0 28px 4px color-mix(in srgb,var(--accent,#f5b301) 34%,transparent),inset 0 0 18px color-mix(in srgb,var(--accent,#f5b301) 14%,transparent);transition:opacity .25s ease}
+.tt-spot::after{content:"";position:absolute;inset:-3px;border-radius:inherit;border:1.5px solid color-mix(in srgb,var(--accent,#f5b301) 60%,transparent);animation:ttPulse 1.9s cubic-bezier(.2,.7,.3,1) infinite}
+.tt-spot.tt-off{opacity:0}
+.tt-card{position:fixed;left:50%;top:40%;width:340px;max-width:calc(100vw - 24px);box-sizing:border-box;pointer-events:auto;outline:none;padding:14px 16px 12px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,.03) 38%,rgba(255,255,255,0) 62%),linear-gradient(135deg,color-mix(in srgb,var(--accent,#f5b301) 9%,transparent),transparent 45%),rgba(14,17,26,.80);
+  border:1px solid rgba(255,255,255,.12);box-shadow:0 24px 64px rgba(0,0,0,.55),0 2px 10px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14);-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%)}
+.tt-card.tt-glide{transition:left .46s cubic-bezier(.65,0,.35,1),top .46s cubic-bezier(.65,0,.35,1)}
+.tt-card.tt-in>*{animation:ttRise .42s cubic-bezier(.2,.8,.2,1) both}
+.tt-card.tt-in>:nth-child(2){animation-delay:.03s}.tt-card.tt-in>:nth-child(3){animation-delay:.06s}.tt-card.tt-in>:nth-child(4){animation-delay:.09s}.tt-card.tt-in>:nth-child(n+5){animation-delay:.12s}
+.tt-card.tt-nudge{animation:ttNudge .36s ease}
+.tt-top{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+.tt-kicker{flex:1;color:var(--accent,#f5b301);font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.tt-count{color:var(--muted,#8f97a8);font-size:11px;font-variant-numeric:tabular-nums}
+.tt-card h4{margin:2px 0 4px;font-size:16px;font-weight:700;letter-spacing:-.01em;color:var(--text,#e8eaf0)}
+.tt-card p{margin:0 0 10px;color:color-mix(in srgb,var(--text,#e8eaf0) 82%,var(--muted,#8f97a8))}
+.tt-card .tt-try{color:var(--accent,#f5b301);font-weight:600}
+.tt-bar{height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:2px 0 8px}
+.tt-bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,color-mix(in srgb,var(--accent,#f5b301) 55%,#fff0),var(--accent,#f5b301));box-shadow:0 0 10px color-mix(in srgb,var(--accent,#f5b301) 60%,transparent);transition:width .5s cubic-bezier(.65,0,.35,1)}
+.tt-dots{display:flex;gap:5px;flex-wrap:wrap;margin:0 0 10px}
+.tt-dots button{width:6px;height:6px;padding:0;border:0;border-radius:6px;background:rgba(255,255,255,.18);cursor:pointer;transition:width .3s ease,background .3s ease}
+.tt-dots button.done{background:color-mix(in srgb,var(--accent,#f5b301) 45%,transparent)}
+.tt-dots button.on{width:18px;background:var(--accent,#f5b301)}
+.tt-btns,.tt-offer-btns{display:flex;gap:6px;align-items:center}.tt-btns span{flex:1}
+.tt-btns button,.tt-offer button{font:inherit;font-size:12.5px;color:var(--text,#e8eaf0);background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:5px 12px;cursor:pointer;transition:background .15s,border-color .15s,transform .1s}
+.tt-btns button:hover,.tt-offer button:hover{border-color:rgba(255,255,255,.24);background:rgba(255,255,255,.10)}
+.tt-btns button:active,.tt-offer button:active{transform:translateY(1px)}
+.tt-root .tt-ghost,.tt-offer .tt-ghost{background:transparent;border-color:transparent;color:var(--muted,#8f97a8)}
+.tt-root .tt-go,.tt-offer .tt-go{background:linear-gradient(180deg,color-mix(in srgb,var(--accent,#f5b301) 100%,#fff 18%),var(--accent,#f5b301));color:#1a1205;border-color:transparent;font-weight:700;box-shadow:0 4px 16px color-mix(in srgb,var(--accent,#f5b301) 35%,transparent)}
+.tt-root .tt-go:hover,.tt-offer .tt-go:hover{background:var(--accent,#f5b301);filter:brightness(1.08)}
+.tt-check{display:block;width:44px;height:44px;margin:2px auto 8px;fill:none;stroke:var(--accent,#f5b301);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 8px color-mix(in srgb,var(--accent,#f5b301) 55%,transparent))}
+.tt-check circle{stroke-dasharray:145;stroke-dashoffset:145;animation:ttDraw .6s ease-out .1s forwards}
+.tt-check path{stroke-dasharray:36;stroke-dashoffset:36;animation:ttDraw .35s ease-out .6s forwards}
+.tt-live{position:fixed;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.tt-offer{position:fixed;right:18px;bottom:18px;z-index:2147482000;display:flex;align-items:center;gap:12px;flex-wrap:wrap;max-width:min(440px,calc(100vw - 36px));padding:12px 14px;border-radius:14px;color:var(--text,#e8eaf0);font:13px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.02) 45%,rgba(255,255,255,0)),rgba(14,17,26,.82);border:1px solid rgba(255,255,255,.12);box-shadow:0 20px 56px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.14);-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);animation:ttOfferIn .5s cubic-bezier(.2,.8,.2,1) both}
+.tt-offer.tt-out{animation:ttFadeOut .24s ease both}
+.tt-offer-ic{font-size:22px;width:38px;height:38px;display:grid;place-items:center;border-radius:11px;background:color-mix(in srgb,var(--accent,#f5b301) 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,#f5b301) 40%,transparent);animation:ttSpin 2.4s ease-in-out .5s 2}
+.tt-offer-tx{flex:1;min-width:170px;display:flex;flex-direction:column}.tt-offer-tx span{color:var(--muted,#8f97a8)}
+@keyframes ttFade{from{opacity:0}}
+@keyframes ttFadeOut{to{opacity:0}}
+@keyframes ttRise{from{opacity:0;transform:translateY(8px);filter:blur(3px)}}
+@keyframes ttPulse{0%{inset:-3px;opacity:.95}100%{inset:-14px;opacity:0}}
+@keyframes ttNudge{25%{transform:translateX(-5px)}50%{transform:translateX(5px)}75%{transform:translateX(-2px)}}
+@keyframes ttDraw{to{stroke-dashoffset:0}}
+@keyframes ttOfferIn{from{opacity:0;transform:translateY(18px) scale(.97)}}
+@keyframes ttSpin{50%{transform:rotate(-18deg)}}
+@media (prefers-reduced-motion:reduce){.tt-root,.tt-root *,.tt-root *::after,.tt-offer,.tt-offer *{animation:none!important;transition:none!important}.tt-check circle,.tt-check path{stroke-dashoffset:0}}
+`;
+
+/** Kept for callers that embed tour styles; the tour now injects its own <style id="tour-style">. */
+export const TOUR_CSS = '';

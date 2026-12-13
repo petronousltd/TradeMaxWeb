@@ -603,10 +603,10 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="bpSevenBtn" title="7 Trading Patterns (Floyd): pin bar, inside bar, 2-bar reversal, failure swing, reversed pivot, naked reversal, closing price reversal — with the book\'s entries and stops. Click again to remove."><span>🕯</span>7 Patterns</button>' +
-      '<button class="rbig" id="bpHarmBtn" title="Harmonic Trading: AB=CD, Gartley, Bat, Crab, Deep Crab, Butterfly, 5-0, Three Drives (±3 % ratios) with the PRZ, entry, stop and targets. Click again to remove."><span>🦋</span>Harmonics</button>' +
-      '<button class="rbig" id="bpG24Btn" title="GUNNER24 (Altmann): the setup from the last impulse — squares, time lines, Gann angles, the blue arc and the double arcs — with the arc / line signals. Click again to remove."><span>📐</span>GUNNER24</button>' +
-      '<button class="rbig" id="bpBsBtn" title="BS Trading (Kenneth Lee / Seiden supply &amp; demand): RBD / DBR / RBR / DBD zones with proximal and distal lines, the 10-point odds-enhancer score, limit or confirmation entries and zone-to-zone targets. Click again to remove."><span>⚖</span>BS Trading</button>' +
+      '<div class="rrow"><button class="rbig" id="bpSevenBtn" title="Floyd’s 7 trading patterns with entries and stops"><span>🕯</span>7 Patterns</button>' +
+      '<button class="rbig" id="bpHarmBtn" title="Harmonic patterns with PRZ, entry, stop and targets"><span>🦋</span>Harmonics</button>' +
+      '<button class="rbig" id="bpG24Btn" title="GUNNER24 squares, Gann angles and arcs with signals"><span>📐</span>GUNNER24</button>' +
+      '<button class="rbig" id="bpBsBtn" title="Supply &amp; demand zones with odds-enhancer score and targets"><span>⚖</span>BS Trading</button>' +
       '<button class="rbig" id="bpSettingsBtn" title="Book patterns — settings"><span>⚙️</span>Settings</button></div>' +
       '<div class="rcap">BOOK PATTERNS</div>';
     pane.append(group);

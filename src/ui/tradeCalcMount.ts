@@ -734,7 +734,7 @@ ${r.warnings.map((x) => `<div class="msg warn">⚠ ${esc(x)}</div>`).join('')}
   const button = () => {
     const w = document.createElement('span');
     w.className = 'fpk-item';
-    w.innerHTML = '<button class="rbig" title="Professional trade calculator: size, risk, targets, costs, margin, liquidation, expectancy — live from the chart"><span>🧮</span>Trade calc</button>';
+    w.innerHTML = '<button class="rbig" title="Trade calculator: size, risk, targets, costs and margin"><span>🧮</span>Trade calc</button>';
     w.querySelector('button')!.addEventListener('click', openWin);
     return w;
   };

@@ -50,7 +50,7 @@ export function mountPlatformScan(ctx: { app: OrderflowApp; manager: IndicatorMa
     anchorBtnId: 'proPlatformsBtn',
     btnId: 'proPlatformsScanBtn',
     btnLabel: 'Pro platforms scan',
-    btnTitle: 'Scan every market of the feeds you tick with any Pro platforms indicator: signals now / in the last bars, the values and each market’s record; auto refresh and alerts',
+    btnTitle: 'Scan ticked feeds with any Pro platforms indicator',
     onClass: 'pp-on',
     defaultTf: 15 * M,
     bars: 1000,

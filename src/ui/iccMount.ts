@@ -362,7 +362,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="iccBtn" title="ICC (Trades By Sci): Indication → Correction → Continuation on the 1H / 4H, entry on the 15m / 5m shift, London / New York only, target the indication extreme with half off at halfway. Click again to remove; right-click for settings."><span>📈</span>ICC</button></div>' +
+      '<div class="rrow"><button class="rbig" id="iccBtn" title="ICC: Indication, Correction, Continuation (London/NY). Right-click: settings."><span>📈</span>ICC</button></div>' +
       '<div class="rcap">ICC</div>';
     pane.append(group);
     btn = group.querySelector('#iccBtn');

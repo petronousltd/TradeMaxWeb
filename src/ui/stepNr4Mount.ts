@@ -561,7 +561,7 @@ ${recent ? `<table class="sn-t"><tr><th>Entry (UTC)</th><th>Side</th><th>Entry</
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="stepNr4Btn" title="Step NR4 (ES / NQ, 1-hour): four candles in a row, each range no larger than the one before; a tick above the last one’s high → long, below its low → short, the other side cancelled, one and done; one trade per market per day; a volatility (ATR) trailing stop with pieces taken off at 1R and 3R. Click again to remove; right-click for settings."><span>📉</span>Step NR4</button></div>' +
+      '<div class="rrow"><button class="rbig" id="stepNr4Btn" title="Four narrowing 1H candles, breakout entry (ES/NQ). Right-click: settings."><span>📉</span>Step NR4</button></div>' +
       '<div class="rcap">Step NR4</div>';
     pane.append(group);
     btn = group.querySelector('#stepNr4Btn');

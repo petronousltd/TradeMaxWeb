@@ -654,7 +654,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="amdFractalBtn" title="AMD Fractal (Power of 3): each higher-timeframe candle split into its lower-timeframe candles (4 × 15m = 1H) — accumulation at the open, the manipulation sweep, the distribution — with the forming candle projected beside price and Power-of-3 entries as entry / exit boxes. Click again to remove; right-click for settings."><span>🕯️</span>AMD Fractal</button></div>' +
+      '<div class="rrow"><button class="rbig" id="amdFractalBtn" title="AMD Fractal (Power of 3) on higher-timeframe candles. Right-click: settings."><span>🕯️</span>AMD Fractal</button></div>' +
       '<div class="rcap">AMD Fractal</div>';
     pane.append(group);
     btn = group.querySelector('#amdFractalBtn');

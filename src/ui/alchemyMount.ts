@@ -489,8 +489,8 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="alxStratBtn" title="Trading Alchemy Strategies Manual: TrendCatcher, MA cross / slope / pullback, opening-bar breakout, floor pivots, Donchian, overbought-oversold, Bollinger, Heikin-Ashi, divergence, Strong Trend, %D hook, candle trend, reversal patterns, stochastic, DPO, TSI, RCI, with the manual\'s exit layer."><span>⚗</span>Alchemy strategies</button>' +
-      '<button class="rbig" id="alxSmcBtn" title="Alchemist (Smart Money Abay FX): HTF MSNR POI → LTF liquidity sweep → shift → entry (RBS retest, FVG CE, 50 % wick) → SL in swept → target the opposite liquidity. Click again to remove."><span>🜍</span>Alchemist SMC</button>' +
+      '<div class="rrow"><button class="rbig" id="alxStratBtn" title="Trading Alchemy manual strategies with their exit rules"><span>⚗</span>Alchemy strategies</button>' +
+      '<button class="rbig" id="alxSmcBtn" title="Alchemist: MSNR POI, liquidity sweep, shift, entry to opposite liquidity"><span>🜍</span>Alchemist SMC</button>' +
       '<button class="rbig" id="alxSetBtn" title="Alchemy settings and results"><span>⚙️</span>Settings</button></div>' +
       '<div class="rcap">ALCHEMY</div>';
     pane.append(group);

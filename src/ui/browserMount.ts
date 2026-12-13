@@ -87,7 +87,7 @@ export function mountBrowser(): void {
     const g = document.createElement('div');
     g.className = 'rgroup';
     g.dataset.rfitPin = '1';
-    g.innerHTML = `<div class="rrow"><button class="rbig tmb-open" title="Web browser: tabs, bookmarks, history, downloads, find, zoom, developer tools. Opens inside TradeMax; ⧉ Pop out puts it in its own window. Click again to close."><span>🌐</span>Browser</button></div><div class="rcap">Web</div>`;
+    g.innerHTML = `<div class="rrow"><button class="rbig tmb-open" title="Built-in web browser. Click again to close."><span>🌐</span>Browser</button></div><div class="rcap">Web</div>`;
     pane.append(g);
     g.querySelector('button')!.addEventListener('click', () => void toggle());
   };

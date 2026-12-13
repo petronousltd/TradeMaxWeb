@@ -446,8 +446,8 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="otPristineBtn" title="Oliver Velez — Options Trading The Pristine Way: 3–5 bar run + Changing of the Guard / tail at the outer Bollinger band with CCI(5) ±100 → CALLS / PUTS with entry, stop, T1 (20 SMA), T2 and the option plan. Click again to remove."><span>🕯</span>Pristine (Velez)</button>' +
-      '<button class="rbig" id="otElliottBtn" title="Elliott wave options (Gorman / EWI): the live wave count, Fib targets and cluster, unwind level, channel, time projections and the book\'s vertical spread for the wave. Click again to remove."><span>🌊</span>Elliott options</button>' +
+      '<div class="rrow"><button class="rbig" id="otPristineBtn" title="Pristine options setups at the outer Bollinger band"><span>🕯</span>Pristine (Velez)</button>' +
+      '<button class="rbig" id="otElliottBtn" title="Elliott wave count, Fib targets and option spread"><span>🌊</span>Elliott options</button>' +
       '<button class="rbig" id="otSettingsBtn" title="Option tactics — settings"><span>⚙️</span>Settings</button></div>' +
       '<div class="rcap">OPTION TACTICS</div>';
     pane.append(group);

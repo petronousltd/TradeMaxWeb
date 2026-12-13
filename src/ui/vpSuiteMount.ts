@@ -1318,7 +1318,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     const g = entryGrade(entStat('full|all'));
     leg.innerHTML = `<b>TM VP Suite</b><span class="vps-stat" style="color:${net.startsWith('-') ? C.negDelta : C.up}">%V: ${net}</span><span class="vps-stat">ΣV: ${fmtK(vol)}</span><span class="vps-stat" style="color:${del >= 0 ? C.up : C.negDelta}">ΔV: ${fmtK(del)}</span>${
       ticksOnly()
-        ? '<span class="vps-stat" style="color:#ffa31a" title="This feed sends price ticks (size 1, side guessed), not real trades: bars and profiles count ticks, and there are no big orders for Big Trades or the pattern callouts to read. Use a feed with real trades (crypto exchanges, futures bridges, Kraken FX …).">ticks only — Big Trades and callouts off</span>'
+        ? '<span class="vps-stat" style="color:#ffa31a" title="Tick-only feed: no real trade sizes. Use a feed with trades.">ticks only — Big Trades and callouts off</span>'
         : `<span class="vps-stat" title="Entry track record on real trades (⚙ for details)" style="color:${g.grade === 'A+' ? C.up : g.grade === 'B' ? '#ffe600' : '#a8957d'}">Entry: ${g.grade}</span>`
     } <span data-vps="gear" title="Settings and tested record" style="cursor:pointer">⚙</span> <span data-vps="off" title="Remove" style="cursor:pointer;opacity:.7">×</span>`;
   };

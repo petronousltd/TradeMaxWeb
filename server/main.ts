@@ -22,6 +22,7 @@ import { desktopLoginPage, json, readBody, safeNext, sameOrigin, SECURITY_HEADER
 import { WebSso, type SsoCore, type SsoUser } from './sso';
 import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, OwnState, readWorkspaceInfo, userKey, workspaceAccess, type AccessConfig, type WorkspaceState } from './workspaces';
 import type { IpcMainShim } from './electronShim';
+import { ALL_RIGHTS, RIGHTS, refusedByRights, UserRegistry, type Rights } from './userRegistry';
 import { createSender, routeMessage, type WebSender } from './ipcRouter';
 import { registerPersonalModules, registerSharedModules } from './modules';
 import { proxyHttp, proxyUpgrade } from './proxy';
@@ -78,8 +79,14 @@ const readOwner = (): string | undefined => {
   ownerCache = { v, at: Date.now() };
   return v;
 };
+/** The admin's Users page list (<data>/users.json), on top of the settings above. */
+const registry = new UserRegistry(path.join(DATA_DIR, 'users.json'));
+const accessCfg = () => registry.access(ACCESS);
+const userIsAdmin = (u: SsoUser) => isAdmin(u, accessCfg(), readOwner) || registry.isListedAdmin(u);
+const userIsPrimary = (u: SsoUser) => isPrimaryAdmin(u, accessCfg(), readOwner);
+const rightsOf = (u: SsoUser): Rights => (userIsAdmin(u) ? ALL_RIGHTS : registry.rightsOf(u));
 const allowUser = (user: SsoUser, claim: boolean) =>
-  workspaceAccess(user, claim, ACCESS, readOwner, (u) => {
+  workspaceAccess(user, claim, accessCfg(), readOwner, (u) => {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(OWNER_FILE, JSON.stringify({ username: u.username, email: u.email, claimedAt: new Date().toISOString() }), { mode: 0o600 });
     ownerCache = undefined;
@@ -143,6 +150,8 @@ const ADMIN_ONLY_REASON = 'Only the admin of this TradeMax server can change the
 interface Workspace {
   /** '' = the admin's (the server's original workspace). */
   id: string;
+  /** Who created it (Keycloak username; '' for the admin's). */
+  username: string;
   name: string;
   state: WorkspaceState;
   /** This user's own modules (saved templates, recordings). */
@@ -178,6 +187,7 @@ function openWorkspace(id: string): Workspace | undefined {
   const own = createIpcMain();
   const w: Workspace = {
     id,
+    username: info.username,
     name: info.name,
     state: id ? new LayeredState(new StateStore(path.join(dir, 'state.json')), adminStore, path.join(dir, 'removed.json')) : new OwnState(adminStore),
     ipc: own,
@@ -211,14 +221,18 @@ function openWorkspace(id: string): Workspace | undefined {
     if (Object.keys(set).length || del.length) for (const s of w.senders) s.send('tm-state', { set, del });
   });
   workspaces.set(id, w);
-  if (listening) w.worker?.start();
+  if (listening && alertsAllowed(w)) w.worker?.start();
   return w;
 }
 const BROADCAST_MAX = 64 * 1024;
 let listening = false;
+/** The workspace's 24/7 alert engine may run (the Users page right). */
+const alertsAllowed = (w: Workspace) => !w.id || !w.username || rightsOf({ username: w.username, roles: [] }).alerts;
+/** The rights that apply in this workspace's pages (its owner's). */
+const wsRights = (w: Workspace): Rights => (!w.id || !w.username ? ALL_RIGHTS : rightsOf({ username: w.username, roles: [] }));
 const adminWs = openWorkspace('') as Workspace;
 /** The user's workspace (undefined: they have not created it yet). */
-const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || isPrimaryAdmin(u, ACCESS, readOwner) ? adminWs : openWorkspace(userKey(u.username)));
+const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || userIsPrimary(u) ? adminWs : openWorkspace(userKey(u.username)));
 
 // ── HTTP ──
 const isHttps = (req: http.IncomingMessage) => (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') || !!(req.socket as { encrypted?: boolean }).encrypted;
@@ -231,7 +245,11 @@ const clientAddr = (req: http.IncomingMessage): string => {
 const session = (req: http.IncomingMessage): TokenInfo | undefined => {
   const t = auth.verify(parseCookies(req.headers.cookie)[COOKIE]);
   if (SSO_OFF) return t ?? { kind: 'tab' };
-  if (t && t.kind === 'tab' && !sso.user(t.sid)) return undefined;
+  if (t && t.kind === 'tab') {
+    const u = sso.user(t.sid);
+    // Signed out, or the admin removed / disabled this account since: no access, at once.
+    if (!u || allowUser(u, false)) return undefined;
+  }
   return t;
 };
 const LOCAL_USER = { username: 'local', name: 'Local test (SSO off)', roles: [] as string[] };
@@ -244,10 +262,126 @@ const wsOfToken = (t: TokenInfo | undefined): Workspace | undefined => {
 const adminToken = (t: TokenInfo | undefined): boolean => {
   if (t?.kind !== 'tab') return false;
   const u = userOf(t);
-  return SSO_OFF || (!!u && isAdmin(u, ACCESS, readOwner));
+  return SSO_OFF || (!!u && userIsAdmin(u));
 };
 const html = (res: http.ServerResponse, body: string) =>
   void res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(body);
+
+// ── Users page (admins only): who may sign in, roles, rights ──
+const lastSeen = new Map<string, number>();
+/** Every user the server knows: the Users list, the settings' lists, the owner, and everyone with a workspace. */
+function userRows() {
+  const infos = new Map<string, { dir: string; name: string; createdAt: string }>();
+  try {
+    for (const d of fs.readdirSync(USERS_DIR)) {
+      const i = readWorkspaceInfo(path.join(USERS_DIR, d));
+      if (i?.username) infos.set(i.username.toLowerCase(), { dir: d, name: i.name, createdAt: i.createdAt });
+    }
+  } catch {
+    /* no users yet */
+  }
+  const owner = readOwner();
+  const primary = ACCESS.admins[0] ?? owner;
+  const online = new Map<string, number>();
+  for (const sid of senderSid.values()) {
+    const u = sso.user(sid)?.username.toLowerCase();
+    if (u) online.set(u, (online.get(u) ?? 0) + 1);
+  }
+  const ids = new Set<string>([...registry.list().map((u) => u.id), ...ACCESS.allowed, ...ACCESS.admins, ...(owner ? [owner] : []), ...infos.keys()]);
+  return [...ids].sort().map((id) => {
+    const e = registry.get(id);
+    const inSettings = ACCESS.allowed.includes(id) || ACCESS.admins.includes(id);
+    const settingsAdmin = ACCESS.admins.includes(id) || (!ACCESS.admins.length && id === owner);
+    const ws = id === primary ? { name: 'Admin (default settings)', createdAt: '' } : infos.get(id) ?? infos.get(userKey(id));
+    return {
+      id,
+      listed: !!e,
+      inSettings,
+      primary: id === primary,
+      role: settingsAdmin || e?.role === 'admin' ? 'admin' : 'member',
+      roleFromSettings: settingsAdmin,
+      enabled: e ? e.enabled : true,
+      rights: settingsAdmin ? ALL_RIGHTS : (e?.rights ?? ALL_RIGHTS),
+      note: e?.note ?? '',
+      workspace: ws ? { name: ws.name, createdAt: ws.createdAt } : null,
+      lastSeen: lastSeen.get(id) ?? null,
+      online: online.get(id) ?? 0,
+    };
+  });
+}
+/** After a change: sign out who may no longer sign in; start / stop 24/7 alert engines to match the rights. */
+function enforceUsers(): void {
+  const n = sso.revokeWhere((u) => !!allowUser(u, false));
+  if (n) console.log(`users page: signed out ${n} session(s) no longer allowed`);
+  for (const w of workspaces.values()) {
+    if (!w.worker) continue;
+    if (alertsAllowed(w)) {
+      if (listening) w.worker.start();
+    } else if (w.worker.state !== 'off' && w.worker.state !== 'stopped') void w.worker.stop();
+  }
+}
+function wipeWorkspace(id: string): boolean {
+  const key = (() => {
+    if (fs.existsSync(path.join(USERS_DIR, userKey(id), 'workspace.json'))) return userKey(id);
+    try {
+      return fs.readdirSync(USERS_DIR).find((d) => readWorkspaceInfo(path.join(USERS_DIR, d))?.username.toLowerCase() === id);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!key) return false;
+  const w = workspaces.get(key);
+  if (w) {
+    void w.worker?.stop();
+    for (const s of w.senders) sockets.get(s)?.close(AUTH_CLOSE, 'workspace removed');
+    w.modules.stop();
+    workspaces.delete(key);
+  }
+  fs.rmSync(path.join(USERS_DIR, key), { recursive: true, force: true });
+  return true;
+}
+async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: string, url: URL, t: TokenInfo | undefined): Promise<void> {
+  if (!adminToken(t)) return json(res, 403, { error: 'Only an admin of this TradeMax server can manage users.' });
+  const me = (userOf(t)?.username ?? '').toLowerCase();
+  const m = /^\/api\/admin\/users(?:\/([^/]+))?$/.exec(p);
+  if (!m) return json(res, 404, { error: 'not found' });
+  if (req.method === 'GET' && !m[1]) return json(res, 200, { users: userRows(), rights: RIGHTS, settings: { allowed: ACCESS.allowed, admins: ACCESS.admins }, me });
+  if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
+  const id = m[1] ? decodeURIComponent(m[1]).toLowerCase() : '';
+  const primary = ACCESS.admins[0] ?? readOwner();
+  try {
+    if (req.method === 'POST' && !m[1]) {
+      const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
+      const r = registry.upsert({ ...body, id: body.id }, true);
+      if (typeof r === 'string') return json(res, 400, { error: r });
+      enforceUsers();
+      console.log(`users page: ${me || 'admin'} added ${r.id} (${r.role})`);
+      return json(res, 200, { ok: true, users: userRows() });
+    }
+    if (req.method === 'PUT' && id) {
+      const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
+      // Never lock the server out: the owner and your own account keep sign-in and admin.
+      if ((id === primary || id === me) && (body.enabled === false || body.role === 'member')) return json(res, 400, { error: id === me ? 'You cannot disable or demote your own account.' : 'The owner of the admin workspace cannot be disabled or demoted.' });
+      const r = registry.upsert({ ...body, id }, !registry.get(id));
+      if (typeof r === 'string') return json(res, 400, { error: r });
+      enforceUsers();
+      console.log(`users page: ${me || 'admin'} updated ${id}`);
+      return json(res, 200, { ok: true, users: userRows() });
+    }
+    if (req.method === 'DELETE' && id) {
+      if (id === primary || id === me) return json(res, 400, { error: id === me ? 'You cannot remove your own account.' : 'The owner of the admin workspace cannot be removed.' });
+      registry.remove(id);
+      const wiped = url.searchParams.get('wipe') === '1' ? wipeWorkspace(id) : false;
+      enforceUsers();
+      console.log(`users page: ${me || 'admin'} removed ${id}${wiped ? ' and deleted their workspace' : ''}`);
+      const still = ACCESS.allowed.includes(id) || ACCESS.admins.includes(id);
+      return json(res, 200, { ok: true, wiped, note: still ? 'This account is also listed in the server settings (.env), so it can still sign in until it is removed there.' : undefined, users: userRows() });
+    }
+  } catch (e) {
+    return json(res, (e as { status?: number }).status ?? 400, { error: e instanceof Error ? e.message : 'bad request' });
+  }
+  return json(res, 405, { error: 'method' });
+}
 
 async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://x');
@@ -303,7 +437,10 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     return json(res, 401, { error: 'sign in' });
   }
   const w = wsOfToken(t);
-  if (p === '/api/me') return json(res, 200, { user: userOf(t) ?? null, admin: adminToken(t), workspace: w ? { name: w.name } : null });
+  const me = userOf(t);
+  if (me) lastSeen.set(me.username.toLowerCase(), Date.now());
+  if (p.startsWith('/api/admin/')) return adminApi(req, res, p, url, t);
+  if (p === '/api/me') return json(res, 200, { user: me ?? null, admin: adminToken(t), primary: SSO_OFF || (!!me && userIsPrimary(me)), rights: me ? rightsOf(me) : ALL_RIGHTS, workspace: w ? { name: w.name } : null });
   if (p === '/api/workspace' && req.method === 'POST') {
     // A new user's first visit: they create their workspace (it starts from the admin's settings).
     if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
@@ -394,7 +531,12 @@ server.on('upgrade', (req, socket, head) => {
   const w = wsOfToken(t);
   if (!w) return void socket.end('HTTP/1.1 409 Conflict\r\n\r\n'); // workspace not created yet
   const admin = adminToken(t);
-  const guard = (ch: string) => (ADMIN_ONLY.has(ch) && !admin ? ADMIN_ONLY_REASON : undefined);
+  const guard = (ch: string) => {
+    if (ADMIN_ONLY.has(ch) && !admin) return ADMIN_ONLY_REASON;
+    // The Users page rights, read at each call so a change applies at once.
+    const r = admin ? undefined : refusedByRights(ch, wsRights(w));
+    return r ? `Your account does not include “${RIGHTS[r]}”. Ask the admin of this TradeMax server.` : undefined;
+  };
   wss.handleUpgrade(req, socket, head, (ws) => {
     const s = createSender(++senderSeq, kind, (m) => ws.readyState === WebSocket.OPEN && ws.send(encode(m)));
     senders.add(s);
@@ -443,12 +585,13 @@ server.listen(PORT, HOST, () => {
     for (const id of fs.readdirSync(USERS_DIR)) {
       const info = readWorkspaceInfo(path.join(USERS_DIR, id));
       const u = info?.username.toLowerCase();
-      if (u && (ACCESS.allowed.includes(u) || ACCESS.admins.includes(u))) openWorkspace(id);
+      const cfg = accessCfg();
+      if (u && (cfg.allowed.includes(u) || cfg.admins.includes(u))) openWorkspace(id);
     }
   } catch {
     /* no users yet */
   }
-  for (const w of workspaces.values()) w.worker?.start();
+  for (const w of workspaces.values()) if (alertsAllowed(w)) w.worker?.start();
 });
 
 const shutdown = async () => {

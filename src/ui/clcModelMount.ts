@@ -558,7 +558,7 @@ ${recent ? `<table class="clc-t"><tr><th>Session</th><th>Side</th><th>Entry</th>
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="clcModelBtn" title="CLC Model (Context · Location · Confirmation): the session volume profile and balance, no trades inside value, and a trade only when price closes out of balance through the extreme delta row at VAH / VAL on volume without absorption; target the next earlier POC. Click again to remove; right-click for settings."><span>🎯</span>CLC Model</button></div>' +
+      '<div class="rrow"><button class="rbig" id="clcModelBtn" title="CLC: trade closes out of balance at VAH/VAL. Right-click: settings."><span>🎯</span>CLC Model</button></div>' +
       '<div class="rcap">CLC Model</div>';
     pane.append(group);
     btn = group.querySelector('#clcModelBtn');

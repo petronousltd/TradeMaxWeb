@@ -742,7 +742,7 @@ ${Object.keys(st.rejectBy).length ? `<div class="crtl-note">Filtered by: ${Objec
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="crtLocBtn" title="CRT Model + Location (the two CRT lessons): a 1H candle is the range (CRH / CRL); the next candle sweeps one end and closes back inside — at a supply / demand zone, the end of a pullback or a major level, with the trend; entry at the first 5m FVG after the sweep, stop beyond the sweep, 50 % at 1:1, target the other end. Use on a 5m chart. Click again to remove; right-click for settings."><span>🕯️</span>CRT·Loc</button></div>' +
+      '<div class="rrow"><button class="rbig" id="crtLocBtn" title="CRT 1H range sweep with 5m FVG entry (use a 5m chart). Right-click: settings."><span>🕯️</span>CRT·Loc</button></div>' +
       '<div class="rcap">CRT lessons</div>';
     pane.append(group);
     btn = group.querySelector('#crtLocBtn');

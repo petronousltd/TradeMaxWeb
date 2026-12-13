@@ -324,3 +324,70 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); filter: d
   .rbig, button { transition: none; }
   .rbig:hover { transform: none; }
 }
+
+/* ── Boot screen (index.html #tmBoot, src/ui/loadingFx.ts) ────────────────────────────────────
+ * Covers the page from the first paint so the unstyled layout never shows; the app appears when it is built.
+ * Failsafe: whatever happens, the app becomes visible after 15 s. */
+html.tm-booting body > :not(#tmBoot):not(#tmCreateWorkspace) { visibility: hidden; animation: tmb-failsafe 0s 15s forwards; }
+@keyframes tmb-failsafe { to { visibility: visible; } }
+#tmBoot { position: fixed; inset: 0; z-index: 2147483600; display: grid; place-items: center; background: radial-gradient(900px 520px at 30% 25%, rgba(245, 179, 1, 0.13), transparent 60%), radial-gradient(800px 600px at 80% 85%, rgba(56, 120, 255, 0.12), transparent 60%), #07080c; color: #e8eaf0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; transition: opacity .5s ease, transform .5s ease; animation: tmb-gone .5s 15s forwards; }
+html:not(.tm-booting) #tmBoot:not(.tmb-out) { display: none; }
+#tmBoot.tmb-out { opacity: 0; transform: scale(1.04); pointer-events: none; }
+@keyframes tmb-gone { to { opacity: 0; visibility: hidden; } }
+.tmb-card { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 34px 44px 26px; border-radius: 22px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02) 45%, rgba(255, 255, 255, 0.01)), rgba(18, 20, 28, 0.6); border: 1px solid rgba(255, 255, 255, 0.10); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(0, 0, 0, 0.5), 0 30px 90px rgba(0, 0, 0, 0.6); backdrop-filter: blur(16px); }
+.tmb-logo { position: relative; width: 86px; height: 86px; display: grid; place-items: center; }
+.tmb-logo img { width: 56px; height: 56px; border-radius: 14px; box-shadow: 0 8px 26px rgba(232, 68, 46, 0.45); animation: tmb-float 2.4s ease-in-out infinite; }
+.tmb-ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 55%, rgba(245, 179, 1, 0.9) 75%, #fff2c2 82%, transparent 90%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); animation: tmb-spin 1.1s linear infinite; filter: drop-shadow(0 0 6px rgba(245, 179, 1, 0.6)); }
+.tmb-word { font-size: 22px; font-weight: 800; letter-spacing: .3px; }
+.tmb-word b { background: linear-gradient(180deg, #fff, #c9d4e6); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.tmb-word i { font-style: normal; background: linear-gradient(100deg, #f08a24, #ffd35a 35%, #fff2c2 50%, #ffd35a 65%, #f08a24); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: tm-shimmer 2.6s linear infinite; }
+.tmb-candles { display: flex; align-items: center; gap: 6px; height: 42px; }
+.tmb-candles span { position: relative; width: 8px; height: 22px; border-radius: 2px; background: linear-gradient(180deg, #3ee0a8, #17a879); box-shadow: 0 0 10px rgba(43, 217, 159, 0.35); animation: tmb-candle 1.2s ease-in-out infinite; }
+.tmb-candles span::before { content: ''; position: absolute; left: 50%; top: -7px; bottom: -7px; width: 1.5px; transform: translateX(-50%); background: currentColor; opacity: .6; z-index: -1; }
+.tmb-candles span { color: #3ee0a8; }
+.tmb-candles span:nth-child(3n + 2) { background: linear-gradient(180deg, #ff7a8a, #d8394f); box-shadow: 0 0 10px rgba(255, 93, 115, 0.35); color: #ff7a8a; }
+.tmb-candles span:nth-child(1) { animation-delay: -1.1s; } .tmb-candles span:nth-child(2) { animation-delay: -.95s; } .tmb-candles span:nth-child(3) { animation-delay: -.8s; }
+.tmb-candles span:nth-child(4) { animation-delay: -.65s; } .tmb-candles span:nth-child(5) { animation-delay: -.5s; } .tmb-candles span:nth-child(6) { animation-delay: -.35s; }
+.tmb-candles span:nth-child(7) { animation-delay: -.2s; } .tmb-candles span:nth-child(8) { animation-delay: -.05s; } .tmb-candles span:nth-child(9) { animation-delay: .1s; }
+.tmb-bar { width: 240px; height: 6px; border-radius: 6px; overflow: hidden; background: rgba(0, 0, 0, 0.45); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6), 0 1px 0 rgba(255, 255, 255, 0.06); }
+.tmb-bar span { display: block; height: 100%; width: var(--tmb-p, 8%); border-radius: inherit; background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0, rgba(255, 255, 255, 0.55) 50%, rgba(255, 255, 255, 0) 100%) 0 0 / 60px 100% no-repeat, linear-gradient(90deg, #e8442e, #f5b301); box-shadow: 0 0 12px rgba(245, 179, 1, 0.55); transition: width .35s ease; animation: tmb-sweep 1.2s linear infinite; }
+.tmb-msg { font-size: 12px; color: #9aa3b5; letter-spacing: .3px; min-height: 16px; }
+@keyframes tmb-spin { to { transform: rotate(360deg); } }
+@keyframes tmb-float { 50% { transform: translateY(-4px); } }
+@keyframes tmb-candle { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1.25); } }
+@keyframes tmb-sweep { from { background-position: -60px 0, 0 0; } to { background-position: 260px 0, 0 0; } }
+
+/* ── Busy messages everywhere ("Loading…", "Scanning…", "Running…"): a spinning ring and a shimmer ── */
+.tm-busy { display: inline-flex; align-items: center; gap: 7px; }
+.tm-busy::before { content: ''; flex: none; width: 12px; height: 12px; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 40%, #f5b301 80%, #fff2c2 90%, transparent); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 2px)); animation: tmb-spin .9s linear infinite; }
+.tm-busy:not(button) { background-image: linear-gradient(100deg, currentColor 40%, #fff2c2 50%, currentColor 60%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: tm-shimmer 2s linear infinite; }
+.tm-busy:not(button)::before { -webkit-text-fill-color: initial; }
+.qlSpin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -2px; background: conic-gradient(from 0deg, transparent 0 40%, #f5b301 80%, #fff2c2 90%, transparent); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.2px), #000 calc(100% - 2px)); animation: tmb-spin .9s linear infinite; }
+
+/* Progress bars: glossy, with a moving light. */
+progress { appearance: none; -webkit-appearance: none; height: 8px; border: 0; border-radius: 8px; overflow: hidden; background: rgba(0, 0, 0, 0.45); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6); }
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { border-radius: 8px; background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0, rgba(255, 255, 255, 0.5) 50%, rgba(255, 255, 255, 0) 100%) 0 0 / 50px 100% no-repeat, linear-gradient(90deg, #e8442e, #f5b301); animation: tmb-sweep 1.2s linear infinite; transition: width .3s ease; }
+progress::-moz-progress-bar { border-radius: 8px; background: linear-gradient(90deg, #e8442e, #f5b301); }
+progress:not([value])::-webkit-progress-bar { background: linear-gradient(90deg, transparent, rgba(245, 179, 1, 0.8), transparent) 0 0 / 40% 100% no-repeat, rgba(0, 0, 0, 0.45); animation: tmb-indet 1.3s ease-in-out infinite; }
+@keyframes tmb-indet { from { background-position: -40% 0, 0 0; } to { background-position: 140% 0, 0 0; } }
+
+/* Connecting: the status dot becomes a spinning ring. */
+.sbadge.pending .sb-dot { background: conic-gradient(from 0deg, transparent 0 35%, #f5b301 80%, #fff2c2); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.6px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.6px)); width: 10px; height: 10px; animation: tmb-spin .8s linear infinite; }
+
+/* Menus, windows and dialogs open with a short lift-in. */
+.rdd-menu:not([hidden]), .mini-menu:not([hidden]), .rfit-menu:not([hidden]), .symList:not([hidden]), .mini-win, dialog[open] { animation: tm-pop-in .16s cubic-bezier(.2, .8, .2, 1); transform-origin: top center; }
+@keyframes tm-pop-in { from { opacity: 0; transform: translateY(-6px) scale(.97); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tmb-ring, .tmb-logo img, .tmb-candles span, .tmb-bar span, .tmb-word i, .tm-busy, .tm-busy::before, .qlSpin, progress::-webkit-progress-value, .sbadge.pending .sb-dot { animation: none !important; }
+  .rdd-menu, .mini-menu, .rfit-menu, .symList, .mini-win, dialog[open] { animation: none !important; }
+}
+
+/* ── Main chart: professional glass bezel (src/ui/chart.ts draws the canvas side) ─────────────
+ * The canvas covers its cell, so the bezel's inner rim / highlight sits in a click-through ::after overlay;
+ * the outer depth is a soft shadow on the cell. Pure CSS: no per-frame DOM work. */
+.chartWrap .cell { border-radius: 10px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 12px 32px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.3); }
+.chartWrap .cell > canvas { border-radius: inherit; }
+.chartWrap .cell::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 1px rgba(255, 255, 255, 0.045), inset 0 -18px 40px -30px rgba(0, 0, 0, 0.55); background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 18%); }
+.chartWrap .cell.main::after { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 0 1px rgba(120, 150, 210, 0.08), inset 0 -18px 40px -30px rgba(0, 0, 0, 0.55); }

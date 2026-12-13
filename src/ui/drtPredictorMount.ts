@@ -595,7 +595,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
   if (pane) {
     const btns =
       '<button class="rbig" id="drtPredChartBtn"><span>🔮</span>DRT Predictor</button>' +
-      '<button class="rbig" id="drtPredScanBtn" title="DRT Predictor on every asset of the market: programs, price at an OB in an extreme zone, deviations, 9 AM"><span>🧭</span>Predictor scan</button>';
+      '<button class="rbig" id="drtPredScanBtn" title="Scan every asset for DRT Predictor setups"><span>🧭</span>Predictor scan</button>';
     const drtGroup = Array.from(pane.querySelectorAll<HTMLElement>('.rgroup')).find((g) => g.querySelector('.rcap')?.textContent?.trim() === 'DRT');
     const row = drtGroup?.querySelector<HTMLElement>('.rrow');
     let host: HTMLElement;

@@ -292,7 +292,7 @@ export function mountRisk(deps: { app: OrderflowApp }): void {
   const pane = document.querySelector<HTMLElement>('[data-rpane="toolsR"]');
   const group = document.createElement('div');
   group.className = 'rgroup';
-  group.innerHTML = `<div class="rrow"><button class="rbig" id="gsRiskBtn" title="Volatility, VaR, drawdown, beta, correlation and volatility-based sizing for the feed's symbols (GS Quant)"><span>📐</span>Risk</button></div><div class="rcap">GS Quant</div>`;
+  group.innerHTML = `<div class="rrow"><button class="rbig" id="gsRiskBtn" title="Volatility, VaR, drawdown, beta and sizing for feed symbols"><span>📐</span>Risk</button></div><div class="rcap">GS Quant</div>`;
   pane?.append(group);
   group.querySelector('#gsRiskBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'gs-risk' } })));
 }

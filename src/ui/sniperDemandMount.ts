@@ -382,7 +382,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="sniperBtn" title="Sniper Demand 50%: the opposite-colour candle before the impulse, Fib 50 % rounded up one pip with a five on the end, buy limit there, stop at the key low, target the higher high (shorts mirrored). Click again to remove; right-click for settings."><span>🎯</span>Sniper 50%</button></div>' +
+      '<div class="rrow"><button class="rbig" id="sniperBtn" title="Buy limit at the 50 % of the pre-impulse candle. Right-click: settings."><span>🎯</span>Sniper 50%</button></div>' +
       '<div class="rcap">Sniper 50%</div>';
     pane.append(group);
     btn = group.querySelector('#sniperBtn');

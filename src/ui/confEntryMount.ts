@@ -692,7 +692,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
   };
   const render = () => {
     const html =
-      `<div class="ce-win"><div class="ce-top"><button data-ce-act="toggle" class="${S.enabled ? 'ce-on' : ''}">${S.enabled ? (S.leOnly ? '● LE / FMD on chart' : '● APA on chart') : '○ APA off'}</button><button data-ce-act="draw" title="Draw your own Fib: click the swing high then the low (sell) or the low then the high (buy); APA uses it instead of the auto Fib">✏️ Draw Fib</button>${S.drawn[chartKey()] ? '<button data-ce-act="clear" title="Back to the auto Fib on this chart">✕ Clear drawn Fib</button>' : ''}<button data-ce-act="tf3" title="The 3-minute XAU/USD 1H video: swing length 3, stop buffer 0.2 ATR">3-minute variant</button><button data-ce-act="reset">Reset</button></div>` +
+      `<div class="ce-win"><div class="ce-top"><button data-ce-act="toggle" class="${S.enabled ? 'ce-on' : ''}">${S.enabled ? (S.leOnly ? '● LE / FMD on chart' : '● APA on chart') : '○ APA off'}</button><button data-ce-act="draw" title="Draw your own Fib: click high then low (sell) or low then high (buy)">✏️ Draw Fib</button>${S.drawn[chartKey()] ? '<button data-ce-act="clear" title="Back to the auto Fib on this chart">✕ Clear drawn Fib</button>' : ''}<button data-ce-act="tf3" title="The 3-minute XAU/USD 1H video: swing length 3, stop buffer 0.2 ATR">3-minute variant</button><button data-ce-act="reset">Reset</button></div>` +
       '<div class="ce-note">APA (confirmation entry): trend from swings → Fib of the last leg (sell only in the premium 0.5–1, buy only in the discount 0–0.5) → a VALID order block in that zone (an FVG, a break of structure and an engulfing candle) → enter when price comes back to the OB. Stop beyond the OB, target Fib 0. Plus the APA book: areas of liquidity (types 1–3; consumed once price trades through 50 %), liquidity engineering (level → thrust → back inside → CHoCH; stop beyond the FMD) and timeframe coordination (only when the higher timeframe agrees). Closed candles only; nothing is traded.</div>' +
       FORM.map(([grp, fs]) => `<details class="ce-grp"${grp === 'Structure' || grp === 'APA entry modules' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
@@ -775,9 +775,9 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="ceChartBtn" title="APA on the chart: structure, Fib premium / discount (auto or drawn), valid order blocks (FVG + BOS + engulf), entry on the return with a position box"><span>🎯</span>APA on chart</button>' +
-      '<button class="rbig" id="ceDrawBtn" title="Draw your own APA Fib: click the swing high then the low (sell) or the low then the high (buy); right-click it to go back to the auto Fib"><span>✏️</span>Draw Fib</button>' +
-      '<button class="rbig" id="ceLeBtn" title="Only liquidity engineering on the chart: the level, the thrust beyond it (FMD), the CHoCH, with an LE dashboard. Click again to hide."><span>📍</span>LE / FMD on chart</button>' +
+      '<div class="rrow"><button class="rbig" id="ceChartBtn" title="APA: structure, premium/discount, order blocks and entry box"><span>🎯</span>APA on chart</button>' +
+      '<button class="rbig" id="ceDrawBtn" title="Draw your own APA Fib. Right-click: back to auto Fib."><span>✏️</span>Draw Fib</button>' +
+      '<button class="rbig" id="ceLeBtn" title="Show only liquidity engineering: level, FMD thrust, CHoCH"><span>📍</span>LE / FMD on chart</button>' +
       '<button class="rbig" id="ceSettingsBtn" title="APA settings"><span>⚙️</span>APA settings</button></div>' +
       '<div class="rcap">APA</div>';
     pane.append(group);

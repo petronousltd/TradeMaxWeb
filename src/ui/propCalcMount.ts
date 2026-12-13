@@ -758,7 +758,7 @@ export function mountPropCalc(ctx: { app: OrderflowApp }): void {
   const button = () => {
     const w = document.createElement('span');
     w.className = 'fpk-item';
-    w.innerHTML = '<button class="rbig" title="Prop firm calc — risk = remaining drawdown ÷ 7: lot size for the asset (spread incl.), SL / TP, and a plan that updates after every win or loss"><span>🏦</span>Prop calc</button>';
+    w.innerHTML = '<button class="rbig" title="Prop firm lot size, SL/TP and plan (risk = drawdown ÷ 7)"><span>🏦</span>Prop calc</button>';
     w.querySelector('button')!.addEventListener('click', openWin);
     return w;
   };

@@ -529,10 +529,10 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="rsGfvBtn" title="Global FX volatility (Menkhoff, Sarno, Schmeling &amp; Schrimpf): the cross-pair volatility, its shock quartile, each currency\'s volatility beta and the beta-sort back-test."><span>🌐</span>Global FX vol</button>' +
-      '<button class="rbig" id="rsHarBtn" title="HAR volatility forecast (Djanga, Cucuringu &amp; Zhang): realised vs forecast volatility pane with expansion / contraction dots. Click again to remove."><span>📈</span>HAR vol</button>' +
-      '<button class="rbig" id="rs151Btn" title="151 Trading Strategies (Kakushadze &amp; Serur): moving averages, pivots, channel, IBS, k-NN and HP-filter rules on the chart with trades and results. Click again to remove; right-click for settings."><span>📘</span>151 Strategies</button>' +
-      '<button class="rbig" id="rsFacBtn" title="Factor scan: the book\'s momentum, low-vol, IBS, gap, trend and mean-reversion factors ranked across this venue\'s symbols."><span>🔎</span>Factor scan</button></div>' +
+      '<div class="rrow"><button class="rbig" id="rsGfvBtn" title="Global FX volatility, currency betas and back-test"><span>🌐</span>Global FX vol</button>' +
+      '<button class="rbig" id="rsHarBtn" title="HAR volatility forecast pane"><span>📈</span>HAR vol</button>' +
+      '<button class="rbig" id="rs151Btn" title="151 Trading Strategies rules with trades. Right-click: settings."><span>📘</span>151 Strategies</button>' +
+      '<button class="rbig" id="rsFacBtn" title="Rank factors across this venue’s symbols"><span>🔎</span>Factor scan</button></div>' +
       '<div class="rcap">RESEARCH</div>';
     pane.append(group);
     btn151 = group.querySelector('#rs151Btn');

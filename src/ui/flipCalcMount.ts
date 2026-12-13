@@ -664,7 +664,7 @@ ${journeySvg(j, S.p.start, S.p.goal)}
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="flipCalcBtn" title="Flip calculator: plan a small balance → goal in one move by stacking positions on MSNR (or DRT, CDX, CRT, NY 9AM FVG) signals — sizes, stops, goal price, the record and the odds on this chart"><span>🎯</span>Flip calculator</button></div>' +
+      '<div class="rrow"><button class="rbig" id="flipCalcBtn" title="Plan a small balance to a goal by stacking positions"><span>🎯</span>Flip calculator</button></div>' +
       '<div class="rcap">FLIP</div>';
     pane.append(group);
     group.querySelector('#flipCalcBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'flip-calc' } })));

@@ -1331,7 +1331,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
         <td>${pair(rStr(d.expectancyR), rStr(o.expectancyR), cls(o.expectancyR))}</td>
         <td>${pair(pfS(d.profitFactor), pfS(o.profitFactor))}</td>
         <td>${pair(num(d.maxDrawdownR, 1), num(o.maxDrawdownR, 1))}</td>
-        <td title="Robustness = share of neighbouring parameter values that score about as well (1 = broad plateau, 0 = lonely peak). Stability = how much the per-fold winners agree (1 = identical).">${r.verdict === 'skipped' ? '—' : `${num(r.robustness)} / ${num(r.stability)}`}</td>
+        <td title="Robustness: neighbour parameters score alike. Stability: fold winners agree.">${r.verdict === 'skipped' ? '—' : `${num(r.robustness)} / ${num(r.stability)}`}</td>
         <td title="Coin flip on the same OOS bars: ${r.oosCoin.trades} trades, ${rStr(r.oosCoin.expectancyR)} per trade, PF ${pfS(r.oosCoin.profitFactor)}. ✓ = positive expectancy above the coin flip's and a higher profit factor.">${coinMark(d, r)} → ${coinMark(o, r)} <span class="smNote">(coin ${rStr(r.oosCoin.expectancyR)})</span></td>
         <td><span class="smBadge ${vc}" title="${esc(r.reason)}">${vl}</span>${applied ? ' <span class="smBadge smOptApply" title="These optimised parameters are live">live</span>' : custom ? ' <span class="smBadge smOptNone" title="Custom (non-default) parameters are live">custom</span>' : ''}</td>
         <td class="smNowrap">${r.verdict === 'apply' && !applied ? `<button class="smSmall smGold" data-act="optApply" data-id="${esc(r.detector)}">Apply</button>` : ''}${engine.params[r.detector] ? `<button class="smSmall" data-act="optRevert" data-id="${esc(r.detector)}" title="Back to the default parameters">Revert</button>` : ''}</td></tr>`;

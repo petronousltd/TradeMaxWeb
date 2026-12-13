@@ -624,7 +624,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="crtChartBtn"><span>📐</span>CRT on chart</button>' +
-      '<button class="rbig" id="crtSettingsBtn" title="CRT Pro settings: timeframes, unconfirmed layer, quality filter, levels, entry models, history and tables, alerts"><span>⚙️</span>CRT settings</button></div>' +
+      '<button class="rbig" id="crtSettingsBtn" title="CRT Pro settings"><span>⚙️</span>CRT settings</button></div>' +
       '<div class="rcap">CRT</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#crtChartBtn');

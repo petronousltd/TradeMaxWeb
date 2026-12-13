@@ -468,10 +468,10 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   pane.innerHTML = `
 <div class="rgroup"><div class="rrow">
   <button class="rbig rp-runbtn" id="rpRun" title="Download the data (cached) and backtest every strategy on every market"><span>▶</span>Run</button>
-  <button class="rbig" id="rpOpt" title="Optimizer: backtest every strategy and primary + secondary combination on these feeds and markets, then rank the best overall, per feed and per asset"><span>🏆</span>Optimize</button>
+  <button class="rbig" id="rpOpt" title="Backtest and rank every strategy combination"><span>🏆</span>Optimize</button>
   <button class="rbig" id="rpStop" title="Stop the run (keeps what is done)"><span>■</span>Stop</button>
   <button class="rbig" id="rpOpen" title="Show the report"><span>📊</span>Report</button>
-  <button class="rbig" id="rpCsv" title="Export the report as it is shown (with the current drill-down): Excel, Word, PowerPoint, HTML, PDF or CSV"><span>⬇</span>Export ▾</button>
+  <button class="rbig" id="rpCsv" title="Export the report as shown (Excel, Word, PowerPoint, HTML, PDF, CSV)"><span>⬇</span>Export ▾</button>
 </div><div class="rcap">Backtest</div></div>
 <div class="rgroup"><div class="rcol">
   <label class="rp-in">Feeds <button type="button" class="rp-pick" id="rpFeeds"></button></label>
@@ -480,12 +480,12 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   <input id="rpList" placeholder="Symbols, comma separated" style="width:200px" hidden>
 </div><div class="rcap">Data</div></div>
 <div class="rgroup"><div class="rcol">
-  <div style="display:flex;gap:6px;align-items:center"><label class="rp-in" title="The strategy that makes the trades">Primary <select id="rpPrimary" style="max-width:170px">${groupedOptions()}</select></label><label class="rp-in" title="Secondary strategies (one, two or more): they confirm the primary's entries and / or exit its trades, or all trade together as a portfolio">Secondary <button type="button" class="rp-pick" id="rpStrats"></button></label><button type="button" class="rp-pick" id="rpInputs" title="Adjust the inputs of the primary and secondary strategies — the same saved settings their chart windows use">⚙ Inputs</button></div>
+  <div style="display:flex;gap:6px;align-items:center"><label class="rp-in" title="The strategy that makes the trades">Primary <select id="rpPrimary" style="max-width:170px">${groupedOptions()}</select></label><label class="rp-in" title="Secondary strategies: confirm or exit the primary, or trade as a portfolio">Secondary <button type="button" class="rp-pick" id="rpStrats"></button></label><button type="button" class="rp-pick" id="rpInputs" title="Edit strategy inputs (shared with their chart windows)">⚙ Inputs</button></div>
   <div style="display:flex;gap:6px;align-items:center"><select id="rpCombine" title="How the secondaries act on the primary">${COMBINE_MODES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><select id="rpAgree" title="Entry confluence: how many secondaries must agree">${AGREE_RULES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select><label class="rp-in" title="Confluence window: the secondaries' entries must be within this many hours of the primary's entry">± <input type="number" id="rpComboH" min="0" step="0.5" style="width:44px"> h</label></div>
   <label class="rp-in">Timeframe <select id="rpTf"><option value="0">Each strategy's own</option>${tfOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
 </div><div class="rcap">Strategy</div></div>
 <div class="rgroup"><div class="rcol">
-  <label class="rp-in" title="Manage each trade's stop after the entry, replayed candle by candle (no look-ahead: the stop moves only after a candle closes). The strategy's own target and exits stay.">Stop <select id="rpStopMode"><option value="own">Strategy's own</option><option value="be">Breakeven</option><option value="trail">Trailing</option><option value="both">Breakeven + trailing</option></select></label>
+  <label class="rp-in" title="Manage the stop after entry, candle by candle">Stop <select id="rpStopMode"><option value="own">Strategy's own</option><option value="be">Breakeven</option><option value="trail">Trailing</option><option value="both">Breakeven + trailing</option></select></label>
   <div style="display:flex;gap:6px;align-items:center" id="rpBeRow"><label class="rp-in" title="Move the stop to the entry once the trade is this many R in profit">BE at + <input type="number" id="rpBeAt" min="0.1" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Where the breakeven stop goes: 0 = the entry; 0.1 = lock in +0.1R (covers costs)">lock <input type="number" id="rpBeLock" min="-0.9" max="5" step="0.05" style="width:48px">R</label></div>
   <div style="display:flex;gap:6px;align-items:center" id="rpTrRow"><label class="rp-in" title="Start trailing once the trade is this many R in profit (0 = from the entry)">Trail from + <input type="number" id="rpTrAt" min="0" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Keep the stop this many R behind the best price since the entry">by <input type="number" id="rpTrDist" min="0.1" max="20" step="0.1" style="width:48px">R</label></div>
 </div><div class="rcap">Exits</div></div>

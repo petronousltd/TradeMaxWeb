@@ -871,7 +871,7 @@ ${recent ? `<table class="of-t"><tr><th>Tap (UTC)</th><th>Side</th><th>Zone</th>
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="ofFibBtn" title="OF Fib Entry (ES / NQ, 1–5 min): the order-flow zone that stands out from its neighbours, a Fibonacci from its bottom (0) to its top (1); when price taps the 1, a buy stop at 1.618, stepped down the ladder if price goes deeper, pulled if the zone is absorbed; stop at 0, target the high of day. Click again to remove; right-click for settings."><span>🎯</span>OF Fib Entry</button></div>' +
+      '<div class="rrow"><button class="rbig" id="ofFibBtn" title="Fib from an order-flow zone, buy stop at 1.618 (ES/NQ). Right-click: settings."><span>🎯</span>OF Fib Entry</button></div>' +
       '<div class="rcap">OF Fib Entry</div>';
     pane.append(group);
     btn = group.querySelector('#ofFibBtn');

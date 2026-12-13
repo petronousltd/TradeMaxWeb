@@ -207,9 +207,9 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
   group.className = 'rgroup';
   group.innerHTML =
     `<div class="rrow">` +
-    `<button class="rbig" id="cxBtn" title="Connect / disconnect, saved connections, keys & logins"><span>🔌</span>Connect<i class="cx-dot"></i><em class="cx-cur"></em></button>` +
-    `<button class="rbig" id="cxRecentBtn" title="Reconnect to a feed you used before (feed + symbol + timeframe)"><span>🕘</span>Recent ▾</button>` +
-    `<label class="cx-check" title="On start, TradeMax reconnects to the last feed you used"><input type="checkbox" id="cxAuto"><span>Auto-connect<br>last feed</span></label>` +
+    `<button class="rbig" id="cxBtn" title="Connect, disconnect and manage saved connections"><span>🔌</span>Connect<i class="cx-dot"></i><em class="cx-cur"></em></button>` +
+    `<button class="rbig" id="cxRecentBtn" title="Reconnect to a recent feed"><span>🕘</span>Recent ▾</button>` +
+    `<label class="cx-check" title="Reconnect to the last feed on start"><input type="checkbox" id="cxAuto"><span>Auto-connect<br>last feed</span></label>` +
     `</div><div class="rcap">Connection</div>`;
   if (startGroup) startGroup.replaceWith(group);
   else home.prepend(group);
@@ -244,7 +244,7 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
       (sv.length ? `<div class="cx-h">Saved connections</div>${sv.map((c) => `<div class="cx-row"><div>${esc(c.name)}<div class="sub">${sub(c.kind, c.symbol, c.tf)}</div></div><span></span><span></span><button data-cxs="connect" data-id="${esc(c.id)}">Connect</button></div>`).join('')}` : '') +
       (rows
         ? `<div class="cx-h">Recent connections</div>${rows}`
-        : '<div class="cx-h">No recent connections yet</div><div class="cx-row"><div class="sub">Open Connect, pick a feed and press Connect — it appears here.</div></div>');
+        : '<div class="cx-h">No recent connections yet</div><div class="cx-row"><div class="sub">Connect to a feed and it appears here.</div></div>');
   };
   group.querySelector('#cxRecentBtn')!.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -332,8 +332,8 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
         </div>
         <div class="cx-btnrow">
           <input class="cx-name" data-cxw="name" placeholder="Connection name" maxlength="40" value="${esc(ed?.name ?? '')}">
-          ${ed ? `<button data-cxw="update">Update “${esc(ed.name)}”</button><button data-cxw="cancel">Cancel</button>` : '<button data-cxw="save" title="Save feed + symbol + timeframe as a named connection">＋ Save connection</button>'}
-          <button data-cxw="accounts" title="All broker / data-vendor accounts and bridges (Tools → Connections)">Accounts & bridges…</button>
+          ${ed ? `<button data-cxw="update">Update “${esc(ed.name)}”</button><button data-cxw="cancel">Cancel</button>` : '<button data-cxw="save" title="Save feed, symbol and timeframe as a connection">＋ Save connection</button>'}
+          <button data-cxw="accounts" title="All broker and vendor accounts and bridges">Accounts & bridges…</button>
         </div>
       </div>
       <div class="cx-h">Saved connections</div>
@@ -345,7 +345,7 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
                   `<div class="cx-row${c.id === editing ? ' editing' : ''}"><div>${esc(c.name)}<div class="sub">${sub(c.kind, c.symbol, c.tf)}</div></div>${keyBtn(c.kind)}<button data-cxs="connect" data-id="${esc(c.id)}">Connect</button><button data-cxs="edit" data-id="${esc(c.id)}" title="Edit">✎</button><button data-cxs="delete" data-id="${esc(c.id)}" title="Delete">🗑</button></div>`,
               )
               .join('')
-          : '<div class="sub" style="padding:0 6px">None yet — pick a feed above, name it and press ＋ Save connection.</div>'
+          : '<div class="sub" style="padding:0 6px">None yet. Pick a feed, name it and press ＋ Save connection.</div>'
       }
       <div class="cx-h">Recent connections</div>
       ${rows || '<div class="sub" style="padding:0 6px">None yet.</div>'}
@@ -485,7 +485,7 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
   const nav = document.querySelector<HTMLElement>('nav.tabs');
   const panels = document.createElement('div');
   panels.className = 'rgroup';
-  panels.innerHTML = `<div class="rrow"><button class="rbig" id="cxPanelsBtn" title="Every panel and indicator: pick a category, then the item (it pops out / is added to the chart)"><span>🗂</span>Panels ▾<b class="cx-count"></b></button></div><div class="rcap">Panels & indicators</div>`;
+  panels.innerHTML = `<div class="rrow"><button class="rbig" id="cxPanelsBtn" title="Open any panel or add any indicator"><span>🗂</span>Panels ▾<b class="cx-count"></b></button></div><div class="rcap">Panels & indicators</div>`;
   home.append(panels);
   const panelsBtn = panels.querySelector<HTMLElement>('#cxPanelsBtn')!;
   const openTab = (id: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: `tab:${id}` } }));

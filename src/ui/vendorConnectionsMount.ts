@@ -7,90 +7,286 @@ import { DXFEED_SETUP } from '../feeds/vendors/dxlink';
 import { EXANTE_SETUP } from '../feeds/vendors/exante';
 import { DATABENTO_SETUP } from '../feeds/vendors/databento';
 import { RITHMIC_SETUP, RITHMIC_SYSTEMS, RITHMIC_TEST_GATEWAY } from '../feeds/vendors/rithmic';
-import { BROKER_KINDS } from '../exec/brokers';
+import { BROKER_KINDS, hasCredentials } from '../exec/brokers';
 import { desktopBrokerTransport } from '../exec/brokers/attach';
 import type { BrokerKind } from '../exec/brokers/types';
 import { VENUE_PROFILES } from '../feeds/venue/venueProfiles';
+import type { VenueProfile } from '../feeds/venue/venueProfiles';
 import { testFixVenue } from '../feeds/venue/fixVenueFeed';
+import { feedKey, setFeedKey } from '../feeds/keyStore';
+import type { FeedKeyName } from '../feeds/keyStore';
 
 /**
- * Tools → Connections: settings for the native broker / data-vendor connectors (Interactive Brokers, IQFeed,
- * dxFeed and its resellers, Exante) with a Test button each, plus the list of ATAS-routed connections.
+ * Tools → Connections: one card per data vendor / broker account (name + status, what it gives, the credential
+ * fields, where to get them, Save / Test / Clear), grouped by market.
  *
  * Credentials are sent to the desktop main process once (Save) and stored there (userData, OS-encrypted when
- * available). They are never read back into this page: secret inputs stay empty and only show "saved". Nothing
- * here logs, and the values are only sent by the main process to that vendor's own endpoint / local gateway.
+ * available). They are never read back into this page: the config view carries `has<Secret>` flags only, so secret
+ * inputs stay empty and show "saved". Nothing here logs, and the values are only sent by the main process to that
+ * vendor's own endpoint / local gateway.
+ *
+ * Kept for other modules: #vendorConnections, `details.vendorConn[data-feeds]` (Home → Connections opens a card as
+ * its credentials mini screen and uses the summary text as its title), `data-broker` on broker cards.
  */
 
-type Cfg = Record<string, Record<string, string | number | boolean | undefined>>;
+type Vals = Record<string, string | number | boolean | undefined>;
+type Cfg = Record<string, Vals>;
+type State = 'unset' | 'ready' | 'ok' | 'err';
+type GroupId = 'futures' | 'fx' | 'crypto' | 'multi';
 
 interface FieldDef {
   name: string;
   label: string;
   secret?: boolean;
-  type?: 'number' | 'text' | 'checkbox';
+  type?: 'number' | 'text' | 'checkbox' | 'select';
+  /** select: [value, label]. */
+  options?: Array<[string, string]>;
+  /** Suggestions (datalist) for a text field. */
+  list?: string[];
+  ph?: string;
   hint?: string;
+  /** Shown under "Advanced". */
+  adv?: boolean;
+  /** Checkbox value when the stored config has none. */
+  dflt?: boolean;
+  /** Optional text: an empty input clears it (other empty text / number inputs keep the stored value). */
+  opt?: boolean;
 }
 
-const FIELDS: Record<string, FieldDef[]> = {
-  rithmic: [
-    { name: 'user', label: 'Rithmic user', secret: true },
-    { name: 'password', label: 'Password', secret: true },
-    { name: 'systemName', label: 'System name', hint: '"Rithmic Test" now; after conformance e.g. Rithmic 01, Rithmic Paper Trading or your prop firm’s system (Test lists them)' },
-    { name: 'gateway', label: 'Gateway', hint: 'wss://rituz00100.rithmic.com:443 = Rithmic Test; production gateways come from Rithmic after conformance' },
-    { name: 'appName', label: 'App name', hint: 'the application name Rithmic approved for you (conformance); TradeMax by default' },
-    { name: 'appVersion', label: 'App version' },
-  ],
-  databento: [
-    { name: 'apiKey', label: 'API key', secret: true, hint: 'db-… from databento.com → Portal → API keys; used only in the main process (hashed for the Live login, Basic auth for history)' },
-    { name: 'dataset', label: 'Dataset', hint: 'GLBX.MDP3 = CME Group futures (CME, CBOT, NYMEX, COMEX)' },
-    { name: 'depth', label: 'Depth schema', hint: 'mbp-10 (10 levels, default) · mbp-1 (top of book, cheaper) · none (trades only). The MBO feed always uses mbo.' },
-    { name: 'histBars', label: 'History: 1-min bars', type: 'number', hint: 'ohlcv-1m candles loaded on connect (0 = off); billed per byte by Databento' },
-    { name: 'histTradeMinutes', label: 'History: trade minutes', type: 'number', hint: 'minutes of exact trades loaded on connect (0 = off, max 240); billed per byte by Databento' },
-  ],
-  ib: [
-    { name: 'host', label: 'Host', hint: '127.0.0.1 = TWS / IB Gateway on this PC' },
-    { name: 'port', label: 'Port', type: 'number', hint: 'TWS 7497 paper / 7496 live · Gateway 4002 / 4001' },
-    { name: 'clientId', label: 'Client id', type: 'number', hint: 'any number not used by another API program' },
-  ],
-  iqfeed: [
-    { name: 'productId', label: 'Product id', hint: 'optional: your DTN developer product id (lets TradeMax ask IQConnect to log in)' },
-    { name: 'login', label: 'IQFeed login', secret: true },
-    { name: 'password', label: 'Password', secret: true },
-    { name: 'l1Port', label: 'Level 1 port', type: 'number' },
-    { name: 'l2Port', label: 'Level 2 port', type: 'number' },
-    { name: 'histPort', label: 'History port', type: 'number' },
-    { name: 'adminPort', label: 'Admin port', type: 'number' },
-  ],
-  exante: [
-    { name: 'baseUrl', label: 'API base URL', hint: 'https://api-live.exante.eu (live) · https://api-demo.exante.eu (demo)' },
-    { name: 'appId', label: 'Application id', secret: true },
-    { name: 'accessKey', label: 'Access key', secret: true },
-  ],
-  dxfeed: [
-    { name: 'endpoint', label: 'dxLink endpoint', hint: 'wss://… from dxFeed or your data provider' },
-    { name: 'token', label: 'Token', secret: true, hint: 'sent only inside the dxLink AUTH message, never in the URL' },
-    { name: 'orderSource', label: 'Order book source', hint: 'optional dxFeed Order source for depth (e.g. GLBX); empty = top of book from Quote' },
-  ],
-};
+interface Card {
+  group: GroupId;
+  /** Stored connection id (vendorNet.cjs); '' = not a vendorNet connection. */
+  cfgKey: string;
+  /** Feed kinds this card configures (space-separated), for Home → Connections. */
+  feeds?: string;
+  broker?: string;
+  name: string;
+  gives: string;
+  defs: FieldDef[];
+  link?: [string, string];
+  notes?: string;
+  ready(c: Vals): boolean;
+  test?(c: Vals): Promise<string>;
+  /** Custom store (feed-picker keys); default = vendorNet via the desktop API. */
+  store?: { get(): Vals; save(patch: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> };
+  actions?: Array<{ label: string; title?: string; run(h: CardHelpers): Promise<void> }>;
+  /** Raw-socket vendor: refused by the web server. */
+  desktopOnly?: boolean;
+}
 
-/** FIX market-data session of an institutional FX venue (LMAX, Cboe FX). */
-const FIX_FIELDS: FieldDef[] = [
-  { name: 'host', label: 'Host', hint: 'market-data host / IP from the venue (LMAX demo: fix-marketdata.london-demo.lmax.com)' },
-  { name: 'port', label: 'Port', type: 'number', hint: 'LMAX: 443 · Cboe FX: the BookFeed port Cboe issued' },
-  { name: 'tls', label: 'TLS', type: 'checkbox', hint: 'on for internet hosts (LMAX requires it); off only on a cross-connect / VPN' },
-  { name: 'senderCompId', label: 'SenderCompID', hint: 'LMAX: your username · Cboe FX: DATA_FIX_<company id>' },
-  { name: 'targetCompId', label: 'TargetCompID', hint: 'LMAX: LMXBDM demo / LMXBLM live · Cboe FX: from Cboe (e.g. HSFX-FIX-BRIDGE)' },
-  { name: 'username', label: 'Username', secret: true, hint: 'sent only inside the FIX Logon (553), filled in by the desktop app' },
-  { name: 'password', label: 'Password', secret: true, hint: 'sent only inside the FIX Logon (554)' },
-  { name: 'depth', label: 'Book depth', type: 'number', hint: 'levels per side (LMAX ≤ 20, per your data tier; Cboe FX 0 = full depth)' },
-  { name: 'instruments', label: 'Instrument ids', hint: 'LMAX only: your pair → LMAX id list, e.g. EUR/USD=4001, GBP/USD=4002 (from your LMAX platform). Lets you type EUR/USD.' },
-  { name: 'heartBtInt', label: 'Heartbeat (s)', type: 'number' },
-  { name: 'senderSubId', label: 'SenderSubID', hint: 'only if the venue asks for it' },
-  { name: 'targetSubId', label: 'TargetSubID', hint: 'only if the venue asks for it' },
+interface CardHelpers {
+  save(): Promise<boolean>;
+  say(text: string, state?: State): void;
+  cfg(): Vals;
+}
+
+const GROUPS: Array<[GroupId, string]> = [
+  ['futures', 'Futures & CME'],
+  ['fx', 'FX institutional'],
+  ['crypto', 'Crypto'],
+  ['multi', 'Stocks & multi-asset'],
 ];
 
-const SETUP: Record<string, string> = { rithmic: RITHMIC_SETUP, ib: IB_SETUP, iqfeed: IQFEED_SETUP, exante: EXANTE_SETUP, dxfeed: DXFEED_SETUP, databento: DATABENTO_SETUP };
+/** Vendors the web server refuses (raw sockets: IB API, IQConnect, FIX) — RAW_SOCKET_VENDORS in electron/vendorNet.cjs. */
+const RAW_SOCKET_VENDORS = new Set(['ib', 'iqfeed', 'lmax', 'cboefx']);
+
+const STATE_LABEL: Record<State, string> = { unset: 'Not set', ready: 'Ready', ok: 'Connected', err: 'Error' };
+const STATE_TITLE: Record<State, string> = {
+  unset: 'Credentials missing',
+  ready: 'Credentials saved — press Test to check them',
+  ok: 'Last test in this session succeeded',
+  err: 'Last save / test failed — see the message in the card',
+};
+
+const hasKey = (s: string) => `has${s[0].toUpperCase()}${s.slice(1)}`;
+const hasAll = (c: Vals, names: string[]) => names.every((n) => c[hasKey(n)] === true);
+
+// ── Field definitions (labels / placeholders match the vendors' own wording) ──
+
+const RITHMIC_FIELDS: FieldDef[] = [
+  { name: 'user', label: 'User ID', secret: true, hint: 'Rithmic user ID from your broker / prop-firm email — not the account number' },
+  { name: 'password', label: 'Password', secret: true },
+  { name: 'systemName', label: 'System', list: RITHMIC_SYSTEMS, ph: 'Rithmic Test', hint: 'Exactly as in your Rithmic email (wrong system = login rejected)' },
+  { name: 'gateway', label: 'Gateway', list: [RITHMIC_TEST_GATEWAY], ph: RITHMIC_TEST_GATEWAY, hint: 'Rithmic Test gateway works now; production gateways come with Rithmic conformance' },
+  { name: 'connName', label: 'Display name', ph: 'optional, e.g. My account', adv: true, opt: true },
+  { name: 'aggregatedQuotes', label: 'Aggregated quotes', type: 'checkbox', dflt: true, adv: true, hint: 'On = lighter CPU, fewer updates' },
+  { name: 'timeoutMs', label: 'Timeout (ms)', type: 'number', ph: '10000', adv: true },
+  { name: 'appName', label: 'App name', ph: 'TradeMax', adv: true, hint: 'Name Rithmic approved at conformance' },
+  { name: 'appVersion', label: 'App version', ph: '1.0', adv: true },
+];
+
+const DATABENTO_FIELDS: FieldDef[] = [
+  { name: 'apiKey', label: 'API key', secret: true, ph: 'db-…', hint: '32-character key; hashed for the Live login, never sent in clear' },
+  { name: 'dataset', label: 'Dataset', list: ['GLBX.MDP3'], ph: 'GLBX.MDP3', hint: 'GLBX.MDP3 = CME, CBOT, NYMEX, COMEX' },
+  {
+    name: 'depth',
+    label: 'Depth',
+    type: 'select',
+    options: [
+      ['mbp-10', 'MBP-10 (10 levels)'],
+      ['mbp-1', 'MBP-1 (top of book)'],
+      ['none', 'Trades only'],
+    ],
+  },
+  { name: 'histBars', label: '1-min bars on connect', type: 'number', ph: '600', adv: true, hint: '0 = off; billed per byte' },
+  { name: 'histTradeMinutes', label: 'Trade minutes on connect', type: 'number', ph: '30', adv: true, hint: '0 = off, max 240; billed per byte' },
+];
+
+const IB_FIELDS: FieldDef[] = [
+  { name: 'host', label: 'Host', ph: '127.0.0.1', hint: 'TWS / IB Gateway on this PC or your LAN' },
+  { name: 'port', label: 'Port', type: 'number', ph: '7497', hint: 'TWS 7497 paper / 7496 live · Gateway 4002 / 4001' },
+  { name: 'clientId', label: 'Client ID', type: 'number', ph: '17', hint: 'Any number not used by another API app' },
+];
+
+const IQFEED_FIELDS: FieldDef[] = [
+  { name: 'login', label: 'Login', secret: true, hint: 'Optional if IQConnect is already logged in' },
+  { name: 'password', label: 'Password', secret: true },
+  { name: 'productId', label: 'Product ID', ph: 'optional', opt: true, hint: 'DTN developer product ID — lets TradeMax start the IQConnect login' },
+  { name: 'l1Port', label: 'Level 1 port', type: 'number', ph: '5009', adv: true },
+  { name: 'l2Port', label: 'Level 2 port', type: 'number', ph: '9200', adv: true },
+  { name: 'histPort', label: 'History port', type: 'number', ph: '9100', adv: true },
+  { name: 'adminPort', label: 'Admin port', type: 'number', ph: '9300', adv: true },
+];
+
+const EXANTE_FIELDS: FieldDef[] = [
+  { name: 'appId', label: 'Application ID', secret: true, hint: 'Basic-auth user (the application ID, not the client ID)' },
+  { name: 'accessKey', label: 'Access key', secret: true, hint: 'Also called shared key' },
+  { name: 'baseUrl', label: 'Environment', list: ['https://api-live.exante.eu', 'https://api-demo.exante.eu'], ph: 'https://api-live.exante.eu', hint: 'Live and demo keys are separate' },
+];
+
+const dxFields = (preset: boolean): FieldDef[] => [
+  { name: 'endpoint', label: 'dxLink endpoint', ph: preset ? 'wss://… from your provider' : 'wss://demo.dxfeed.com/dxlink-ws', list: preset ? undefined : ['wss://demo.dxfeed.com/dxlink-ws'], opt: true },
+  { name: 'token', label: 'Token', secret: true, ph: preset ? 'token' : 'not needed for the demo', hint: 'Sent only in the dxLink AUTH message, never in the URL' },
+  { name: 'orderSource', label: 'Order book source', ph: 'e.g. GLBX (empty = top of book)', adv: true, opt: true },
+];
+
+const fixFields = (p: VenueProfile): FieldDef[] => {
+  const lmax = p.vendor === 'lmax';
+  return [
+    { name: 'host', label: 'Host', ph: lmax ? 'fix-marketdata.london-demo.lmax.com' : 'from Cboe onboarding', list: lmax ? ['fix-marketdata.london-demo.lmax.com'] : undefined },
+    { name: 'port', label: 'Port', type: 'number', ph: lmax ? '443' : 'BookFeed port' },
+    { name: 'senderCompId', label: 'SenderCompID', ph: lmax ? 'your LMAX username' : 'DATA_FIX_<company id>' },
+    { name: 'targetCompId', label: 'TargetCompID', ph: lmax ? 'LMXBDM demo · LMXBLM live' : 'from Cboe' },
+    { name: 'username', label: 'Username', secret: true, hint: 'Sent only in the FIX Logon (553)' },
+    { name: 'password', label: 'Password', secret: true, hint: 'Sent only in the FIX Logon (554)' },
+    ...(lmax ? [{ name: 'instruments', label: 'Instrument IDs', ph: 'EUR/USD=4001, GBP/USD=4002', hint: 'Pair → LMAX instrument ID, from your LMAX platform', opt: true }] : []),
+    { name: 'tls', label: 'TLS', type: 'checkbox', dflt: true, adv: true, hint: 'Off only on a cross-connect / VPN host' },
+    { name: 'depth', label: 'Book depth', type: 'number', ph: lmax ? '10 (≤ 20)' : '0 = full', adv: true },
+    { name: 'heartBtInt', label: 'Heartbeat (s)', type: 'number', ph: '30', adv: true },
+    { name: 'senderSubId', label: 'SenderSubID', ph: 'only if required', adv: true, opt: true },
+    { name: 'targetSubId', label: 'TargetSubID', ph: 'only if required', adv: true, opt: true },
+  ];
+};
+
+interface BrokerMeta {
+  group: GroupId;
+  name: string;
+  gives: string;
+  link: [string, string];
+  defs: FieldDef[];
+}
+
+const BROKER_META: Record<string, BrokerMeta> = {
+  deriv: {
+    group: 'multi',
+    name: 'Deriv',
+    gives: 'Synthetic indices & FX · multiplier trading',
+    link: ['https://developers.deriv.com/', 'developers.deriv.com'],
+    defs: [
+      { name: 'token', label: 'Personal access token', secret: true, hint: 'PAT with the trade scope (create it in the Deriv dashboard)' },
+      { name: 'appId', label: 'App ID', ph: 'from Registered apps', hint: 'Sent as Deriv-App-ID — required with a PAT' },
+      { name: 'accountId', label: 'Account ID', ph: 'empty = demo account', opt: true },
+      {
+        name: 'api',
+        label: 'API',
+        type: 'select',
+        options: [
+          ['v1', 'Deriv API (api.derivws.com)'],
+          ['legacy', 'Legacy v3 websocket'],
+        ],
+        adv: true,
+      },
+      { name: 'multiplier', label: 'Multiplier', type: 'number', ph: '100', adv: true },
+      { name: 'baseUrl', label: 'REST base', ph: 'https://api.derivws.com', adv: true },
+      { name: 'endpoint', label: 'Legacy websocket', ph: 'wss://ws.derivws.com/websockets/v3', adv: true },
+    ],
+  },
+  'binance-usdm': {
+    group: 'crypto',
+    name: 'Binance USDⓈ-M futures',
+    gives: 'USDT perpetuals · trading',
+    link: ['https://www.binance.com/en/my/settings/api-management', 'Binance → API management'],
+    defs: [
+      { name: 'apiKey', label: 'API key', secret: true },
+      { name: 'apiSecret', label: 'Secret key', secret: true, hint: 'HMAC (system-generated) key; enable Futures, never withdrawals' },
+      { name: 'baseUrl', label: 'Environment', list: ['https://fapi.binance.com', 'https://demo-fapi.binance.com'], ph: 'https://fapi.binance.com', hint: 'demo-fapi = testnet / demo trading keys' },
+      { name: 'recvWindow', label: 'recvWindow (ms)', type: 'number', ph: '5000', adv: true },
+    ],
+  },
+  bybit: {
+    group: 'crypto',
+    name: 'Bybit',
+    gives: 'USDT perpetuals · trading',
+    link: ['https://www.bybit.com/app/user/api-management', 'Bybit → API management'],
+    defs: [
+      { name: 'apiKey', label: 'API key', secret: true },
+      { name: 'apiSecret', label: 'API secret', secret: true, hint: 'System-generated (HMAC) key; Contract trade permission, never withdrawals' },
+      {
+        name: 'baseUrl',
+        label: 'Environment',
+        list: ['https://api.bybit.com', 'https://api-demo.bybit.com', 'https://api-testnet.bybit.com', 'https://api.bybit.eu', 'https://api.bybit.tr', 'https://api.bybit.kz', 'https://api.bybitgeorgia.ge', 'https://api.bybit.ae', 'https://api.bybit.id', 'https://api.manepa.jp', 'https://api.spark-fintech.com'],
+        ph: 'https://api.bybit.com',
+        hint: 'Regional accounts use their own host (EU, TR, KZ, GE, AE, ID, JP, HK)',
+      },
+      { name: 'recvWindow', label: 'recvWindow (ms)', type: 'number', ph: '5000', adv: true },
+    ],
+  },
+  oanda: {
+    group: 'multi',
+    name: 'OANDA',
+    gives: 'Spot FX & CFDs · trading',
+    link: ['https://developer.oanda.com/rest-live-v20/introduction/', 'OANDA v20 docs (token: My Account → Manage API Access)'],
+    defs: [
+      { name: 'token', label: 'API token', secret: true, hint: 'Personal access token; practice and live tokens differ' },
+      { name: 'accountId', label: 'Account ID', ph: '101-001-1234567-001', opt: true },
+      {
+        name: 'environment',
+        label: 'Environment',
+        type: 'select',
+        options: [
+          ['practice', 'Practice (fxPractice)'],
+          ['live', 'Live (fxTrade)'],
+        ],
+      },
+    ],
+  },
+  alpaca: {
+    group: 'multi',
+    name: 'Alpaca',
+    gives: 'US stocks · trading',
+    link: ['https://app.alpaca.markets/', 'Alpaca dashboard → API keys'],
+    defs: [
+      { name: 'keyId', label: 'API key ID', secret: true, ph: 'PK… (paper) / AK… (live)' },
+      { name: 'secretKey', label: 'Secret key', secret: true },
+      {
+        name: 'environment',
+        label: 'Environment',
+        type: 'select',
+        options: [
+          ['paper', 'Paper'],
+          ['live', 'Live'],
+        ],
+        hint: 'Paper and live keys are separate',
+      },
+    ],
+  },
+};
+
+const FEED_KEY_FIELDS: FieldDef[] = [
+  { name: 'finnhubKey', label: 'Finnhub API key', secret: true },
+  { name: 'alpacaKey', label: 'Alpaca key ID', secret: true, hint: 'Same key pair as the Alpaca account (paper keys work)' },
+  { name: 'alpacaSecret', label: 'Alpaca secret key', secret: true },
+];
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: Array<Node | string>): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -103,362 +299,232 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return e;
 }
 
-const hasKey = (s: string) => `has${s[0].toUpperCase()}${s.slice(1)}`;
+function openLink(url: string): void {
+  const d = (window as unknown as { trademaxDesktop?: { openExternal?(u: string): Promise<boolean> } }).trademaxDesktop;
+  if (d?.openExternal) void d.openExternal(url);
+  else window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destroy(): void } {
   const tools = document.getElementById('toolsTab');
   // Web: the admin sets up the data connections for everyone; other users never see this setup.
   if (!tools || document.getElementById('vendorConnections') || document.documentElement.dataset.tmRole === 'member') return { destroy() {} };
+  ensureCss();
   const root = el('div', { id: 'vendorConnections' });
   const anchor = document.getElementById(ctx.anchorId ?? 'bridgeSetup');
   if (anchor?.nextSibling) tools.insertBefore(root, anchor.nextSibling);
   else tools.append(root);
 
+  const web = !!(window as unknown as { trademaxWeb?: unknown }).trademaxWeb;
   root.append(
-    el('h3', { text: 'Connections — brokers & data vendors (your account)' }),
-    el('div', {
-      class: 'muted',
-      text: 'Native connectors for Rithmic, Interactive Brokers, Databento (CME futures, billed per usage by Databento plus CME license fees), IQFeed, dxFeed (and dxFeed resellers) and Exante, using your own account. Settings are stored only on this PC (TradeMax userData, secrets OS-encrypted when Windows allows) and sent only to that vendor’s endpoint or your local gateway. Then pick the connection in Home → Feed → "Brokers & data vendors".',
-    }),
+    el('div', { class: 'vc-head' }, el('h3', { text: 'Connections' }), el('span', { class: 'muted', text: 'Your own data and broker accounts. Then pick the feed in Home → Feed.' })),
   );
 
   const api = desktopVendorApi();
   if (!api) {
-    root.append(el('div', { class: 'muted', text: 'These connections run in the TradeMax desktop app (raw sockets / credential store live in its main process); not available in a browser.' }));
+    root.append(el('div', { class: 'muted vc-line', text: 'Available in the TradeMax desktop app.' }));
     return { destroy: () => root.remove() };
   }
+  root.append(
+    el('div', {
+      class: 'muted vc-line',
+      text: web
+        ? 'Web version: IB, IQFeed, LMAX and Cboe FX need the desktop app; broker accounts give market data only (no orders).'
+        : 'Stored on this PC only, secrets OS-encrypted; sent only to that vendor or your local gateway.',
+    }),
+  );
+
   const transport = desktopVendorTransport()!;
-  let cfg: Cfg = {};
-  const boxes: Array<() => void> = [];
-
-  interface StdConn {
-    /** Stored connection id (vendorNet.cjs). */
-    cfgKey: string;
-    /** Feed kinds this box configures (space-separated). */
-    feeds: string;
-    label: string;
-    defs: FieldDef[];
-    setup: string;
-    test: (c: Record<string, string | number | boolean | undefined>) => Promise<string>;
-  }
-  const conns: StdConn[] = [];
-  for (const v of VENDOR_KINDS) {
-    if (v.vendor === 'rithmic') {
-      rithmicBox(v);
-      continue;
-    }
-    // Both Databento feeds (MBP-10 and MBO) share one stored connection: the box is shown once, under 'databento'.
-    if (v.vendor === 'databento' && v.kind !== 'databento') continue;
-    const schemaKey = v.vendor === 'dxfeed' ? 'dxfeed' : v.vendor;
-    conns.push({
-      cfgKey: v.vendor === 'databento' ? 'databento' : v.kind,
-      feeds: v.vendor === 'databento' ? VENDOR_KINDS.filter((x) => x.vendor === 'databento').map((x) => x.kind).join(' ') : v.kind,
-      label: v.label,
-      defs: FIELDS[schemaKey],
-      setup: SETUP[schemaKey] ?? '',
-      test: (c) =>
-        v.vendor === 'ib'
-          ? testIb(transport, Number(c.clientId) || 0)
-          : v.vendor === 'iqfeed'
-            ? testIqFeed(transport)
-            : v.vendor === 'exante'
-              ? testExante(transport)
-              : v.vendor === 'databento'
-                ? testDatabento(transport)
-                : testDxFeed(transport, v.kind, !!c.hasToken),
-    });
-  }
-  // Institutional FX venues (FIX): one stored session per venue, used by its own feed and by the multi-venue feed.
-  for (const p of VENUE_PROFILES)
-    conns.push({ cfgKey: p.vendor, feeds: `${p.kind} fx-multivenue`, label: p.label, defs: FIX_FIELDS, setup: p.setup, test: () => testFixVenue(transport, p) });
-
-  for (const v of conns) {
-    const defs = v.defs;
-    // data-feeds: the Home → Connections window opens this box as the credentials mini screen of these feeds.
-    const box = el('details', { class: 'vendorConn', 'data-feeds': v.feeds });
-    const out = el('div', { class: 'muted', style: 'font-size:12px' });
-    const inputs = new Map<string, HTMLInputElement>();
-    const grid = el('div', { style: 'display:grid;grid-template-columns:max-content 1fr;gap:4px 8px;align-items:center;margin:6px 0' });
-    for (const d of defs) {
-      const inp = el('input', { type: d.secret ? 'password' : d.type ?? 'text', autocomplete: 'off', spellcheck: 'false', style: d.type === 'checkbox' ? 'justify-self:start' : 'min-width:220px' });
-      if (d.hint) inp.title = d.hint;
-      inputs.set(d.name, inp);
-      grid.append(el('label', { text: d.label }), inp);
-    }
-    const save = el('button', { text: 'Save' });
-    const test = el('button', { text: 'Test' });
-    const clear = el('button', { text: 'Forget secrets' });
-    box.append(el('summary', { text: v.label }), el('div', { class: 'muted', style: 'font-size:12px', text: v.setup }), grid, el('div', { class: 'btnrow' }, save, test, clear), out);
-    root.append(box);
-
-    const render = () => {
-      const c = cfg[v.cfgKey] ?? {};
-      for (const d of defs) {
-        const inp = inputs.get(d.name)!;
-        if (d.secret) {
-          inp.value = '';
-          inp.placeholder = c[hasKey(d.name)] ? 'saved (type to replace)' : 'not set';
-        } else if (d.type === 'checkbox') inp.checked = c[d.name] === true;
-        else if (document.activeElement !== inp) inp.value = String(c[d.name] ?? '');
-      }
-    };
-    boxes.push(render);
-
-    save.addEventListener('click', async () => {
-      const patch: Record<string, unknown> = {};
-      for (const d of defs) {
-        const val = inputs.get(d.name)!.value.trim();
-        if (d.secret) {
-          if (val) patch[d.name] = val;
-        } else patch[d.name] = d.type === 'checkbox' ? inputs.get(d.name)!.checked : d.type === 'number' ? Number(val) : val;
-      }
-      const r = await api.saveConfig(v.cfgKey, patch);
-      for (const d of defs) if (d.secret) inputs.get(d.name)!.value = '';
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? `Saved on this PC${(cfg as { _secretsEncrypted?: unknown })._secretsEncrypted === false ? ' (OS encryption unavailable: secrets are only obfuscated in the settings file)' : ''}.` : `Not saved: ${r.error ?? 'error'}`;
-      boxes.forEach((f) => f());
-    });
-    clear.addEventListener('click', async () => {
-      const patch: Record<string, unknown> = {};
-      for (const d of defs) if (d.secret) patch[d.name] = null;
-      if (!Object.keys(patch).length) return void (out.textContent = 'No secrets for this connection.');
-      const r = await api.saveConfig(v.cfgKey, patch);
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? 'Secrets removed from this PC.' : `Error: ${r.error ?? ''}`;
-      boxes.forEach((f) => f());
-    });
-    test.addEventListener('click', async () => {
-      out.textContent = 'Testing…';
-      out.textContent = await v.test(cfg[v.cfgKey] ?? {});
-    });
-  }
-
-  /**
-   * Rithmic, laid out like the ATAS connection dialog: Basic (name, login, password, Server = System + Gateway) and
-   * Advanced (aggregated quotes, timeout, app id), plus the pre-connect checklist and the rejected-login steps.
-   */
-  function rithmicBox(v: VendorKind): void {
-    ensureRithmicCss();
-    const box = el('details', { class: 'vendorConn rxConn', 'data-feeds': v.kind });
-    const out = el('div', { class: 'rx-out muted' });
-    const state = el('span', { class: 'rx-state' });
-    const title = el('span', { text: 'Rithmic' });
-    const inp = (type: string, attrs: Record<string, string> = {}) => el('input', { type, autocomplete: 'off', spellcheck: 'false', ...attrs });
-    const f = {
-      connName: inp('text', { placeholder: 'e.g. My account', maxlength: '64' }),
-      user: inp('password', { title: 'Your Rithmic user ID from the broker / prop-firm / Rithmic demo email — not your account number' }),
-      password: inp('password'),
-      systemName: inp('text', { list: 'rxSystems', title: 'Exactly the system named in your Rithmic email (wrong system = login rejected)' }),
-      gateway: inp('text', { list: 'rxGateways', title: 'R | Protocol gateway URL (wss://…)' }),
-      aggregatedQuotes: inp('checkbox'),
-      timeoutMs: inp('number', { min: '2000', max: '60000', step: '1000' }),
-      appName: inp('text'),
-      appVersion: inp('text'),
-    };
-    const sysList = el('datalist', { id: 'rxSystems' }, ...RITHMIC_SYSTEMS.map((n) => el('option', { value: n })));
-    const gwList = el('datalist', { id: 'rxGateways' }, el('option', { value: RITHMIC_TEST_GATEWAY, label: 'Rithmic Test (works before conformance)' }));
-    const row = (label: string, input: HTMLElement, hint = '') => el('div', { class: 'rx-row' }, el('label', { text: label }), input, ...(hint ? [el('div', { class: 'rx-hint', text: hint })] : []));
-    const listBtn = el('button', { type: 'button', text: 'List systems', title: 'Ask the gateway which systems it serves' });
-
-    const basic = el(
-      'div',
-      { class: 'rx-pane' },
-      row('Connection name', f.connName, 'Shown as "Rithmic (name)".'),
-      row('Login', f.user, 'Rithmic user ID — not your TradeMax login, not the account number. Spaces are trimmed.'),
-      row('Password', f.password),
-      row('Server · System', el('div', { class: 'rx-server' }, f.systemName, listBtn), 'The system from your broker / prop-firm email (the one you pick in R | Trader Pro), e.g. Rithmic Paper Trading, Apex, TopstepTrader.'),
-      row('Server · Gateway', f.gateway, 'Closest location. Production gateways are issued by Rithmic for an approved app; Rithmic Test works now.'),
-    );
-    const advanced = el(
-      'div',
-      { class: 'rx-pane', hidden: '' },
-      el('div', { class: 'rx-row' }, el('label', { text: 'Aggregated quotes' }), el('label', { class: 'rx-check' }, f.aggregatedQuotes, ' on (default) — lighter CPU, less frequent updates; turn off for full detail')),
-      row('Connection timeout (ms)', f.timeoutMs, '10000 by default.'),
-      row('App name', f.appName, 'The application name Rithmic approved (conformance). TradeMax by default.'),
-      row('App version', f.appVersion),
-      el('div', {
-        class: 'rx-hint rx-note',
-        text: 'Connect via R | Trader Pro: not available here — TradeMax always connects directly. Rithmic keeps one session per login, so close R | Trader Pro (or other platforms) using the same login, or use "Rithmic (via ATAS)" in the feed list.',
-      }),
-    );
-    const tabBasic = el('button', { type: 'button', class: 'rx-tab on', text: 'Basic' });
-    const tabAdv = el('button', { type: 'button', class: 'rx-tab', text: 'Advanced' });
-    const pick = (adv: boolean) => {
-      tabBasic.classList.toggle('on', !adv);
-      tabAdv.classList.toggle('on', adv);
-      basic.hidden = adv;
-      advanced.hidden = !adv;
-    };
-    tabBasic.addEventListener('click', () => pick(false));
-    tabAdv.addEventListener('click', () => pick(true));
-
-    const ok = el('button', { type: 'button', class: 'rx-primary', text: 'OK — Save' });
-    const test = el('button', { type: 'button', text: 'Test connection' });
-    const clear = el('button', { type: 'button', text: 'Forget login' });
-    const li = (t: string) => el('li', { text: t });
-    const before = el(
-      'details',
-      { class: 'rx-help' },
-      el('summary', { text: 'What you need before you connect' }),
-      el(
-        'ul',
-        {},
-        li('A Rithmic login, password and system name from your broker or prop firm (usually by email), or a free 14-day Rithmic demo (choose Non-Professional, activate the user from the Rithmic email).'),
-        li('Market data for your exchanges enabled on that login: NQ / ES = CME, GC / MGC = COMEX, CL = NYMEX. A missing exchange = the chart does not move.'),
-        li('Direct production access needs R | Protocol API permission for the login (TradeMax app conformance with Rithmic). Until then: Rithmic Test here, or connect Rithmic in ATAS and pick "Rithmic (via ATAS)".'),
-        li('Use the current contract month or the root (NQ, ES, GC, CL = front month): an expired contract stops updating.'),
-      ),
-    );
-    const rejected = el(
-      'details',
-      { class: 'rx-help' },
-      el('summary', { text: 'If the login is rejected' }),
-      el(
-        'ol',
-        {},
-        li('Check the System: it must be exactly the one in the Rithmic email. A wrong system is the most common cause.'),
-        li('Log in with the same login in R | Trader Pro or R | Trader web. If that fails too, the Rithmic account is the problem (not activated, agreements not accepted, password) — contact the firm that issued it.'),
-        li('If R | Trader Pro works but TradeMax does not: same system + gateway as R | Trader Pro, and the login is not open in another program at that moment.'),
-        li('TradeMax does not retry after a rejected login — repeated attempts can get the login blocked.'),
-        li('"Logged in from elsewhere" / drops after 20–40 s: the same login is open elsewhere (R | Trader Pro, another platform, a VPS, a broker app). Close it.'),
-        li('Timeout: check the internet, allow TradeMax in the firewall / antivirus, try without VPN.'),
-      ),
-    );
-    box.append(
-      el('summary', {}, title, state),
-      el('div', { class: 'rx-dialog' }, el('div', { class: 'rx-tabs' }, tabBasic, tabAdv), basic, advanced, el('div', { class: 'rx-btns' }, ok, test, clear), out, sysList, gwList),
-      before,
-      rejected,
-    );
-    root.append(box);
-
-    const render = () => {
-      const c = cfg[v.kind] ?? {};
-      for (const k of ['user', 'password'] as const) {
-        f[k].value = '';
-        f[k].placeholder = c[hasKey(k)] ? 'saved (type to replace)' : 'not set';
-      }
-      for (const k of ['connName', 'systemName', 'gateway', 'timeoutMs', 'appName', 'appVersion'] as const) if (document.activeElement !== f[k]) f[k].value = String(c[k] ?? '');
-      f.aggregatedQuotes.checked = c.aggregatedQuotes !== false;
-      title.textContent = c.connName ? `Rithmic (${String(c.connName)})` : 'Rithmic';
-      const ready = !!(c.hasUser && c.hasPassword);
-      state.textContent = ready ? `${String(c.systemName ?? '')} · login saved` : 'login not set';
-      state.className = `rx-state${ready ? ' ok' : ''}`;
-    };
-    boxes.push(render);
-
-    const patch = (): Record<string, unknown> => {
-      const p: Record<string, unknown> = {
-        connName: f.connName.value.trim(),
-        systemName: f.systemName.value.trim(),
-        gateway: f.gateway.value.trim(),
-        aggregatedQuotes: f.aggregatedQuotes.checked,
-        timeoutMs: Math.round(Number(f.timeoutMs.value) || 10_000),
-        appName: f.appName.value.trim() || 'TradeMax',
-        appVersion: f.appVersion.value.trim() || '1.0',
-      };
-      for (const k of ['user', 'password'] as const) if (f[k].value.trim()) p[k] = f[k].value.trim();
-      return p;
-    };
-    const saveNow = async (): Promise<boolean> => {
-      const r = await api!.saveConfig(v.kind, patch());
-      f.user.value = f.password.value = '';
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? 'Saved on this PC (login / password OS-encrypted). Home → Connect: pick Rithmic and press Connect (or 🔑 on its row to come back here).' : `Not saved: ${r.error ?? 'error'}`;
-      boxes.forEach((fn) => fn());
-      return r.ok;
-    };
-    ok.addEventListener('click', () => void saveNow());
-    test.addEventListener('click', async () => {
-      if (!(await saveNow())) return;
-      out.textContent = 'Testing: gateway → system list → login → logout…';
-      out.textContent = await testRithmic(transport, Number(cfg[v.kind]?.timeoutMs) || 12_000);
-    });
-    listBtn.addEventListener('click', async () => {
-      if (!(await saveNow())) return;
-      out.textContent = 'Asking the gateway for its systems…';
-      const r = await listRithmicSystems(transport, Number(cfg[v.kind]?.timeoutMs) || 10_000);
-      if (r.error) return void (out.textContent = `Could not list systems: ${r.error}`);
-      sysList.replaceChildren(...[...new Set([...r.systems, ...RITHMIC_SYSTEMS])].map((n) => el('option', { value: n })));
-      out.textContent = r.systems.length ? `This gateway serves: ${r.systems.join(', ')}` : 'The gateway listed no systems.';
-    });
-    clear.addEventListener('click', async () => {
-      const r = await api!.saveConfig(v.kind, { user: null, password: null });
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? 'Login and password removed from this PC.' : `Error: ${r.error ?? ''}`;
-      boxes.forEach((fn) => fn());
-    });
-  }
-
-  // ── Trade with your broker: direct broker-API accounts (orders go through the LIVE safety controller) ──
   const brokerTransport = desktopBrokerTransport();
-  if (BROKER_KINDS.length && brokerTransport) {
-    root.append(
-      el('h3', { text: 'Trade with your broker (API keys)' }),
-      el('div', {
-        class: 'muted',
-        text: 'Your own broker / exchange account for real orders. Keys stay on this PC (OS-encrypted) and only go to that broker. Give keys TRADE permission only — never withdrawal — and start with the demo / testnet / practice environment. A saved account becomes the trading connection of its feed when you press Connect; LIVE stays off until you arm it in the Trade panel (typed account name, stop-loss on every order, daily limits, kill switch).',
-      }),
-    );
-    for (const b of BROKER_KINDS) brokerBox(b);
+  let cfg: Cfg = {};
+  const renders: Array<() => void> = [];
+  const rerender = () => renders.forEach((f) => f());
+
+  // ── Cards ──
+  const cards: Card[] = [];
+  for (const v of VENDOR_KINDS) cards.push(...vendorCards(v));
+  for (const p of VENUE_PROFILES)
+    cards.push({
+      group: 'fx',
+      cfgKey: p.vendor,
+      feeds: `${p.kind} fx-multivenue`,
+      name: p.vendor === 'lmax' ? 'LMAX' : p.vendor === 'cboefx' ? 'Cboe FX' : p.label,
+      gives: p.vendor === 'lmax' ? 'Spot FX depth · FIX 4.4 market data' : p.vendor === 'cboefx' ? 'Spot FX depth · FIX BookFeed' : 'FX depth · FIX',
+      defs: fixFields(p),
+      link: p.vendor === 'lmax' ? ['https://www.lmax.com/connectivity-guide', 'LMAX connectivity guide'] : p.vendor === 'cboefx' ? ['https://www.cboe.com/fx/', 'Cboe FX onboarding'] : undefined,
+      notes: p.setup,
+      ready: (c) => !!c.host && !!c.senderCompId && hasAll(c, ['username', 'password']),
+      test: () => testFixVenue(transport, p),
+      desktopOnly: true,
+    });
+  if (brokerTransport) for (const b of BROKER_KINDS) cards.push(brokerCard(b));
+  cards.push(feedKeysCard());
+
+  function vendorCards(v: VendorKind): Card[] {
+    switch (v.vendor) {
+      case 'rithmic':
+        return [
+          {
+            group: 'futures',
+            cfgKey: v.kind,
+            feeds: v.kind,
+            name: 'Rithmic',
+            gives: 'CME futures · aggressor trades + depth',
+            defs: RITHMIC_FIELDS,
+            link: ['https://www.rithmic.com/', 'from your broker / prop firm, or a Rithmic demo'],
+            notes: RITHMIC_SETUP,
+            ready: (c) => hasAll(c, ['user', 'password']),
+            test: (c) => testRithmic(transport, Number(c.timeoutMs) || 12_000),
+            actions: [
+              {
+                label: 'List systems',
+                title: 'Ask the gateway which systems it serves',
+                run: async (h) => {
+                  if (!(await h.save())) return;
+                  h.say('Asking the gateway…');
+                  const r = await listRithmicSystems(transport, Number(h.cfg().timeoutMs) || 10_000);
+                  if (r.error) return h.say(`Could not list systems: ${r.error}`, 'err');
+                  const dl = document.getElementById(`vc-dl-${v.kind}-systemName`);
+                  dl?.replaceChildren(...[...new Set([...r.systems, ...RITHMIC_SYSTEMS])].map((n) => el('option', { value: n })));
+                  h.say(r.systems.length ? `Systems: ${r.systems.join(', ')}` : 'The gateway listed no systems.');
+                },
+              },
+            ],
+          },
+        ];
+      case 'databento':
+        // Both Databento feeds (MBP-10 and MBO) share one stored connection: one card, under 'databento'.
+        if (v.kind !== 'databento') return [];
+        return [
+          {
+            group: 'futures',
+            cfgKey: 'databento',
+            feeds: VENDOR_KINDS.filter((x) => x.vendor === 'databento').map((x) => x.kind).join(' '),
+            name: 'Databento',
+            gives: 'CME futures · MBP-10 depth, MBO, history (usage-billed)',
+            defs: DATABENTO_FIELDS,
+            link: ['https://databento.com/portal/keys', 'Databento portal → API keys'],
+            notes: DATABENTO_SETUP,
+            ready: (c) => hasAll(c, ['apiKey']),
+            test: () => testDatabento(transport),
+          },
+        ];
+      case 'dxfeed': {
+        const preset = v.kind !== 'dxfeed';
+        return [
+          {
+            group: 'futures',
+            cfgKey: v.kind,
+            feeds: v.kind,
+            name: preset ? v.label.replace(/\s*\(.*\)$/, '') : 'dxFeed',
+            gives: preset ? 'dxFeed data from this provider · trades + depth' : 'Futures & stocks · aggressor trades + depth (dxLink)',
+            defs: dxFields(preset),
+            link: preset ? undefined : ['https://dxfeed.com/', 'dxFeed (token on request; demo needs none)'],
+            notes: preset ? v.notes : DXFEED_SETUP,
+            ready: (c) => !!c.endpoint && (c.hasToken === true || /^wss:\/\/demo\.dxfeed\.com\//.test(String(c.endpoint))),
+            test: (c) => testDxFeed(transport, v.kind, !!c.hasToken),
+          },
+        ];
+      }
+      case 'iqfeed':
+        return [
+          {
+            group: 'futures',
+            cfgKey: v.kind,
+            feeds: v.kind,
+            name: 'IQFeed',
+            gives: 'Futures & stocks · Level 1/2 via IQConnect',
+            defs: IQFEED_FIELDS,
+            link: ['https://www.iqfeed.net/', 'iqfeed.net (subscription; developer product ID)'],
+            notes: IQFEED_SETUP,
+            ready: () => true,
+            test: () => testIqFeed(transport),
+            desktopOnly: true,
+          },
+        ];
+      case 'ib':
+        return [
+          {
+            group: 'multi',
+            cfgKey: v.kind,
+            feeds: v.kind,
+            name: 'Interactive Brokers',
+            gives: 'Stocks, futures, FX · ticks + depth via TWS / IB Gateway',
+            defs: IB_FIELDS,
+            link: ['https://www.interactivebrokers.com/en/trading/ib-api.php', 'TWS → Settings → API: enable socket clients'],
+            notes: IB_SETUP,
+            ready: () => true,
+            test: (c) => testIb(transport, Number(c.clientId) || 0),
+            desktopOnly: true,
+          },
+        ];
+      case 'exante':
+        return [
+          {
+            group: 'multi',
+            cfgKey: v.kind,
+            feeds: v.kind,
+            name: 'Exante',
+            gives: 'Multi-asset · quotes, trades, depth, history',
+            defs: EXANTE_FIELDS,
+            link: ['https://support.exante.eu/en/articles/234193-http-api-access-and-api-keys-management', 'Exante → Settings → API management'],
+            notes: EXANTE_SETUP,
+            ready: (c) => hasAll(c, ['appId', 'accessKey']),
+            test: () => testExante(transport),
+          },
+        ];
+      default:
+        return [];
+    }
   }
 
-  function brokerBox(b: BrokerKind): void {
-    const box = el('details', { class: 'vendorConn', 'data-feeds': b.feedKinds.join(' '), 'data-broker': b.broker });
-    const grid = el('div', { style: 'display:grid;grid-template-columns:max-content 1fr;gap:4px 8px;align-items:center;margin:6px 0' });
-    const out = el('div', { class: 'muted', style: 'font-size:12px' });
-    const inputs = new Map<string, { inp: HTMLInputElement; secret: boolean; num: boolean }>();
-    const human = (k: string) => k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
-    const save = el('button', { text: 'Save' });
-    const test = el('button', { text: 'Test' });
-    const clear = el('button', { text: 'Forget keys' });
-    box.append(el('summary', { text: b.label }), el('div', { class: 'muted', style: 'font-size:12px;white-space:pre-line', text: b.setup }), grid, el('div', { class: 'btnrow' }, save, test, clear), out);
-    root.append(box);
-    const render = () => {
-      const c = cfg[b.broker] ?? {};
-      if (!inputs.size) {
-        for (const [k, v] of Object.entries(c)) {
-          if (k.startsWith('_')) continue;
-          const secret = /^has[A-Z]/.test(k);
-          const name = secret ? k[3].toLowerCase() + k.slice(4) : k;
-          const inp = el('input', { type: secret ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false', style: 'min-width:220px' });
-          inputs.set(name, { inp, secret, num: typeof v === 'number' });
-          grid.append(el('label', { text: human(name) }), inp);
-        }
-      }
-      for (const [name, x] of inputs) {
-        if (x.secret) {
-          x.inp.value = '';
-          x.inp.placeholder = c[`has${name[0].toUpperCase()}${name.slice(1)}`] ? 'saved (type to replace)' : 'not set';
-        } else if (document.activeElement !== x.inp) x.inp.value = String(c[name] ?? '');
-      }
+  function brokerCard(b: BrokerKind): Card {
+    const m = BROKER_META[b.broker];
+    return {
+      group: m?.group ?? 'multi',
+      cfgKey: b.broker,
+      feeds: b.feedKinds.join(' '),
+      broker: b.broker,
+      name: m?.name ?? b.label,
+      gives: m?.gives ?? 'Broker account · trading',
+      defs: m?.defs ?? [],
+      link: m?.link,
+      notes: b.setup,
+      ready: (c) => hasCredentials(c),
+      test: () => testBroker(b),
     };
-    boxes.push(render);
-    save.addEventListener('click', async () => {
-      const patch: Record<string, unknown> = {};
-      for (const [name, x] of inputs) {
-        const v = x.inp.value.trim();
-        if (x.secret) {
-          if (v) patch[name] = v;
-        } else patch[name] = x.num ? Number(v) : v;
-      }
-      const r = await api!.saveConfig(b.broker, patch);
-      for (const x of inputs.values()) if (x.secret) x.inp.value = '';
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? 'Saved on this PC. Start the matching feed to use it for trading.' : `Not saved: ${r.error ?? 'error'}`;
-      boxes.forEach((fn) => fn());
-    });
-    clear.addEventListener('click', async () => {
-      const patch: Record<string, unknown> = {};
-      for (const [name, x] of inputs) if (x.secret) patch[name] = null;
-      const r = await api!.saveConfig(b.broker, patch);
-      if (r.ok && r.config) cfg = r.config as Cfg;
-      out.textContent = r.ok ? 'Keys removed from this PC.' : `Error: ${r.error ?? ''}`;
-      boxes.forEach((fn) => fn());
-    });
-    // Test: connect the adapter without a chart and report the first account it sees (no orders are sent).
-    test.addEventListener('click', () => {
-      out.textContent = 'Connecting…';
+  }
+
+  /** Finnhub / Alpaca data keys of the feed picker: kept in the Connect form inputs (src/main.ts reads them there). */
+  function feedKeysCard(): Card {
+    const write = async (name: FeedKeyName, value: string) => {
+      const inp = document.getElementById(name) as HTMLInputElement | null;
+      if (inp) {
+        inp.value = value;
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      } else await setFeedKey(name, value);
+    };
+    return {
+      group: 'multi',
+      cfgKey: '',
+      name: 'Finnhub & Alpaca data keys',
+      gives: 'Free stock / FX / crypto trades in the feed picker',
+      defs: FEED_KEY_FIELDS,
+      link: ['https://finnhub.io/dashboard', 'Finnhub dashboard (free key)'],
+      ready: (c) => c.hasFinnhubKey === true || (c.hasAlpacaKey === true && c.hasAlpacaSecret === true),
+      store: {
+        get: () => ({ hasFinnhubKey: !!feedKey('finnhubKey'), hasAlpacaKey: !!feedKey('alpacaKey'), hasAlpacaSecret: !!feedKey('alpacaSecret') }),
+        save: async (patch) => {
+          for (const [k, v] of Object.entries(patch)) await write(k as FeedKeyName, v === null ? '' : String(v));
+          return { ok: true };
+        },
+      },
+    };
+  }
+
+  /** Broker test: connect the adapter without a chart and report the first account it sees (no orders are sent). */
+  function testBroker(b: BrokerKind): Promise<string> {
+    return new Promise((resolve) => {
       const adapter = b.create();
       let done = false;
       const finish = (text: string) => {
@@ -466,7 +532,7 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
         done = true;
         clearTimeout(timer);
         adapter.stop();
-        out.textContent = text;
+        resolve(text);
       };
       const timer = setTimeout(() => finish('No account reported within 15 s — check the keys, the environment and your network.'), 15_000);
       adapter.start({
@@ -488,45 +554,253 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
     });
   }
 
+  // ── Layout ──
+  const shown = cards.filter((c) => !(web && (c.desktopOnly || RAW_SOCKET_VENDORS.has(c.cfgKey))));
+  for (const [g, title] of GROUPS) {
+    const list = shown.filter((c) => c.group === g);
+    if (!list.length) continue;
+    const grid = el('div', { class: 'vc-grid' });
+    root.append(el('section', { class: 'vc-group' }, el('h4', { class: 'vc-gtitle', text: title }), grid));
+    for (const c of list) grid.append(cardEl(c));
+  }
+
+  function cardEl(card: Card): HTMLDetailsElement {
+    const attrs: Record<string, string> = { class: 'vendorConn vc-card' };
+    if (card.feeds) attrs['data-feeds'] = card.feeds;
+    if (card.broker) attrs['data-broker'] = card.broker;
+    const box = el('details', attrs);
+    const badge = el('span', { class: 'vc-badge' });
+    // Badge / description text comes from CSS (data-*), so the summary's textContent stays the plain name
+    // (Home → Connections uses it as the mini-screen title).
+    const desc = el('span', { class: 'vc-desc', 'data-text': card.gives });
+    const nameEl = el('span', { class: 'vc-name', text: card.name });
+    box.append(el('summary', {}, nameEl, badge, desc));
+
+    let lastTest: State | undefined;
+    const out = el('div', { class: 'vc-out', role: 'status' });
+    const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
+    const rows = new Map<string, HTMLElement>();
+    const main = el('div', { class: 'vc-fields' });
+    const adv = el('div', { class: 'vc-fields' });
+    const extra = el('div', { class: 'vc-fields' });
+    const fieldRow = (d: FieldDef): HTMLElement => {
+      let inp: HTMLInputElement | HTMLSelectElement;
+      if (d.type === 'select') inp = el('select', {}, ...(d.options ?? []).map(([v, l]) => el('option', { value: v, text: l })));
+      else {
+        inp = el('input', { type: d.secret ? 'password' : d.type === 'checkbox' ? 'checkbox' : d.type === 'number' ? 'number' : 'text', autocomplete: d.secret ? 'new-password' : 'off', spellcheck: 'false' });
+        if (d.ph && !d.secret) inp.placeholder = d.ph;
+        if (d.list) {
+          const id = `vc-dl-${card.cfgKey || 'feedkeys'}-${d.name}`;
+          inp.setAttribute('list', id);
+          box.append(el('datalist', { id }, ...d.list.map((o) => el('option', { value: o }))));
+        }
+      }
+      if (d.hint) inp.title = d.hint;
+      const id = `vc-${card.cfgKey || 'feedkeys'}-${d.name}`.replace(/[^A-Za-z0-9_-]/g, '_');
+      inp.id = id;
+      inputs.set(d.name, inp);
+      const row = el('div', { class: `vc-row${d.type === 'checkbox' ? ' vc-check' : ''}` }, el('label', { for: id, text: d.label }), inp);
+      if (d.hint && !d.adv) row.append(el('div', { class: 'vc-hint', text: d.hint }));
+      rows.set(d.name, row);
+      return row;
+    };
+    for (const d of card.defs) (d.adv ? adv : main).append(fieldRow(d));
+
+    const btn = (text: string, cls = '') => el('button', { type: 'button', class: cls, text });
+    const save = btn('Save', 'vc-primary');
+    const test = btn('Test');
+    const clear = btn('Clear');
+    clear.title = 'Remove the saved secrets of this connection';
+    const btns = el('div', { class: 'vc-btns' }, save, ...(card.test ? [test] : []), ...(card.actions ?? []).map((a) => {
+      const b = btn(a.label);
+      if (a.title) b.title = a.title;
+      b.addEventListener('click', () => void a.run(helpers));
+      return b;
+    }), clear);
+
+    const foot = el('div', { class: 'vc-foot' });
+    if (card.link) {
+      const [url, text] = card.link;
+      const a = el('a', { href: url, class: 'vc-link', text: `Where to get it: ${text}`, rel: 'noopener noreferrer' });
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        openLink(url);
+      });
+      foot.append(a);
+    }
+    const body = el('div', { class: 'vc-body' }, main);
+    const advBox = el('details', { class: 'vc-sub' }, el('summary', { text: 'Advanced' }), adv, extra);
+    if (card.defs.some((d) => d.adv)) body.append(advBox);
+    if (card.notes) body.append(el('details', { class: 'vc-sub' }, el('summary', { text: 'Setup notes' }), el('div', { class: 'vc-notes', text: card.notes })));
+    body.append(btns, out, foot);
+    box.append(body);
+
+    const current = (): Vals => (card.store ? card.store.get() : (cfg[card.cfgKey] ?? {}));
+    const setState = (s: State) => {
+      badge.dataset.state = s;
+      badge.dataset.label = STATE_LABEL[s];
+      badge.title = STATE_TITLE[s];
+    };
+    const say = (text: string, s?: State) => {
+      out.textContent = text;
+      out.dataset.state = s ?? '';
+      if (s === 'ok' || s === 'err') lastTest = s;
+      render();
+    };
+    const known = (c: Vals, name: string) => card.store || card.broker === undefined || name in c || hasKey(name) in c;
+
+    function render(): void {
+      const c = current();
+      // Broker settings not covered by the field list (newer module fields) still get an input.
+      if (card.broker && Object.keys(c).length) {
+        for (const k of Object.keys(c)) {
+          if (k.startsWith('_')) continue;
+          const secret = /^has[A-Z]/.test(k);
+          const name = secret ? k[3].toLowerCase() + k.slice(4) : k;
+          if (inputs.has(name)) continue;
+          const d: FieldDef = { name, label: name.replace(/([A-Z])/g, ' $1').replace(/^./, (x) => x.toUpperCase()), secret, type: typeof c[k] === 'number' ? 'number' : 'text', adv: true };
+          card.defs = [...card.defs, d];
+          extra.append(fieldRow(d));
+          if (!advBox.isConnected) body.insertBefore(advBox, body.querySelector('.vc-btns'));
+        }
+      }
+      for (const d of card.defs) {
+        const inp = inputs.get(d.name)!;
+        const row = rows.get(d.name)!;
+        row.hidden = !known(c, d.name);
+        if (d.secret) {
+          inp.value = '';
+          (inp as HTMLInputElement).placeholder = c[hasKey(d.name)] ? '•••••• saved — type to replace' : d.ph ?? 'not set';
+          row.classList.toggle('vc-saved', c[hasKey(d.name)] === true);
+        } else if (d.type === 'checkbox') (inp as HTMLInputElement).checked = c[d.name] === undefined ? d.dflt === true : c[d.name] === true;
+        else if (document.activeElement !== inp) {
+          const val = c[d.name] === undefined ? '' : String(c[d.name]);
+          if (inp instanceof HTMLSelectElement && val && ![...inp.options].some((o) => o.value === val)) inp.append(el('option', { value: val, text: val }));
+          inp.value = val;
+        }
+      }
+      if (card.cfgKey === 'rithmic') nameEl.textContent = c.connName ? `Rithmic (${String(c.connName)})` : 'Rithmic';
+      const ready = card.ready(c);
+      setState(!ready ? (lastTest === 'err' ? 'err' : 'unset') : (lastTest ?? 'ready'));
+    }
+    renders.push(render);
+
+    const patch = (): Record<string, unknown> => {
+      const c = current();
+      const p: Record<string, unknown> = {};
+      for (const d of card.defs) {
+        if (!known(c, d.name)) continue;
+        const inp = inputs.get(d.name)!;
+        const val = inp.value.trim();
+        if (d.secret) {
+          if (val) p[d.name] = val;
+        } else if (d.type === 'checkbox') p[d.name] = (inp as HTMLInputElement).checked;
+        else if (d.type === 'number') {
+          if (val !== '') p[d.name] = Number(val);
+        } else if (val !== '' || d.opt) p[d.name] = val;
+      }
+      return p;
+    };
+    const saveNow = async (): Promise<boolean> => {
+      const r = card.store ? await card.store.save(patch()) : await api!.saveConfig(card.cfgKey, patch());
+      for (const d of card.defs) if (d.secret) inputs.get(d.name)!.value = '';
+      if (!card.store && r.ok && 'config' in r && r.config) cfg = r.config as Cfg;
+      lastTest = undefined;
+      if (!r.ok) say(`Not saved: ${r.error ?? 'error'}`, 'err');
+      else say(`Saved${(cfg as { _secretsEncrypted?: unknown })._secretsEncrypted === false && !card.store ? ' (OS encryption unavailable: secrets only obfuscated)' : ''}.`);
+      rerender();
+      return r.ok;
+    };
+    const helpers: CardHelpers = { save: saveNow, say, cfg: current };
+
+    save.addEventListener('click', () => void saveNow());
+    test.addEventListener('click', async () => {
+      if (!card.test || !(await saveNow())) return;
+      test.disabled = true;
+      say('Testing…');
+      try {
+        const r = await card.test(current());
+        say(r, /^OK\b/.test(r) ? 'ok' : 'err');
+      } finally {
+        test.disabled = false;
+      }
+    });
+    clear.addEventListener('click', async () => {
+      const p: Record<string, unknown> = {};
+      const c = current();
+      for (const d of card.defs) if (d.secret && known(c, d.name)) p[d.name] = null;
+      if (!Object.keys(p).length) return say('Nothing secret stored for this connection.');
+      const r = card.store ? await card.store.save(p) : await api!.saveConfig(card.cfgKey, p);
+      if (!card.store && r.ok && 'config' in r && r.config) cfg = r.config as Cfg;
+      lastTest = undefined;
+      say(r.ok ? 'Secrets removed.' : `Error: ${r.error ?? ''}`, r.ok ? undefined : 'err');
+      rerender();
+    });
+    render();
+    return box;
+  }
+
   root.append(
-    el('h4', { text: 'Via ATAS (licensed connections without a public API)' }),
     el('div', {
-      class: 'muted',
-      text: `${ATAS_PRESETS.map((p) => p.connection).join(', ')}: choose e.g. "Rithmic (via ATAS)" in Home → Feed and connect that data connection in ATAS (Settings → Connections) with the TradeMax Bridge indicator on a chart — see the ATAS bridge setup above.`,
+      class: 'muted vc-line',
+      text: `Via ATAS (${ATAS_PRESETS.map((p) => p.connection).join(', ')}): pick e.g. "Rithmic (via ATAS)" in Home → Feed and connect it in ATAS with the TradeMax Bridge indicator.`,
     }),
   );
 
   void api.getConfig().then((c) => {
     cfg = c as Cfg;
-    boxes.forEach((f) => f());
+    rerender();
   });
   return { destroy: () => root.remove() };
 }
 
-function ensureRithmicCss(): void {
-  if (document.getElementById('rxCss')) return;
+function ensureCss(): void {
+  if (document.getElementById('vcCss')) return;
   const st = document.createElement('style');
-  st.id = 'rxCss';
+  st.id = 'vcCss';
   st.textContent = `
-.rxConn>summary{display:flex;gap:10px;align-items:center}
-.rx-state{font-size:11px;padding:1px 7px;border-radius:9px;background:rgba(239,83,80,.15);color:#ef9a9a}
-.rx-state.ok{background:rgba(38,166,154,.15);color:#80cbc4}
-.rx-dialog{border:1px solid rgba(212,175,55,.35);border-radius:6px;margin:8px 0;background:rgba(0,0,0,.18);max-width:640px}
-.rx-tabs{display:flex;border-bottom:1px solid rgba(212,175,55,.25)}
-.rx-tab{background:none;border:0;border-bottom:2px solid transparent;padding:6px 16px;color:inherit;opacity:.7;cursor:pointer;border-radius:0}
-.rx-tab.on{opacity:1;border-bottom-color:#d4af37;color:#d4af37}
-.rx-pane{padding:8px 12px}
-.rx-row{display:grid;grid-template-columns:170px 1fr;gap:2px 10px;align-items:center;margin:5px 0}
-.rx-row>input,.rx-server{width:100%;box-sizing:border-box;min-width:0}
-.rx-server{display:flex;gap:6px}.rx-server>input{flex:1;min-width:0}
-.rx-hint{grid-column:2;font-size:11px;opacity:.65}
-.rx-note{grid-column:auto;margin-top:8px}
-.rx-check{display:flex;align-items:center;gap:4px;font-size:12px}
-.rx-btns{display:flex;gap:6px;justify-content:flex-end;padding:8px 12px;border-top:1px solid rgba(212,175,55,.2)}
-.rx-primary{background:#b71c1c;border-color:#d4af37;color:#fff}
-.rx-out{font-size:12px;padding:0 12px 8px;white-space:pre-line}
-.rx-help{margin:4px 0;font-size:12px;max-width:640px}.rx-help li{margin:3px 0}
-@media (max-width:620px){.rx-row{grid-template-columns:1fr}.rx-hint{grid-column:1}}
+#vendorConnections{--vc-ok:#4fd1a5;--vc-bad:#ff7a6b}
+#vendorConnections .vc-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+#vendorConnections .vc-head h3{margin:0}
+#vendorConnections .vc-line{font-size:12px;margin:4px 0 8px}
+#vendorConnections .vc-group{margin:12px 0 4px}
+#vendorConnections .vc-gtitle{margin:0 0 6px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+#vendorConnections .vc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:8px;align-items:start}
+#vendorConnections details.vendorConn{border:1px solid var(--border,rgba(255,255,255,.08));border-radius:10px;background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015)),var(--panel);box-shadow:0 6px 18px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.06);margin:0 0 8px;transition:border-color .15s}
+#vendorConnections .vc-grid details.vendorConn{margin:0}
+#vendorConnections details.vendorConn[open]{border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+#vendorConnections details.vendorConn>summary{cursor:pointer;padding:9px 12px;list-style:none;color:var(--text)}
+#vendorConnections details.vendorConn>summary::-webkit-details-marker{display:none}
+#vendorConnections .vc-card>summary{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center}
+#vendorConnections .vc-name{font-weight:600}
+#vendorConnections .vc-desc{grid-column:1/-1;font-size:11.5px;color:var(--muted)}
+#vendorConnections .vc-desc::after{content:attr(data-text)}
+#vendorConnections .vc-badge{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.07);color:var(--muted);white-space:nowrap}
+#vendorConnections .vc-badge::after{content:attr(data-label)}
+#vendorConnections .vc-badge[data-state=ready]{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+#vendorConnections .vc-badge[data-state=ok]{background:rgba(79,209,165,.15);color:var(--vc-ok)}
+#vendorConnections .vc-badge[data-state=err]{background:rgba(255,122,107,.15);color:var(--vc-bad)}
+#vendorConnections .vc-body{padding:2px 12px 10px;border-top:1px solid var(--border,rgba(255,255,255,.08))}
+#vendorConnections .vc-fields{display:grid;gap:6px;margin:8px 0}
+#vendorConnections .vc-row{display:grid;grid-template-columns:130px 1fr;gap:2px 8px;align-items:center}
+#vendorConnections .vc-row>label{font-size:12px;color:var(--muted)}
+#vendorConnections .vc-row>input:not([type=checkbox]),#vendorConnections .vc-row>select{width:100%;min-width:0;box-sizing:border-box}
+#vendorConnections .vc-check>input{justify-self:start}
+#vendorConnections .vc-row.vc-saved>label::after{content:' ✓';color:var(--vc-ok)}
+#vendorConnections .vc-hint{grid-column:2;font-size:11px;color:var(--muted);opacity:.85}
+#vendorConnections .vc-sub{margin:4px 0;font-size:12px}
+#vendorConnections .vc-sub>summary{cursor:pointer;color:var(--muted)}
+#vendorConnections .vc-notes{white-space:pre-line;font-size:11.5px;color:var(--muted);margin:6px 0;max-height:220px;overflow:auto}
+#vendorConnections .vc-btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+#vendorConnections .vc-primary{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 85%,#fff 15%),var(--accent));color:#111;border-color:transparent;font-weight:600}
+#vendorConnections .vc-out{font-size:12px;margin-top:6px;white-space:pre-line;color:var(--muted);min-height:0}
+#vendorConnections .vc-out:empty{display:none}
+#vendorConnections .vc-out[data-state=ok]{color:var(--vc-ok)}
+#vendorConnections .vc-out[data-state=err]{color:var(--vc-bad)}
+#vendorConnections .vc-foot{margin-top:6px;font-size:11.5px}
+#vendorConnections .vc-link{color:var(--accent);text-decoration:none}
+#vendorConnections .vc-link:hover{text-decoration:underline}
+@media (max-width:620px){#vendorConnections .vc-row{grid-template-columns:1fr}#vendorConnections .vc-hint{grid-column:1}}
 `;
   document.head.append(st);
 }

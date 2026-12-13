@@ -455,7 +455,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="engulfBtn" title="Engulfing Bar Play: an engulfing bar that takes out the prior high and closes below the prior open, its 4 Fib quadrants, the next candle manipulating into 0.25–0.5, enter there, target the engulfing bar\'s low (bullish mirrored). Click again to remove; right-click for settings."><span>🕯️</span>EB Play</button></div>' +
+      '<div class="rrow"><button class="rbig" id="engulfBtn" title="Engulfing bar Fib-quadrant entry. Right-click: settings."><span>🕯️</span>EB Play</button></div>' +
       '<div class="rcap">Engulfing Bar</div>';
     pane.append(group);
     btn = group.querySelector('#engulfBtn');

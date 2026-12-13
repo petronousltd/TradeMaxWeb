@@ -1204,7 +1204,7 @@ export function mountWebcam(): void {
     const g = document.createElement('div');
     g.className = 'rgroup';
     g.dataset.rfitPin = '1';
-    g.innerHTML = `<div class="rrow"><button class="rbig wc-open-btn" title="Webcam for livestreaming: camera overlay over the chart (drag, resize, circle / rounded frame, green screen, name tag, ON AIR timer), pop-out window for OBS, and recording of TradeMax with your camera and microphone. Click again to turn the camera off."><span>🎥</span>Webcam</button></div><div class="rcap">Stream</div>`;
+    g.innerHTML = `<div class="rrow"><button class="rbig wc-open-btn" title="Webcam overlay and recording. Click again to turn off."><span>🎥</span>Webcam</button></div><div class="rcap">Stream</div>`;
     pane.append(g);
     g.querySelector('button')!.addEventListener('click', () => (root.hidden ? turnOn() : turnOff()));
   };

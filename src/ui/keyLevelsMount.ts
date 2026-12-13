@@ -359,7 +359,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="keyLevelsBtn" title="Key Levels in the Market: the strongest support / resistance zones above and below price, built from repeated swing highs / lows (and higher-timeframe swings), ranked by touches, rejections, flips, volume and confluence with PDH/PDL and the opens. Click again to remove; right-click for settings."><span>🧱</span>Key Levels</button></div>' +
+      '<div class="rrow"><button class="rbig" id="keyLevelsBtn" title="Strongest support / resistance zones near price. Right-click: settings."><span>🧱</span>Key Levels</button></div>' +
       '<div class="rcap">Key Levels</div>';
     pane.append(group);
     btn = group.querySelector('#keyLevelsBtn');

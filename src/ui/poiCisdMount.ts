@@ -490,7 +490,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="poiCisdBtn" title="Top-down POI → CISD: 4H / daily structure and draw on liquidity, Extreme OB and Reclaim block POIs, 1H mitigation, a sweep of the mitigation high / low and a change in state of delivery on this chart; sell / buy from the CISD fair value gap, target the draw on liquidity. Click again to remove; right-click for settings."><span>🧭</span>POI·CISD</button></div>' +
+      '<div class="rrow"><button class="rbig" id="poiCisdBtn" title="Top-down POI to CISD entries toward liquidity. Right-click: settings."><span>🧭</span>POI·CISD</button></div>' +
       '<div class="rcap">POI·CISD</div>';
     pane.append(group);
     btn = group.querySelector('#poiCisdBtn');

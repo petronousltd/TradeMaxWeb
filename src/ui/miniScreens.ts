@@ -203,9 +203,9 @@ function open(src: Source, at?: { x: number; y: number }): Win {
   root.dataset.key = src.key;
   root.innerHTML =
     `<div class="mini-title"><span class="mini-name"></span>` +
-    `<button data-act="window" title="Open in a separate window (drag it to another monitor)">⇱</button>` +
+    `<button data-act="window" title="Open in a separate window">⇱</button>` +
     `<button data-act="min" title="Minimise">–</button>` +
-    `<button data-act="max" title="Maximise / restore (or double-click the title)">□</button>` +
+    `<button data-act="max" title="Maximise / restore (double-click title)">□</button>` +
     (src.el ? `<button data-act="dock" title="Attach back to the side panel">⇲</button>` : '') +
     `<button data-act="close" class="mini-x" title="${src.el ? 'Close (docks it back)' : 'Close'}">✕</button></div><div class="mini-body"></div>`;
   root.querySelector('.mini-name')!.textContent = src.title;
@@ -476,7 +476,7 @@ export function mountMiniScreens(ctx: { app: QuoteHost }): void {
       `<button class="rbig" data-mini="cascade" title="Arrange the open mini screens"><span>🗗</span>Cascade</button>` +
       `<button class="rbig" data-mini="minall" title="Minimise all mini screens"><span>▁</span>Min all</button>` +
       `<button class="rbig" data-mini="dockall" title="Attach every floating panel back (Ctrl+Shift+D)"><span>⇲</span>Dock all</button>` +
-      `</div><div class="rcap">Mini screens · drag a tab out to detach, onto the side panel to attach</div>`;
+      `</div><div class="rcap">Mini screens · drag a tab out to detach, back to attach</div>`;
     view.append(g);
     const menu = document.createElement('div');
     menu.className = 'mini-menu';

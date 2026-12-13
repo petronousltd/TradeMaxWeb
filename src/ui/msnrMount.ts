@@ -914,7 +914,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
   const render = () => {
     const html =
-      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><label class="ms-chk" title="Trade boxes on triggered setups (SL red · TP green · result)"><input type="checkbox" data-msnr="boxes"${S.boxes ? ' checked' : ''}> Trade boxes</label><button data-ms-act="precision" title="The guide's precision setup: A, V, QML, RBS, SBR and CE with signals; OCL and trendlines as confluence only; fresh levels only; CE from 1H; rejection body 50 %; MSS by close; pivot 5">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
+      `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><label class="ms-chk" title="Trade boxes on triggered setups (SL red · TP green · result)"><input type="checkbox" data-msnr="boxes"${S.boxes ? ' checked' : ''}> Trade boxes</label><button data-ms-act="precision" title="Precision setup: A, V, QML, RBS, SBR and CE with signals">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
       `<div class="ms-note">Malaysian Support &amp; Resistance: exact LINES from candle opens and closes, not wicks. Solid = fresh, dashed = tested, grey dotted = broken (kept ${S.keepBroken} bars). ▲ BUY / ▼ SELL = a touch plus a close back on the level's side (body ≥ ${Math.round(S.rejectBody * 100)} % of the candle), labelled with the guide's A+ score out of 6 (fresh · with the ${tfName(S.dirTf || app.cfg.timeframeMs || 60_000)} direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6). The newest signal shows its SL / TP1 / TP2 while open. ★ = two or more level types at the same price. Closed candles only; nothing is traded.</div>` +
       FORM.map(([grp, fs]) => `<details class="ms-grp"${grp === 'Global' || grp === 'Level types' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
@@ -1003,8 +1003,8 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.className = 'rgroup';
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="msnrChartBtn"><span>📏</span>MSNR on chart</button>' +
-      '<button class="rbig" id="msnrPerfBtn" title="Show / hide the MSNR performance panel on the chart (this chart\'s setups per type, A+ ≥ 4 / ≥ 5, all)"><span>📊</span>Performance</button>' +
-      '<button class="rbig" id="msnrSettingsBtn" title="MSNR settings: swings, tolerances, the 8 level types and their colours, QML / OCL / CE options, signals, confluence, dashboard, alerts"><span>⚙️</span>MSNR settings</button></div>' +
+      '<button class="rbig" id="msnrPerfBtn" title="Show / hide the MSNR performance panel"><span>📊</span>Performance</button>' +
+      '<button class="rbig" id="msnrSettingsBtn" title="MSNR settings"><span>⚙️</span>MSNR settings</button></div>' +
       '<div class="rcap">MSNR</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#msnrChartBtn');

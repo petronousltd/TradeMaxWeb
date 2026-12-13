@@ -591,7 +591,7 @@ ${recent ? `<table class="pbd-t"><tr><th>Entry (UTC)</th><th>Type</th><th>Side</
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="pbdRangesBtn" title="P·b·D Ranges (15m): ranges with 3 touches on an edge, shaped P (after a move up), b (after a move down) or D. Range trades at the edges, confirmed breakouts (close outside, pullback, close beyond the breakout candle) and false breaks (close back inside); targets the next zone, the start of the move or the measured move at 1:3 or better; no zones finished in the evening; a break after 3 losses a day. Click again to remove; right-click for settings."><span>🧱</span>P·b·D Ranges</button></div>' +
+      '<div class="rrow"><button class="rbig" id="pbdRangesBtn" title="P / b / D ranges (15m): edge trades and breakouts. Right-click: settings."><span>🧱</span>P·b·D Ranges</button></div>' +
       '<div class="rcap">P·b·D Ranges</div>';
     pane.append(group);
     btn = group.querySelector('#pbdRangesBtn');

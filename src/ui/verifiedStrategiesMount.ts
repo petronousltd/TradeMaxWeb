@@ -86,7 +86,7 @@ export function mountVerifiedStrategies(ctx: { app: OrderflowApp; setups: Setups
   group.id = 'vsGroup';
   group.innerHTML =
     `<div class="rrow"><button class="rbig" id="vsBtn" title="Strategies with a 70 %+ win rate in the backtest study, per market"><span>🎯</span>Strategies ▾<b class="cnt"></b></button>` +
-    `<label class="cx-check" title="Signals & trades (and LIVE AUTO) only from strategies verified 70 %+ and profitable on this market + timeframe"><input type="checkbox" id="vsOn"><span>Verified only<br>(70 %+)</span></label></div>` +
+    `<label class="cx-check" title="Only strategies verified 70 %+ and profitable on this market"><input type="checkbox" id="vsOn"><span>Verified only<br>(70 %+)</span></label></div>` +
     `<div class="rcap">Verified strategies</div>`;
   const anchor = document.getElementById('trRoute');
   if (anchor) anchor.after(group);

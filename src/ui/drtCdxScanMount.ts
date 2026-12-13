@@ -415,7 +415,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="drtCdxScanBtn" title="Every asset of the market where the DRT Predictor and CDX agree: ★★★ both firing, ★★ setup + bias, with the combined plan and the performance of CDX trades taken when DRT agreed"><span>🤝</span>DRT × CDX scan</button></div>' +
+      '<div class="rrow"><button class="rbig" id="drtCdxScanBtn" title="Assets where DRT Predictor and CDX agree"><span>🤝</span>DRT × CDX scan</button></div>' +
       '<div class="rcap">DRT × CDX</div>';
     pane.append(group);
     group.querySelector('#drtCdxScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'drt-cdx-scan' } })));

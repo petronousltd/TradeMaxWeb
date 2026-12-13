@@ -494,7 +494,7 @@ ${recent ? `<table class="ag-t"><tr><th>Day</th><th>Grade</th><th>Side</th><th>L
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="amtGradeBtn" title="AMT Grade: reversals at the previous cash session\'s value area, graded A+ / A / B / C — location (failed auction beyond VAL / VAH = A, holding at the edge = B) × trigger (absorption + extreme delta = A, volume drying up then back = B, strong low = C), entered on the initiative candle, 1:5 target, out if its imbalance zone breaks. Regime and your macro bias as context. Click again to remove; right-click for settings."><span>🅰</span>AMT Grade</button></div>' +
+      '<div class="rrow"><button class="rbig" id="amtGradeBtn" title="AMT reversals at the prior value area, graded A+ to C. Right-click: settings."><span>🅰</span>AMT Grade</button></div>' +
       '<div class="rcap">AMT Grade</div>';
     pane.append(group);
     btn = group.querySelector('#amtGradeBtn');

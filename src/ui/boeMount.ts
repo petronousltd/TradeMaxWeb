@@ -655,7 +655,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="boeBtn" title="BOE scalping model: 4H bias (candle sweep in a 4H IRL, targets the previous 4H low and the ERL), 15m order flow (sweep + structure shift → 15m IRL), 1m entry (balanced price range or sweep → MSS → FVG), stop beyond the swing, 1:2. Use on a 1m chart. Click again to remove; right-click for settings."><span>🎯</span>BOE</button></div>' +
+      '<div class="rrow"><button class="rbig" id="boeBtn" title="BOE 4H/15m/1m scalping model (use a 1m chart). Right-click: settings."><span>🎯</span>BOE</button></div>' +
       '<div class="rcap">BOE scalp</div>';
     pane.append(group);
     btn = group.querySelector('#boeBtn');

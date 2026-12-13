@@ -598,7 +598,7 @@ ${recent ? `<table class="ofm-t"><tr><th>Model</th><th>Side</th><th>Entry</th><t
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="ofModelsBtn" title="Order-Flow Models: the market condition (balance / trend from the last sessions\' value areas) and three setups with entry, stop and target — M1 failed auction at the previous value area, M2 liquidity sweep on a directional day, M3 VWAP 2σ fade. Click again to remove; right-click for settings."><span>⚖️</span>OF Models</button></div>' +
+      '<div class="rrow"><button class="rbig" id="ofModelsBtn" title="Market condition plus three order-flow setups. Right-click: settings."><span>⚖️</span>OF Models</button></div>' +
       '<div class="rcap">OF Models</div>';
     pane.append(group);
     btn = group.querySelector('#ofModelsBtn');

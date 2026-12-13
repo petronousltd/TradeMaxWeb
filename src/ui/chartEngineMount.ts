@@ -148,14 +148,14 @@ export function mountChartEngine(ctx: ChartEngineContext): ChartEngineHandle {
   );
   group(
     'Bar replay',
-    `<button class="rbig" id="ceReplay" title="Select bar: click a bar on the chart to start replay from it. Then play / step (Shift+→ step, Shift+↓ play / pause), pick the speed and how bars form, and practise trades."><span>⏪</span>Replay</button>
+    `<button class="rbig" id="ceReplay" title="Click a bar to replay from it (Shift+→ step, Shift+↓ play/pause)"><span>⏪</span>Replay</button>
      <button class="rbig" id="ceReplayJump" title="Jump to a date, the first available bar or a random bar"><span>📅</span>Jump to</button>
      <button class="rbig" id="ceReplayExit" title="Exit replay and go back to real time"><span>⏹</span>Exit</button>`,
   );
   group(
     'Time',
     `<div class="rcol"><input id="ceDate" type="datetime-local" step="1" style="width:170px" /><button id="ceGo">Go to date</button></div>
-     <div class="rcol"><label title="Empty space right of the live candle — the time axis keeps counting into the future. You can also drag the chart left past the live candle."><input type="checkbox" id="ceFuture" /> Future space</label>
+     <div class="rcol"><label title="Show empty future space right of the live candle"><input type="checkbox" id="ceFuture" /> Future space</label>
       <select id="ceFutureBars" title="How many empty bars to keep right of the live candle">${FUTURE_CHOICES.filter((n) => n > 0).map((n) => `<option value="${n}">${n} bars</option>`).join('')}</select></div>
      <button class="rbig" id="ceRealtime" title="Scroll to the latest bar"><span>⇥</span>Realtime</button>
      <button class="rbig" id="ceReset" title="Reset zoom and scroll"><span>⟲</span>Reset</button>`,

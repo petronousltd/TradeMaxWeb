@@ -710,3 +710,14 @@ describe('review fixes: flatten never strips protection when positions cannot be
     expect(h.statuses.at(-1)).toEqual(['error', expect.stringMatching(/cannot read positions/)]);
   }, 10_000);
 });
+
+describe('Bybit base URLs (bybit-exchange.github.io/docs/v5/guide, checked 2026-12-13)', () => {
+  it('accepts the global, testnet, demo and regional mainnet hosts; refuses others', () => {
+    for (const h of ['api.bybit.com', 'api.bytick.com', 'api-testnet.bybit.com', 'api-demo.bybit.com', 'api.bybit.eu', 'api.bybit.tr', 'api.bybit.kz', 'api.bybitgeorgia.ge', 'api.bybit.ae', 'api.bybit.id', 'api.manepa.jp', 'api.spark-fintech.com'])
+      expect(bybitMod.validField('baseUrl', `https://${h}`)).toBe(true);
+    for (const u of ['https://api.bybit.com.evil.example', 'http://api.bybit.eu', 'https://evil.example', 'https://api.bybit.eu/v5', 'https://u:p@api.bybit.ae'])
+      expect(bybitMod.validField('baseUrl', u)).toBe(false);
+    const spec = bybitMod.buildRequest({ method: 'GET', path: '/v5/position/list', query: { category: 'linear', symbol: 'BTCUSDT' } }, mctx({ baseUrl: 'https://api.bybit.eu', recvWindow: 5000 }));
+    expect(spec.url.startsWith('https://api.bybit.eu/v5/position/list?')).toBe(true);
+  });
+});

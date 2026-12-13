@@ -854,7 +854,7 @@ ${boxes.length ? `<table class="vpw-t"><tr><th>Side</th><th>Levels</th><th>Entry
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="vwapProfileBtn" title="VWAP + Session Profile: session VWAP with a ±1σ band, the current session\'s VAH / VAL / POC and the previous session\'s pVAH / pVAL / pPOC (dashed), each labelled at the live bar. Click again to remove; right-click for settings."><span>〽️</span>VWAP + VP</button></div>' +
+      '<div class="rrow"><button class="rbig" id="vwapProfileBtn" title="Session VWAP ±1σ with current and previous VAH/VAL/POC. Right-click: settings."><span>〽️</span>VWAP + VP</button></div>' +
       '<div class="rcap">VWAP + VP</div>';
     pane.append(group);
     btn = group.querySelector('#vwapProfileBtn');

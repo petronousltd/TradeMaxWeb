@@ -1284,7 +1284,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.innerHTML =
       '<div class="rrow"><button class="rbig" id="cdxChartBtn"><span>📊</span>CDX on chart</button>' +
       '<button class="rbig" id="cdxScanBtn" title="CDX on every asset of the market: fresh signals, OTE limits near price, open trades with their R"><span>🔎</span>CDX scan</button>' +
-      '<button class="rbig" id="cdxSettingsBtn" title="CDX V3 Pro settings: engine, entry mode (Signals / Confluences / OTE), filters, levels, risk manager, dashboards, sessions, order blocks"><span>⚙️</span>CDX settings</button></div>' +
+      '<button class="rbig" id="cdxSettingsBtn" title="CDX V3 Pro settings"><span>⚙️</span>CDX settings</button></div>' +
       '<div class="rcap">CDX</div>';
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('#cdxChartBtn');

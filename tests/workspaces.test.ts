@@ -116,3 +116,32 @@ describe('who may sign in, and who is admin', () => {
     expect(workspaceAccess(u('bob'), true, cfg, owner, set)).toMatch(/private/);
   });
 });
+
+describe('Users page registry', () => {
+  it('add, edit, remove; rights enforced on channels; disabled locks out', async () => {
+    const { UserRegistry, refusedByRights, ALL_RIGHTS } = await import('../server/userRegistry');
+    const file = path.join(tmp(), 'users.json');
+    const r = new UserRegistry(file);
+    expect(r.upsert({ id: 'Bob@X.com', role: 'member' }, true)).toMatchObject({ id: 'bob@x.com', enabled: true });
+    expect(r.upsert({ id: 'bob@x.com' }, true)).toMatch(/already/);
+    expect(r.upsert({ id: '../x' }, true)).toMatch(/username/);
+    r.upsert({ id: 'bob@x.com', rights: { ai: false, notify: false } }, false);
+    expect(new UserRegistry(file).get('bob@x.com')?.rights).toEqual({ ...ALL_RIGHTS, ai: false, notify: false });
+    const rights = r.rightsOf({ username: 'bob', email: 'bob@x.com' });
+    expect(refusedByRights('ai-kumo', rights)).toBe('ai');
+    expect(refusedByRights('notify-send', rights)).toBe('notify');
+    expect(refusedByRights('secret-get', rights)).toBeUndefined();
+    // Listed users may sign in; a disabled entry blocks even a .env-listed account.
+    const env = { allowed: ['carol'], admins: ['alice'] };
+    expect(r.access(env).allowed).toEqual(['carol', 'bob@x.com']);
+    r.upsert({ id: 'carol', enabled: false }, true);
+    expect(r.access(env).allowed).toEqual(['bob@x.com']);
+    expect(workspaceAccess(u('carol'), true, r.access(env), () => undefined, () => undefined)).toMatch(/not on its list/);
+    // List admins are extra admins; the settings' first admin keeps the admin workspace.
+    r.upsert({ id: 'dave', role: 'admin' }, true);
+    expect(r.isListedAdmin(u('dave'))).toBe(true);
+    expect(r.access(env).admins).toEqual(['alice']);
+    expect(r.remove('dave')).toBe(true);
+    expect(r.get('dave')).toBeUndefined();
+  });
+});

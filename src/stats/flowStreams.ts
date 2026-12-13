@@ -1,0 +1,375 @@
+/**
+ * Flow Globe data: live public trade streams from major venues (no keys), normalised, plus the rolling stats the
+ * globe and its panel show. Pure parsers are exported for tests; FlowHub owns the sockets.
+ *
+ * Venue coordinates are the matching-engine region where it is publicly known (e.g. Binance: AWS Tokyo,
+ * Coinbase: AWS N. Virginia, Deribit / Bitstamp: Equinix LD4 London), otherwise the HQ city. Approximate.
+ * Exchange sessions use each exchange's regular hours in its own time zone; public holidays are not included.
+ */
+import { ReconnectingSocket } from '../feeds/feed';
+
+export type Asset = 'BTC' | 'ETH' | 'SOL';
+export type VenueId = 'binance' | 'coinbase' | 'okx' | 'bybit' | 'kraken' | 'bitstamp' | 'deribit';
+export type Side = 'buy' | 'sell';
+
+export interface Venue {
+  id: VenueId;
+  name: string;
+  lat: number;
+  lon: number;
+  where: string;
+  color: string;
+}
+export const VENUES: Venue[] = [
+  { id: 'binance', name: 'Binance', lat: 35.68, lon: 139.77, where: 'AWS Tokyo', color: '#f0b90b' },
+  { id: 'coinbase', name: 'Coinbase', lat: 38.95, lon: -77.45, where: 'AWS N. Virginia', color: '#3d7bff' },
+  { id: 'okx', name: 'OKX', lat: 22.3, lon: 114.17, where: 'Hong Kong', color: '#e6e6e6' },
+  { id: 'bybit', name: 'Bybit', lat: 1.35, lon: 103.82, where: 'AWS Singapore', color: '#f7a600' },
+  { id: 'kraken', name: 'Kraken', lat: 37.77, lon: -122.42, where: 'San Francisco', color: '#8d5cff' },
+  { id: 'bitstamp', name: 'Bitstamp', lat: 51.51, lon: -0.13, where: 'London', color: '#21c37a' },
+  { id: 'deribit', name: 'Deribit', lat: 51.52, lon: -0.62, where: 'Equinix LD4', color: '#26d8d0' },
+];
+export const venueOf = (id: VenueId) => VENUES.find((v) => v.id === id)!;
+
+export interface Exchange {
+  id: string;
+  name: string;
+  city: string;
+  lat: number;
+  lon: number;
+  tz: string;
+  /** Regular sessions, local "HH:MM-HH:MM". */
+  sessions: string[];
+  /** Trading weekdays (0 = Sunday). */
+  days: number[];
+}
+const MF = [1, 2, 3, 4, 5];
+export const EXCHANGES: Exchange[] = [
+  { id: 'nyse', name: 'NYSE / Nasdaq', city: 'New York', lat: 40.71, lon: -74.01, tz: 'America/New_York', sessions: ['09:30-16:00'], days: MF },
+  { id: 'cme', name: 'CME Globex', city: 'Aurora IL', lat: 41.76, lon: -88.32, tz: 'America/Chicago', sessions: ['00:00-16:00', '17:00-24:00'], days: MF },
+  { id: 'tsx', name: 'TSX', city: 'Toronto', lat: 43.65, lon: -79.38, tz: 'America/Toronto', sessions: ['09:30-16:00'], days: MF },
+  { id: 'b3', name: 'B3', city: 'São Paulo', lat: -23.55, lon: -46.63, tz: 'America/Sao_Paulo', sessions: ['10:00-17:00'], days: MF },
+  { id: 'lse', name: 'LSE', city: 'London', lat: 51.51, lon: -0.09, tz: 'Europe/London', sessions: ['08:00-16:30'], days: MF },
+  { id: 'xetra', name: 'Xetra / Eurex', city: 'Frankfurt', lat: 50.11, lon: 8.68, tz: 'Europe/Berlin', sessions: ['09:00-17:30'], days: MF },
+  { id: 'jse', name: 'JSE', city: 'Johannesburg', lat: -26.2, lon: 28.05, tz: 'Africa/Johannesburg', sessions: ['09:00-17:00'], days: MF },
+  { id: 'tadawul', name: 'Tadawul', city: 'Riyadh', lat: 24.71, lon: 46.68, tz: 'Asia/Riyadh', sessions: ['10:00-15:00'], days: [0, 1, 2, 3, 4] },
+  { id: 'nse', name: 'NSE', city: 'Mumbai', lat: 19.08, lon: 72.88, tz: 'Asia/Kolkata', sessions: ['09:15-15:30'], days: MF },
+  { id: 'sgx', name: 'SGX', city: 'Singapore', lat: 1.28, lon: 103.85, tz: 'Asia/Singapore', sessions: ['09:00-12:00', '13:00-17:00'], days: MF },
+  { id: 'hkex', name: 'HKEX', city: 'Hong Kong', lat: 22.28, lon: 114.16, tz: 'Asia/Hong_Kong', sessions: ['09:30-12:00', '13:00-16:00'], days: MF },
+  { id: 'sse', name: 'SSE', city: 'Shanghai', lat: 31.23, lon: 121.47, tz: 'Asia/Shanghai', sessions: ['09:30-11:30', '13:00-15:00'], days: MF },
+  { id: 'jpx', name: 'JPX', city: 'Tokyo', lat: 35.68, lon: 139.76, tz: 'Asia/Tokyo', sessions: ['09:00-11:30', '12:30-15:30'], days: MF },
+  { id: 'asx', name: 'ASX', city: 'Sydney', lat: -33.87, lon: 151.21, tz: 'Australia/Sydney', sessions: ['10:00-16:00'], days: MF },
+];
+
+/** Local weekday and minutes since midnight in a time zone. */
+export function localClock(tz: string, now = Date.now()): { day: number; min: number } {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(now));
+  const get = (t: string) => p.find((x) => x.type === t)?.value ?? '';
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  return { day, min: Number(get('hour')) * 60 + Number(get('minute')) };
+}
+const toMin = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+
+/** Is the exchange in a regular session now? (CME: Sunday 17:00 opens the week.) */
+export function isOpen(x: Exchange, now = Date.now()): boolean {
+  const { day, min } = localClock(x.tz, now);
+  if (x.id === 'cme' && day === 0) return min >= 17 * 60;
+  if (x.id === 'cme' && day === 5) return min < 16 * 60;
+  if (!x.days.includes(day)) return false;
+  return x.sessions.some((s) => {
+    const [a, b] = s.split('-');
+    return min >= toMin(a) && min < toMin(b);
+  });
+}
+
+/** Sub-solar point (degrees) for day/night shading; accurate to ~1°. */
+export function subSolar(now = Date.now()): { lat: number; lon: number } {
+  const d = now / 86400000 - 10957.5; // days since J2000
+  const g = ((357.529 + 0.98560028 * d) * Math.PI) / 180;
+  const q = 280.459 + 0.98564736 * d;
+  const L = ((q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * Math.PI) / 180;
+  const e = ((23.439 - 0.00000036 * d) * Math.PI) / 180;
+  const dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  let eqt = ((q * Math.PI) / 180 - ra) % (2 * Math.PI); // equation of time, rad
+  if (eqt > Math.PI) eqt -= 2 * Math.PI;
+  if (eqt < -Math.PI) eqt += 2 * Math.PI;
+  const utcH = (now % 86400000) / 3600000;
+  const lon = -15 * (utcH - 12) - (eqt * 180) / Math.PI;
+  return { lat: (dec * 180) / Math.PI, lon: ((((lon + 180) % 360) + 360) % 360) - 180 };
+}
+
+// ── Normalised events ──
+export interface Trade {
+  venue: VenueId;
+  ts: number;
+  px: number;
+  qty: number;
+  usd: number;
+  side: Side;
+}
+export interface Liquidation {
+  venue: VenueId;
+  ts: number;
+  /** The side of the position that was force-closed. */
+  pos: 'long' | 'short';
+  px: number;
+  usd: number;
+}
+export interface OptionPrint {
+  ts: number;
+  instrument: string;
+  side: Side;
+  /** Underlying notional (contracts × index). */
+  usd: number;
+  premiumUsd: number;
+  iv?: number;
+  block: boolean;
+}
+
+const num = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN);
+const ok = (t: Trade) => Number.isFinite(t.px) && Number.isFinite(t.qty) && t.px > 0 && t.qty > 0;
+const mk = (venue: VenueId, ts: number, px: number, qty: number, side: Side): Trade => ({ venue, ts, px, qty, usd: px * qty, side });
+
+/** Binance spot aggTrade (combined stream). `m` = buyer is maker ⇒ aggressor sold. */
+export function parseBinance(m: unknown): Trade[] {
+  const d = (m as { data?: Record<string, unknown> })?.data;
+  if (!d || d.e !== 'aggTrade') return [];
+  const t = mk('binance', num(d.T), num(d.p), num(d.q), d.m ? 'sell' : 'buy');
+  return ok(t) ? [t] : [];
+}
+/** Coinbase Advanced Trade market_trades: `side` is the maker side ⇒ aggressor is the opposite. Snapshots skipped. */
+export function parseCoinbase(m: unknown): Trade[] {
+  const x = m as { channel?: string; events?: { type?: string; trades?: Record<string, unknown>[] }[] };
+  if (x?.channel !== 'market_trades') return [];
+  const out: Trade[] = [];
+  for (const e of x.events ?? []) {
+    if (e.type !== 'update') continue;
+    for (const t of e.trades ?? []) {
+      const r = mk('coinbase', Date.parse(String(t.time)), num(t.price), num(t.size), t.side === 'BUY' ? 'sell' : 'buy');
+      if (ok(r)) out.push(r);
+    }
+  }
+  return out;
+}
+/** OKX v5 trades: `side` is the taker side. */
+export function parseOkx(m: unknown): Trade[] {
+  const x = m as { arg?: { channel?: string }; data?: Record<string, unknown>[] };
+  if (x?.arg?.channel !== 'trades' || !Array.isArray(x.data)) return [];
+  return x.data.map((t) => mk('okx', num(t.ts), num(t.px), num(t.sz), t.side === 'sell' ? 'sell' : 'buy')).filter(ok);
+}
+/** Bybit v5 publicTrade: `S` is the taker side. */
+export function parseBybit(m: unknown): Trade[] {
+  const x = m as { topic?: string; data?: Record<string, unknown>[] };
+  if (!x?.topic?.startsWith('publicTrade.') || !Array.isArray(x.data)) return [];
+  return x.data.map((t) => mk('bybit', num(t.T), num(t.p), num(t.v), t.S === 'Sell' ? 'sell' : 'buy')).filter(ok);
+}
+/** Kraken v2 trade: `side` is the taker side. Snapshots skipped. */
+export function parseKraken(m: unknown): Trade[] {
+  const x = m as { channel?: string; type?: string; data?: Record<string, unknown>[] };
+  if (x?.channel !== 'trade' || x.type !== 'update' || !Array.isArray(x.data)) return [];
+  return x.data.map((t) => mk('kraken', Date.parse(String(t.timestamp)), num(t.price), num(t.qty), t.side === 'sell' ? 'sell' : 'buy')).filter(ok);
+}
+/** Bitstamp live_trades: `type` 0 = buy, 1 = sell (aggressor). */
+export function parseBitstamp(m: unknown): Trade[] {
+  const x = m as { event?: string; data?: Record<string, unknown> };
+  if (x?.event !== 'trade' || !x.data) return [];
+  const d = x.data;
+  const t = mk('bitstamp', num(d.microtimestamp) / 1000 || num(d.timestamp) * 1000, num(d.price), num(d.amount), num(d.type) === 1 ? 'sell' : 'buy');
+  return ok(t) ? [t] : [];
+}
+/** Deribit trades: perpetual (BTC/ETH inverse: amount is USD) and options (amount in coins, price in coin). */
+export function parseDeribit(m: unknown): { trades: Trade[]; options: OptionPrint[] } {
+  const p = (m as { method?: string; params?: { channel?: string; data?: Record<string, unknown>[] } })?.params;
+  const out = { trades: [] as Trade[], options: [] as OptionPrint[] };
+  if ((m as { method?: string })?.method !== 'subscription' || !p?.channel?.startsWith('trades.') || !Array.isArray(p.data)) return out;
+  for (const t of p.data) {
+    const name = String(t.instrument_name ?? '');
+    const side: Side = t.direction === 'sell' ? 'sell' : 'buy';
+    const amount = num(t.amount);
+    const px = num(t.price);
+    const idx = num(t.index_price);
+    if (p.channel.startsWith('trades.option.')) {
+      if (!(amount > 0 && idx > 0)) continue;
+      out.options.push({ ts: num(t.timestamp), instrument: name, side, usd: amount * idx, premiumUsd: px * amount * idx, iv: Number.isFinite(num(t.iv)) ? num(t.iv) : undefined, block: !!t.block_trade_id });
+    } else if (px > 0 && amount > 0) {
+      // Inverse perpetual: amount is USD notional.
+      out.trades.push({ venue: 'deribit', ts: num(t.timestamp), px, qty: amount / px, usd: amount, side });
+    }
+  }
+  return out;
+}
+/** Binance USD-M forceOrder: order side SELL ⇒ a long was liquidated. */
+export function parseBinanceLiq(m: unknown): Liquidation[] {
+  const o = (m as { data?: { o?: Record<string, unknown> } })?.data?.o;
+  if (!o) return [];
+  const px = num(o.ap) || num(o.p);
+  const q = num(o.z) || num(o.q);
+  if (!(px > 0 && q > 0)) return [];
+  return [{ venue: 'binance', ts: num(o.T), pos: o.S === 'SELL' ? 'long' : 'short', px, usd: px * q }];
+}
+/** Bybit allLiquidation: `S` Buy ⇒ a long position was liquidated. */
+export function parseBybitLiq(m: unknown): Liquidation[] {
+  const x = m as { topic?: string; data?: Record<string, unknown>[] };
+  if (!x?.topic?.startsWith('allLiquidation.') || !Array.isArray(x.data)) return [];
+  return x.data
+    .map((t) => ({ venue: 'bybit' as VenueId, ts: num(t.T), pos: (t.S === 'Buy' ? 'long' : 'short') as 'long' | 'short', px: num(t.p), usd: num(t.p) * num(t.v) }))
+    .filter((l) => l.px > 0 && l.usd > 0);
+}
+
+// ── Rolling stats ──
+const WINDOW_S = 300;
+export class VenueStats {
+  buy = new Float64Array(WINDOW_S);
+  sell = new Float64Array(WINDOW_S);
+  count = new Uint32Array(WINDOW_S);
+  private sec = 0;
+  last = 0;
+  lastTs = 0;
+  status = 'connecting';
+  add(t: Trade, nowS = Math.floor(Date.now() / 1000)): void {
+    this.roll(nowS);
+    const i = nowS % WINDOW_S;
+    (t.side === 'buy' ? this.buy : this.sell)[i] += t.usd;
+    this.count[i] += 1;
+    this.last = t.px;
+    this.lastTs = t.ts;
+  }
+  roll(nowS: number): void {
+    if (!this.sec) this.sec = nowS;
+    for (let s = this.sec + 1; s <= nowS && s - this.sec <= WINDOW_S; s++) {
+      const i = s % WINDOW_S;
+      this.buy[i] = 0;
+      this.sell[i] = 0;
+      this.count[i] = 0;
+    }
+    if (nowS > this.sec) this.sec = nowS;
+  }
+  totals(nowS = Math.floor(Date.now() / 1000)): { buy: number; sell: number; n: number } {
+    this.roll(nowS);
+    let buy = 0;
+    let sell = 0;
+    let n = 0;
+    for (let i = 0; i < WINDOW_S; i++) {
+      buy += this.buy[i];
+      sell += this.sell[i];
+      n += this.count[i];
+    }
+    return { buy, sell, n };
+  }
+}
+
+/** A large print at one venue followed by a same-direction move at another: the measured follow-through. */
+export interface Impulse {
+  from: VenueId;
+  to: VenueId;
+  side: Side;
+  usd: number;
+  lagMs: number;
+  bps: number;
+  ts: number;
+}
+export const WHALE_USD: Record<Asset, number> = { BTC: 250_000, ETH: 150_000, SOL: 50_000 };
+const FOLLOW_MS = 3000;
+const FOLLOW_BPS = 2;
+
+/** Tracks open whale impulses and reports which venues followed and how fast (exported for tests). */
+export class ImpulseTracker {
+  private open: { from: VenueId; side: Side; usd: number; t0: number; ref: Map<VenueId, number>; done: Set<VenueId> }[] = [];
+  onTrade(t: Trade, last: Map<VenueId, number>, whale: number, now = Date.now()): Impulse[] {
+    const out: Impulse[] = [];
+    this.open = this.open.filter((o) => now - o.t0 <= FOLLOW_MS);
+    for (const o of this.open) {
+      if (t.venue === o.from || o.done.has(t.venue)) continue;
+      const ref = o.ref.get(t.venue);
+      if (!ref) continue;
+      const bps = ((t.px - ref) / ref) * 1e4 * (o.side === 'buy' ? 1 : -1);
+      if (bps >= FOLLOW_BPS) {
+        o.done.add(t.venue);
+        out.push({ from: o.from, to: t.venue, side: o.side, usd: o.usd, lagMs: now - o.t0, bps, ts: now });
+      }
+    }
+    if (t.usd >= whale) this.open.push({ from: t.venue, side: t.side, usd: t.usd, t0: now, ref: new Map(last), done: new Set() });
+    return out;
+  }
+}
+
+export interface FlowEvents {
+  trade(t: Trade): void;
+  liq(l: Liquidation): void;
+  option(o: OptionPrint): void;
+  impulse(i: Impulse): void;
+}
+
+/** Opens the venue sockets for one asset; stop() closes them all. */
+export class FlowHub {
+  readonly stats = new Map<VenueId, VenueStats>();
+  private socks: ReconnectingSocket[] = [];
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private tracker = new ImpulseTracker();
+  private last = new Map<VenueId, number>();
+  constructor(
+    readonly asset: Asset,
+    private readonly on: FlowEvents,
+  ) {
+    for (const v of VENUES) this.stats.set(v.id, new VenueStats());
+  }
+  private trade = (t: Trade) => {
+    this.stats.get(t.venue)?.add(t);
+    for (const i of this.tracker.onTrade(t, this.last, WHALE_USD[this.asset])) this.on.impulse(i);
+    this.last.set(t.venue, t.px);
+    this.on.trade(t);
+  };
+  private open(venue: VenueId | 'liq', url: string, onOpen: ((ws: WebSocket) => void) | undefined, onMessage: (m: unknown) => void, ping?: { every: number; frame: string }): void {
+    const st = venue === 'liq' ? undefined : this.stats.get(venue);
+    const s = new ReconnectingSocket(() => url, {
+      onOpen,
+      onMessage,
+      onStatus: (x) => {
+        if (st) st.status = x;
+      },
+      idleMs: 60_000,
+    });
+    s.start();
+    this.socks.push(s);
+    if (ping) this.timers.push(setInterval(() => s.send(ping.frame), ping.every));
+  }
+  start(): void {
+    const a = this.asset;
+    const lower = a.toLowerCase();
+    const each = (f: (m: unknown) => Trade[]) => (m: unknown) => f(m).forEach(this.trade);
+    this.open('binance', `wss://stream.binance.com:9443/stream?streams=${lower}usdt@aggTrade`, undefined, each(parseBinance));
+    this.open('coinbase', 'wss://advanced-trade-ws.coinbase.com', (ws) => ws.send(JSON.stringify({ type: 'subscribe', product_ids: [`${a}-USD`], channel: 'market_trades' })), each(parseCoinbase));
+    this.open('okx', 'wss://ws.okx.com:8443/ws/v5/public', (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'trades', instId: `${a}-USDT` }] })), each(parseOkx), { every: 25_000, frame: 'ping' });
+    this.open('bybit', 'wss://stream.bybit.com/v5/public/spot', (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [`publicTrade.${a}USDT`] })), each(parseBybit), { every: 20_000, frame: '{"op":"ping"}' });
+    this.open('kraken', 'wss://ws.kraken.com/v2', (ws) => ws.send(JSON.stringify({ method: 'subscribe', params: { channel: 'trade', symbol: [`${a}/USD`], snapshot: false } })), each(parseKraken));
+    this.open('bitstamp', 'wss://ws.bitstamp.net', (ws) => ws.send(JSON.stringify({ event: 'bts:subscribe', data: { channel: `live_trades_${lower}usd` } })), each(parseBitstamp));
+    if (a !== 'SOL') {
+      this.open(
+        'deribit',
+        'wss://www.deribit.com/ws/api/v2',
+        (ws) => ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'public/subscribe', params: { channels: [`trades.${a}-PERPETUAL.100ms`, `trades.option.${a}.100ms`] } })),
+        (m) => {
+          const r = parseDeribit(m);
+          r.trades.forEach(this.trade);
+          r.options.forEach((o) => this.on.option(o));
+        },
+      );
+    } else this.stats.get('deribit')!.status = 'n/a';
+    // Liquidations (USD-M / linear perpetuals).
+    this.open('liq', `wss://fstream.binance.com/market/stream?streams=${lower}usdt@forceOrder`, undefined, (m) => parseBinanceLiq(m).forEach((l) => this.on.liq(l)));
+    this.open('liq', 'wss://stream.bybit.com/v5/public/linear', (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [`allLiquidation.${a}USDT`] })), (m) => parseBybitLiq(m).forEach((l) => this.on.liq(l)), { every: 20_000, frame: '{"op":"ping"}' });
+  }
+  stop(): void {
+    for (const t of this.timers) clearInterval(t);
+    for (const s of this.socks) s.stop();
+    this.timers = [];
+    this.socks = [];
+  }
+  /** Coinbase vs Binance price gap in bps — a widely used read on US institutional demand. */
+  coinbasePremiumBps(): number | undefined {
+    const cb = this.stats.get('coinbase')!.last;
+    const bn = this.stats.get('binance')!.last;
+    return cb && bn ? ((cb - bn) / bn) * 1e4 : undefined;
+  }
+}

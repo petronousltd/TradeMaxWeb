@@ -214,7 +214,7 @@ export function mountLiveStrategy(ctx: { app: OrderflowApp }): void {
   extra.className = 'form ls-extra';
   extra.innerHTML = `
     <label>Session <select id="lsWindow">${WINDOW_PRESETS.map((p) => `<option value="${p.id}">${p.label}</option>`).join('')}<option value="custom">Custom (Window fields)</option></select></label>
-    <label title="Participation follows the market: 60th percentile of the last 100 bars' volume (instrument-neutral version of Creamer's 20k-contract filter)">
+    <label title="Volume above the 60th percentile of the last 100 bars">
       <span><input type="checkbox" id="lsAutoPart" ${prefs.autoPart ? 'checked' : ''}/> Auto participation</span><span class="ls-note" id="lsPartNote"></span></label>
     <label><span><input type="checkbox" id="lsAlerts" ${prefs.alerts ? 'checked' : ''}/> Alerts &amp; notifications</span>
       <span><button id="lsDesktop" title="Allow Windows desktop notifications">🔔 Desktop</button> <button id="lsTest" title="Send a test alert">Test</button></span></label>`;

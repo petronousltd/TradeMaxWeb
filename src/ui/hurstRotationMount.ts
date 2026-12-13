@@ -610,7 +610,7 @@ ${recent ? `<table class="hr-t"><tr><th>Entry (UTC)</th><th>Side</th><th>Entry</
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="hurstRotationBtn" title="Hurst Rotation (15m): Hurst proxy above 50 (persistent trend), autocorrelation at lag 5 over 20 bars at −0.1 or lower (a rotation inside it), then a close above the previous 5-bar high → long at that close; target 5 × ATR(20), stop 4 × ATR trailing the highest high; ATR-based position size. Click again to remove; right-click for settings."><span>🌀</span>Hurst Rotation</button></div>' +
+      '<div class="rrow"><button class="rbig" id="hurstRotationBtn" title="Hurst trend with rotation, long on 5-bar breakout. Right-click: settings."><span>🌀</span>Hurst Rotation</button></div>' +
       '<div class="rcap">Hurst Rotation</div>';
     pane.append(group);
     btn = group.querySelector('#hurstRotationBtn');

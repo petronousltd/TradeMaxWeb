@@ -498,7 +498,7 @@ ${
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="crtIrlBtn" title="CRT + internal / external range liquidity: higher-timeframe CRTs taken only at an unmitigated fair value gap (IRL) with structure, or right after a sweep of a swing high / low (ERL) toward the opposite IRL; entry on a lower-timeframe structure shift and fair value gap. Click again to remove; right-click for settings."><span>🎯</span>CRT·IRL</button></div>' +
+      '<div class="rrow"><button class="rbig" id="crtIrlBtn" title="CRT taken at IRL fair value gaps or after ERL sweeps. Right-click: settings."><span>🎯</span>CRT·IRL</button></div>' +
       '<div class="rcap">CRT·IRL</div>';
     pane.append(group);
     btn = group.querySelector('#crtIrlBtn');

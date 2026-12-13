@@ -727,7 +727,7 @@ ${recent ? `<table class="dol-t"><tr><th>Day</th><th>Side</th><th>Entry</th><th>
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="dolModelBtn" title="DOL Model: the NY AM draw-on-liquidity model — DOL candidates (NWOG, data candle, equal highs/lows, HTF FVGs, session highs/lows, LRL), premium / discount, HTF FVG respect, and the manipulation → IFVG → first FVG entry toward the DOL. Click again to remove; right-click for settings."><span>🎯</span>DOL Model</button></div>' +
+      '<div class="rrow"><button class="rbig" id="dolModelBtn" title="NY AM draw-on-liquidity model with IFVG entries. Right-click: settings."><span>🎯</span>DOL Model</button></div>' +
       '<div class="rcap">DOL Model</div>';
     pane.append(group);
     btn = group.querySelector('#dolModelBtn');

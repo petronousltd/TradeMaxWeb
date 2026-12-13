@@ -323,7 +323,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="drsiBtn" title="Double RSI (direction + timing): the RSI pane (yellow 14, red 8, the 50 line) and BUY / SELL with Entry / SL / TP on the chart. Click again to remove."><span>🟡</span>Double RSI</button>' +
+      '<div class="rrow"><button class="rbig" id="drsiBtn" title="Double RSI pane with BUY/SELL, entry, SL and TP"><span>🟡</span>Double RSI</button>' +
       '<button class="rbig" id="drsiSettingsBtn" title="Double RSI — chart settings (labels, boxes, status bar, alerts)"><span>⚙️</span>Chart settings</button></div>' +
       '<div class="rcap">DOUBLE RSI</div>';
     pane.append(group);

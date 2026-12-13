@@ -462,7 +462,7 @@ ${num('htfTolK', 'HTF confluence distance (× range)')}${num('htfMinRR', 'HTF ta
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="spikeSniperBtn" title="Spike Sniper (synthetic markets only): key levels where spikes started or ended repeatedly, the next spike zone with its expected size and volume, walk-forward tested per family. Click again to remove; right-click for the window."><span>⚡</span>Spike Sniper</button></div>' +
+      '<div class="rrow"><button class="rbig" id="spikeSniperBtn" title="Spike zones for synthetic markets. Right-click: window."><span>⚡</span>Spike Sniper</button></div>' +
       '<div class="rcap">Spike Sniper</div>';
     pane.append(group);
     btn = group.querySelector('#spikeSniperBtn');

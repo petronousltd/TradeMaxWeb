@@ -383,7 +383,7 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
     pop.innerHTML = `
       <h4>IV walls & Ceiling / Floor</h4>
       <p class="muted">Walls = session open × e<sup>±z·σ·√(1/${yearDays()})</sup>. ${has ? `σ = ${escHtml(sourceName(source))} at-the-money implied vol (nearest expiry); ceiling / floor = call / put gamma walls; OI walls = most open calls / puts.` : `No options chain in use${chainErr || scaleError() ? ` (${escHtml(chainErr || scaleError())})` : ''}: σ = realised volatility of the loaded bars (estimate); ceiling / floor unavailable.`}</p>
-      <label title="yfinance ticker of the options to use for this market, e.g. SPY, QQQ, AAPL, ^SPX. Empty = from the chart symbol (stocks feeds, US500 / US100 cash indices).">Options ticker <input id="ivTicker" value="${escHtml(tickerFor(app.feed?.symbol ?? ''))}" placeholder="${escHtml(source?.kind === 'stock' ? source.ticker : 'auto')}" style="width:80px" spellcheck="false"></label>
+      <label title="Options ticker (e.g. SPY, ^SPX). Empty = from chart symbol.">Options ticker <input id="ivTicker" value="${escHtml(tickerFor(app.feed?.symbol ?? ''))}" placeholder="${escHtml(source?.kind === 'stock' ? source.ticker : 'auto')}" style="width:80px" spellcheck="false"></label>
       <label>Probability inside <select id="ivProb">${[0.68, 0.8, 0.9, 0.95].map((p) => `<option value="${p}"${p === settings.prob ? ' selected' : ''}>${Math.round(p * 100)}%</option>`).join('')}</select></label>
       <label><input type="checkbox" id="ivAligned"${settings.alignedOnly ? ' checked' : ''}> Alert only when the ceiling / floor lines up with the wall</label>
       <p>${escHtml(st)}</p>

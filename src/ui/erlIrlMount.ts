@@ -547,7 +547,7 @@ ${details}
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      '<div class="rrow"><button class="rbig" id="erlIrlBtn" title="ERL/IRL versions of the indicators: tick any indicator to show its signals graded against higher-timeframe liquidity (IRL fair value gaps, ERL swing highs / lows), taking only the graded ones (own target by default; the opposite liquidity optionally), next to the original. Right-click: results, compare all and settings."><span>💧</span>ERL/IRL ▾</button></div>' +
+      '<div class="rrow"><button class="rbig" id="erlIrlBtn" title="Grade indicator signals against higher-timeframe liquidity. Right-click: results and settings."><span>💧</span>ERL/IRL ▾</button></div>' +
       '<div class="rcap">ERL/IRL versions</div>';
     pane.append(group);
     btn = group.querySelector('#erlIrlBtn');

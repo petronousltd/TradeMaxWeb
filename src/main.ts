@@ -1122,6 +1122,7 @@ lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
 lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
 lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
 lazyMounts.push(import('./ui/statsMount').then((m) => m.mountStats({ app, chart })));
+lazyMounts.push(import('./ui/flowGlobe').then((m) => m.mountFlowGlobe()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));
@@ -1142,9 +1143,15 @@ mountChartViewControls({ app, chart, templates: templatesHandle, drawings: drawi
 import { mountCommandIcons } from './ui/commandIcons';
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
 import { mountRibbonCategories } from './ui/ribbonCategories';
+import { mountPopupDrag } from './ui/popupDrag';
+import { mountAdminUsers } from './ui/adminUsersMount';
+import { bootProgress, endBoot, mountLoadingFx } from './ui/loadingFx';
 import { installIcons } from './ui/icons';
 import { mountRibbonFit } from './ui/ribbonFit';
 import { mountRibbonDock } from './ui/ribbonDock';
+// Animated boot screen (index.html #tmBoot): its bar follows these parts; the app shows once the ribbon is built.
+bootProgress(lazyMounts);
+mountLoadingFx();
 void Promise.allSettled(lazyMounts).then(() => {
   mountRibbonDropdowns();
   // Chart ribbon: chart type, profile, zoom and snapshot stay as buttons; the settings groups become dropdowns.
@@ -1154,6 +1161,8 @@ void Promise.allSettled(lazyMounts).then(() => {
   mountRibbonOrganize();
   // Then arrange it by category: Analysis (order flow, liquidity, profile, structure, quant), Trading models, Risk.
   mountRibbonCategories();
+  mountAdminUsers();
+  mountPopupDrag();
   // The hidden indicator values window; its Settings button joins the organised Indicators group.
   mountIndicatorSettings({ app });
   mountCommandIcons();
@@ -1163,7 +1172,7 @@ void Promise.allSettled(lazyMounts).then(() => {
   // The ribbon moves like a side bar: dock it on any side or float it; drag tabs and groups to reorder them.
   mountRibbonDock();
   mountRibbonFit();
-});
+}).finally(endBoot);
 // A brand-new install starts with a clean chart: candles only — no indicators, overlays, analysis layers or drawings.
 if (FRESH_INSTALL) {
   // The calculators' levels only draw while their window is open: keep their "show on chart" default.

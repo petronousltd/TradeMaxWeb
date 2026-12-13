@@ -348,7 +348,8 @@ export function testDxFeed(transport: VendorTransport, vendor: string, hasToken:
     const conn = transport.open(vendor, 'ws', {
       onState: (s, d) => {
         if (s === 'open') conn.write(JSON.stringify(dxMsg.setup()));
-        else finish(`cannot connect: ${d ?? s} — check the endpoint URL`);
+        // An HTTP 4xx means the server refused the upgrade (dxFeed's public demo does this when it is down).
+        else finish(/HTTP 4\d\d/.test(String(d)) ? `Server refused the connection (${d}). If this is dxFeed's public demo, it is down on their side. Otherwise check the URL and token.` : `Cannot connect: ${d ?? s}. Check the endpoint URL.`);
       },
       onData: (d) => {
         let m: Record<string, unknown>;

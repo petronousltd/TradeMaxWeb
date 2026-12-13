@@ -1150,7 +1150,7 @@ export function mountStudio(o: { app: OrderflowApp }): void {
     const g = document.createElement('div');
     g.className = 'rgroup';
     g.dataset.rfitPin = '1';
-    g.innerHTML = `<div class="rrow"><button class="rbig lvs-open-btn" title="Live Studio: scenes and layers (camera, chart, text, logos, live price ticker, lower thirds, countdown), transitions, a program output window for OBS / TikTok LIVE Studio, and recording. Everything can be undone."><span>🎬</span>Studio</button></div><div class="rcap">Stream</div>`;
+    g.innerHTML = `<div class="rrow"><button class="rbig lvs-open-btn" title="Live Studio: scenes, layers and output for streaming"><span>🎬</span>Studio</button></div><div class="rcap">Stream</div>`;
     pane.append(g);
     g.querySelector('button')!.addEventListener('click', () => (root.hidden ? open() : close()));
   };

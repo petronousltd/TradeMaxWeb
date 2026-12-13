@@ -690,7 +690,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
       <label title="Every time on this tab, the Today / week ranges and the dates follow this zone">Time zone <select data-nw="tz">${NEWS_TZS.map(([k, l]) => `<option value="${k}" ${TZ === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Impact ≥ <select data-nw="imp">${(['Low', 'Medium', 'High'] as Impact[]).map((i) => `<option ${U.minImpact === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label>
       <label>Horizon <select data-nw="hz">${[1, 5, 15, 60].map((h) => `<option value="${h}" ${U.horizon === h ? 'selected' : ''}>${h} min</option>`).join('')}</select></label>
-      <button data-nw="refresh" class="nw-go">${busy ? '… working' : '↻ Refresh'}</button><button data-nw="import" title="Import a calendar CSV (date, time, currency, impact, event, actual, forecast, previous) to backfill history">⇪ Import CSV</button><button data-nw="export" title="Export the table with every measure">⇩ Export CSV</button>
+      <button data-nw="refresh" class="nw-go">${busy ? '… working' : '↻ Refresh'}</button><button data-nw="import" title="Import a calendar CSV to backfill history">⇪ Import CSV</button><button data-nw="export" title="Export the table with every measure">⇩ Export CSV</button>
       <label><input type="checkbox" data-nw="on" ${U.on ? 'checked' : ''}> News zones on the chart</label>
       <span style="flex:1"></span><button data-nw="close">✕</button></div>
       <div class="nw-status">${esc(status)}${curs.length ? ` · currency: ${curs.map((c) => `<button class="nw-chip ${filter.cur === c.cur ? 'nw-on' : ''}" data-nw="cur" data-k="${c.cur}">${c.cur}</button>`).join('')}` : ''}${active ? ` · <button class="nw-chip" data-nw="clear">clear filters ✕</button>` : ''}</div>`;
@@ -936,7 +936,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (s) s.value = U.minImpact;
   }
   if (pane) {
-    pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="nwDashBtn" title="The news impact desk: releases, measured reactions on the asset, traps, forecasts, statistics"><span>📰</span>Dashboard</button><button class="rbig" id="nwZonesBtn" title="News zones on the main chart: release lines, caution windows, countdowns, measured reactions, traps and forecast bands"><span>🗞</span>On chart</button><button class="rbig" id="nwRefBtn" title="Reload the calendar and re-measure"><span>↻</span>Refresh</button></div><div class="rcap">News</div></div>
+    pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="nwDashBtn" title="Open the news impact desk"><span>📰</span>Dashboard</button><button class="rbig" id="nwZonesBtn" title="Show release lines, caution windows and reactions on the chart"><span>🗞</span>On chart</button><button class="rbig" id="nwRefBtn" title="Reload the calendar and re-measure"><span>↻</span>Refresh</button></div><div class="rcap">News</div></div>
       <div class="rgroup"><div class="rcol"><label class="rp-in">Impact ≥ <select id="nwImp">${(['Low', 'Medium', 'High'] as Impact[]).map((i) => `<option ${U.minImpact === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label></div><div class="rcap">Filter</div></div>`;
     pane.querySelector('#nwDashBtn')?.addEventListener('click', openView);
     pane.querySelector('#nwZonesBtn')?.addEventListener('click', () => setOn(!U.on));

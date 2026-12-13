@@ -237,6 +237,20 @@ export class WebSso {
     return sid ? this.sessions.get(sid)?.user : undefined;
   }
 
+  /** Ends every session whose user matches (the admin removed or disabled them). */
+  revokeWhere(pred: (u: SsoUser) => boolean): number {
+    let n = 0;
+    for (const [sid, s] of [...this.sessions]) if (pred(s.user)) (this.drop(sid), (n += 1));
+    return n;
+  }
+
+  /** Every signed-in user, once each. */
+  signedIn(): SsoUser[] {
+    const seen = new Map<string, SsoUser>();
+    for (const s of this.sessions.values()) seen.set(s.user.username.toLowerCase(), s.user);
+    return [...seen.values()];
+  }
+
   onRevoked(cb: (sid: string) => void): () => void {
     this.revokedCbs.add(cb);
     return () => this.revokedCbs.delete(cb);

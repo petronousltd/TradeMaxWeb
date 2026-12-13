@@ -24,7 +24,7 @@ import { CHEAT_SHEET, LESSONS, TEMPLATES, type Lesson } from '../ide/lessons';
 import type { ScanRow } from '../ide/protocol';
 import type { IdeBars, IdeResult, Lang, StrategyStats } from '../ide/runtime';
 import { compileSource, type Diag } from '../ide/tms';
-import { runTour, TOUR_CSS, TOURS, toursDone } from '../ide/tours';
+import { offerTourOnce, runAppTour, runTour, TOUR_CSS, TOURS, toursDone } from '../ide/tours';
 import { loadRange } from '../report/data';
 import type { ChartView } from './chart';
 
@@ -1847,7 +1847,7 @@ ${TOUR_CSS}
   }
   if (pane) {
     pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="ideOpenBtn" title="Open the IDE: editor, tester, debugger, console and Kumo AI"><span>⌨</span>Editor</button><button class="rbig" id="ideRunBtn" title="Run the open script on the chart's bars"><span>▶</span>Run</button><button class="rbig" id="ideChartBtn" title="Put the open script on the main chart (live)"><span>📈</span>On chart</button></div><div class="rcap">Script</div></div>
-      <div class="rgroup"><div class="rrow"><button class="rbig" id="ideLearnBtn" title="16 interactive coding lessons with checked tasks"><span>🎓</span>Learn</button><button class="rbig" id="ideTourBtn" title="Interactive tours of TradeMax's features"><span>🧭</span>App tour</button><button class="rbig" id="ideRefBtn" title="Every built-in function with examples"><span>📖</span>Reference</button></div><div class="rcap">Tutorials</div></div>
+      <div class="rgroup"><div class="rrow"><button class="rbig" id="ideLearnBtn" title="16 interactive coding lessons with checked tasks"><span>🎓</span>Learn</button><button class="rbig" id="ideTourBtn" title="Animated quick tour of TradeMax (topic tours at its end)"><span>🧭</span>App tour</button><button class="rbig" id="ideRefBtn" title="Every built-in function with examples"><span>📖</span>Reference</button></div><div class="rcap">Tutorials</div></div>
       <div class="rgroup"><div class="rrow"><button class="rbig" id="ideAiBtn" title="Kumo AI coding assistant"><span>✨</span>Kumo AI</button></div><div class="rcap">Assistant</div></div>`;
     pane.querySelector('#ideOpenBtn')?.addEventListener('click', () => {
       if (view.hidden) openView();
@@ -1867,7 +1867,16 @@ ${TOUR_CSS}
       openView();
     };
     pane.querySelector('#ideLearnBtn')?.addEventListener('click', sideOpen('learn'));
-    pane.querySelector('#ideTourBtn')?.addEventListener('click', sideOpen('tour'));
+    // App tour: the animated quick tour of the whole app; its last step links to the topic tours (IDE → App tour).
+    const appTour = () => {
+      if (!view.hidden) {
+        view.hidden = true;
+        syncRibbon();
+      }
+      runAppTour(undefined, { onMore: sideOpen('tour') });
+    };
+    pane.querySelector('#ideTourBtn')?.addEventListener('click', appTour);
+    offerTourOnce(appTour);
     // App tour lives on the Home tab (a Help group at its end), where new users look first.
     const tourBtn = pane.querySelector<HTMLElement>('#ideTourBtn');
     const home = document.querySelector<HTMLElement>('[data-rpane="home"]');

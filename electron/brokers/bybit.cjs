@@ -6,14 +6,18 @@
 //   X-BAPI-SIGN = lowercase hex HMAC-SHA256(secret, timestamp + apiKey + recvWindow + (GET: queryString | POST: jsonBody))
 // The exact query string / JSON body that is signed is the one sent. Public /v5/market/* endpoints go unsigned.
 // Base URLs: https://api.bybit.com / https://api.bytick.com (live), https://api-testnet.bybit.com (testnet),
-// https://api-demo.bybit.com (demo trading), and http(s) loopback for local tests.
+// https://api-demo.bybit.com (demo trading), the regional hosts below, and http(s) loopback for local tests.
 // Nothing here logs; thrown errors never contain a secret.
 const crypto = require('node:crypto');
 
 const id = 'bybit';
 const schema = { fields: { baseUrl: 'https://api.bybit.com', recvWindow: 5000 }, secrets: ['apiKey', 'apiSecret'] };
 
-const HOSTS = ['api.bybit.com', 'api.bytick.com', 'api-testnet.bybit.com', 'api-demo.bybit.com'];
+// Regional mainnet hosts (accounts registered with that Bybit entity must use theirs), from the same guide page
+// (checked 2026-12-13): Turkey, Kazakhstan, Georgia, UAE, EEA, Indonesia, Japan, Hong Kong.
+// Their regional testnets are left out: src/exec/brokers/bybit.ts would label them as real-money accounts.
+const REGIONAL_HOSTS = ['api.bybit.tr', 'api.bybit.kz', 'api.bybitgeorgia.ge', 'api.bybit.ae', 'api.bybit.eu', 'api.bybit.id', 'api.manepa.jp', 'api.spark-fintech.com'];
+const HOSTS = ['api.bybit.com', 'api.bytick.com', 'api-testnet.bybit.com', 'api-demo.bybit.com', ...REGIONAL_HOSTS];
 const isLoopbackHost = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 
 /** path → { method, auth } */
@@ -103,4 +107,4 @@ function buildRequest(req, ctx) {
   return body === undefined ? { url, method, headers } : { url, method, headers, body };
 }
 
-module.exports = { id, schema, validField, buildRequest, sign, ALLOW };
+module.exports = { id, schema, validField, buildRequest, sign, ALLOW, HOSTS };

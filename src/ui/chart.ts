@@ -1,3 +1,4 @@
+import { setChartEmpty } from './chartEmptyState';
 import { OrderflowApp } from '../app';
 import { barPoc, barSpecLabel } from '../core/footprint';
 import { findImbalances, stackedImbalances } from '../core/imbalance';
@@ -54,11 +55,12 @@ export interface ChartOptions {
 const C = {
   // Deep navy to match the glass theme (src/ui/glass.css); Chart → Colours still overrides it.
   bg: '#0a0c13',
-  grid: '#161c2a',
+  grid: '#232c40',
   text: '#8b9bb4',
   textBright: '#eef1f6',
-  up: '#26a69a',
-  down: '#ef5350',
+  // Refined institutional pair (teal / coral); Chart → Colours still overrides them.
+  up: '#22ab94',
+  down: '#f7525f',
   buy: '#2bd99f',
   sell: '#ff5d73',
   poc: '#ffd54f',
@@ -85,6 +87,34 @@ export function chartColors(): Readonly<Record<ChartColorKey, string>> {
 }
 export function setChartColors(p: Partial<Record<ChartColorKey, string>>): void {
   for (const [k, v] of Object.entries(p)) if (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) C[k as ChartColorKey] = v;
+}
+
+/** Chart typography: Segoe UI / Inter digits are tabular, so axis numbers line up. */
+const UI_FONT = '"Segoe UI", Inter, system-ui, sans-serif';
+const AXIS_FONT = `10px ${UI_FONT}`;
+
+/** Rounded-rect path (beginPath included). */
+function rrect(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  g.beginPath();
+  g.moveTo(x + rr, y);
+  g.arcTo(x + w, y, x + w, y + h, rr);
+  g.arcTo(x + w, y + h, x, y + h, rr);
+  g.arcTo(x, y + h, x, y, rr);
+  g.arcTo(x, y, x + w, y, rr);
+  g.closePath();
+}
+
+/** A small frosted-glass tag (crosshair labels, chips): translucent fill, hairline rim, top highlight. */
+function glassTag(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, fill = 'rgba(30,38,54,0.92)'): void {
+  rrect(g, x, y, w, h, 3);
+  g.fillStyle = fill;
+  g.fill();
+  g.strokeStyle = 'rgba(255,255,255,0.13)';
+  g.lineWidth = 1;
+  g.stroke();
+  g.fillStyle = 'rgba(255,255,255,0.07)';
+  g.fillRect(x + 2, y + 1, w - 4, 1);
 }
 
 /** Pixel ↔ time/price mapping of the last render (price pane only). */
@@ -539,6 +569,9 @@ export class ChartView {
     return value;
   }
 
+  /** Glass sheen over the background, cached per canvas height (no per-frame gradient allocation). */
+  private sheen?: { h: number; grad: CanvasGradient };
+
   render(app: OrderflowApp): void {
     this.lastApp = app;
     // A new instrument starts auto-fitted at the live edge: the vertical shift is in PRICE units, so a shift dragged
@@ -561,6 +594,16 @@ export class ChartView {
     const g = this.ctx;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = C.bg;
+    g.fillRect(0, 0, W, H);
+    // Glass: a faint top highlight fading into a slightly deeper floor.
+    if (!this.sheen || this.sheen.h !== H) {
+      const grad = g.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, 'rgba(255,255,255,0.035)');
+      grad.addColorStop(0.35, 'rgba(255,255,255,0.008)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.16)');
+      this.sheen = { h: H, grad };
+    }
+    g.fillStyle = this.sheen.grad;
     g.fillRect(0, 0, W, H);
 
     const allRaw = app.fp?.bars ?? [];
@@ -585,19 +628,13 @@ export class ChartView {
     const bars = raw.length ? this.seriesFor(raw, tf) : [];
     this.series = bars;
     if (bars.length === 0) {
-      g.fillStyle = C.text;
-      g.font = '14px system-ui, sans-serif';
-      g.fillText(
-        raw.length
-          ? `Not enough price movement yet to build ${type} bars — lower the box / reversal size.`
-          : app.feed
-            ? `Waiting for trades… (${app.status.state}${app.status.detail ? ': ' + app.status.detail : ''})`
-            : 'Home → Connect: pick a feed and press Connect',
-        24,
-        40,
-      );
+      // Animated glass card over the chart (src/ui/chartEmptyState.ts); gone once bars arrive.
+      if (raw.length) setChartEmpty(this.canvas, 'sparse', `Not enough movement for ${type} bars. Lower the box / reversal size.`);
+      else if (app.feed) setChartEmpty(this.canvas, 'waiting', app.status.state === 'live' ? '' : app.status.state);
+      else setChartEmpty(this.canvas, 'nofeed');
       return;
     }
+    setChartEmpty(this.canvas, null);
     /** Duration of displayed bar i (synthetic bars last until the next one starts). */
     const dur = (i: number): number => (priceBased && i + 1 < bars.length ? Math.max(1, bars[i + 1].start - bars[i].start) : isCalendarTf(tf) && !priceBased ? tfBarLength(bars[i].start, tf) : tf);
 
@@ -811,6 +848,7 @@ export class ChartView {
 
     const ticks = scale.ticks();
     this.drawGrid(g, ticks, y, plotR);
+    this.drawWatermark(g, app, plotR, priceTop, priceBottom);
     if (priceBased) {
       // Heatmap / index-based layers assume time-linear x; skipped for price-based series.
     } else if (this.opts.heatmap && app.heatHi?.changeCount) {
@@ -1206,6 +1244,22 @@ export class ChartView {
       this.invalidate();
     } else this.gutterShrink = 0;
 
+    // Last price: a soft glow line across the plot in the live bar's colour.
+    {
+      const ly = Math.round(y(liveBar.close)) + 0.5;
+      if (ly >= priceTop && ly <= priceBottom) {
+        g.save();
+        g.strokeStyle = liveBar.close >= liveBar.open ? C.up : C.down;
+        g.globalAlpha = 0.16;
+        g.lineWidth = 3;
+        hline(g, ly, 0, plotR);
+        g.globalAlpha = 0.75;
+        g.lineWidth = 1;
+        g.setLineDash([1, 3]);
+        hline(g, ly, 0, plotR);
+        g.restore();
+      }
+    }
     // Crosshair (snapped to the bar centre; magnet also snaps to the nearest O/H/L/C).
     const m = this.mouse;
     const inPlot = !!m && m.x >= 0 && m.x < plotR && m.y >= priceTop && m.y <= priceBottom;
@@ -1264,8 +1318,8 @@ export class ChartView {
       }
       const cx = Math.round(xLeft(hov) + this.barW / 2) + 0.5;
       cross = { x: cx, y: cy };
-      g.strokeStyle = this.pickHandler ? '#42a5f5' : 'rgba(200,210,230,0.55)';
-      g.setLineDash(this.pickHandler ? [] : this.crosshair === 'dot' ? [1, 3] : [4, 4]);
+      g.strokeStyle = this.pickHandler ? '#42a5f5' : 'rgba(205,214,232,0.38)';
+      g.setLineDash(this.pickHandler ? [] : this.crosshair === 'dot' ? [1, 3] : [3, 4]);
       g.beginPath();
       g.moveTo(cx, priceTop);
       g.lineTo(cx, priceBottom);
@@ -1290,7 +1344,7 @@ export class ChartView {
     g.restore();
 
     if (profileW > 0) this.drawProfile(g, app, plotR, profileW, priceTop, priceBottom, y, rowH);
-    this.drawPriceAxis(g, W, scale, ticks, priceBottom, bars[bars.length - 1].close);
+    this.drawPriceAxis(g, W, scale, ticks, priceBottom, liveBar.close, liveBar.close >= liveBar.open);
     if (this.axisLayer && this.transform && !this.hideOverlays) {
       g.save();
       try {
@@ -1333,8 +1387,13 @@ export class ChartView {
     // Time axis (dates once the view spans more than a day or the bars are daily), in the chart's display zone.
     const tz = chartTz(this.displayTz);
     const showDate = tf >= 86_400_000 || bars[last].start - bars[first].start > 86_400_000;
+    // Time-axis band: a hairline separator and a whisper of glass.
+    g.fillStyle = 'rgba(255,255,255,0.018)';
+    g.fillRect(0, H - TIME_H, W - AXIS_W, TIME_H);
+    g.fillStyle = 'rgba(255,255,255,0.06)';
+    g.fillRect(0, H - TIME_H, W - AXIS_W, 1);
     g.fillStyle = C.text;
-    g.font = '10px system-ui, sans-serif';
+    g.font = AXIS_FONT;
     const every = Math.max(1, Math.ceil((showDate ? 90 : 70) / this.barW));
     // Real bars, then the future slots (live bar's open + k × timeframe; time-based bars only).
     const lastI = bars.length - 1;
@@ -1353,11 +1412,10 @@ export class ChartView {
     {
       const zl = `${tzShort(tz)} ▾`;
       g.save();
-      g.font = '600 10px system-ui, sans-serif';
+      g.font = `600 10px ${UI_FONT}`;
       const w = Math.min(AXIS_W - 4, g.measureText(zl).width + 12);
       const x0 = W - AXIS_W + (AXIS_W - w) / 2, y0 = H - TIME_H + 2;
-      g.fillStyle = 'rgba(55,71,79,0.55)';
-      g.fillRect(x0, y0, w, TIME_H - 4);
+      glassTag(g, x0, y0, w, TIME_H - 4, 'rgba(255,255,255,0.05)');
       g.fillStyle = C.textBright;
       g.textAlign = 'center';
       g.fillText(zl, x0 + w / 2, H - 7);
@@ -1367,18 +1425,16 @@ export class ChartView {
 
     // Crosshair axis labels.
     if (cross && hov !== undefined && !this.pickHandler) {
-      g.font = '10px system-ui, sans-serif';
+      g.font = `500 10px ${UI_FONT}`;
       const pl = scale.label(scale.fromY(cross.y));
-      g.fillStyle = '#37474f';
-      g.fillRect(W - AXIS_W, cross.y - 8, AXIS_W, 16);
-      g.fillStyle = '#fff';
+      glassTag(g, W - AXIS_W + 1, cross.y - 8, AXIS_W - 3, 16);
+      g.fillStyle = C.textBright;
       g.fillText(pl, W - AXIS_W + 6, cross.y + 4);
       const tl = timeLabel(bars[hov].start, tz, true, tf < 60_000);
       const tw = g.measureText(tl).width + 12;
       const tx = clamp(cross.x - tw / 2, 0, plotR - tw);
-      g.fillStyle = '#37474f';
-      g.fillRect(tx, H - TIME_H, tw, TIME_H);
-      g.fillStyle = '#fff';
+      glassTag(g, tx, H - TIME_H + 2, tw, TIME_H - 4);
+      g.fillStyle = C.textBright;
       g.fillText(tl, tx + 6, H - 7);
     }
 
@@ -1410,12 +1466,25 @@ export class ChartView {
     ];
     // "▾" after the symbol: clicking the symbol part opens the market / symbol dropdown (legendPickerMount).
     parts[0][0] = parts[0][0].replace(' · ', ' ▾ · ');
-    g.font = '11px system-ui, sans-serif';
+    g.font = `500 11px ${UI_FONT}`;
     let w = 0;
     for (const [t] of parts) w += g.measureText(t).width;
     const lines = 1 + this.compares.length;
-    g.fillStyle = 'rgba(11,16,24,0.72)';
-    g.fillRect(4, 4, w + 12, 16 * lines + 4);
+    // Frosted card: translucent fill, soft drop shadow, hairline rim and a top highlight.
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,0.45)';
+    g.shadowBlur = 14;
+    g.shadowOffsetY = 3;
+    rrect(g, 4, 4, w + 12, 16 * lines + 4, 6);
+    g.fillStyle = 'rgba(16,21,32,0.66)';
+    g.fill();
+    g.restore();
+    g.strokeStyle = 'rgba(255,255,255,0.10)';
+    g.lineWidth = 1;
+    rrect(g, 4.5, 4.5, w + 11, 16 * lines + 3, 6);
+    g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.06)';
+    g.fillRect(9, 5, w + 2, 1);
     let x = 10;
     this.legendBox = { x0: 6, x1: 10 + g.measureText(parts[0][0]).width, y0: 4, y1: 21 };
     for (const [t, c] of parts) {
@@ -1441,13 +1510,12 @@ export class ChartView {
     const bh = 16;
     const y0 = bottom - bh - 3;
     this.scaleBtns = [];
-    g.font = 'bold 10px system-ui, sans-serif';
+    g.font = `600 10px ${UI_FONT}`;
     g.textAlign = 'center';
     defs.forEach(([label, mode], k) => {
       const x = W - AXIS_W + 4 + k * (bw + 2);
       const on = this.scaleMode === mode || (mode === 'percent' && this.scaleMode === 'indexed');
-      g.fillStyle = on ? '#1e88e5' : '#1a2433';
-      g.fillRect(x, y0, bw, bh);
+      glassTag(g, x, y0, bw, bh, on ? 'rgba(41,121,255,0.82)' : 'rgba(255,255,255,0.045)');
       g.fillStyle = on ? '#fff' : C.text;
       g.fillText(mode === 'percent' && this.scaleMode === 'indexed' ? '100' : label, x + bw / 2, y0 + 12);
       this.scaleBtns.push({ x, y: y0, w: bw, h: bh, mode });
@@ -1739,8 +1807,31 @@ export class ChartView {
   }
 
   private drawGrid(g: CanvasRenderingContext2D, ticks: number[], y: (p: number) => number, plotR: number): void {
+    // Muted dotted grid: structure without noise.
     g.strokeStyle = C.grid;
+    g.setLineDash([2, 4]);
     for (const p of ticks) hline(g, Math.round(y(p)) + 0.5, 0, plotR);
+    g.setLineDash([]);
+  }
+
+  /** A very faint symbol watermark centred in the price pane (two fillText calls per frame). */
+  private drawWatermark(g: CanvasRenderingContext2D, app: OrderflowApp, plotR: number, top: number, bottom: number): void {
+    const sym = app.feed?.symbol;
+    if (!sym || this.hideOverlays) return;
+    const size = Math.round(clamp(Math.min(plotR * 0.1, (bottom - top) * 0.2), 18, 80));
+    const cx = plotR / 2;
+    const cy = top + (bottom - top) / 2;
+    g.save();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = C.textBright;
+    g.globalAlpha = 0.04;
+    g.font = `700 ${size}px ${UI_FONT}`;
+    g.fillText(sym, cx, cy);
+    g.globalAlpha = 0.035;
+    g.font = `500 ${Math.max(10, Math.round(size * 0.28))}px ${UI_FONT}`;
+    g.fillText(app.cfg.bars ? barSpecLabel({ ...app.cfg.bars, size: app.fp?.barSize ?? 0 }) : tfLabel(app.cfg.timeframeMs), cx, cy + size * 0.68);
+    g.restore();
   }
 
   /**
@@ -1881,13 +1972,23 @@ export class ChartView {
     g.strokeStyle = g.fillStyle = up ? C.up : C.down;
     if (hasWick) {
       g.lineWidth = halo ? 2 : 1;
+      // Wicks a touch softer than the body (full strength over the heatmap).
+      if (!halo) g.globalAlpha = 0.78;
       g.beginPath();
       g.moveTo(cx, y(b.high));
       g.lineTo(cx, y(b.low));
       g.stroke();
+      g.globalAlpha = 1;
       g.lineWidth = 1;
     }
     g.fillRect(cx - bw / 2, top, bw, h);
+    // Gradient-like body: a lit top edge and a shaded bottom edge (two 1 px rects, no gradient objects).
+    if (bw >= 3 && h >= 4) {
+      g.fillStyle = 'rgba(255,255,255,0.18)';
+      g.fillRect(cx - bw / 2, top, bw, 1);
+      g.fillStyle = 'rgba(0,0,0,0.22)';
+      g.fillRect(cx - bw / 2, top + h - 1, bw, 1);
+    }
   }
 
   /** A candle-history bar in footprint mode: plain candle, dimmed, with a ≈ mark (no per-price data exists for it). */
@@ -2091,18 +2192,35 @@ export class ChartView {
     g.restore();
   }
 
-  private drawPriceAxis(g: CanvasRenderingContext2D, W: number, scale: PriceScale, ticks: number[], bottom: number, last: number): void {
+  private drawPriceAxis(g: CanvasRenderingContext2D, W: number, scale: PriceScale, ticks: number[], bottom: number, last: number, up = true): void {
     const x = W - AXIS_W;
     const y = scale.toY;
-    g.fillStyle = '#120d0b';
+    // Glass rail: the chart background, a faint lift and a hairline separator.
+    g.fillStyle = C.bg;
     g.fillRect(x, 0, AXIS_W, bottom);
+    g.fillStyle = 'rgba(255,255,255,0.022)';
+    g.fillRect(x, 0, AXIS_W, bottom);
+    g.fillStyle = 'rgba(255,255,255,0.06)';
+    g.fillRect(x, 0, 1, bottom);
     g.fillStyle = C.text;
-    g.font = '10px system-ui, sans-serif';
+    g.font = AXIS_FONT;
+    g.globalAlpha = 0.9;
     for (const p of ticks) g.fillText(scale.label(p), x + 6, y(p) + 3);
+    g.globalAlpha = 1;
+    // Last price: a rounded tag in the live bar's colour with a soft glow.
     const ly = y(last);
-    g.fillStyle = '#1e88e5';
-    g.fillRect(x, ly - 8, AXIS_W, 16);
+    const col = up ? C.up : C.down;
+    g.save();
+    g.shadowColor = col;
+    g.shadowBlur = 10;
+    rrect(g, x + 1, ly - 8, AXIS_W - 3, 16, 3);
+    g.fillStyle = col;
+    g.fill();
+    g.restore();
+    g.fillStyle = 'rgba(255,255,255,0.22)';
+    g.fillRect(x + 3, ly - 7, AXIS_W - 7, 1);
     g.fillStyle = '#fff';
+    g.font = `600 10px ${UI_FONT}`;
     g.fillText(scale.label(last), x + 6, ly + 4);
   }
 
