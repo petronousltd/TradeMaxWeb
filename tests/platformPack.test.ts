@@ -128,3 +128,35 @@ function sumHlc3(d: Ohlcv, n: number) {
   for (let i = d.close.length - n; i < d.close.length; i++) s += (d.high[i] + d.low[i] + d.close[i]) / 3;
   return s;
 }
+
+describe('Pro platforms scanner signals', () => {
+  it('cross, level, zero and price rules fire on the right bar and score direction', async () => {
+    const { platformSignals, signalRecord, ruleOf, platformScanHit } = await import('../src/indicators/platformScan');
+    const close = [1, 2, 3, 4, 5, 6];
+    expect(platformSignals({ a: [0, 0, 2, 2, 0, 0], b: [1, 1, 1, 1, 1, 1] }, close, { kind: 'cross', a: 'a', b: 'b' })).toEqual([
+      { i: 2, dir: 1 },
+      { i: 4, dir: -1 },
+    ]);
+    expect(platformSignals({ a: [10, 25, 50, 85, 70, 60] }, close, { kind: 'level', a: 'a', lo: 20, hi: 80 })).toEqual([
+      { i: 1, dir: 1 },
+      { i: 4, dir: -1 },
+    ]);
+    expect(platformSignals({ a: [-1, 1, 1, -1, -1, -1] }, close, { kind: 'zero', a: 'a', mid: 0 })).toEqual([
+      { i: 1, dir: 1 },
+      { i: 3, dir: -1 },
+    ]);
+    expect(platformSignals({ a: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5] }, close, { kind: 'price', a: 'a' })).toEqual([{ i: 1, dir: 1 }]);
+    expect(signalRecord([{ i: 0, dir: 1 }, { i: 1, dir: -1 }], close, 2)).toMatchObject({ n: 2, hit: 0.5 });
+    // Every pack indicator has a rule whose lines exist and gives a scanner row.
+    const bars = walk.close.map((c, i) => ({ t: walk.time[i], o: walk.open[i], h: walk.high[i], l: walk.low[i], c, v: walk.volume[i] }));
+    for (const def of PLATFORM_PACK) {
+      const r = ruleOf(def);
+      const ids = def.outputs.map((o) => o.id);
+      expect(ids, def.id).toContain(r.a);
+      if (r.b) expect(ids, def.id).toContain(r.b);
+      const h = platformScanHit(def, bars);
+      expect(h.stage, def.id).toBeTruthy();
+      expect(Number.isFinite(h.price)).toBe(true);
+    }
+  });
+});

@@ -31,8 +31,10 @@ interface Settings {
   sells: boolean;
   labels: boolean;
   outline: boolean;
+  /** 'auto' = one bubble per trade when candles are wide, else trades combined per candle and price cell. */
+  combine: 'auto' | 'trade' | 'candle';
 }
-const DEFAULTS: Settings = { on: false, bbo: true, minRel: 0, bigRel: 10, maxR: 18, opacity: 0.8, buys: true, sells: true, labels: true, outline: true };
+const DEFAULTS: Settings = { on: false, bbo: true, minRel: 0, bigRel: 10, maxR: 18, opacity: 0.8, buys: true, sells: true, labels: true, outline: true, combine: 'auto' };
 
 export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
   const { app, chart } = ctx;
@@ -50,6 +52,8 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
     }
   };
   let info = '';
+  let combined = false;
+  let rCap = 18;
   let bid = new Float64Array(0);
   let ask = new Float64Array(0);
   const T: number[] = [];
@@ -126,14 +130,42 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
       }
     }
 
-    // One bubble per trade.
+    // One bubble per trade, or (narrow candles) per candle and price cell so a candle's prints do not pile up.
     T.length = P.length = S.length = B.length = 0;
-    m.forEachTrade(t0, t1, (ts, price, size, isBuy) => {
-      T.push(ts);
-      P.push(price);
-      S.push(size);
-      B.push(isBuy);
-    });
+    const tf = Number((document.getElementById('tf') as HTMLSelectElement | null)?.value) || 60_000;
+    const barPx = tf / Math.max(1e-9, tr.msPerPx);
+    combined = s.combine === 'candle' || (s.combine === 'auto' && barPx < 2 * s.maxR);
+    if (!combined) {
+      m.forEachTrade(t0, t1, (ts, price, size, isBuy) => {
+        T.push(ts);
+        P.push(price);
+        S.push(size);
+        B.push(isBuy);
+      });
+    } else {
+      const cellPx = Math.max(4, Math.min(2 * s.maxR, barPx));
+      const cell = cellPx * Math.abs(tr.pricePerPx) || 1;
+      const agg = new Map<string, { ts: number; pv: number; buy: number; sell: number }>();
+      m.forEachTrade(t0, t1, (ts, price, size, isBuy) => {
+        const bs = Math.floor(ts / tf) * tf;
+        const k = `${bs}|${Math.floor(price / cell)}`;
+        let e = agg.get(k);
+        if (!e) agg.set(k, (e = { ts: bs + tf / 2, pv: 0, buy: 0, sell: 0 }));
+        e.pv += price * size;
+        if (isBuy) e.buy += size;
+        else e.sell += size;
+      });
+      for (const e of agg.values()) {
+        const v = e.buy + e.sell;
+        if (!(v > 0)) continue;
+        T.push(e.ts);
+        P.push(e.pv / v);
+        S.push(v);
+        B.push(e.buy >= e.sell);
+      }
+      rCap = Math.max(3, Math.min(s.maxR, cellPx * 0.6));
+    }
+    if (!combined) rCap = s.maxR;
     const st = bubbleStats(S);
     const minSize = s.minRel > 0 ? st.median * s.minRel : 0;
     const big = st.median * s.bigRel;
@@ -153,7 +185,7 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
       const y = tr.pToY(P[i]);
       if (y < top - 20 || y > bottom + 20) continue;
       const x = tr.tsToX(T[i]);
-      const r = bubbleRadius(S[i], st, 2, s.maxR);
+      const r = bubbleRadius(S[i], st, 2, rCap);
       const grad = g.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
       grad.addColorStop(0, B[i] ? '#9dffc9' : '#ffb3a8');
       grad.addColorStop(1, B[i] ? '#1fa463' : '#c62828');
@@ -174,9 +206,9 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
     g.textBaseline = 'middle';
     for (const i of order) {
       if (!s.labels || !(S[i] >= big && st.median > 0)) continue;
-      const r = bubbleRadius(S[i], st, 2, s.maxR);
+      const r = bubbleRadius(S[i], st, 2, rCap);
       // Label only the biggest bubbles (near full size) so the tape stays readable.
-      if (r < Math.max(8, s.maxR * 0.75)) continue;
+      if (r < Math.max(8, rCap * 0.75)) continue;
       const y = tr.pToY(P[i]);
       if (y < top || y > bottom) continue;
       g.fillStyle = '#fff';
@@ -184,8 +216,8 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
     }
     g.restore();
     info = !T.length
-      ? 'No trades in view yet (the tick store fills while the feed runs; it keeps 6 h).'
-      : `${T.length.toLocaleString()} prints in view · ${drawn.toLocaleString()} drawn · median size ${st.median.toPrecision(3)}${T.length > MAX_DRAWN ? ' · very dense: zoom in or use a smaller timeframe' : ''}`;
+      ? 'No trades in view yet (history loaded at connect plus live prints; the store keeps 6 h).'
+      : `${combined ? 'Candles are narrow: trades combined per candle and price (zoom in for single trades) · ' : ''}${T.length.toLocaleString()} ${combined ? 'cells' : 'prints'} in view · ${drawn.toLocaleString()} drawn · median size ${st.median.toPrecision(3)}${T.length > MAX_DRAWN ? ' · very dense: zoom in or use a smaller timeframe' : ''}`;
   };
 
   // ── Panel ──
@@ -196,6 +228,7 @@ export function mountTapeBubbles(ctx: { app: OrderflowApp; chart: ChartView }): 
     return `<div style="font-size:12px;line-height:1.45">
 <p style="margin:0 0 6px">${app.feed ? (info || 'Switch the layer on to draw it.') : 'Start a feed first.'}${app.feed && !app.feed.hasDepth ? '<br>This feed has no order book: bubbles only, no bid / offer lines.' : ''}</p>
 <label title="Master switch" style="display:block;margin:3px 0"><input type="checkbox" data-tb="on"${s.on ? ' checked' : ''}> <b>Show on chart</b></label><label style="display:block;margin:3px 0"><input type="checkbox" data-tb="bbo"${s.bbo ? ' checked' : ''}> Best bid / offer lines</label><label title="Buyer lifted the offer" style="display:block;margin:3px 0"><input type="checkbox" data-tb="buys"${s.buys ? ' checked' : ''}> Buy bubbles (green)</label><label title="Seller hit the bid" style="display:block;margin:3px 0"><input type="checkbox" data-tb="sells"${s.sells ? ' checked' : ''}> Sell bubbles (red)</label><label title="White ring on trades ≥ large × median" style="display:block;margin:3px 0"><input type="checkbox" data-tb="outline"${s.outline ? ' checked' : ''}> Outline large trades</label><label title="Only the biggest bubbles" style="display:block;margin:3px 0"><input type="checkbox" data-tb="labels"${s.labels ? ' checked' : ''}> Size labels on large trades</label>
+<label style="display:flex;justify-content:space-between;gap:8px;margin:3px 0" title="Auto: single trades when the candles are wide enough, otherwise combined per candle and price">Bubbles<select data-tb="combine"><option value="auto"${s.combine === 'auto' ? ' selected' : ''}>Auto</option><option value="trade"${s.combine === 'trade' ? ' selected' : ''}>One per trade</option><option value="candle"${s.combine === 'candle' ? ' selected' : ''}>Combined per candle</option></select></label>
 ${num('minRel', 'Hide trades under × median', 0.5, 0, '0 = every trade; 2 = only trades at least twice the median size')}
 ${num('bigRel', 'Large trade at × median', 1, 1, 'Outlined and labelled with its size')}
 ${num('maxR', 'Largest bubble (px)', 1, 4, 'Radius of a trade at the 99th percentile size or bigger')}
@@ -209,7 +242,8 @@ ${num('opacity', 'Opacity', 0.05, 0.1, '0.1 – 1')}
     const t = e.target as HTMLInputElement;
     const k = t.dataset?.tb as keyof Settings | undefined;
     if (!k) return;
-    if (t.type === 'checkbox') {
+    if (t.tagName === 'SELECT') (s as unknown as Record<string, string>)[k] = t.value;
+    else if (t.type === 'checkbox') {
       (s as unknown as Record<string, boolean>)[k] = t.checked;
       if (k === 'on' && onBox) onBox.checked = t.checked;
     }

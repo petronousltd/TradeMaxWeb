@@ -1081,6 +1081,7 @@ mountReopenScalpScan({ app });
 mountStepNr4Scan({ app });
 mountOfFibScan({ app });
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/signalScansMount')).then((m) => m.mountSignalScans({ app })));
+lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/platformScanMount')).then((m) => m.mountPlatformScan({ app, manager: indicatorsHandle.manager })));
 import { mountCrtIrl } from './ui/crtIrlMount';
 mountCrtIrl({ app, chart });
 import { mountPoiCisd } from './ui/poiCisdMount';

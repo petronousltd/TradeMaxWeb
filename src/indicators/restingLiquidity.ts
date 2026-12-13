@@ -33,6 +33,8 @@ export interface RestingParams {
   histMs: number;
   /** History columns kept. */
   maxCols: number;
+  /** Also show bins still building (younger than minAge) in cold colours, so the map is not empty for 6 h. */
+  showBuilding: boolean;
 }
 
 export const DEFAULT_RESTING: Omit<RestingParams, 'binSize'> = {
@@ -43,6 +45,7 @@ export const DEFAULT_RESTING: Omit<RestingParams, 'binSize'> = {
   sampleMs: 2_000,
   histMs: 30_000,
   maxCols: 2_880,
+  showBuilding: false,
 };
 
 interface BinState {
@@ -66,6 +69,8 @@ export interface RestingLevel {
   score: number;
   /** 0…1 colour intensity. */
   heat: number;
+  /** Younger than minAge (shown cold only when showBuilding is on). */
+  building?: boolean;
 }
 
 export interface RestingColumn {
@@ -158,9 +163,16 @@ export class RestingLiquidity {
     const bs = this.p.binSize;
     for (const [bin, st] of this.bins) {
       const ageMs = now - st.since;
-      if (ageMs < this.p.minAgeMs) continue;
       // During a dip keep a small floor so the row does not flicker off and on.
       const excess = Math.max(st.rel - this.p.relMult, st.belowSince !== undefined ? 0.05 : 0);
+      if (ageMs < this.p.minAgeMs) {
+        if (!this.p.showBuilding) continue;
+        // Building: cold blue → cyan with age and size, never hot until it has rested minAge.
+        const f = ageMs / this.p.minAgeMs;
+        const heat = Math.min(0.32, 0.1 + 0.14 * f + 0.03 * Math.min(3, excess));
+        out.push({ bin, lo: bin * bs, hi: (bin + 1) * bs, size: st.size, rel: st.rel, ageMs, score: 0, heat, building: true });
+        continue;
+      }
       const score = excess * (ageMs / this.p.minAgeMs);
       out.push({ bin, lo: bin * bs, hi: (bin + 1) * bs, size: st.size, rel: st.rel, ageMs, score, heat: this.heat(score) });
     }
@@ -184,7 +196,8 @@ export class RestingLiquidity {
 export function restingColor(h: number, opacity = 1): string {
   const stops: Array<[number, number, number, number, number]> = [
     [0, 0, 70, 150, 0.06],
-    [0.3, 0, 160, 230, 0.4],
+    [0.1, 0, 90, 180, 0.22],
+    [0.3, 0, 160, 230, 0.45],
     [0.55, 255, 230, 40, 0.8],
     [0.78, 255, 140, 0, 0.9],
     [1, 235, 35, 20, 0.97],

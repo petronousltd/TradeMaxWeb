@@ -50,3 +50,23 @@ describe('resting liquidity (age-weighted)', () => {
     expect(restingColor(1)).toBe('rgba(235,35,20,0.970)');
   });
 });
+
+describe('resting liquidity: building levels', () => {
+  it('shows large levels before minAge in cold colours only when showBuilding is on', () => {
+    const mk = (showBuilding: boolean) => new RestingLiquidity({ binSize: 1, minAgeMs: 3_600_000, sampleMs: 0, showBuilding });
+    const book = (): Array<[number, number]> => [[4990, 1], [4995, 50], [5000, 1], [5001, 1], [5002, 1], [5010, 1]];
+    for (const on of [false, true]) {
+      const e = mk(on);
+      for (let t = 0; t <= 600_000; t += 60_000) e.onSample(t, book());
+      const lv = e.levels();
+      if (!on) expect(lv).toHaveLength(0);
+      else {
+        expect(lv).toHaveLength(1);
+        expect(lv[0].building).toBe(true);
+        expect(lv[0].lo).toBe(4995);
+        expect(lv[0].heat).toBeGreaterThan(0.1);
+        expect(lv[0].heat).toBeLessThanOrEqual(0.32);
+      }
+    }
+  });
+});

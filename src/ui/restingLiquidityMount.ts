@@ -32,8 +32,10 @@ interface Settings {
   history: boolean;
   live: boolean;
   labels: boolean;
+  /** Show large levels still building (cold) before the minimum resting time. */
+  building: boolean;
 }
-const DEFAULTS: Settings = { on: false, binRows: 4, minAgeH: 6, relMult: 1, graceMin: 5, scoreFull: 6, opacity: 0.85, history: true, live: true, labels: true };
+const DEFAULTS: Settings = { on: false, binRows: 4, minAgeH: 6, relMult: 1, graceMin: 5, scoreFull: 6, opacity: 0.85, history: true, live: true, labels: true, building: true };
 
 type SavedSnap = RestingSnapshot & { key: string; cols: Array<[number, Array<[number, number]>]> };
 
@@ -79,7 +81,7 @@ export function mountRestingLiquidity(ctx: { app: OrderflowApp; chart: ChartView
     persist();
     key = k;
     fedTs = 0;
-    engine = new RestingLiquidity({ binSize: app.grid.rowSize * s.binRows, minAgeMs: s.minAgeH * 3_600_000, relMult: s.relMult, graceMs: s.graceMin * 60_000, scoreFull: s.scoreFull });
+    engine = new RestingLiquidity({ binSize: app.grid.rowSize * s.binRows, minAgeMs: s.minAgeH * 3_600_000, relMult: s.relMult, graceMs: s.graceMin * 60_000, scoreFull: s.scoreFull, showBuilding: s.building });
     try {
       const snap = JSON.parse(localStorage.getItem(SNAP_KEY) ?? 'null') as SavedSnap | null;
       if (snap?.key === k && Date.now() - snap.at <= engine.p.graceMs) {
@@ -118,7 +120,26 @@ export function mountRestingLiquidity(ctx: { app: OrderflowApp; chart: ChartView
   const prev = chart.overlay;
   chart.overlay = (g, tr) => {
     prev?.(g, tr);
-    if (!s.on || !engine || !app.grid) return;
+    if (!s.on) return;
+    // Status while there is nothing to draw yet, so an empty chart does not look broken.
+    const status = (msg: string) => {
+      g.save();
+      g.font = '11px Inter, system-ui, sans-serif';
+      const w = g.measureText(msg).width + 12;
+      const y = (tr.priceTop ?? 0) + 52;
+      g.fillStyle = 'rgba(0,0,0,0.55)';
+      g.fillRect(8, y, w, 18);
+      g.fillStyle = '#ffb74d';
+      g.textBaseline = 'middle';
+      g.fillText(msg, 14, y + 9);
+      g.restore();
+    };
+    if (!app.feed?.hasDepth) return status('🔥 Resting Liquidity needs an order-book feed (e.g. Binance, Bybit, Rithmic).');
+    if (!engine || !app.grid) return status('🔥 Resting Liquidity: starting…');
+    if (!engine.levels().some((l) => !l.building) && !(s.building && engine.levels().length)) {
+      const h = (engine.lastTs - engine.firstTs) / 3_600_000;
+      status(`🔥 Resting Liquidity: watching ${h.toFixed(1)} h of ${s.minAgeH} h · ${engine.bins.size} large levels building (lower "Minimum resting time" in its settings to see them sooner)`);
+    }
     const top = tr.priceTop ?? 0;
     const bottom = tr.priceBottom;
     const right = tr.plotRight;
@@ -175,7 +196,7 @@ export function mountRestingLiquidity(ctx: { app: OrderflowApp; chart: ChartView
         ? `${f.symbol}: this feed has no order-book depth, so there is no resting liquidity to measure. Use a feed with depth (e.g. Rithmic / dxFeed / Databento for ES, or a crypto exchange).`
         : !engine?.lastTs
           ? 'Waiting for book samples…'
-          : `Watching ${f.symbol} for ${((engine.lastTs - engine.firstTs) / 3_600_000).toFixed(2)} h · ${engine.bins.size} bins above average now, ${engine.levels().length} resting ≥ ${s.minAgeH} h.`;
+          : `Watching ${f.symbol} for ${((engine.lastTs - engine.firstTs) / 3_600_000).toFixed(2)} h · ${engine.bins.size} bins above average now, ${engine.levels().filter((l) => !l.building).length} resting ≥ ${s.minAgeH} h (cold = still building).`;
     const lv = engine?.levels().slice(0, 12) ?? [];
     const bs = engine?.p.binSize ?? 1;
     const dp = Math.min(8, Math.max(0, Math.ceil(-Math.log10(bs) - 1e-9)));
@@ -183,7 +204,7 @@ export function mountRestingLiquidity(ctx: { app: OrderflowApp; chart: ChartView
       `<label title="${title}" style="display:flex;justify-content:space-between;gap:8px;margin:3px 0">${label}<input type="number" data-rl="${k}" value="${s[k]}" step="${step}" min="${min}" style="width:70px"></label>`;
     return `<div style="font-size:12px;line-height:1.45">
 <p style="margin:0 0 6px">${status}</p>
-<label title="Master switch" style="display:block;margin:3px 0"><input type="checkbox" data-rl="on"${s.on ? ' checked' : ''}> <b>Show on chart</b></label><label title="The heat over time" style="display:block;margin:3px 0"><input type="checkbox" data-rl="history"${s.history ? ' checked' : ''}> History (past columns)</label><label title="Bins resting now" style="display:block;margin:3px 0"><input type="checkbox" data-rl="live"${s.live ? ' checked' : ''}> Live levels (to the right edge)</label><label title="On the hottest levels" style="display:block;margin:3px 0"><input type="checkbox" data-rl="labels"${s.labels ? ' checked' : ''}> Price · age · size labels</label>
+<label title="Master switch" style="display:block;margin:3px 0"><input type="checkbox" data-rl="on"${s.on ? ' checked' : ''}> <b>Show on chart</b></label><label title="The heat over time" style="display:block;margin:3px 0"><input type="checkbox" data-rl="history"${s.history ? ' checked' : ''}> History (past columns)</label><label title="Bins resting now" style="display:block;margin:3px 0"><input type="checkbox" data-rl="live"${s.live ? ' checked' : ''}> Live levels (to the right edge)</label><label title="On the hottest levels" style="display:block;margin:3px 0"><input type="checkbox" data-rl="labels"${s.labels ? ' checked' : ''}> Price · age · size labels</label><label title="Large levels younger than the minimum time, in cold blue; they turn yellow → red once they have rested the full time" style="display:block;margin:3px 0"><input type="checkbox" data-rl="building"${s.building ? ' checked' : ''}> Show levels still building (cold)</label>
 ${num('binRows', 'Bin size (rows / ticks)', 1, 1, '4 = 1 point on ES (0.25 ticks). Wider bins keep timers when orders shift a tick or two')}
 ${num('minAgeH', 'Minimum resting time (hours)', 0.25, 0.05, 'Only bins resting at least this long are shown (6 h by default)')}
 ${num('relMult', 'Size above average ×', 0.1, 1, '1 = exclude bins at or below the average bin size; 1.5 = only 50 % above average')}
@@ -207,6 +228,7 @@ ${lv.length ? `<table style="width:100%;border-collapse:collapse;margin-top:6px"
     if (t.type === 'checkbox') {
       (s as unknown as Record<string, boolean>)[k] = t.checked;
       if (k === 'on' && onBox) onBox.checked = t.checked;
+      if (k === 'building' && engine) engine.p.showBuilding = t.checked;
       save();
       app.dirty = true;
       return;

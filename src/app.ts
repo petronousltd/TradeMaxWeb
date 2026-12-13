@@ -811,10 +811,9 @@ export class OrderflowApp {
       }
     }
     if (tape) this.tape.add(t);
-    if (!replay) {
-      this.heatHi.onTrade(t);
-      this.liquidity.ingest([this.depthSales.onTrade(t)]);
-    }
+    // History prints too (Tape Bubbles / heatmap trade dots on the earlier candles); the book is live-only.
+    this.heatHi.onTrade(t);
+    if (!replay) this.liquidity.ingest([this.depthSales.onTrade(t)]);
     this.vista.onTrade(t);
     if (!replay) {
       // After the strategy saw the closed bar, so a market entry fills on this trade.
