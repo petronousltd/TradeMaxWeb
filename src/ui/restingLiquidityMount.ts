@@ -14,6 +14,7 @@
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { replayBookChunks } from '../core/bookRecorder';
 import { RestingLiquidity, restingColor, type RestingSnapshot } from '../indicators/restingLiquidity';
 
 const STORAGE_KEY = 'trademax.restingLiq.v1';
@@ -111,6 +112,23 @@ export function mountRestingLiquidity(ctx: { app: OrderflowApp; chart: ChartView
     }
     if (changed) app.dirty = true;
   };
+  // Recorded order book (heatmap history): rebuild the resting timers from it, so levels resting for hours
+  // before this connect count from when they were first recorded, not from now.
+  const onHistory = (ev: Event) => {
+    const chunks = (ev as CustomEvent<{ chunks: Float64Array[] }>).detail?.chunks;
+    if (!s.on || !chunks?.length) return;
+    const k = keyNow();
+    if (!k) return;
+    key = k;
+    const e = new RestingLiquidity({ binSize: app.grid.rowSize * s.binRows, minAgeMs: s.minAgeH * 3_600_000, relMult: s.relMult, graceMs: s.graceMin * 60_000, scoreFull: s.scoreFull, showBuilding: s.building });
+    replayBookChunks({ onBook: (b) => e.onSample(b.ts, [...b.bids, ...b.asks]) }, chunks);
+    if (!e.lastTs) return;
+    engine = e;
+    fedTs = e.lastTs;
+    feed();
+    app.dirty = true;
+  };
+  document.addEventListener('trademax:book-history', onHistory);
   const timer = setInterval(feed, 1000);
   const saveTimer = setInterval(persist, 60_000);
   const onUnload = () => persist();
@@ -303,6 +321,7 @@ ${lv.length ? `<table style="width:100%;border-collapse:collapse;margin-top:6px"
       clearInterval(saveTimer);
       clearInterval(panelTimer);
       window.removeEventListener('pagehide', onUnload);
+      document.removeEventListener('trademax:book-history', onHistory);
     },
   };
 }

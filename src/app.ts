@@ -29,6 +29,8 @@ import { BridgeFeedLike, bridgeHistoryToBars, BridgeHello, clustersExactFor, isB
 import { LiveTrading, OrderRouter } from './exec/routing';
 import { tfBarsBetween, tfBucketStart, tfLabel } from './core/timeframes';
 import { rawFp } from './replay/replayCore';
+import { BookRecorder, replayBookChunks } from './core/bookRecorder';
+import { bookRecEnabled, idbBookStore } from './feeds/bookRecStore';
 
 export interface AppConfig {
   timeframeMs: number;
@@ -124,6 +126,10 @@ export class OrderflowApp {
   heatmap!: LiquidityHeatmap;
   /** Tick-by-tick heatmap: every book change, exact time-weighted rendering. */
   heatHi!: HiResHeatmap;
+  /** Saves the live book so the heatmap keeps its history across restarts (see core/bookRecorder.ts). */
+  private bookRec?: BookRecorder;
+  /** Rows of recorded book history loaded into the heatmap on the last connect (0 = none yet). */
+  bookRecLoaded = 0;
   dom!: DomState;
   broker!: PaperBroker;
   /**
@@ -230,6 +236,7 @@ export class OrderflowApp {
     this.startBarClock();
     this.heatmap = new LiquidityHeatmap(this.grid, 500, 3000);
     this.heatHi = new HiResHeatmap(this.grid);
+    this.startBookRecorder(feed);
     this.dom = new DomState(this.grid);
     this.bookAbs = new BookAbsorptionDetector(this.grid, cfg.bookAbsorption);
     this.broker = new PaperBroker(this.grid.rowSize * 0.25);
@@ -798,6 +805,8 @@ export class OrderflowApp {
   }
 
   disconnect(): void {
+    this.bookRec?.flush();
+    this.bookRec = undefined;
     if (this.barClock !== undefined) clearInterval(this.barClock);
     this.barClock = undefined;
     if (this.live.armed) this.live.disarm('feed stopped');
@@ -885,8 +894,53 @@ export class OrderflowApp {
     this.dataDirty = true;
   }
 
+  /**
+   * Records the live book (IndexedDB) and, once the earlier recording for this venue and symbol has loaded,
+   * rebuilds the heatmap from it so it reaches back as far as TradeMax has been recording (up to 6 h).
+   */
+  private startBookRecorder(feed: MarketFeed): void {
+    this.bookRec?.flush();
+    this.bookRec = undefined;
+    this.bookRecLoaded = 0;
+    if (!feed.hasDepth || feed.feedKind === 'synthetic' || typeof indexedDB === 'undefined' || !bookRecEnabled()) return;
+    const rec = new BookRecorder(idbBookStore, `${feed.feedKind ?? feed.name}|${feed.symbol}`);
+    this.bookRec = rec;
+    if (typeof addEventListener === 'function' && !this.bookRecHide) {
+      this.bookRecHide = () => this.bookRec?.flush();
+      addEventListener('pagehide', this.bookRecHide);
+    }
+    const grid = this.grid;
+    rec
+      .load()
+      .then((chunks) => {
+        if (this.bookRec !== rec || this.grid !== grid) return;
+        const p = rec.pending();
+        const all = p ? [...chunks, p] : chunks;
+        if (!all.length) return;
+        const old = this.heatHi;
+        const m = new HiResHeatmap(grid);
+        const lh = new LiquidityHeatmap(grid, 500, 3000);
+        const n = replayBookChunks({ onBook: (b) => (m.onBook(b), lh.onBook(b)) }, all);
+        if (!n) return;
+        // Live book columns that arrived while loading come after the recording.
+        for (const c of this.heatmap.columns) if (c.ts > (lh.columns[lh.columns.length - 1]?.ts ?? -Infinity)) lh.columns.push(c);
+        while (lh.columns.length > 3000) lh.columns.shift();
+        this.heatmap = lh;
+        old.forEachTrade(-Infinity, Infinity, (ts, price, size, isBuy) => m.onTrade({ ts, price, size, side: isBuy ? 'buy' : 'sell' }));
+        this.heatHi = m;
+        this.bookRecLoaded = n;
+        this.dataDirty = true;
+        this.dirty = true;
+        // Other book indicators (Resting Liquidity …) rebuild their history from the same recording.
+        if (typeof document !== 'undefined') document.dispatchEvent(new CustomEvent('trademax:book-history', { detail: { key: rec.key, chunks: all } }));
+      })
+      .catch(() => undefined);
+  }
+  private bookRecHide?: () => void;
+
   private onBook(b: BookSnapshot): void {
     setLatestBook(b);
+    this.bookRec?.onBook(b);
     this.heatmap.onBook(b);
     this.heatHi.onBook(b);
     this.dom.onBook(b);

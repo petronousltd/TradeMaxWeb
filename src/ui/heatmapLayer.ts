@@ -55,10 +55,11 @@ export interface HeatmapLayerStats {
   trades: number;
 }
 
-const BUY = '#2bd99f';
-const SELL = '#ff5d73';
-const BID_LINE = 'rgba(43,217,159,0.95)';
-const ASK_LINE = 'rgba(255,93,115,0.95)';
+const BID_LINE = '#3ddc84';
+const ASK_LINE = '#ff4d4d';
+/** Sphere shading: highlight, body, rim. */
+const BUY_3D = ['#c8ffd9', '#2fd06a', '#0f6b32'] as const;
+const SELL_3D = ['#ffd0c8', '#f0473a', '#7a1710'] as const;
 const MAX_ROWS = 4096;
 const NORM_INTERVAL_MS = 250;
 
@@ -564,7 +565,8 @@ export class HeatmapLayer {
     model.bboInto(this.bboBid, this.bboAsk, view.t0, dt, w);
     const yOf = priceToY(model, view);
     g.save();
-    g.lineWidth = 1.25;
+    g.lineWidth = 2.25;
+    g.lineJoin = 'miter';
     for (const [arr, color] of [
       [this.bboBid, BID_LINE],
       [this.bboAsk, ASK_LINE],
@@ -629,18 +631,31 @@ export class HeatmapLayer {
     let maxS = 0;
     for (let i = 0; i < S.length; i++) if (S[i] > maxS) maxS = S[i];
     const k = maxR / Math.sqrt(maxS);
+    // Solid 3D spheres: a light spot up-left fading to the full colour and a darker rim, with a thin dark outline.
     g.save();
-    g.globalAlpha = 0.85;
-    for (const buy of [true, false]) {
-      g.fillStyle = buy ? BUY : SELL;
-      g.beginPath();
-      for (let i = 0; i < X.length; i++) {
-        if (B[i] !== buy) continue;
-        const r = Math.max(1.5, Math.sqrt(S[i]) * k);
-        g.moveTo(X[i] + r, Y[i]);
-        g.arc(X[i], Y[i], r, 0, Math.PI * 2);
+    g.globalAlpha = 1;
+    const order = X.map((_, i) => i).sort((a, b) => S[b] - S[a]); // big first, small on top
+    for (const i of order) {
+      const r = Math.max(1.5, Math.sqrt(S[i]) * k);
+      const x = X[i];
+      const y = Y[i];
+      const [hi, mid, rim] = B[i] ? BUY_3D : SELL_3D;
+      const gr = r < 3 ? undefined : g.createRadialGradient?.(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+      if (!gr) g.fillStyle = mid;
+      else {
+        gr.addColorStop(0, hi);
+        gr.addColorStop(0.55, mid);
+        gr.addColorStop(1, rim);
+        g.fillStyle = gr;
       }
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
       g.fill();
+      if (r >= 3) {
+        g.lineWidth = 1;
+        g.strokeStyle = 'rgba(0,0,0,0.55)';
+        g.stroke();
+      }
     }
     g.restore();
   }
