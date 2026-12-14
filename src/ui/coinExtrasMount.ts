@@ -45,7 +45,7 @@ function price(n: number | undefined): string {
   return `$${n.toPrecision(4)}`;
 }
 const plain = (n: number) => (n >= 1 ? String(+n.toFixed(6)) : String(+n.toPrecision(5)));
-const pct = (n: number | undefined, d = 1) => (n !== undefined && Number.isFinite(n) ? `<span class="${n > 0 ? 'cx-up' : n < 0 ? 'cx-dn' : ''}">${n > 0 ? '+' : ''}${n.toFixed(d)}%</span>` : '—');
+const pct = (n: number | undefined, d = 1) => (n !== undefined && Number.isFinite(n) ? `<span class="${n > 0 ? 'cxx-up' : n < 0 ? 'cxx-dn' : ''}">${n > 0 ? '+' : ''}${n.toFixed(d)}%</span>` : '—');
 const short = (a: string) => (a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a);
 const ago = (t: number | undefined) => {
   if (!t) return '—';
@@ -59,12 +59,12 @@ const ageTxt = (p: TokenPair) => {
   return m < 60 ? `${Math.max(1, Math.round(m))}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(d)}d`;
 };
 const tip = (t: string) => ` title="${esc(t)}"`;
-const NFA = '<div class="cx-note">Estimates from public data · not financial advice · meme coins are high risk · nothing here trades or connects a wallet.</div>';
+const NFA = '<div class="cxx-note">Estimates from public data · not financial advice · meme coins are high risk · nothing here trades or connects a wallet.</div>';
 const openInDrawer = (chainId: string, address: string) => document.dispatchEvent(new CustomEvent('trademax:coin-open', { detail: { chainId, address } }));
 const icon = (p: TokenPair, s = 18) =>
-  p.imageUrl && /^https:\/\//.test(p.imageUrl) ? `<img class="cx-ico" src="${esc(p.imageUrl)}" width="${s}" height="${s}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="cx-ico cx-ico0" style="width:${s}px;height:${s}px">${esc(p.symbol.slice(0, 1))}</span>`;
-const partsHtml = (parts: Part[]) => `<table class="cx-parts">${parts.map((x) => `<tr><td>${esc(x.label)}</td><td class="${x.pts > 0 ? 'cx-up' : x.pts < 0 ? 'cx-dn' : 'cx-mut'}">${x.pts > 0 ? '+' : ''}${x.pts}</td><td class="cx-mut">${esc(x.why)}</td></tr>`).join('')}</table>`;
-const stat = (k: string, v: string, help: string) => `<div class="cx-stat"${tip(help)}><small>${esc(k)}</small><b>${v}</b></div>`;
+  p.imageUrl && /^https:\/\//.test(p.imageUrl) ? `<img class="cxx-ico" src="${esc(p.imageUrl)}" width="${s}" height="${s}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="cxx-ico cxx-ico0" style="width:${s}px;height:${s}px">${esc(p.symbol.slice(0, 1))}</span>`;
+const partsHtml = (parts: Part[]) => `<table class="cxx-parts">${parts.map((x) => `<tr><td>${esc(x.label)}</td><td class="${x.pts > 0 ? 'cxx-up' : x.pts < 0 ? 'cxx-dn' : 'cxx-mut'}">${x.pts > 0 ? '+' : ''}${x.pts}</td><td class="cxx-mut">${esc(x.why)}</td></tr>`).join('')}</table>`;
+const stat = (k: string, v: string, help: string) => `<div class="cxx-stat"${tip(help)}><small>${esc(k)}</small><b>${v}</b></div>`;
 
 function enlarge(body: HTMLElement, w: number, h: number) {
   const win = body.closest<HTMLElement>('.mini-win');
@@ -80,11 +80,11 @@ let toastBox: HTMLElement | undefined;
 function toast(text: string, level: Fired['level']): void {
   if (!toastBox || !toastBox.isConnected) {
     toastBox = document.createElement('div');
-    toastBox.className = 'cx-toasts';
+    toastBox.className = 'cxx-toasts';
     document.body.append(toastBox);
   }
   const t = document.createElement('div');
-  t.className = `cx-toast cx-t-${level}`;
+  t.className = `cxx-toast cxx-t-${level}`;
   t.textContent = text;
   t.addEventListener('click', () => t.remove());
   toastBox.prepend(t);
@@ -111,15 +111,15 @@ async function searchPairs(q: string): Promise<TokenPair[]> {
 
 /** A search box + result list; `onPick` gets the chosen pair. Returns a cleanup. */
 function picker(host: HTMLElement, placeholder: string, onPick: (p: TokenPair) => void): () => void {
-  host.innerHTML = `<div class="cx-bar"><input type="search" class="cx-q" placeholder="${esc(placeholder)}"${tip('Token name, symbol, token address or pair address (any chain DexScreener lists)')}><button class="cx-go" data-pk="go">Search</button><span class="cx-status"></span></div><div class="cx-results" hidden></div>`;
-  const q = host.querySelector<HTMLInputElement>('.cx-q')!;
-  const st = host.querySelector<HTMLElement>('.cx-status')!;
-  const list = host.querySelector<HTMLElement>('.cx-results')!;
+  host.innerHTML = `<div class="cxx-bar"><input type="search" class="cxx-q" placeholder="${esc(placeholder)}"${tip('Token name, symbol, token address or pair address (any chain DexScreener lists)')}><button class="cxx-go" data-pk="go">Search</button><span class="cxx-status"></span></div><div class="cxx-results" hidden></div>`;
+  const q = host.querySelector<HTMLInputElement>('.cxx-q')!;
+  const st = host.querySelector<HTMLElement>('.cxx-status')!;
+  const list = host.querySelector<HTMLElement>('.cxx-results')!;
   let found: TokenPair[] = [];
   const run = async () => {
     const v = q.value.trim();
     if (!v) return;
-    st.innerHTML = '<i class="cx-spin"></i>Searching…';
+    st.innerHTML = '<i class="cxx-spin"></i>Searching…';
     try {
       found = await searchPairs(v);
       st.textContent = found.length ? '' : 'Nothing found.';
@@ -130,7 +130,7 @@ function picker(host: HTMLElement, placeholder: string, onPick: (p: TokenPair) =
       }
       list.hidden = !found.length;
       list.innerHTML = found
-        .map((p, i) => `<button class="cx-li" data-i="${i}">${icon(p)}<b>${esc(p.symbol)}</b><span class="cx-chain">${esc(chainOf(p.chainId).label)}</span><span class="cx-mut">${esc(p.name.slice(0, 26))} · ${esc(p.dexId)}</span><span>${price(p.priceUsd)}</span><span class="cx-mut"${tip('Pool liquidity')}>liq ${usd(p.liquidityUsd)}</span></button>`)
+        .map((p, i) => `<button class="cxx-li" data-i="${i}">${icon(p)}<b>${esc(p.symbol)}</b><span class="cxx-chain">${esc(chainOf(p.chainId).label)}</span><span class="cxx-mut">${esc(p.name.slice(0, 26))} · ${esc(p.dexId)}</span><span>${price(p.priceUsd)}</span><span class="cxx-mut"${tip('Pool liquidity')}>liq ${usd(p.liquidityUsd)}</span></button>`)
         .join('');
     } catch (e) {
       st.textContent = `Search failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -225,14 +225,14 @@ const alertViews = new Set<AlertsView>();
 
 function alertForm(v: AlertsView): string {
   const p = v.pick;
-  if (!p) return '<div class="cx-mut cx-pad">Search a token above, then choose a rule.</div>';
+  if (!p) return '<div class="cxx-mut cxx-pad">Search a token above, then choose a rule.</div>';
   const k = kindInfo(v.kind);
   const needsWin = v.kind === 'change' || v.kind === 'imbalance';
   const needsDir = v.kind === 'change' || v.kind === 'imbalance';
   const val = v.kind === 'priceAbove' ? plain(p.priceUsd * 1.2) : v.kind === 'priceBelow' ? plain(p.priceUsd * 0.8) : String(k.def);
   const noVal = v.kind === 'safety' || v.kind === 'promo';
-  return `<div class="cx-form">
-<div class="cx-pick">${icon(p, 22)}<b>${esc(p.symbol)}</b><span class="cx-chain">${esc(chainOf(p.chainId).label)}</span><span class="cx-mut">${esc(p.dexId)} · ${price(p.priceUsd)} · liq ${usd(p.liquidityUsd)}</span></div>
+  return `<div class="cxx-form">
+<div class="cxx-pick">${icon(p, 22)}<b>${esc(p.symbol)}</b><span class="cxx-chain">${esc(chainOf(p.chainId).label)}</span><span class="cxx-mut">${esc(p.dexId)} · ${price(p.priceUsd)} · liq ${usd(p.liquidityUsd)}</span></div>
 <label${tip('What to watch')}>Rule <select data-f="kind">${RULE_KINDS.map((x) => `<option value="${x.kind}"${x.kind === v.kind ? ' selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
 ${noVal ? '' : `<label${tip(k.help)}>${v.kind.startsWith('price') ? 'Level ($)' : `Threshold (${esc(k.unit)})`} <input type="number" step="any" min="0" data-f="value" value="${esc(val)}" style="width:110px"></label>`}
 ${needsWin ? `<label${tip('DexScreener window the rule reads')}>Window <select data-f="win">${WINS.map(([w, t]) => `<option value="${w}"${w === (v.kind === 'imbalance' ? 'm5' : 'h1') ? ' selected' : ''}>${t}</option>`).join('')}</select></label>` : ''}
@@ -240,46 +240,46 @@ ${needsDir ? `<label${tip(v.kind === 'imbalance' ? 'Buy side or sell side' : 'Di
 ${v.kind === 'liqDrop' ? `<label${tip('Compared with the highest (price-adjusted) liquidity seen in this many minutes')}>Look-back (min) <input type="number" min="5" max="240" data-f="param" value="60" style="width:64px"></label>` : ''}
 ${v.kind === 'imbalance' ? `<label${tip('Ignore the rule until the window has at least this many transactions')}>Min txns <input type="number" min="1" data-f="param" value="20" style="width:64px"></label>` : ''}
 <label${tip('Minutes before this rule may fire again')}>Cooldown (min) <input type="number" min="0" data-f="cool" value="30" style="width:60px"></label>
-<button class="cx-go" data-a="add">Add rule</button>
-<div class="cx-help">${esc(k.help)}</div></div>`;
+<button class="cxx-go" data-a="add">Add rule</button>
+<div class="cxx-help">${esc(k.help)}</div></div>`;
 }
 
 function renderAlerts(v: AlertsView): void {
   const e = getEngine();
-  const rulesEl = v.body.querySelector<HTMLElement>('.cx-rules');
-  const logEl = v.body.querySelector<HTMLElement>('.cx-log');
-  const stEl = v.body.querySelector<HTMLElement>('.cx-engine');
+  const rulesEl = v.body.querySelector<HTMLElement>('.cxx-rules');
+  const logEl = v.body.querySelector<HTMLElement>('.cxx-log');
+  const stEl = v.body.querySelector<HTMLElement>('.cxx-engine');
   if (rulesEl)
     rulesEl.innerHTML = e.rules.length
-      ? `<table class="cx-t"><thead><tr><th>Token</th><th>Rule</th><th${tip('What the rule saw on the last poll')}>Now</th><th${tip('Times fired · last time')}>Fired</th><th>On</th><th></th></tr></thead><tbody>${e.rules
+      ? `<table class="cxx-t"><thead><tr><th>Token</th><th>Rule</th><th${tip('What the rule saw on the last poll')}>Now</th><th${tip('Times fired · last time')}>Fired</th><th>On</th><th></th></tr></thead><tbody>${e.rules
           .map((r) => {
             const s = e.states[r.id] ?? {};
-            return `<tr><td><button class="cx-link" data-open="${esc(r.chainId)}|${esc(r.address)}"${tip(`${r.address} — open in the Coin drawer`)}><b>${esc(r.symbol)}</b></button> <span class="cx-chain">${esc(chainOf(r.chainId).label)}</span></td><td${tip(kindInfo(r.kind).help)}>${esc(ruleText(r))}</td><td class="cx-mut">${esc(s.last ?? 'waiting for first poll')}</td><td>${s.fired ? `${s.fired} · ${ago(s.lastFired)}` : '<span class="cx-mut">—</span>'}</td><td><input type="checkbox" data-en="${esc(r.id)}"${r.enabled ? ' checked' : ''}></td><td><button class="cx-mini" data-del="${esc(r.id)}"${tip('Delete rule')}>✕</button></td></tr>`;
+            return `<tr><td><button class="cxx-link" data-open="${esc(r.chainId)}|${esc(r.address)}"${tip(`${r.address} — open in the Coin drawer`)}><b>${esc(r.symbol)}</b></button> <span class="cxx-chain">${esc(chainOf(r.chainId).label)}</span></td><td${tip(kindInfo(r.kind).help)}>${esc(ruleText(r))}</td><td class="cxx-mut">${esc(s.last ?? 'waiting for first poll')}</td><td>${s.fired ? `${s.fired} · ${ago(s.lastFired)}` : '<span class="cxx-mut">—</span>'}</td><td><input type="checkbox" data-en="${esc(r.id)}"${r.enabled ? ' checked' : ''}></td><td><button class="cxx-mini" data-del="${esc(r.id)}"${tip('Delete rule')}>✕</button></td></tr>`;
           })
           .join('')}</tbody></table>`
-      : '<div class="cx-mut cx-pad">No rules yet.</div>';
+      : '<div class="cxx-mut cxx-pad">No rules yet.</div>';
   if (logEl)
     logEl.innerHTML = e.log.length
       ? e.log
           .slice(0, 40)
-          .map((f) => `<div class="cx-fired cx-l-${f.level}"><b>${esc(f.title)}</b> <span class="cx-mut">${esc(new Date(f.ts).toLocaleString())}</span><br><span class="cx-mut">${esc(f.body)}</span></div>`)
+          .map((f) => `<div class="cxx-fired cxx-l-${f.level}"><b>${esc(f.title)}</b> <span class="cxx-mut">${esc(new Date(f.ts).toLocaleString())}</span><br><span class="cxx-mut">${esc(f.body)}</span></div>`)
           .join('')
-      : '<div class="cx-mut cx-pad">Nothing fired yet.</div>';
+      : '<div class="cxx-mut cxx-pad">Nothing fired yet.</div>';
   if (stEl) {
     const web = !!(window as unknown as { trademaxWeb?: unknown }).trademaxWeb;
-    stEl.innerHTML = `<span${tip('One DexScreener call per 30 tokens per poll; deep scan ≤ every 10 min; paid-order list ≤ every 5 min')}>${e.polling ? '<i class="cx-spin"></i>' : '●'} Polling every ${Math.round(e.pollMs / 1000)} s · last ${ago(e.lastPoll)}${e.lastError ? ` · <span class="cx-dn">${esc(e.lastError)}</span>` : ''}</span> · <span${tip('Rules are stored in trademax.alerts.coin.v1: mirrored to the TradeMax server, whose headless alert engine runs them 24/7. Telegram / WhatsApp / email channels and filters: Tools → Notifications (source “Coin alerts”).')}>${web ? '24/7 on the server alert engine' : 'Runs while the app is open (24/7 on the web server build)'} · sends via Notifications</span>`;
+    stEl.innerHTML = `<span${tip('One DexScreener call per 30 tokens per poll; deep scan ≤ every 10 min; paid-order list ≤ every 5 min')}>${e.polling ? '<i class="cxx-spin"></i>' : '●'} Polling every ${Math.round(e.pollMs / 1000)} s · last ${ago(e.lastPoll)}${e.lastError ? ` · <span class="cxx-dn">${esc(e.lastError)}</span>` : ''}</span> · <span${tip('Rules are stored in trademax.alerts.coin.v1: mirrored to the TradeMax server, whose headless alert engine runs them 24/7. Telegram / WhatsApp / email channels and filters: Tools → Notifications (source “Coin alerts”).')}>${web ? '24/7 on the server alert engine' : 'Runs while the app is open (24/7 on the web server build)'} · sends via Notifications</span>`;
   }
 }
 
 function buildAlerts(body: HTMLElement): () => void {
   const v: AlertsView = { body, kind: 'priceAbove' };
   alertViews.add(v);
-  body.innerHTML = `<div class="cx-root"><div class="cx-pk"></div><div class="cx-formwrap">${alertForm(v)}</div>
-<div class="cx-cols"><div class="cx-card"><div class="cx-h">Rules</div><div class="cx-rules"></div></div><div class="cx-card"><div class="cx-h">Fired <button class="cx-mini" data-a="clear">Clear</button></div><div class="cx-log"></div></div></div>
-<div class="cx-status cx-engine"></div>${NFA}</div>`;
+  body.innerHTML = `<div class="cxx-root"><div class="cxx-pk"></div><div class="cxx-formwrap">${alertForm(v)}</div>
+<div class="cxx-cols"><div class="cxx-card"><div class="cxx-h">Rules</div><div class="cxx-rules"></div></div><div class="cxx-card"><div class="cxx-h">Fired <button class="cxx-mini" data-a="clear">Clear</button></div><div class="cxx-log"></div></div></div>
+<div class="cxx-status cxx-engine"></div>${NFA}</div>`;
   enlarge(body, 1080, 720);
-  const form = body.querySelector<HTMLElement>('.cx-formwrap')!;
-  const offPick = picker(body.querySelector<HTMLElement>('.cx-pk')!, 'Token to alert on…', (p) => {
+  const form = body.querySelector<HTMLElement>('.cxx-formwrap')!;
+  const offPick = picker(body.querySelector<HTMLElement>('.cxx-pk')!, 'Token to alert on…', (p) => {
     v.pick = p;
     form.innerHTML = alertForm(v);
   });
@@ -329,66 +329,66 @@ function buildAlerts(body: HTMLElement): () => void {
 // ── 2. Launch check ────────────────────────────────────────────────────────
 
 type LaunchRes = LaunchReport & { errors: Record<string, string> };
-const VERD: Record<LaunchReport['verdict'], [string, string]> = { fair: ['Fair launch', 'cx-good'], mixed: ['Mixed', 'cx-mid'], unfair: ['Unfair / sniped', 'cx-bad'], unknown: ['Not enough data', 'cx-unk'] };
+const VERD: Record<LaunchReport['verdict'], [string, string]> = { fair: ['Fair launch', 'cxx-good'], mixed: ['Mixed', 'cxx-mid'], unfair: ['Unfair / sniped', 'cxx-bad'], unknown: ['Not enough data', 'cxx-unk'] };
 
 function launchHtml(p: TokenPair, r: LaunchRes): string {
   const [vt, vc] = VERD[r.verdict];
   const e = r.early;
   const pc = (x: number | undefined) => (x === undefined ? '—' : `${x.toFixed(x < 10 ? 2 : 1)}%`);
   const errs = Object.entries(r.errors);
-  return `<div class="cx-head">${icon(p, 30)}<div class="cx-grow"><b>${esc(p.name)}</b> <span class="cx-mut">${esc(p.symbol)}</span><br><span class="cx-chain">${esc(chainOf(p.chainId).label)}</span> <span class="cx-mut">${esc(p.dexId)} · ${ageTxt(p)} old · pool <code>${esc(short(p.pairAddress))}</code></span> <button class="cx-mini" data-open="${esc(p.chainId)}|${esc(p.address)}">Open in drawer</button></div>
-<div class="cx-score ${vc}"${tip('Launch fairness 0–100: starts at 100, each finding below adds or takes points. An estimate from public data.')}><small>Launch fairness</small><b>${r.score}</b><span>${vt}</span></div>
-<div class="cx-conf"${tip('high = trades reach the launch and dev / insider data exist; medium = one of them; low = neither')}>Confidence<br><b>${r.confidence}</b></div></div>
-<div class="cx-cov ${r.coverage.reachesLaunch ? 'ok' : 'warn'}">${r.coverage.reachesLaunch ? '✔' : '⚠'} ${esc(r.coverage.note)}</div>
+  return `<div class="cxx-head">${icon(p, 30)}<div class="cxx-grow"><b>${esc(p.name)}</b> <span class="cxx-mut">${esc(p.symbol)}</span><br><span class="cxx-chain">${esc(chainOf(p.chainId).label)}</span> <span class="cxx-mut">${esc(p.dexId)} · ${ageTxt(p)} old · pool <code>${esc(short(p.pairAddress))}</code></span> <button class="cxx-mini" data-open="${esc(p.chainId)}|${esc(p.address)}">Open in drawer</button></div>
+<div class="cxx-score ${vc}"${tip('Launch fairness 0–100: starts at 100, each finding below adds or takes points. An estimate from public data.')}><small>Launch fairness</small><b>${r.score}</b><span>${vt}</span></div>
+<div class="cxx-conf"${tip('high = trades reach the launch and dev / insider data exist; medium = one of them; low = neither')}>Confidence<br><b>${r.confidence}</b></div></div>
+<div class="cxx-cov ${r.coverage.reachesLaunch ? 'ok' : 'warn'}">${r.coverage.reachesLaunch ? '✔' : '⚠'} ${esc(r.coverage.note)}</div>
 ${
   e
-    ? `<div class="cx-stats">${stat(`Bought in first ${r.window.minutes} min`, pc(e.boughtPct), 'Share of total supply net-acquired in the early window: each wallet’s buys minus its sells inside the window (GeckoTerminal trades).')}${stat(`First ${r.window.blocks} blocks / slots`, pc(e.firstBlocks.boughtPct), `Share of supply bought in the first ${r.window.blocks} blocks (EVM) or slots (Solana) after the first trade: the sniper window.`)}${stat('First-block wallets', String(e.firstBlocks.wallets), 'Distinct wallets that bought in the first blocks / slots.')}${stat('Early wallets', String(e.wallets), `Distinct wallets that bought in the first ${r.window.minutes} min.`)}${stat('Early buy volume', usd(e.usd), 'USD value of the early-window buys.')}${stat('Early buyers sold', pc(e.soldPct), 'Share of the early buyers’ tokens that they sold again within the trade sample (estimate).')}${stat('Same-block bundles', String(r.bundles.length), 'Blocks / slots where 3+ different wallets bought together.')}${r.uniformSizes ? stat('Buy-size spread', `${(r.uniformSizes.cv * 100).toFixed(0)}%`, 'Spread (coefficient of variation) of the largest early buyers’ amounts. Below ~12% = near-identical, scripted buys.') : ''}</div>`
+    ? `<div class="cxx-stats">${stat(`Bought in first ${r.window.minutes} min`, pc(e.boughtPct), 'Share of total supply net-acquired in the early window: each wallet’s buys minus its sells inside the window (GeckoTerminal trades).')}${stat(`First ${r.window.blocks} blocks / slots`, pc(e.firstBlocks.boughtPct), `Share of supply bought in the first ${r.window.blocks} blocks (EVM) or slots (Solana) after the first trade: the sniper window.`)}${stat('First-block wallets', String(e.firstBlocks.wallets), 'Distinct wallets that bought in the first blocks / slots.')}${stat('Early wallets', String(e.wallets), `Distinct wallets that bought in the first ${r.window.minutes} min.`)}${stat('Early buy volume', usd(e.usd), 'USD value of the early-window buys.')}${stat('Early buyers sold', pc(e.soldPct), 'Share of the early buyers’ tokens that they sold again within the trade sample (estimate).')}${stat('Same-block bundles', String(r.bundles.length), 'Blocks / slots where 3+ different wallets bought together.')}${r.uniformSizes ? stat('Buy-size spread', `${(r.uniformSizes.cv * 100).toFixed(0)}%`, 'Spread (coefficient of variation) of the largest early buyers’ amounts. Below ~12% = near-identical, scripted buys.') : ''}</div>`
     : ''
 }
-<div class="cx-stats">${stat('Dev holds', pc(r.dev.holdPct), `Creator wallet’s share of supply now (${r.dev.source ?? 'no provider'}).`)}${stat('Dev sells', String(r.dev.sells.length), 'Sells by the creator wallet in the trade sample.')}${stat('Dev sold', usd(r.dev.soldUsd), 'USD value of those sells.')}${r.insiders ? `${stat('Insider networks hold', pc(r.insiders.insiderHoldPct), 'RugCheck graph: wallet clusters linked by transfers / funding, share of supply they hold now.')}${stat('Insider wallets', r.insiders.insiderWallets !== undefined ? String(r.insiders.insiderWallets) : '—', 'Wallets RugCheck’s insider graph flagged.')}${stat('Creator’s other tokens', String(r.insiders.creatorTokens ?? 0), 'Other tokens this creator launched (RugCheck). Many = serial deployer.')}` : ''}</div>
-<div class="cx-sub">Why this score</div>${partsHtml(r.parts)}
+<div class="cxx-stats">${stat('Dev holds', pc(r.dev.holdPct), `Creator wallet’s share of supply now (${r.dev.source ?? 'no provider'}).`)}${stat('Dev sells', String(r.dev.sells.length), 'Sells by the creator wallet in the trade sample.')}${stat('Dev sold', usd(r.dev.soldUsd), 'USD value of those sells.')}${r.insiders ? `${stat('Insider networks hold', pc(r.insiders.insiderHoldPct), 'RugCheck graph: wallet clusters linked by transfers / funding, share of supply they hold now.')}${stat('Insider wallets', r.insiders.insiderWallets !== undefined ? String(r.insiders.insiderWallets) : '—', 'Wallets RugCheck’s insider graph flagged.')}${stat('Creator’s other tokens', String(r.insiders.creatorTokens ?? 0), 'Other tokens this creator launched (RugCheck). Many = serial deployer.')}` : ''}</div>
+<div class="cxx-sub">Why this score</div>${partsHtml(r.parts)}
 ${
   e?.top.length
-    ? `<div class="cx-sub">Largest early buyers</div><table class="cx-t"><thead><tr><th>Wallet</th><th${tip('Share of supply bought in the early window')}>Bought</th><th${tip('Sold again in the trade sample, share of what they bought')}>Sold</th><th>Buys</th><th${tip('Seconds after the first trade')}>First buy</th></tr></thead><tbody>${e.top
+    ? `<div class="cxx-sub">Largest early buyers</div><table class="cxx-t"><thead><tr><th>Wallet</th><th${tip('Share of supply bought in the early window')}>Bought</th><th${tip('Sold again in the trade sample, share of what they bought')}>Sold</th><th>Buys</th><th${tip('Seconds after the first trade')}>First buy</th></tr></thead><tbody>${e.top
         .map((b) => {
           const ex = explorerUrl(p.chainId, b.wallet)?.replace('/token/', '/account/').replace('/coin/', '/account/');
           const t0 = r.coverage.oldest ?? b.firstTs;
-          return `<tr><td>${ex ? `<a class="cx-lnk" href="${esc(ex)}" target="_blank" rel="noopener noreferrer">${esc(short(b.wallet))}</a>` : esc(short(b.wallet))}${r.dev.creator && b.wallet.toLowerCase() === r.dev.creator.toLowerCase() ? ' <span class="cx-tag">dev</span>' : ''}</td><td>${pc(b.boughtPct)}</td><td>${b.bought > 0 ? `${Math.min(100, (b.sold / b.bought) * 100).toFixed(0)}%` : '—'}</td><td>${b.buys}</td><td>+${Math.round((b.firstTs - t0) / 1000)}s</td></tr>`;
+          return `<tr><td>${ex ? `<a class="cxx-lnk" href="${esc(ex)}" target="_blank" rel="noopener noreferrer">${esc(short(b.wallet))}</a>` : esc(short(b.wallet))}${r.dev.creator && b.wallet.toLowerCase() === r.dev.creator.toLowerCase() ? ' <span class="cxx-tag">dev</span>' : ''}</td><td>${pc(b.boughtPct)}</td><td>${b.bought > 0 ? `${Math.min(100, (b.sold / b.bought) * 100).toFixed(0)}%` : '—'}</td><td>${b.buys}</td><td>+${Math.round((b.firstTs - t0) / 1000)}s</td></tr>`;
         })
         .join('')}</tbody></table>`
     : ''
 }
-${r.bundles.length ? `<div class="cx-sub">Same-block buys</div><table class="cx-t"><thead><tr><th>Block / slot</th><th>Wallets</th><th>Buys</th><th>Supply</th><th>USD</th></tr></thead><tbody>${r.bundles.map((b) => `<tr><td>${b.block}</td><td>${b.wallets}</td><td>${b.buys}</td><td>${pc(b.boughtPct)}</td><td>${usd(b.usd)}</td></tr>`).join('')}</tbody></table>` : ''}
-${r.dev.sells.length ? `<div class="cx-sub">Dev sells</div><table class="cx-t"><tbody>${r.dev.sells.map((s) => `<tr><td>${esc(new Date(s.ts).toLocaleString())}</td><td>${usd(s.usd)}</td><td class="cx-mut">${esc(short(s.tx))}</td></tr>`).join('')}</tbody></table>` : ''}
-${r.insiders?.networks.length ? `<div class="cx-sub">Insider networks (RugCheck)</div><table class="cx-t"><thead><tr><th>Network</th><th>Wallets</th><th>Holds</th><th${tip('Share of what the network received that it no longer holds')}>Sold</th></tr></thead><tbody>${r.insiders.networks.slice(0, 10).map((n) => `<tr><td>${esc(n.id)}</td><td>${n.wallets}</td><td>${pc(n.holdPct)}</td><td>${n.soldPct.toFixed(0)}%</td></tr>`).join('')}</tbody></table>` : ''}
-${r.notes.length ? `<ul class="cx-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
-${errs.length ? `<div class="cx-mut">Unavailable: ${errs.map(([k, m]) => `${esc(k)} (${esc(m)})`).join(' · ')}</div>` : ''}
-<div class="cx-mut">Sources: GeckoTerminal trades${p.chainId === 'solana' ? ', RugCheck report' : ', GoPlus creator data'}${r.insiders?.launchpad ? ` · launchpad ${esc(r.insiders.launchpad)}` : ''}. <a class="cx-lnk" href="${esc(dexscreenerUrl(p.chainId, p.pairAddress))}" target="_blank" rel="noopener noreferrer">DexScreener ↗</a></div>`;
+${r.bundles.length ? `<div class="cxx-sub">Same-block buys</div><table class="cxx-t"><thead><tr><th>Block / slot</th><th>Wallets</th><th>Buys</th><th>Supply</th><th>USD</th></tr></thead><tbody>${r.bundles.map((b) => `<tr><td>${b.block}</td><td>${b.wallets}</td><td>${b.buys}</td><td>${pc(b.boughtPct)}</td><td>${usd(b.usd)}</td></tr>`).join('')}</tbody></table>` : ''}
+${r.dev.sells.length ? `<div class="cxx-sub">Dev sells</div><table class="cxx-t"><tbody>${r.dev.sells.map((s) => `<tr><td>${esc(new Date(s.ts).toLocaleString())}</td><td>${usd(s.usd)}</td><td class="cxx-mut">${esc(short(s.tx))}</td></tr>`).join('')}</tbody></table>` : ''}
+${r.insiders?.networks.length ? `<div class="cxx-sub">Insider networks (RugCheck)</div><table class="cxx-t"><thead><tr><th>Network</th><th>Wallets</th><th>Holds</th><th${tip('Share of what the network received that it no longer holds')}>Sold</th></tr></thead><tbody>${r.insiders.networks.slice(0, 10).map((n) => `<tr><td>${esc(n.id)}</td><td>${n.wallets}</td><td>${pc(n.holdPct)}</td><td>${n.soldPct.toFixed(0)}%</td></tr>`).join('')}</tbody></table>` : ''}
+${r.notes.length ? `<ul class="cxx-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+${errs.length ? `<div class="cxx-mut">Unavailable: ${errs.map(([k, m]) => `${esc(k)} (${esc(m)})`).join(' · ')}</div>` : ''}
+<div class="cxx-mut">Sources: GeckoTerminal trades${p.chainId === 'solana' ? ', RugCheck report' : ', GoPlus creator data'}${r.insiders?.launchpad ? ` · launchpad ${esc(r.insiders.launchpad)}` : ''}. <a class="cxx-lnk" href="${esc(dexscreenerUrl(p.chainId, p.pairAddress))}" target="_blank" rel="noopener noreferrer">DexScreener ↗</a></div>`;
 }
 
 const launchViews = new Set<{ run: (p: TokenPair) => void }>();
 
 function buildLaunch(body: HTMLElement): () => void {
-  body.innerHTML = `<div class="cx-root"><div class="cx-pk"></div><div class="cx-bar cx-thin"><label${tip('Early window used for "bought in the first N minutes"')}>First <input type="number" min="1" max="60" data-l="min" value="5" style="width:52px"> min</label><label${tip('Blocks (EVM) or slots (Solana) counted as the sniper window')}>First <input type="number" min="1" max="20" data-l="blk" value="3" style="width:52px"> blocks / slots</label></div><div class="cx-out"><div class="cx-mut cx-pad">Search a token to check its launch: snipers, same-block bundles, dev holdings and sells, insider networks.</div></div>${NFA}</div>`;
+  body.innerHTML = `<div class="cxx-root"><div class="cxx-pk"></div><div class="cxx-bar cxx-thin"><label${tip('Early window used for "bought in the first N minutes"')}>First <input type="number" min="1" max="60" data-l="min" value="5" style="width:52px"> min</label><label${tip('Blocks (EVM) or slots (Solana) counted as the sniper window')}>First <input type="number" min="1" max="20" data-l="blk" value="3" style="width:52px"> blocks / slots</label></div><div class="cxx-out"><div class="cxx-mut cxx-pad">Search a token to check its launch: snipers, same-block bundles, dev holdings and sells, insider networks.</div></div>${NFA}</div>`;
   enlarge(body, 980, 780);
-  const out = body.querySelector<HTMLElement>('.cx-out')!;
+  const out = body.querySelector<HTMLElement>('.cxx-out')!;
   let cur: TokenPair | undefined;
   let gen = 0;
   const run = async (p: TokenPair) => {
     cur = p;
     const g = ++gen;
-    out.innerHTML = `<div class="cx-pad"><i class="cx-spin"></i>Reading ${esc(p.symbol)}'s trades and creator data…</div>`;
+    out.innerHTML = `<div class="cxx-pad"><i class="cxx-spin"></i>Reading ${esc(p.symbol)}'s trades and creator data…</div>`;
     const n = (k: string, d: number) => Number(body.querySelector<HTMLInputElement>(`[data-l=${k}]`)?.value) || d;
     try {
       const r = await launchCheck(p, { minutes: n('min', 5), blocks: n('blk', 3) });
       if (g === gen) out.innerHTML = launchHtml(p, r);
     } catch (e) {
-      if (g === gen) out.innerHTML = `<div class="cx-pad cx-dn">Launch check failed: ${esc(e instanceof Error ? e.message : String(e))}</div>`;
+      if (g === gen) out.innerHTML = `<div class="cxx-pad cxx-dn">Launch check failed: ${esc(e instanceof Error ? e.message : String(e))}</div>`;
     }
   };
   const view = { run: (p: TokenPair) => void run(p) };
   launchViews.add(view);
-  const offPick = picker(body.querySelector<HTMLElement>('.cx-pk')!, 'Token to check…', (p) => void run(p));
+  const offPick = picker(body.querySelector<HTMLElement>('.cxx-pk')!, 'Token to check…', (p) => void run(p));
   const onClick = (ev: MouseEvent) => {
     const op = (ev.target as HTMLElement).closest<HTMLElement>('[data-open]')?.dataset.open;
     if (op) {
@@ -421,7 +421,7 @@ interface MarketData {
   at: number;
 }
 
-const REG: Record<string, [string, string]> = { 'risk-on': ['Risk-on', 'cx-good'], neutral: ['Neutral', 'cx-mid'], 'risk-off': ['Risk-off', 'cx-bad'], unknown: ['No data', 'cx-unk'] };
+const REG: Record<string, [string, string]> = { 'risk-on': ['Risk-on', 'cxx-good'], neutral: ['Neutral', 'cxx-mid'], 'risk-off': ['Risk-off', 'cxx-bad'], unknown: ['No data', 'cxx-unk'] };
 
 function marketHtml(d: MarketData): string {
   const rg = regime({ majors: d.majors ?? [], sectors: d.sectors ?? [], trending: d.trending, activity: d.activity });
@@ -429,39 +429,39 @@ function marketHtml(d: MarketData): string {
   const maxMcap = Math.max(1, ...(d.sectors ?? []).map((s) => s.mcap ?? 0));
   const gasCell = (g: Gas) =>
     g.error
-      ? `<span class="cx-dn"${tip(g.error)}>unavailable</span>`
+      ? `<span class="cxx-dn"${tip(g.error)}>unavailable</span>`
       : g.gwei !== undefined
         ? `<b>${g.gwei < 0.1 ? g.gwei.toFixed(4) : g.gwei < 10 ? g.gwei.toFixed(2) : g.gwei.toFixed(0)}</b> gwei`
         : g.medianMicro !== undefined
           ? `<span${tip('getRecentPrioritizationFees for wrapped-SOL (DEX) transactions: per recent slot (~150) the lowest priority fee that landed, micro-lamports per compute unit. Median / p75 / max of those floors, and the share of slots where even the cheapest swap paid a fee. Busy = higher floors.')}><b>${Math.round(g.medianMicro).toLocaleString()}</b> µL/CU floor median · p75 ${Math.round(g.p75Micro ?? 0).toLocaleString()} · max ${Math.round(g.maxMicro ?? 0).toLocaleString()} · ${(g.paidShare ?? 0).toFixed(0)}% of slots paid</span>`
           : '—';
   const errs = Object.entries(d.errors);
-  return `<div class="cx-regime ${rc}"><div${tip('Sum of the points below: ≥ +3 risk-on, ≤ −3 risk-off. A simple, transparent read of the backdrop — not a forecast.')}><small>Meme-market regime</small><b>${rt}</b><span>score ${rg.score > 0 ? '+' : ''}${rg.score}</span></div>${partsHtml(rg.parts)}</div>
-<div class="cx-sub">Majors</div><div class="cx-stats">${(d.majors ?? []).map((m) => `<div class="cx-stat"${tip(`${m.id}: CoinGecko price, 24 h and 7 d change`)}><small>${esc(m.symbol)}</small><b>${price(m.price)}</b><span>${pct(m.chg24)} <small class="cx-mut">1d</small> · ${pct(m.chg7d)} <small class="cx-mut">7d</small></span></div>`).join('') || '<span class="cx-mut">—</span>'}</div>
-<div class="cx-cols"><div class="cx-card"><div class="cx-h"${tip('CoinGecko categories: market cap, 24 h market-cap change, 24 h volume')}>Meme sector heat</div><table class="cx-t"><thead><tr><th>Category</th><th>Mcap</th><th>24h</th><th>Vol 24h</th></tr></thead><tbody>${(d.sectors ?? [])
-    .map((s) => `<tr${tip(s.top.length ? `Largest: ${s.top.join(', ')}` : s.name)}><td><span class="cx-heat" style="width:${Math.max(3, ((s.mcap ?? 0) / maxMcap) * 60).toFixed(0)}px;background:${(s.chg24 ?? 0) >= 0 ? 'rgba(38,166,154,.55)' : 'rgba(239,83,80,.55)'}"></span>${esc(s.name)}</td><td>${usd(s.mcap)}</td><td>${pct(s.chg24)}</td><td>${usd(s.vol24)}</td></tr>`)
+  return `<div class="cxx-regime ${rc}"><div${tip('Sum of the points below: ≥ +3 risk-on, ≤ −3 risk-off. A simple, transparent read of the backdrop — not a forecast.')}><small>Meme-market regime</small><b>${rt}</b><span>score ${rg.score > 0 ? '+' : ''}${rg.score}</span></div>${partsHtml(rg.parts)}</div>
+<div class="cxx-sub">Majors</div><div class="cxx-stats">${(d.majors ?? []).map((m) => `<div class="cxx-stat"${tip(`${m.id}: CoinGecko price, 24 h and 7 d change`)}><small>${esc(m.symbol)}</small><b>${price(m.price)}</b><span>${pct(m.chg24)} <small class="cxx-mut">1d</small> · ${pct(m.chg7d)} <small class="cxx-mut">7d</small></span></div>`).join('') || '<span class="cxx-mut">—</span>'}</div>
+<div class="cxx-cols"><div class="cxx-card"><div class="cxx-h"${tip('CoinGecko categories: market cap, 24 h market-cap change, 24 h volume')}>Meme sector heat</div><table class="cxx-t"><thead><tr><th>Category</th><th>Mcap</th><th>24h</th><th>Vol 24h</th></tr></thead><tbody>${(d.sectors ?? [])
+    .map((s) => `<tr${tip(s.top.length ? `Largest: ${s.top.join(', ')}` : s.name)}><td><span class="cxx-heat" style="width:${Math.max(3, ((s.mcap ?? 0) / maxMcap) * 60).toFixed(0)}px;background:${(s.chg24 ?? 0) >= 0 ? 'rgba(38,166,154,.55)' : 'rgba(239,83,80,.55)'}"></span>${esc(s.name)}</td><td>${usd(s.mcap)}</td><td>${pct(s.chg24)}</td><td>${usd(s.vol24)}</td></tr>`)
     .join('')}</tbody></table></div>
-<div class="cx-card"><div class="cx-h"${tip('CoinGecko trending searches (last 24 h)')}>Trending searches</div>${(d.trending ?? [])
-    .map((t, i) => `<div class="cx-trend"><em>${i + 1}</em>${t.thumb && /^https:\/\//.test(t.thumb) ? `<img src="${esc(t.thumb)}" width="16" height="16" alt="" referrerpolicy="no-referrer">` : ''}<b>${esc(t.symbol)}</b><span class="cx-mut">${esc(t.name.slice(0, 22))}${t.rank ? ` · #${t.rank}` : ''}</span><span>${pct(t.chg24)}</span></div>`)
+<div class="cxx-card"><div class="cxx-h"${tip('CoinGecko trending searches (last 24 h)')}>Trending searches</div>${(d.trending ?? [])
+    .map((t, i) => `<div class="cxx-trend"><em>${i + 1}</em>${t.thumb && /^https:\/\//.test(t.thumb) ? `<img src="${esc(t.thumb)}" width="16" height="16" alt="" referrerpolicy="no-referrer">` : ''}<b>${esc(t.symbol)}</b><span class="cxx-mut">${esc(t.name.slice(0, 22))}${t.rank ? ` · #${t.rank}` : ''}</span><span>${pct(t.chg24)}</span></div>`)
     .join('')}</div></div>
-<div class="cx-cols"><div class="cx-card"><div class="cx-h"${tip('GeckoTerminal: new pools per hour, estimated from the creation times of the latest 20 pools')}>New pools / hour (estimate)</div><table class="cx-t"><tbody>${(d.activity ?? [])
-    .map((a) => `<tr><td>${esc(a.label)}</td><td>${a.error ? `<span class="cx-dn"${tip(a.error)}>unavailable</span>` : a.perHour !== undefined ? `<b>${Math.round(a.perHour).toLocaleString()}</b>` : '—'}</td><td class="cx-mut">${a.spanMin !== undefined ? `${a.sample} pools in ${a.spanMin < 1 ? '<1' : Math.round(a.spanMin)} min` : ''}</td></tr>`)
+<div class="cxx-cols"><div class="cxx-card"><div class="cxx-h"${tip('GeckoTerminal: new pools per hour, estimated from the creation times of the latest 20 pools')}>New pools / hour (estimate)</div><table class="cxx-t"><tbody>${(d.activity ?? [])
+    .map((a) => `<tr><td>${esc(a.label)}</td><td>${a.error ? `<span class="cxx-dn"${tip(a.error)}>unavailable</span>` : a.perHour !== undefined ? `<b>${Math.round(a.perHour).toLocaleString()}</b>` : '—'}</td><td class="cxx-mut">${a.spanMin !== undefined ? `${a.sample} pools in ${a.spanMin < 1 ? '<1' : Math.round(a.spanMin)} min` : ''}</td></tr>`)
     .join('')}</tbody></table></div>
-<div class="cx-card"><div class="cx-h"${tip('EVM: eth_gasPrice on public RPCs. Solana: getRecentPrioritizationFees.')}>Gas / priority fee</div><table class="cx-t"><tbody>${(d.gas ?? []).map((g) => `<tr><td>${esc(g.label)}</td><td>${gasCell(g)}</td></tr>`).join('')}</tbody></table></div></div>
-${errs.length ? `<div class="cx-mut">Unavailable: ${errs.map(([k, m]) => `${esc(k)} (${esc(m)})`).join(' · ')}</div>` : ''}
-<div class="cx-mut">Sources: CoinGecko (markets, categories, trending), GeckoTerminal (new pools), public RPCs. Updated ${ago(d.at)}.</div>`;
+<div class="cxx-card"><div class="cxx-h"${tip('EVM: eth_gasPrice on public RPCs. Solana: getRecentPrioritizationFees.')}>Gas / priority fee</div><table class="cxx-t"><tbody>${(d.gas ?? []).map((g) => `<tr><td>${esc(g.label)}</td><td>${gasCell(g)}</td></tr>`).join('')}</tbody></table></div></div>
+${errs.length ? `<div class="cxx-mut">Unavailable: ${errs.map(([k, m]) => `${esc(k)} (${esc(m)})`).join(' · ')}</div>` : ''}
+<div class="cxx-mut">Sources: CoinGecko (markets, categories, trending), GeckoTerminal (new pools), public RPCs. Updated ${ago(d.at)}.</div>`;
 }
 
 function buildMarket(body: HTMLElement): () => void {
-  body.innerHTML = `<div class="cx-root"><div class="cx-bar cx-thin"><b>Market context</b><button class="cx-go" data-a="refresh">Refresh</button><span class="cx-status"></span></div><div class="cx-out"><div class="cx-pad"><i class="cx-spin"></i>Loading…</div></div>${NFA}</div>`;
+  body.innerHTML = `<div class="cxx-root"><div class="cxx-bar cxx-thin"><b>Market context</b><button class="cxx-go" data-a="refresh">Refresh</button><span class="cxx-status"></span></div><div class="cxx-out"><div class="cxx-pad"><i class="cxx-spin"></i>Loading…</div></div>${NFA}</div>`;
   enlarge(body, 1000, 820);
-  const out = body.querySelector<HTMLElement>('.cx-out')!;
-  const st = body.querySelector<HTMLElement>('.cx-status')!;
+  const out = body.querySelector<HTMLElement>('.cxx-out')!;
+  const st = body.querySelector<HTMLElement>('.cxx-status')!;
   let busy = false;
   const load = async () => {
     if (busy) return;
     busy = true;
-    st.innerHTML = '<i class="cx-spin"></i>Updating…';
+    st.innerHTML = '<i class="cxx-spin"></i>Updating…';
     const d: MarketData = { errors: {}, at: Date.now() };
     const job = async <T>(name: string, f: () => Promise<T>): Promise<T | undefined> => {
       try {
@@ -561,23 +561,23 @@ function compareRows(items: CmpItem[]): CompareRow[] {
 }
 
 function buildCompare(body: HTMLElement): () => void {
-  body.innerHTML = `<div class="cx-root"><div class="cx-pk"></div><div class="cx-out"></div>${NFA}</div>`;
+  body.innerHTML = `<div class="cxx-root"><div class="cxx-pk"></div><div class="cxx-out"></div>${NFA}</div>`;
   enlarge(body, 1040, 760);
-  const out = body.querySelector<HTMLElement>('.cx-out')!;
+  const out = body.querySelector<HTMLElement>('.cxx-out')!;
   const render = () => {
     if (!cmp.length) {
-      out.innerHTML = '<div class="cx-mut cx-pad">Add 2–4 tokens to compare them side by side. The best value per row is highlighted.</div>';
+      out.innerHTML = '<div class="cxx-mut cxx-pad">Add 2–4 tokens to compare them side by side. The best value per row is highlighted.</div>';
       return;
     }
     const rows = compareRows(cmp);
-    const sv: Record<string, string> = { safe: 'cx-good', caution: 'cx-mid', danger: 'cx-bad', honeypot: 'cx-bad', unknown: 'cx-unk' };
-    out.innerHTML = `<table class="cx-t cx-cmp"><thead><tr><th></th>${cmp.map((c, i) => `<th>${icon(c.pair, 20)} <button class="cx-link" data-open="${esc(c.pair.chainId)}|${esc(c.pair.address)}"><b>${esc(c.pair.symbol)}</b></button><br><span class="cx-chain">${esc(chainOf(c.pair.chainId).label)}</span> ${c.scanning ? '<i class="cx-spin"></i>' : c.safety ? `<span class="cx-pill ${sv[c.safety.verdict] ?? 'cx-unk'}">${esc(c.safety.verdict)}</span>` : ''} <button class="cx-mini" data-rm="${i}"${tip('Remove')}>✕</button></th>`).join('')}</tr></thead><tbody>${rows
-      .map((r) => `<tr><td${tip(`${r.help}${r.better === 'max' ? ' · higher is highlighted' : r.better === 'min' ? ' · lower is highlighted' : ' · no “best”'}`)}>${esc(r.label)}</td>${r.text.map((t, i) => `<td class="${r.best === i ? 'cx-best' : ''}">${t}</td>`).join('')}</tr>`)
-      .join('')}</tbody></table>${cmp.length < 2 ? '<div class="cx-mut cx-pad">Add at least one more token.</div>' : ''}`;
+    const sv: Record<string, string> = { safe: 'cxx-good', caution: 'cxx-mid', danger: 'cxx-bad', honeypot: 'cxx-bad', unknown: 'cxx-unk' };
+    out.innerHTML = `<table class="cxx-t cxx-cmp"><thead><tr><th></th>${cmp.map((c, i) => `<th>${icon(c.pair, 20)} <button class="cxx-link" data-open="${esc(c.pair.chainId)}|${esc(c.pair.address)}"><b>${esc(c.pair.symbol)}</b></button><br><span class="cxx-chain">${esc(chainOf(c.pair.chainId).label)}</span> ${c.scanning ? '<i class="cxx-spin"></i>' : c.safety ? `<span class="cxx-pill ${sv[c.safety.verdict] ?? 'cxx-unk'}">${esc(c.safety.verdict)}</span>` : ''} <button class="cxx-mini" data-rm="${i}"${tip('Remove')}>✕</button></th>`).join('')}</tr></thead><tbody>${rows
+      .map((r) => `<tr><td${tip(`${r.help}${r.better === 'max' ? ' · higher is highlighted' : r.better === 'min' ? ' · lower is highlighted' : ' · no “best”'}`)}>${esc(r.label)}</td>${r.text.map((t, i) => `<td class="${r.best === i ? 'cxx-best' : ''}">${t}</td>`).join('')}</tr>`)
+      .join('')}</tbody></table>${cmp.length < 2 ? '<div class="cxx-mut cxx-pad">Add at least one more token.</div>' : ''}`;
   };
   cmpViews.add(render);
   render();
-  const offPick = picker(body.querySelector<HTMLElement>('.cx-pk')!, `Add a token (max ${MAX_CMP})…`, (p) => void addCompare(p));
+  const offPick = picker(body.querySelector<HTMLElement>('.cxx-pk')!, `Add a token (max ${MAX_CMP})…`, (p) => void addCompare(p));
   const onClick = (ev: MouseEvent) => {
     const t = ev.target as HTMLElement;
     const rm = t.closest<HTMLElement>('[data-rm]')?.dataset.rm;
@@ -624,12 +624,12 @@ function buildCalc(body: HTMLElement): () => void {
   } catch {
     /* defaults */
   }
-  body.innerHTML = `<div class="cx-root"><div class="cx-pk"></div><div class="cx-pickline cx-mut">Optional: pick a token to fill entry, liquidity and taxes.</div>
-<div class="cx-calc">${CALC_FIELDS.map(([k, l, h]) => `<label${tip(h)}><small>${esc(l)}</small><input type="number" step="any" min="0" data-c="${k}" value="${c[k] ? esc(c[k] >= 1 ? +c[k].toFixed(6) : +c[k].toPrecision(6)) : ''}"></label>`).join('')}</div>
-<div class="cx-out"></div>${NFA}</div>`;
+  body.innerHTML = `<div class="cxx-root"><div class="cxx-pk"></div><div class="cxx-pickline cxx-mut">Optional: pick a token to fill entry, liquidity and taxes.</div>
+<div class="cxx-calc">${CALC_FIELDS.map(([k, l, h]) => `<label${tip(h)}><small>${esc(l)}</small><input type="number" step="any" min="0" data-c="${k}" value="${c[k] ? esc(c[k] >= 1 ? +c[k].toFixed(6) : +c[k].toPrecision(6)) : ''}"></label>`).join('')}</div>
+<div class="cxx-out"></div>${NFA}</div>`;
   enlarge(body, 900, 720);
-  const out = body.querySelector<HTMLElement>('.cx-out')!;
-  const line = body.querySelector<HTMLElement>('.cx-pickline')!;
+  const out = body.querySelector<HTMLElement>('.cxx-out')!;
+  const line = body.querySelector<HTMLElement>('.cxx-pickline')!;
   const setField = (k: keyof CalcCfg, v: number) => {
     c[k] = v;
     const inp = body.querySelector<HTMLInputElement>(`[data-c=${k}]`);
@@ -643,29 +643,29 @@ function buildCalc(body: HTMLElement): () => void {
     }
     const r = positionSize({ ...c, target: c.target || undefined, liquidityUsd: c.liquidityUsd || undefined });
     if (!r.ok) {
-      out.innerHTML = `<div class="cx-pad cx-mut">${esc(r.error)}</div>`;
+      out.innerHTML = `<div class="cxx-pad cxx-mut">${esc(r.error)}</div>`;
       return;
     }
-    const lvl: Record<string, string> = { ok: 'cx-good', caution: 'cx-mid', high: 'cx-bad', extreme: 'cx-bad' };
-    out.innerHTML = `<div class="cx-stats cx-big">${stat('Position size', usd(r.sizeUsd), 'USD to spend so that a fill at the stop loses the risk budget, after taxes, slippage and fees.')}${stat('Tokens', r.tokens >= 1e6 ? `${(r.tokens / 1e6).toFixed(2)}M` : r.tokens.toLocaleString(undefined, { maximumFractionDigits: 2 }), 'Tokens received after buy tax and slippage.')}${stat('Max loss', `${usd(r.maxLossUsd)} (${r.maxLossPct.toFixed(2)}%)`, 'Loss if the stop fills at the stop price with your slippage. Gaps, failed sells or a rug can lose more — up to the whole position.')}${stat('Break-even move', `+${r.breakEvenPct.toFixed(2)}%`, `Price must rise to ${price(r.breakEvenPrice).replace(/<[^>]+>/g, '')} just to get the money back (taxes both ways, slippage, fees).`)}${stat('Stop distance', `−${r.stopPct.toFixed(2)}%`, 'Entry to stop, percent.')}${stat('Friction', `${r.frictionPct.toFixed(2)}%`, 'Share of a round trip lost to taxes and slippage at an unchanged price.')}${r.targetPnlUsd !== undefined ? stat('P/L at target', `<span class="${r.targetPnlUsd >= 0 ? 'cx-up' : 'cx-dn'}">${usd(r.targetPnlUsd)}</span>${r.targetR !== undefined ? ` · ${r.targetR.toFixed(1)}R` : ''}`, 'Net result if sold at the target after sell tax, slippage and fees; R = multiple of the max loss.') : ''}${r.impactBuyPct !== undefined ? `<div class="cx-stat ${lvl[r.impactLevel ?? 'ok']}"${tip('Constant-product estimate with half the liquidity on the quote side. Real pools (concentrated liquidity, multiple pools, routers) differ.')}><small>Price impact (est.)</small><b>buy ${r.impactBuyPct.toFixed(2)}% · stop-sell ${(r.impactSellPct ?? 0).toFixed(2)}%</b><span class="cx-mut">≤ 1%: ${usd(r.size1PctUsd)} · ≤ 3%: ${usd(r.size3PctUsd)}</span></div>` : ''}</div>
-${r.warnings.length ? `<ul class="cx-warn">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+    const lvl: Record<string, string> = { ok: 'cxx-good', caution: 'cxx-mid', high: 'cxx-bad', extreme: 'cxx-bad' };
+    out.innerHTML = `<div class="cxx-stats cxx-big">${stat('Position size', usd(r.sizeUsd), 'USD to spend so that a fill at the stop loses the risk budget, after taxes, slippage and fees.')}${stat('Tokens', r.tokens >= 1e6 ? `${(r.tokens / 1e6).toFixed(2)}M` : r.tokens.toLocaleString(undefined, { maximumFractionDigits: 2 }), 'Tokens received after buy tax and slippage.')}${stat('Max loss', `${usd(r.maxLossUsd)} (${r.maxLossPct.toFixed(2)}%)`, 'Loss if the stop fills at the stop price with your slippage. Gaps, failed sells or a rug can lose more — up to the whole position.')}${stat('Break-even move', `+${r.breakEvenPct.toFixed(2)}%`, `Price must rise to ${price(r.breakEvenPrice).replace(/<[^>]+>/g, '')} just to get the money back (taxes both ways, slippage, fees).`)}${stat('Stop distance', `−${r.stopPct.toFixed(2)}%`, 'Entry to stop, percent.')}${stat('Friction', `${r.frictionPct.toFixed(2)}%`, 'Share of a round trip lost to taxes and slippage at an unchanged price.')}${r.targetPnlUsd !== undefined ? stat('P/L at target', `<span class="${r.targetPnlUsd >= 0 ? 'cxx-up' : 'cxx-dn'}">${usd(r.targetPnlUsd)}</span>${r.targetR !== undefined ? ` · ${r.targetR.toFixed(1)}R` : ''}`, 'Net result if sold at the target after sell tax, slippage and fees; R = multiple of the max loss.') : ''}${r.impactBuyPct !== undefined ? `<div class="cxx-stat ${lvl[r.impactLevel ?? 'ok']}"${tip('Constant-product estimate with half the liquidity on the quote side. Real pools (concentrated liquidity, multiple pools, routers) differ.')}><small>Price impact (est.)</small><b>buy ${r.impactBuyPct.toFixed(2)}% · stop-sell ${(r.impactSellPct ?? 0).toFixed(2)}%</b><span class="cxx-mut">≤ 1%: ${usd(r.size1PctUsd)} · ≤ 3%: ${usd(r.size3PctUsd)}</span></div>` : ''}</div>
+${r.warnings.length ? `<ul class="cxx-warn">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
   };
   render();
-  const offPick = picker(body.querySelector<HTMLElement>('.cx-pk')!, 'Token (optional)…', (p) => {
+  const offPick = picker(body.querySelector<HTMLElement>('.cxx-pk')!, 'Token (optional)…', (p) => {
     setField('entry', p.priceUsd);
     if (!c.stop || c.stop >= p.priceUsd) setField('stop', p.priceUsd * 0.8);
     setField('liquidityUsd', Math.round(p.liquidityUsd));
-    line.innerHTML = `${icon(p)} <b>${esc(p.symbol)}</b> <span class="cx-chain">${esc(chainOf(p.chainId).label)}</span> price ${price(p.priceUsd)} · liq ${usd(p.liquidityUsd)} · <i class="cx-spin"></i>reading taxes…`;
+    line.innerHTML = `${icon(p)} <b>${esc(p.symbol)}</b> <span class="cxx-chain">${esc(chainOf(p.chainId).label)}</span> price ${price(p.priceUsd)} · liq ${usd(p.liquidityUsd)} · <i class="cxx-spin"></i>reading taxes…`;
     render();
     void deepScan(p, scanOpts())
       .then((s) => {
         if (s.security.buyTax !== undefined) setField('buyTaxPct', +s.security.buyTax.toFixed(2));
         if (s.security.sellTax !== undefined) setField('sellTaxPct', +s.security.sellTax.toFixed(2));
-        line.innerHTML = line.innerHTML.replace(/<i class="cx-spin"><\/i>reading taxes…/, s.security.sellTax !== undefined || s.security.buyTax !== undefined ? `taxes from ${esc(s.security.sources.join(', '))}` : 'taxes not reported (0 assumed)');
+        line.innerHTML = line.innerHTML.replace(/<i class="cxx-spin"><\/i>reading taxes…/, s.security.sellTax !== undefined || s.security.buyTax !== undefined ? `taxes from ${esc(s.security.sources.join(', '))}` : 'taxes not reported (0 assumed)');
         render();
       })
       .catch(() => {
-        line.innerHTML = line.innerHTML.replace(/<i class="cx-spin"><\/i>reading taxes…/, 'taxes unavailable');
+        line.innerHTML = line.innerHTML.replace(/<i class="cxx-spin"><\/i>reading taxes…/, 'taxes unavailable');
       });
   });
   const onInput = (ev: Event) => {
@@ -723,7 +723,7 @@ export function mountCoinExtras(): void {
       if (!p) return;
       for (const v of alertViews) {
         v.pick = p;
-        const f = v.body.querySelector<HTMLElement>('.cx-formwrap');
+        const f = v.body.querySelector<HTMLElement>('.cxx-formwrap');
         if (f) f.innerHTML = alertForm(v);
       }
     });
@@ -770,66 +770,66 @@ export function mountCoinExtras(): void {
 export const _coinAlertEngine = (): CoinAlertEngine => getEngine();
 
 const CSS = `
-.cx-root{display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;overflow:auto;font:12px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--text,#e6e6e6);padding:6px;box-sizing:border-box}
-.cx-bar,.cx-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(10px)}
-.cx-thin{padding:4px 6px}
-.cx-root input,.cx-root select{background:rgba(0,0,0,.25);color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:4px 7px;font:inherit}
-.cx-q{flex:1;min-width:220px}
-.cx-go{background:linear-gradient(135deg,#26a69a,#00897b);border:0;color:#fff;border-radius:8px;padding:5px 14px;font-weight:600;cursor:pointer}
-.cx-mini{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:1px 7px;cursor:pointer;font:inherit}
-.cx-link{background:none;border:0;color:inherit;padding:0;cursor:pointer;font:inherit}.cx-link:hover b{text-decoration:underline}
-.cx-status{font-size:11px;opacity:.85}
-.cx-results{display:flex;flex-direction:column;gap:1px;max-height:240px;overflow:auto;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.15);padding:3px}
-.cx-li{display:flex;gap:8px;align-items:center;background:transparent;border:0;color:inherit;text-align:left;padding:4px 6px;border-radius:6px;cursor:pointer;font:inherit}.cx-li:hover{background:rgba(255,255,255,.06)}.cx-li .cx-mut{flex:1}
-.cx-ico{border-radius:50%;object-fit:cover;flex:none;background:rgba(255,255,255,.08);vertical-align:middle}
-.cx-ico0{display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:10px}
-.cx-chain{font-size:10px;padding:0 5px;border-radius:6px;background:rgba(66,165,245,.15);color:#90caf9}
-.cx-mut{opacity:.6}.cx-up{color:#26a69a}.cx-dn{color:#ef5350}.cx-pad{padding:8px}
-.cx-note{font-size:11px;color:#ffb74d;background:rgba(255,183,77,.08);border:1px solid rgba(255,183,77,.2);border-radius:7px;padding:3px 8px}
-.cx-pick{display:flex;gap:6px;align-items:center;width:100%}
-.cx-form label{display:inline-flex;gap:4px;align-items:center}
-.cx-help{width:100%;font-size:11px;opacity:.65}
-.cx-cols{display:grid;grid-template-columns:1fr 1fr;gap:6px;min-height:0}
-.cx-card{border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);padding:6px;min-width:0;overflow:auto}
-.cx-h{font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
-.cx-sub{font-weight:600;margin:6px 0 2px;font-size:12px}
-.cx-t{width:100%;border-collapse:collapse}
-.cx-t th{text-align:left;font-size:11px;font-weight:600;padding:4px 5px;border-bottom:1px solid rgba(255,255,255,.1);background:rgba(22,26,32,.6)}
-.cx-t td{padding:3px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}
-.cx-cmp td:not(:first-child),.cx-cmp th:not(:first-child){text-align:right}.cx-cmp td:first-child{opacity:.75;cursor:help}
-.cx-best{background:rgba(38,166,154,.18);color:#80cbc4;font-weight:700;border-radius:4px}
-.cx-fired{padding:4px 6px;border-left:3px solid #42a5f5;margin:3px 0;background:rgba(255,255,255,.03);border-radius:0 6px 6px 0}
-.cx-l-warn{border-left-color:#ffb300}.cx-l-danger{border-left-color:#ef5350}
-.cx-engine{padding:2px 4px}
-.cx-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px;border-radius:10px;background:linear-gradient(160deg,rgba(30,36,44,.8),rgba(18,22,28,.8));border:1px solid rgba(255,255,255,.08)}
-.cx-grow{flex:1;min-width:200px}
-.cx-score,.cx-regime>div:first-child{display:flex;flex-direction:column;align-items:center;padding:6px 14px;border-radius:12px;border:1px solid;min-width:110px;cursor:help}
-.cx-score small,.cx-regime small{font-size:10px;opacity:.75}.cx-score b,.cx-regime b{font-size:22px;line-height:1.1}.cx-score span,.cx-regime span{font-size:11px}
-.cx-conf{text-align:center;font-size:11px;opacity:.85;cursor:help}
-.cx-good{background:rgba(38,166,154,.14);border-color:rgba(38,166,154,.45);color:#80cbc4}
-.cx-mid{background:rgba(255,179,0,.12);border-color:rgba(255,179,0,.4);color:#ffca28}
-.cx-bad{background:rgba(239,83,80,.14);border-color:rgba(239,83,80,.45);color:#ef9a9a}
-.cx-unk{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.15);color:#bbb}
-.cx-pill{font-size:10px;padding:0 6px;border-radius:8px;border:1px solid}
-.cx-cov{padding:5px 8px;border-radius:8px;font-size:11.5px}.cx-cov.ok{background:rgba(38,166,154,.1);color:#80cbc4}.cx-cov.warn{background:rgba(255,179,0,.1);color:#ffcc80}
-.cx-stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:5px}
-.cx-big{grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}.cx-big .cx-stat b{font-size:15px}
-.cx-stat{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);border-radius:8px;padding:5px 7px;display:flex;flex-direction:column;cursor:help}.cx-stat small{opacity:.6;font-size:10px}
-.cx-parts{width:100%;border-collapse:collapse}.cx-parts td{padding:2px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}.cx-parts td:nth-child(2){text-align:right;width:36px;font-weight:600}
-.cx-regime{display:flex;gap:10px;align-items:flex-start;padding:6px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03)}.cx-regime.cx-good,.cx-regime.cx-mid,.cx-regime.cx-bad,.cx-regime.cx-unk{color:inherit}.cx-regime .cx-parts{flex:1}
-.cx-regime.cx-good>div:first-child{border-color:rgba(38,166,154,.5);color:#80cbc4}.cx-regime.cx-mid>div:first-child{border-color:rgba(255,179,0,.45);color:#ffca28}.cx-regime.cx-bad>div:first-child{border-color:rgba(239,83,80,.5);color:#ef9a9a}.cx-regime.cx-unk>div:first-child{border-color:rgba(255,255,255,.2)}
-.cx-heat{display:inline-block;height:6px;border-radius:3px;margin-right:6px;vertical-align:middle}
-.cx-trend{display:flex;gap:6px;align-items:center;padding:2px 0}.cx-trend em{opacity:.5;font-style:normal;width:16px}.cx-trend .cx-mut{flex:1}.cx-trend img{border-radius:50%}
-.cx-tag{font-size:9.5px;padding:0 5px;border-radius:6px;background:rgba(239,83,80,.2);color:#ef9a9a}
-.cx-lnk{color:#80cbc4;text-decoration:none}.cx-lnk:hover{text-decoration:underline}
-.cx-notes,.cx-warn{margin:4px 0 0 16px;padding:0}.cx-warn{color:#ffcc80}
-.cx-calc{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;padding:6px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08)}
-.cx-calc label{display:flex;flex-direction:column;gap:2px}.cx-calc small{opacity:.65;font-size:10.5px}.cx-calc input{width:100%;box-sizing:border-box}
-.cx-pickline{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px}
-.cx-spin{display:inline-block;width:9px;height:9px;border:2px solid rgba(255,255,255,.25);border-top-color:#26a69a;border-radius:50%;animation:cxspin .8s linear infinite;margin-right:4px;vertical-align:-1px}
+.cxx-root{display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;overflow:auto;font:12px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--text,#e6e6e6);padding:6px;box-sizing:border-box}
+.cxx-bar,.cxx-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(10px)}
+.cxx-thin{padding:4px 6px}
+.cxx-root input,.cxx-root select{background:rgba(0,0,0,.25);color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:4px 7px;font:inherit}
+.cxx-q{flex:1;min-width:220px}
+.cxx-go{background:linear-gradient(135deg,#26a69a,#00897b);border:0;color:#fff;border-radius:8px;padding:5px 14px;font-weight:600;cursor:pointer}
+.cxx-mini{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:1px 7px;cursor:pointer;font:inherit}
+.cxx-link{background:none;border:0;color:inherit;padding:0;cursor:pointer;font:inherit}.cxx-link:hover b{text-decoration:underline}
+.cxx-status{font-size:11px;opacity:.85}
+.cxx-results{display:flex;flex-direction:column;gap:1px;max-height:240px;overflow:auto;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(0,0,0,.15);padding:3px}
+.cxx-li{display:flex;gap:8px;align-items:center;background:transparent;border:0;color:inherit;text-align:left;padding:4px 6px;border-radius:6px;cursor:pointer;font:inherit}.cxx-li:hover{background:rgba(255,255,255,.06)}.cxx-li .cxx-mut{flex:1}
+.cxx-ico{border-radius:50%;object-fit:cover;flex:none;background:rgba(255,255,255,.08);vertical-align:middle}
+.cxx-ico0{display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:10px}
+.cxx-chain{font-size:10px;padding:0 5px;border-radius:6px;background:rgba(66,165,245,.15);color:#90caf9}
+.cxx-mut{opacity:.6}.cxx-up{color:#26a69a}.cxx-dn{color:#ef5350}.cxx-pad{padding:8px}
+.cxx-note{font-size:11px;color:#ffb74d;background:rgba(255,183,77,.08);border:1px solid rgba(255,183,77,.2);border-radius:7px;padding:3px 8px}
+.cxx-pick{display:flex;gap:6px;align-items:center;width:100%}
+.cxx-form label{display:inline-flex;gap:4px;align-items:center}
+.cxx-help{width:100%;font-size:11px;opacity:.65}
+.cxx-cols{display:grid;grid-template-columns:1fr 1fr;gap:6px;min-height:0}
+.cxx-card{border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);padding:6px;min-width:0;overflow:auto}
+.cxx-h{font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
+.cxx-sub{font-weight:600;margin:6px 0 2px;font-size:12px}
+.cxx-t{width:100%;border-collapse:collapse}
+.cxx-t th{text-align:left;font-size:11px;font-weight:600;padding:4px 5px;border-bottom:1px solid rgba(255,255,255,.1);background:rgba(22,26,32,.6)}
+.cxx-t td{padding:3px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}
+.cxx-cmp td:not(:first-child),.cxx-cmp th:not(:first-child){text-align:right}.cxx-cmp td:first-child{opacity:.75;cursor:help}
+.cxx-best{background:rgba(38,166,154,.18);color:#80cbc4;font-weight:700;border-radius:4px}
+.cxx-fired{padding:4px 6px;border-left:3px solid #42a5f5;margin:3px 0;background:rgba(255,255,255,.03);border-radius:0 6px 6px 0}
+.cxx-l-warn{border-left-color:#ffb300}.cxx-l-danger{border-left-color:#ef5350}
+.cxx-engine{padding:2px 4px}
+.cxx-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px;border-radius:10px;background:linear-gradient(160deg,rgba(30,36,44,.8),rgba(18,22,28,.8));border:1px solid rgba(255,255,255,.08)}
+.cxx-grow{flex:1;min-width:200px}
+.cxx-score,.cxx-regime>div:first-child{display:flex;flex-direction:column;align-items:center;padding:6px 14px;border-radius:12px;border:1px solid;min-width:110px;cursor:help}
+.cxx-score small,.cxx-regime small{font-size:10px;opacity:.75}.cxx-score b,.cxx-regime b{font-size:22px;line-height:1.1}.cxx-score span,.cxx-regime span{font-size:11px}
+.cxx-conf{text-align:center;font-size:11px;opacity:.85;cursor:help}
+.cxx-good{background:rgba(38,166,154,.14);border-color:rgba(38,166,154,.45);color:#80cbc4}
+.cxx-mid{background:rgba(255,179,0,.12);border-color:rgba(255,179,0,.4);color:#ffca28}
+.cxx-bad{background:rgba(239,83,80,.14);border-color:rgba(239,83,80,.45);color:#ef9a9a}
+.cxx-unk{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.15);color:#bbb}
+.cxx-pill{font-size:10px;padding:0 6px;border-radius:8px;border:1px solid}
+.cxx-cov{padding:5px 8px;border-radius:8px;font-size:11.5px}.cxx-cov.ok{background:rgba(38,166,154,.1);color:#80cbc4}.cxx-cov.warn{background:rgba(255,179,0,.1);color:#ffcc80}
+.cxx-stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:5px}
+.cxx-big{grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}.cxx-big .cxx-stat b{font-size:15px}
+.cxx-stat{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);border-radius:8px;padding:5px 7px;display:flex;flex-direction:column;cursor:help}.cxx-stat small{opacity:.6;font-size:10px}
+.cxx-parts{width:100%;border-collapse:collapse}.cxx-parts td{padding:2px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}.cxx-parts td:nth-child(2){text-align:right;width:36px;font-weight:600}
+.cxx-regime{display:flex;gap:10px;align-items:flex-start;padding:6px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03)}.cxx-regime.cxx-good,.cxx-regime.cxx-mid,.cxx-regime.cxx-bad,.cxx-regime.cxx-unk{color:inherit}.cxx-regime .cxx-parts{flex:1}
+.cxx-regime.cxx-good>div:first-child{border-color:rgba(38,166,154,.5);color:#80cbc4}.cxx-regime.cxx-mid>div:first-child{border-color:rgba(255,179,0,.45);color:#ffca28}.cxx-regime.cxx-bad>div:first-child{border-color:rgba(239,83,80,.5);color:#ef9a9a}.cxx-regime.cxx-unk>div:first-child{border-color:rgba(255,255,255,.2)}
+.cxx-heat{display:inline-block;height:6px;border-radius:3px;margin-right:6px;vertical-align:middle}
+.cxx-trend{display:flex;gap:6px;align-items:center;padding:2px 0}.cxx-trend em{opacity:.5;font-style:normal;width:16px}.cxx-trend .cxx-mut{flex:1}.cxx-trend img{border-radius:50%}
+.cxx-tag{font-size:9.5px;padding:0 5px;border-radius:6px;background:rgba(239,83,80,.2);color:#ef9a9a}
+.cxx-lnk{color:#80cbc4;text-decoration:none}.cxx-lnk:hover{text-decoration:underline}
+.cxx-notes,.cxx-warn{margin:4px 0 0 16px;padding:0}.cxx-warn{color:#ffcc80}
+.cxx-calc{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;padding:6px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08)}
+.cxx-calc label{display:flex;flex-direction:column;gap:2px}.cxx-calc small{opacity:.65;font-size:10.5px}.cxx-calc input{width:100%;box-sizing:border-box}
+.cxx-pickline{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px}
+.cxx-spin{display:inline-block;width:9px;height:9px;border:2px solid rgba(255,255,255,.25);border-top-color:#26a69a;border-radius:50%;animation:cxspin .8s linear infinite;margin-right:4px;vertical-align:-1px}
 @keyframes cxspin{to{transform:rotate(360deg)}}
-.cx-toasts{position:fixed;right:16px;bottom:16px;z-index:10000;display:flex;flex-direction:column;gap:6px;max-width:min(420px,calc(100vw - 32px))}
-.cx-toast{background:rgba(20,28,38,.96);color:#e6edf3;border:1px solid rgba(255,255,255,.12);border-left:4px solid #42a5f5;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(10px);cursor:pointer}
-.cx-t-warn{border-left-color:#ffb300}.cx-t-danger{border-left-color:#ef5350}
-@media (max-width:900px){.cx-cols{grid-template-columns:1fr}}
+.cxx-toasts{position:fixed;right:16px;bottom:16px;z-index:10000;display:flex;flex-direction:column;gap:6px;max-width:min(420px,calc(100vw - 32px))}
+.cxx-toast{background:rgba(20,28,38,.96);color:#e6edf3;border:1px solid rgba(255,255,255,.12);border-left:4px solid #42a5f5;border-radius:8px;padding:8px 10px;font:12px system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.45);backdrop-filter:blur(10px);cursor:pointer}
+.cxx-t-warn{border-left-color:#ffb300}.cxx-t-danger{border-left-color:#ef5350}
+@media (max-width:900px){.cxx-cols{grid-template-columns:1fr}}
 `;

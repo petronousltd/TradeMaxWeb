@@ -120,6 +120,14 @@ export interface Limits {
 
 export const DEFAULT_LIMITS: Limits = { perTradeUsd: 50, dailyUsd: 200, maxSlippagePct: 3, maxImpactPct: 5, maxTaxPct: 10, chains: ['solana', 'ethereum', 'bsc', 'base'], deadlineMin: 10 };
 
+/**
+ * How a trade reaches the chain:
+ *  'approve'     the user signs each transaction in their connected browser wallet (path A, the default).
+ *  'unattended'  a loaded hot-wallet key (src/coin/hotWallet.ts) signs automatically within the limits below (path B).
+ * Off by default ('approve'); unattended is only ever active when `armed` is also on AND a hot key is loaded.
+ */
+export type AutoSignMode = 'approve' | 'unattended';
+
 export interface TradeState {
   v: 1;
   armed: boolean;
@@ -133,11 +141,16 @@ export interface TradeState {
   webUrl: string;
   notify: boolean;
   pollSec: number;
+  /** Signing path for armed auto-trading. 'approve' (default) = user signs each tx; 'unattended' = hot wallet signs. */
+  autoSign: AutoSignMode;
+  /** PUBLIC hot-wallet addresses, shown so the engine knows which positions it may auto-sign for. Never a key. */
+  hotEvmAddress?: string;
+  hotSolAddress?: string;
 }
 
 export const MAX_LOG = 1000;
 
-export const emptyState = (): TradeState => ({ v: 1, armed: false, limits: { ...DEFAULT_LIMITS, chains: [...DEFAULT_LIMITS.chains] }, defaults: cloneRules(DEFAULT_RULES), positions: [], pending: [], log: [], webUrl: '', notify: true, pollSec: 30 });
+export const emptyState = (): TradeState => ({ v: 1, armed: false, limits: { ...DEFAULT_LIMITS, chains: [...DEFAULT_LIMITS.chains] }, defaults: cloneRules(DEFAULT_RULES), positions: [], pending: [], log: [], webUrl: '', notify: true, pollSec: 30, autoSign: 'approve' });
 
 export const cloneRules = (r: RuleSet): RuleSet => JSON.parse(JSON.stringify(r)) as RuleSet;
 
@@ -169,6 +182,10 @@ export function loadState(kv: KV | undefined = localKV()): TradeState {
       positions: Array.isArray(s.positions) ? s.positions.filter((p) => p && typeof p.id === 'string') : [],
       pending: Array.isArray(s.pending) ? s.pending : [],
       log: Array.isArray(s.log) ? s.log.slice(0, MAX_LOG) : [],
+      // Off by default: an unknown / tampered value can never silently enable unattended signing.
+      autoSign: s.autoSign === 'unattended' ? 'unattended' : 'approve',
+      hotEvmAddress: typeof s.hotEvmAddress === 'string' ? s.hotEvmAddress : undefined,
+      hotSolAddress: typeof s.hotSolAddress === 'string' ? s.hotSolAddress : undefined,
     };
   } catch {
     return d;
@@ -351,6 +368,27 @@ export function guardBuy(g: GuardInput): string[] {
   if (g.cannotSell) out.push('Deep scan: selling is blocked');
   if (g.sellTestAvailable && g.sellTest !== 'PASS') out.push(g.sellTest ? `Buy/sell test: ${g.sellTest} (PASS required)` : 'Buy/sell test not run yet');
   return out;
+}
+
+// ── Single auto-execution gate (both signing paths go through here) ───────────
+
+export interface AutoExecDecision {
+  /** True only when every limit (and, for buys, every safety guard) passes. */
+  ok: boolean;
+  /** Each reason the trade may NOT auto-execute (empty when ok). */
+  reasons: string[];
+}
+
+/**
+ * The ONE place that decides whether an armed trade may execute without a human pressing a button. Both the
+ * extension approve-each path and the unattended hot-wallet path call this so neither can ever bypass the limits:
+ * it runs checkLimits for every trade and, for buys, guardBuy (honeypot / sell-test / verdict) on top.
+ * `guard` is required for buys and ignored for sells (a sell only lowers risk).
+ */
+export function mayAutoExecute(t: TradeCheck, s: Pick<TradeState, 'armed' | 'limits' | 'log'>, guard?: GuardInput, now = Date.now()): AutoExecDecision {
+  const reasons = checkLimits(t, s, now);
+  if (t.side === 'buy') reasons.push(...(guard ? guardBuy(guard) : ['Safety guard not available — refusing to auto-buy']));
+  return { ok: reasons.length === 0, reasons };
 }
 
 // ── Messages ────────────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@
  * transaction lands, which is what the slippage limit (minimum out) protects against.
  */
 import { dexTokens, getJson } from './api';
+import { b64encode } from './hotWallet';
 import { EVM, parseJup, type JupQuote } from './sellTest';
 
 // ── ABI encoding ────────────────────────────────────────────────────────────
@@ -177,6 +178,13 @@ async function rpc(urls: readonly string[], method: string, params: unknown[], t
 const evmRpcs = (chainId: string) => EVM[chainId]?.rpcs ?? [];
 export const ethCall = async (chainId: string, to: string, data: string): Promise<string> => String(await rpc(evmRpcs(chainId), 'eth_call', [{ to, data }, 'latest']));
 
+/**
+ * Generic (uncached) EVM JSON-RPC call on a chain's public RPCs — used by the unattended hot-wallet signer
+ * (src/coin/hotWallet.ts) for eth_getTransactionCount / eth_estimateGas / fee reads and eth_sendRawTransaction.
+ * The extension path never needs this: there the wallet estimates gas and broadcasts.
+ */
+export const evmRpc = (chainId: string, method: string, params: unknown[]): Promise<unknown> => rpc(evmRpcs(chainId), method, params);
+
 export async function evmDecimals(chainId: string, token: string): Promise<number> {
   const d = Number(decodeUint(await ethCall(chainId, token, encodeFn(SEL.decimals))));
   if (!Number.isInteger(d) || d < 0 || d > 36) throw new Error('token decimals unreadable');
@@ -297,6 +305,12 @@ export async function solTokenBalance(owner: string, mint: string): Promise<bigi
   return sum;
 }
 export const solNativeBalance = async (owner: string) => BigInt(((await rpc(SOL_RPCS, 'getBalance', [owner])) as { value?: number } | null)?.value ?? 0);
+
+/** Broadcasts a signed Solana transaction (raw bytes) on the public RPCs; returns the signature. Hot-wallet path only. */
+export async function solSendRaw(txBytes: Uint8Array): Promise<string> {
+  const b64 = b64encode(txBytes);
+  return String(await rpc(SOL_RPCS, 'sendTransaction', [b64, { encoding: 'base64', skipPreflight: false, maxRetries: 3 }]));
+}
 
 export const tokenDecimals = (chainId: string, token: string) => (chainId === 'solana' ? solDecimals(token) : evmDecimals(chainId, token));
 export const tokenBalance = (chainId: string, token: string, owner: string) => (chainId === 'solana' ? solTokenBalance(owner, token) : evmBalance(chainId, token, owner));

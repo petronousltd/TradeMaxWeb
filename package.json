@@ -114,6 +114,8 @@
     }
   },
   "dependencies": {
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
     "ccxt": "4.5.91",
     "pptxgenjs": "4.0.0"
   },

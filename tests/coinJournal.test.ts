@@ -311,3 +311,21 @@ describe('snapshotContext', () => {
     expect(ctx?.regime).toBe('neutral');
   });
 });
+
+describe('openPnl: live mark-to-market of an open trip', () => {
+  it('adds unrealized P/L on tokens still held to the realized P/L', async () => {
+    const { openPnl } = await import('../src/coin/coinJournal');
+    const t = { qtyOpen: 10, avgEntry: 1, pnlUsd: 5, pnlPct: 50, cost: 20 } as unknown as Parameters<typeof openPnl>[0];
+    const r = openPnl(t, 3);
+    expect(r.unrealizedUsd).toBe(20); // (3 − 1) × 10
+    expect(r.totalUsd).toBe(25); // 5 realized + 20 unrealized
+    expect(r.valueUsd).toBe(30); // 3 × 10
+    expect(r.totalPct).toBe(125); // 25 / 20 × 100
+  });
+  it('echoes realized P/L when there is no price or nothing open', async () => {
+    const { openPnl } = await import('../src/coin/coinJournal');
+    const t = { qtyOpen: 10, avgEntry: 1, pnlUsd: 5, pnlPct: 50, cost: 20 } as unknown as Parameters<typeof openPnl>[0];
+    expect(openPnl(t, undefined).totalUsd).toBe(5);
+    expect(openPnl({ ...t, qtyOpen: 0 } as unknown as Parameters<typeof openPnl>[0], 3).totalUsd).toBe(5);
+  });
+});

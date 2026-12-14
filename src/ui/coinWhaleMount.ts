@@ -52,7 +52,7 @@ function getTracker(): WhaleTracker {
 }
 
 const CSS = `
-.wh-root{display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;font:12px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--text,#e6e6e6);padding:6px;box-sizing:border-box;overflow:auto}
+.wh-root{display:flex;flex-direction:column;gap:6px;height:100%;min-height:0;font:12px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--text,#e6e6e6);padding:6px;box-sizing:border-box;overflow:auto;container:wh / inline-size}
 .wh-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.06),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(10px)}
 .wh-bar input,.wh-bar select,.wh-set input{background:rgba(0,0,0,.25);color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:4px 7px;font:inherit}
 .wh-bar input.wh-addr{flex:1;min-width:220px}.wh-bar input.wh-lbl{width:120px}
@@ -63,7 +63,7 @@ const CSS = `
 .wh-status{font-size:11px;opacity:.85;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .wh-card{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:6px 8px;min-height:0}
 .wh-card-h{display:flex;gap:8px;align-items:baseline;margin-bottom:4px}.wh-card-h small{opacity:.6}
-.wh-grid{display:grid;grid-template-columns:3fr 2fr;gap:6px;min-height:0}
+.wh-grid{display:grid;grid-template-columns:3fr 2fr;gap:6px;flex-shrink:0}
 .wh-t{width:100%;border-collapse:collapse}.wh-t th{position:sticky;top:0;background:rgba(20,22,28,.92);text-align:left;font-weight:600;padding:4px 5px;font-size:11px;opacity:.85;cursor:help}
 .wh-t td{padding:4px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:middle}.wh-t tr:hover td{background:rgba(255,255,255,.03)}
 .wh-scroll{max-height:340px;overflow:auto}
@@ -81,6 +81,7 @@ const CSS = `
 .wh-smc{background:linear-gradient(135deg,rgba(38,166,154,.12),rgba(255,255,255,.02));border:1px solid rgba(38,166,154,.3);border-radius:10px;padding:6px 8px;cursor:pointer}
 .wh-smc b.n{font-size:18px;color:#4db6ac}
 @media (max-width:900px){.wh-grid{grid-template-columns:1fr}}
+@container wh (max-width:400px){.wh-grid{grid-template-columns:1fr}}
 `;
 
 interface View {

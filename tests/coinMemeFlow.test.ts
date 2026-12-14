@@ -8,6 +8,7 @@ import {
   parseTrades,
   readWatchlist,
   scatterPoint,
+  topVerifiedSwaps,
   totalsByChain,
   totalsByCoin,
   volumeTimeline,
@@ -119,6 +120,51 @@ describe('aggregates', () => {
     expect(buy[2]).toBe(5); // last bucket
     expect(sell[1]).toBe(7); // middle bucket
     expect(buy[0]).toBe(0); // the 50s-old trade is outside the 3s window
+  });
+});
+
+describe('topVerifiedSwaps', () => {
+  const T = (o: Partial<MemeTrade>): MemeTrade => ({ txHash: 't', wallet: 'w', kind: 'buy', usd: 0, priceUsd: 0, ts: 0, chainId: 'solana', address: 'A', poolAddress: 'P', symbol: 'S', ...o });
+  // Verified: solana:A and ethereum:C. Unverified: solana:B.
+  const verified = (t: Pick<MemeTrade, 'chainId' | 'address'>) => (t.chainId === 'solana' && t.address === 'A') || (t.chainId === 'ethereum' && t.address === 'C');
+
+  it('keeps only verified-contract coins and ranks by USD desc', () => {
+    const trades = [
+      T({ txHash: 'a', chainId: 'solana', address: 'A', usd: 500 }),
+      T({ txHash: 'b', chainId: 'solana', address: 'B', usd: 9000 }), // unverified → excluded despite being largest
+      T({ txHash: 'c', chainId: 'ethereum', address: 'C', usd: 1200 }),
+      T({ txHash: 'd', chainId: 'solana', address: 'A', usd: 50 }),
+    ];
+    const top = topVerifiedSwaps(trades, verified, 5);
+    expect(top.map((t) => t.txHash)).toEqual(['c', 'a', 'd']);
+    expect(top.some((t) => t.address === 'B')).toBe(false);
+  });
+
+  it('limits to n and breaks USD ties by most-recent', () => {
+    const trades = [
+      T({ txHash: 'old', chainId: 'solana', address: 'A', usd: 100, ts: 1000 }),
+      T({ txHash: 'new', chainId: 'solana', address: 'A', usd: 100, ts: 2000 }),
+      T({ txHash: 'big', chainId: 'solana', address: 'A', usd: 300, ts: 500 }),
+    ];
+    expect(topVerifiedSwaps(trades, verified, 2).map((t) => t.txHash)).toEqual(['big', 'new']);
+  });
+
+  it('ignores zero-USD trades and honours the time window', () => {
+    const now = 100_000;
+    const trades = [
+      T({ txHash: 'zero', chainId: 'solana', address: 'A', usd: 0, ts: now - 1000 }),
+      T({ txHash: 'stale', chainId: 'solana', address: 'A', usd: 400, ts: now - 600_000 }),
+      T({ txHash: 'fresh', chainId: 'solana', address: 'A', usd: 200, ts: now - 1000 }),
+    ];
+    const top = topVerifiedSwaps(trades, verified, 5, { windowMs: 300_000, now });
+    expect(top.map((t) => t.txHash)).toEqual(['fresh']);
+  });
+
+  it('does not mutate the input buffer and returns [] when none verified', () => {
+    const trades = [T({ txHash: 'x', chainId: 'solana', address: 'B', usd: 10 }), T({ txHash: 'y', chainId: 'solana', address: 'A', usd: 5 })];
+    const snapshot = trades.slice();
+    expect(topVerifiedSwaps(trades, () => false, 5)).toEqual([]);
+    expect(trades).toEqual(snapshot); // order preserved
   });
 });
 

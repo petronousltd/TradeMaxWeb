@@ -15,7 +15,8 @@
  */
 import { deepScan, dexTokenPairs, dexTokens } from '../coin/api';
 import { chainOf, isEvmAddress, isSolanaAddress } from '../coin/chains';
-import { coinKey, loadCoinKeys } from '../coin/keys';
+import * as HW from '../coin/hotWallet';
+import { clearHotKey, coinKey, getHotKey, hasSecretVault, loadCoinKeys, setHotKey } from '../coin/keys';
 import type { TokenPair } from '../coin/parsers';
 import { safetyScore } from '../coin/scoring';
 import { sellTest, type SellReport } from '../coin/sellTest';
@@ -283,6 +284,8 @@ interface Prepared {
   liquidityUsd: number;
   pairAddress: string;
   guard: string[];
+  /** Raw guard input (buys only), fed to R.mayAutoExecute so the hot-wallet path goes through guardBuy too. */
+  guardInput?: R.GuardInput;
   limits: string[];
   taxPct?: number;
   owner?: string;
@@ -308,12 +311,10 @@ async function prepare(o: { side: 'buy' | 'sell'; chainId: string; address: stri
   }
   const q = c.kind === 'sol' ? await S.quoteSol(o.side, o.address, amountIn, o.slippagePct, tax ?? 0) : await S.quoteEvm(o.chainId, o.side, o.address, amountIn, o.slippagePct, tax ?? 0);
   const usdVal = o.side === 'buy' ? S.fromUnits(amountIn, c.decimals) * nUsd : S.fromUnits(q.amountOut, c.decimals) * nUsd;
-  const guard =
-    o.side === 'buy'
-      ? R.guardBuy({ verdict: sc.verdict, isHoneypot: sc.sec?.isHoneypot, cannotSell: sc.sec?.cannotSell, sellTest: report?.verdict, sellTestAvailable: true })
-      : [];
+  const guardInput: R.GuardInput | undefined = o.side === 'buy' ? { verdict: sc.verdict, isHoneypot: sc.sec?.isHoneypot, cannotSell: sc.sec?.cannotSell, sellTest: report?.verdict, sellTestAvailable: true } : undefined;
+  const guard = guardInput ? R.guardBuy(guardInput) : [];
   const limits = R.checkLimits({ side: o.side, chainId: o.chainId, usd: usdVal, slippagePct: o.slippagePct, impactPct: q.impactPct, taxPct: tax }, st);
-  return { side: o.side, chainId: o.chainId, address: o.address, symbol: sc.pair.symbol, decimals, q, usd: usdVal, nativeUsd: nUsd, priceUsd: sc.pair.priceUsd, liquidityUsd: sc.pair.liquidityUsd, pairAddress: sc.pair.pairAddress, guard, limits, taxPct: tax, owner: o.owner };
+  return { side: o.side, chainId: o.chainId, address: o.address, symbol: sc.pair.symbol, decimals, q, usd: usdVal, nativeUsd: nUsd, priceUsd: sc.pair.priceUsd, liquidityUsd: sc.pair.liquidityUsd, pairAddress: sc.pair.pairAddress, guard, guardInput, limits, taxPct: tax, owner: o.owner };
 }
 
 /** Sends the prepared trade through the user's wallet; logs it; returns what settled. */
@@ -379,6 +380,136 @@ async function execute(p: Prepared, onStep: (t: string) => void, rule?: string):
   save();
   return { entry, settled };
 }
+
+// ── Unattended hot-wallet execution (path B: TradeMax signs, within limits) ──
+// Unlike execute() above (the user signs in their extension), this signs with the loaded hot key and broadcasts via
+// the public RPCs. It is reached ONLY when st.armed && st.autoSign==='unattended' && a matching hot key is loaded, and
+// it re-checks limits + guard through the single gate R.mayAutoExecute right before signing. On any block/failure the
+// caller falls back to the approve-each prompt, so a tripped limit never traps a position.
+
+let autoBusy = false;
+
+async function executeHot(p: Prepared, onStep: (t: string) => void, rule?: string): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+  const c = S.tradeChain(p.chainId)!;
+  const signer = c.kind === 'evm' ? HW.hotEvm() : HW.hotSol();
+  if (!signer) throw new Error('No hot-wallet key loaded for this chain');
+  const owner = signer.address;
+  if (p.owner && !W.sameAddr(p.owner, owner)) throw new Error(`Hot wallet ${short(owner)} is not the position's wallet ${short(p.owner)}`);
+  // Single enforcement point — identical limits/guard as the approve path, re-evaluated against the latest state.
+  let q = p.q;
+  if (!S.quoteFresh(q)) {
+    onStep('Refreshing the quote…');
+    q = c.kind === 'sol' ? await S.quoteSol(p.side, p.address, q.amountIn, q.slippagePct, q.taxPct) : await S.quoteEvm(p.chainId, p.side, p.address, q.amountIn, q.slippagePct, q.taxPct);
+  }
+  const dec = R.mayAutoExecute({ side: p.side, chainId: p.chainId, usd: p.usd, slippagePct: q.slippagePct, impactPct: q.impactPct, taxPct: p.taxPct }, st, p.guardInput);
+  if (!dec.ok) throw new Error(`Auto-sign blocked (limits/safety): ${dec.reasons.join(' · ')}`);
+  const inText = p.side === 'buy' ? `${amt(S.fromUnits(q.amountIn, c.decimals))} ${c.native}` : `${amt(S.fromUnits(q.amountIn, p.decimals))} ${p.symbol}`;
+  const outText = p.side === 'buy' ? `≈ ${amt(S.fromUnits(q.amountOut, p.decimals))} ${p.symbol} (min ${amt(S.fromUnits(q.minOut, p.decimals))})` : `≈ ${amt(S.fromUnits(q.amountOut, c.decimals))} ${c.native} (min ${amt(S.fromUnits(q.minOut, c.decimals))})`;
+  const entry: R.LogEntry = { at: Date.now(), chainId: p.chainId, side: p.side, symbol: p.symbol, address: p.address, wallet: owner, tx: '', status: 'sent', inText, outText, usd: p.usd, rule: rule ? `${rule} (auto)` : 'auto', impactPct: q.impactPct };
+  if (c.kind === 'evm') {
+    const sg = signer as HW.EvmHotSigner;
+    const rpc: HW.EvmRpc = (m, pr) => S.evmRpc(p.chainId, m, pr);
+    const allowance = p.side === 'sell' ? await S.evmAllowance(p.chainId, p.address, owner, c.router!) : 0n;
+    const plan = S.evmPlan(q, owner, st.limits.deadlineMin, allowance);
+    if (plan.approve) {
+      onStep('Auto-signing the approval…');
+      const txa = sg.signTx(await HW.buildEip1559({ rpc, chainId: c.evm!, from: owner, to: plan.approve.to, data: plan.approve.data, value: 0n }));
+      const ah = String(await S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txa.raw]));
+      const ap: R.LogEntry = { at: Date.now(), chainId: p.chainId, side: 'approve', symbol: p.symbol, address: p.address, wallet: owner, tx: ah, status: 'sent', inText: `${amt(S.fromUnits(q.amountIn, p.decimals))} ${p.symbol}`, outText: `allowance for ${c.dex} router`, rule: rule ? `${rule} (auto)` : 'auto' };
+      st.log.unshift(ap);
+      save();
+      const s = await S.waitSettled(p.chainId, ah, { token: p.address, owner });
+      ap.status = s ? (s.ok ? 'confirmed' : 'failed') : 'unknown';
+      if (s) {
+        ap.feeText = `${amt(S.fromUnits(s.fee, 18))} ${c.native}`;
+        ap.feeUsd = S.fromUnits(s.fee, 18) * p.nativeUsd;
+      }
+      save();
+      if (!s?.ok) throw new Error('The approval did not confirm — sell not sent');
+    }
+    onStep('Auto-signing the swap…');
+    const txs = sg.signTx(await HW.buildEip1559({ rpc, chainId: c.evm!, from: owner, to: plan.swap.to, data: plan.swap.data, value: plan.swap.value }));
+    entry.tx = String(await S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txs.raw]));
+  } else {
+    const sg = signer as HW.SolHotSigner;
+    onStep('Building the Jupiter transaction…');
+    const j = await S.jupSwapTx(q, owner);
+    if (j.simError) throw new Error(`Jupiter's simulation failed: ${j.simError}`);
+    onStep('Auto-signing the swap…');
+    entry.tx = await S.solSendRaw(sg.sign(j.tx));
+  }
+  entry.at = Date.now();
+  st.log.unshift(entry);
+  save();
+  onStep('Sent — waiting for confirmation…');
+  const settled = await S.waitSettled(p.chainId, entry.tx, { token: p.address, owner });
+  entry.status = settled ? (settled.ok ? 'confirmed' : 'failed') : 'unknown';
+  if (settled) {
+    entry.feeText = `${amt(S.fromUnits(settled.fee, c.decimals))} ${c.native}`;
+    entry.feeUsd = S.fromUnits(settled.fee, c.decimals) * p.nativeUsd;
+    if (settled.ok && p.side === 'buy' && settled.tokenDelta) entry.outText = `${amt(S.fromUnits(settled.tokenDelta, p.decimals))} ${p.symbol}`;
+    if (settled.ok && p.side === 'sell' && settled.nativeOut) {
+      entry.outText = `${amt(S.fromUnits(settled.nativeOut, c.decimals))} ${c.native}`;
+      entry.usd = S.fromUnits(settled.nativeOut, c.decimals) * p.nativeUsd;
+    }
+  }
+  save();
+  return { entry, settled };
+}
+
+/** Whether the unattended hot wallet may auto-sign for this chain's connected owner right now. */
+function hotCanAuto(chainId: string, owner?: string): boolean {
+  const kind = S.tradeChain(chainId)?.kind;
+  if (!kind || !st.armed || st.autoSign !== 'unattended') return false;
+  return HW.canAutoSign(kind, owner ?? HW.hotAddress(kind));
+}
+
+/** Auto-sign a rule-triggered exit. Returns true when handled; false → caller shows the approve-each prompt. */
+async function autoExit(pos: R.Position, trig: R.Trigger): Promise<boolean> {
+  if (autoBusy || !hotCanAuto(pos.chainId, pos.owner)) return false;
+  autoBusy = true;
+  try {
+    const bal = await S.tokenBalance(pos.chainId, pos.address, pos.owner);
+    const amount = R.sellAmount(pos, trig.sellPct, bal);
+    if (amount <= 0n) {
+      applySell(pos.id, 0n, trig.keys);
+      return true;
+    }
+    const prep = await prepare({ side: 'sell', chainId: pos.chainId, address: pos.address, amountRaw: amount, slippagePct: st.limits.maxSlippagePct, owner: pos.owner });
+    const reason = R.reasonOf(trig, pos.rules);
+    const r = await executeHot(prep, () => undefined, reason);
+    emitDone(prep, r, reason, pos);
+    if (r.entry.status !== 'failed') applySell(pos.id, r.settled?.tokenDelta ?? amount, trig.keys);
+    return true;
+  } catch (e) {
+    engineMsg = `Auto-exit ${pos.symbol}: ${errText(e)} — falling back to approval`;
+    return false;
+  } finally {
+    autoBusy = false;
+  }
+}
+
+/** Auto-sign an early-entry buy (from autoEntry's 'trademax:coin-trade' ticket). Returns true when handled. */
+async function autoBuy(chainId: string, address: string, usd: number): Promise<boolean> {
+  if (autoBusy || !hotCanAuto(chainId)) return false;
+  autoBusy = true;
+  const kind = S.tradeChain(chainId)!.kind;
+  const owner = HW.hotAddress(kind)!;
+  try {
+    const prep = await prepare({ side: 'buy', chainId, address, usd: Math.min(usd || st.limits.perTradeUsd, st.limits.perTradeUsd), slippagePct: Math.min(st.limits.maxSlippagePct, 2), owner });
+    const r = await executeHot(prep, () => undefined, 'auto-entry');
+    emitDone(prep, r, 'auto-entry', openPosition(prep, r));
+    engineMsg = `Auto-bought ${prep.symbol} (${usd20(prep.usd)})`;
+    return true;
+  } catch (e) {
+    engineMsg = `Auto-buy ${short(address)}: ${errText(e)}`;
+    render();
+    return false;
+  } finally {
+    autoBusy = false;
+  }
+}
+const usd20 = (v: number) => `$${v.toFixed(2)}`;
 
 /** Confirmed (or not-yet-seen but not failed) real trade → 'trademax:coin-trade-done' for the journal. */
 function emitDone(p: Prepared, r: { entry: R.LogEntry; settled?: S.Settled }, reason: string, pos?: R.Position): void {
@@ -731,13 +862,16 @@ async function tick(): Promise<void> {
       } catch {
         /* storage */
       }
-      if (RT() !== 'worker') {
+      // Unattended + a matching hot key loaded → sign & send the exit now (within limits); else ask for approval.
+      let autoSold = false;
+      if (hotCanAuto(pos.chainId, pos.owner)) autoSold = await autoExit(pos, trig);
+      if (!autoSold && RT() !== 'worker') {
         st.pending.unshift({ ...trig, id, posId: pos.id, at: now, priceUsd: snap.priceUsd, pnlPct: R.pnlPct(pos, snap.priceUsd) });
         changed = true;
       }
       if (st.notify) {
         const m = R.alertMessage(pos, trig, snap, chainLabel(pos.chainId));
-        notifyOut({ kind: 'strategy', source: 'Coin trade rules', title: m.title, body: m.body, status: 'APPROVE SELL', symbol: pos.symbol, ts: now, dedupeKey: id });
+        notifyOut({ kind: 'strategy', source: 'Coin trade rules', title: m.title, body: m.body, status: autoSold ? 'AUTO-SOLD' : 'APPROVE SELL', symbol: pos.symbol, ts: now, dedupeKey: id });
       }
     }
     st.pending = st.pending.filter((x) => st.positions.some((p) => p.id === x.posId && p.status === 'open'));
@@ -1146,6 +1280,141 @@ function openRecover(req: RecoverReq): void {
   for (const d of recoverViews) d();
 }
 
+// ── Hot wallet window (unattended auto-sign) ─────────────────────────────────
+// The ONLY place TradeMax accepts a private key: it loads the trading-only hot key into the vault (desktop) or this
+// session's memory (web) and shows ONLY the derived public address. The "Unattended auto-sign" switch is off by
+// default; it needs a loaded key plus real trading armed in Auto rules, and every auto-trade still passes the limits.
+
+/** Loads the vault/session hot keys into the in-memory signers at startup and syncs the unattended switch. */
+async function initHotWallet(): Promise<void> {
+  try {
+    const k = await getHotKey('coinHotEvmKey');
+    if (k) st.hotEvmAddress = HW.loadEvmHotKey(k);
+  } catch {
+    /* no EVM hot key */
+  }
+  try {
+    const k = await getHotKey('coinHotSolKey');
+    if (k) st.hotSolAddress = HW.loadSolHotKey(k);
+  } catch {
+    /* no Solana hot key */
+  }
+  HW.setUnattended(st.autoSign === 'unattended');
+  render();
+}
+
+function buildHotWallet(body: HTMLElement): () => void {
+  body.innerHTML = '<div class="ct-root"></div>';
+  const root = body.firstElementChild as HTMLElement; // deliberately NOT guardInputs: this is the one key field
+  let msg = '';
+  let testOut = '';
+  const loadKey = async (kind: 'evm' | 'sol', value: string) => {
+    try {
+      if (!value.trim()) throw new Error('Paste the private key first');
+      const addr = kind === 'evm' ? HW.loadEvmHotKey(value) : HW.loadSolHotKey(value);
+      const stored = await setHotKey(kind === 'evm' ? 'coinHotEvmKey' : 'coinHotSolKey', value);
+      if (kind === 'evm') st.hotEvmAddress = addr;
+      else st.hotSolAddress = addr;
+      msg = `${kind === 'evm' ? 'EVM' : 'Solana'} hot wallet ${short(addr)} loaded (${stored === 'encrypted' ? 'stored encrypted on this machine' : 'in memory for this session only'}).`;
+      save();
+    } catch (e) {
+      msg = errText(e);
+      draw();
+    }
+  };
+  const forget = async (kind: 'evm' | 'sol') => {
+    HW.forgetHotKeys(kind);
+    await clearHotKey(kind === 'evm' ? 'coinHotEvmKey' : 'coinHotSolKey');
+    if (kind === 'evm') st.hotEvmAddress = undefined;
+    else st.hotSolAddress = undefined;
+    if (!HW.hotEvm() && !HW.hotSol()) {
+      st.autoSign = 'approve';
+      HW.setUnattended(false);
+    }
+    msg = `${kind === 'evm' ? 'EVM' : 'Solana'} hot key forgotten.`;
+    save();
+  };
+  const testSign = () => {
+    const out: string[] = [];
+    const evm = HW.hotEvm();
+    if (evm) {
+      const s = evm.signTx({ chainId: 1n, nonce: 0n, maxPriorityFeePerGas: 1_000_000_000n, maxFeePerGas: 20_000_000_000n, gasLimit: 21_000n, to: evm.address, value: 0n, data: '0x', accessList: [] });
+      out.push(`EVM ${short(evm.address)} signed a sample tx (hash ${short(s.hash)}) — NOT broadcast.`);
+    }
+    const sol = HW.hotSol();
+    if (sol) out.push(`Solana ${short(sol.address)} — key verified, ready to sign. NOT broadcast.`);
+    testOut = out.length ? out.join('  ·  ') : 'Load a key first.';
+    draw();
+  };
+  function draw(): void {
+    if (root.contains(document.activeElement) && (document.activeElement as HTMLElement).tagName === 'INPUT') return;
+    const evmAddr = st.hotEvmAddress;
+    const solAddr = st.hotSolAddress;
+    const on = st.autoSign === 'unattended';
+    root.innerHTML = `
+      <div class="ct-card ct-arm ${on ? 'armed' : ''}">
+        <div class="ct-h">🔥 Hot wallet — unattended auto-sign <small>path B: TradeMax signs for you</small></div>
+        <div class="ct-warn"><b>High risk — opt-in.</b> This loads a private key so the engine can buy and sell with no wallet popup. Funds can be lost or stolen. Use a THROWAWAY wallet with only what you can afford to lose; keep the rest elsewhere. Every auto-trade still passes your limits. Not financial advice.</div>
+        <div class="ct-mut">${hasSecretVault() ? '🔒 OS-encrypted vault: the key is stored encrypted on this machine and never leaves it.' : 'No encrypted vault in this browser build: the key is held in memory for this session only, is never written to disk and is never mirrored to the server. Re-load it after a refresh.'}</div>
+      </div>
+      <div class="ct-card"><div class="ct-h">EVM hot key <small>Ethereum · BNB Chain · Base</small></div>
+        ${evmAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(evmAddr)}">${esc(short(evmAddr))}</code> <button class="ct-mini" data-hw-forget="evm">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="evm" class="ct-addr" placeholder="EVM private key (0x + 64 hex) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="evm">Load</button></div>`}
+      </div>
+      <div class="ct-card"><div class="ct-h">Solana hot key</div>
+        ${solAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(solAddr)}">${esc(short(solAddr))}</code> <button class="ct-mini" data-hw-forget="sol">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="sol" class="ct-addr" placeholder="Solana secret key (base58 or 64-byte [..] array) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="sol">Load</button></div>`}
+      </div>
+      <div class="ct-card ${on ? 'ct-arm armed' : 'ct-arm'}">
+        <label class="ct-switch" title="Off by default. When on (and a key is loaded and real trading is armed), the engine signs auto-entry buys and rule-triggered exits automatically."><input type="checkbox" data-hw-arm ${on ? 'checked' : ''}><span></span> Unattended auto-sign ${on ? '<b>ON</b>' : '<b>off</b>'}</label>
+        <div class="ct-mut">Active only when a key is loaded AND real trading is armed in <a href="#" data-ct-go="coin-trade-rules">Auto rules</a>.${st.armed ? '' : ' <b class="ct-bad">Real trading is OFF — arm it there too.</b>'}</div>
+        <div class="ct-mut">Limits enforced on every auto-trade: per-trade ${usd(st.limits.perTradeUsd)} · daily ${usd(st.limits.dailyUsd)} · slippage ≤ ${st.limits.maxSlippagePct}% · impact ≤ ${st.limits.maxImpactPct}% · tax ≤ ${st.limits.maxTaxPct}% · chains ${esc(st.limits.chains.join(', '))}.</div>
+      </div>
+      <div class="ct-card"><div class="ct-h">Verify signing <small>no broadcast</small></div>
+        <div class="ct-row"><button class="ct-mini" data-hw-test>Test signing (no broadcast)</button></div>
+        ${testOut ? `<div class="ct-status">${esc(testOut)}</div>` : ''}
+        <div class="ct-mut">Builds and signs a sample transaction locally so you can confirm the key derives the address you expect — before arming. Nothing is ever sent.</div>
+      </div>
+      ${msg ? `<div class="ct-status">${esc(msg)}</div>` : ''}
+      <div class="ct-foot">The hot key is never shown, logged, or sent anywhere. Forget it any time. Not financial advice.</div>`;
+  }
+  root.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('button,a');
+    if (!t) return;
+    if (t.dataset.ctGo) return (e.preventDefault(), openMini(t.dataset.ctGo));
+    if (t.dataset.hwLoad) {
+      const inp = root.querySelector<HTMLInputElement>(`[data-hw-k="${t.dataset.hwLoad}"]`);
+      const v = inp?.value ?? '';
+      if (inp) inp.value = '';
+      return void loadKey(t.dataset.hwLoad as 'evm' | 'sol', v);
+    }
+    if (t.dataset.hwForget) return void forget(t.dataset.hwForget as 'evm' | 'sol');
+    if (t.hasAttribute('data-hw-test')) return testSign();
+  });
+  root.addEventListener('change', (e) => {
+    const t = e.target as HTMLInputElement;
+    if (!t.hasAttribute('data-hw-arm')) return;
+    if (t.checked) {
+      if (!HW.hotEvm() && !HW.hotSol()) {
+        msg = 'Load a hot key first.';
+        t.checked = false;
+        return draw();
+      }
+      if (typeof confirm === 'function' && !confirm('Turn ON unattended auto-sign?\n\n• TradeMax will sign buys and sells with the loaded hot key WITHOUT asking.\n• Only a throwaway wallet should ever hold this key — funds can be lost or stolen.\n• Trades still obey your per-trade / daily / slippage / impact / tax / chain limits.\n• Real trading must also be armed in Auto rules.\n\nNot financial advice.')) {
+        t.checked = false;
+        return;
+      }
+      st.autoSign = 'unattended';
+      HW.setUnattended(true);
+    } else {
+      st.autoSign = 'approve';
+      HW.setUnattended(false);
+    }
+    save();
+  });
+  draw();
+  views.add(draw);
+  return () => views.delete(draw);
+}
+
 // ── Mount ───────────────────────────────────────────────────────────────────
 
 const openMini = (key: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
@@ -1168,6 +1437,7 @@ export function mountCoinTrade(): void {
   reg('coin-wallet', '👛 Wallet — connect a browser wallet (your key never enters TradeMax)', buildWallet);
   reg('coin-trade', '💱 Trade — real swaps signed in your wallet', buildTrade);
   reg('coin-trade-rules', '🎯 Auto rules — arming, limits, exit rules, approvals', buildRules);
+  reg('coin-hot-wallet', '🔥 Hot wallet — unattended auto-sign (opt-in, off by default)', buildHotWallet);
   reg('coin-trade-log', '🧾 Trade log — every real transaction', buildLog);
   reg('coin-recover-send', '🛟 Recovery call — approve and send an unsigned call in your wallet', buildRecoverSend);
   const onRecover = (e: Event) => {
@@ -1178,8 +1448,14 @@ export function mountCoinTrade(): void {
   document.addEventListener('trademax:coin-recover', onRecover);
   window.addEventListener('trademax:coin-recover', onRecover);
   const onTrade = (e: Event) => {
-    const d = (e as CustomEvent).detail as { chainId?: string; address?: string; side?: 'buy' | 'sell' } | undefined;
-    if (d?.chainId && d.address) openTrade({ chainId: d.chainId, address: d.address, side: d.side });
+    const d = (e as CustomEvent).detail as { chainId?: string; address?: string; side?: 'buy' | 'sell'; usd?: number } | undefined;
+    if (!d?.chainId || !d.address) return;
+    // Unattended + hot key loaded → auto-sign the early-entry buy; otherwise open the approve-each Trade window.
+    if (d.side !== 'sell' && hotCanAuto(d.chainId)) {
+      void autoBuy(d.chainId, d.address, Number(d.usd) || st.limits.perTradeUsd);
+      return;
+    }
+    openTrade({ chainId: d.chainId, address: d.address, side: d.side });
   };
   document.addEventListener('trademax:coin-trade', onTrade);
   window.addEventListener('trademax:coin-trade', onTrade);
@@ -1200,6 +1476,7 @@ export function mountCoinTrade(): void {
         <button class="rbig" data-ctr="coin-wallet" title="Connect MetaMask / Rabby / Coinbase Wallet / Phantom / Solflare. Your key never enters TradeMax"><span>👛</span>Wallet</button>
         <button class="rbig" data-ctr="coin-trade" title="Buy or sell a token: safety guard, limits, quote, then you sign in the wallet"><span>💱</span>Trade</button>
         <button class="rbig" data-ctr="coin-trade-rules" title="Arming switch, limits, take-profit ladder, stop-loss, trailing / time stop, rug guard — triggers ask for your approval"><span>🎯</span>Auto rules</button>
+        <button class="rbig" data-ctr="coin-hot-wallet" title="Load a trading-only hot key for unattended auto-sign (opt-in, off by default)"><span>🔥</span>Hot wallet</button>
         <button class="rbig" data-ctr="coin-trade-log" title="Every real transaction with explorer links, amounts and fees"><span>🧾</span>Trade log</button>
       </div><div class="rcap">Trade${st.armed ? ' · armed' : ''}</div>`;
       grp.addEventListener('click', (e) => {
@@ -1215,6 +1492,7 @@ export function mountCoinTrade(): void {
       if (cap) cap.textContent = `Trade${st.armed ? ' · armed' : ''}`;
     });
   }
+  void initHotWallet();
   startEngine();
   renderPrompt();
 }

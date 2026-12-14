@@ -211,6 +211,28 @@ export const totalsByChain = (trades: readonly MemeTrade[]): Map<string, Totals>
   return m;
 };
 
+/**
+ * The `n` largest swaps in the buffer whose token's CONTRACT is verified (isVerified(t) === true),
+ * optionally restricted to the last `windowMs`. Pure: verification state is supplied by the caller
+ * (the UI resolves each tracked coin's on-chain explorer verification once and caches it), so this
+ * stays testable and does no I/O. Sorted by USD descending, ties broken by most-recent; zero-USD
+ * (and, within a window, stale) trades are ignored. Does not mutate the input buffer.
+ */
+export function topVerifiedSwaps(
+  trades: readonly MemeTrade[],
+  isVerified: (t: Pick<MemeTrade, 'chainId' | 'address'>) => boolean,
+  n = 5,
+  opts: { windowMs?: number; now?: number } = {},
+): MemeTrade[] {
+  const now = opts.now ?? Date.now();
+  const since = opts.windowMs && opts.windowMs > 0 ? now - opts.windowMs : -Infinity;
+  return trades
+    .filter((t) => t.usd > 0 && t.ts >= since && isVerified(t))
+    .slice()
+    .sort((a, b) => b.usd - a.usd || b.ts - a.ts)
+    .slice(0, Math.max(0, n));
+}
+
 /** Buy / sell USD per time bucket, oldest bucket first, ending at `now`. */
 export function volumeTimeline(trades: readonly MemeTrade[], bucketMs: number, buckets: number, now = Date.now()): { buy: Float64Array; sell: Float64Array } {
   const buy = new Float64Array(buckets);

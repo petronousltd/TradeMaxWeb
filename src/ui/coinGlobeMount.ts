@@ -10,7 +10,9 @@
  * well-known meme coins as a fallback) or MANUAL (paste a token address / pick a chain). Rendering: Canvas 2D,
  * reusing src/ui/globeLand.ts land mask. Read-only: nothing here trades, signs or connects a wallet.
  */
+import { interpretVerification, tokenKey } from '../coin/autoEntry';
 import { chainOf, explorerUrl } from '../coin/chains';
+import { scanExplorer } from '../coin/explorers';
 import {
   chainNode,
   DEFAULT_MEME_COINS,
@@ -20,6 +22,7 @@ import {
   resolveCoins,
   scatterPoint,
   toVec,
+  topVerifiedSwaps,
   totalsByChain,
   totalsByCoin,
   type MemeCoin,
@@ -32,6 +35,8 @@ const BUY = '#2bd99f';
 const SELL = '#ff5d73';
 const STORE = 'trademax.coinGlobe.v1';
 const MINS = [0, 100, 500, 2_000, 10_000];
+/** Top-5 "verified contracts" window: largest swaps over the last few minutes. */
+const VERIFY_WINDOW_MS = 5 * 60_000;
 const CAPTION = 'Positions are by blockchain, not physical location — on-chain transactions have no geography.';
 
 const usd = (v: number) => (!v ? '$0' : v >= 1e9 ? `$${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `$${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `$${(v / 1e3).toFixed(1)}K` : `$${v.toFixed(v < 10 ? 2 : 0)}`);
@@ -103,21 +108,30 @@ interface Arc { a: V3; b: V3; t0: number; color: string }
 
 const CSS = `
 .mg{display:flex;height:100%;min-height:0;background:radial-gradient(120% 90% at 30% 20%,#141026 0%,#0a0714 55%,#050309 100%);color:var(--text,#e8ecf3);font:12px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
-.mg-stage{position:relative;flex:1;min-width:0;overflow:hidden}
+.mg-stagecol{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.mg-stage{position:relative;flex:1 1 0;min-width:0;min-height:0;overflow:hidden;container-type:size}
 .mg-stage canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
 .mg-stage canvas:active{cursor:grabbing}
-.mg-hud{position:absolute;left:14px;top:12px;pointer-events:none}
-.mg-hud b{display:block;font-size:16px;letter-spacing:.3px}
-.mg-hud span{color:var(--muted,#9a93b5);font-size:11px;font-variant-numeric:tabular-nums}
-.mg-bar{position:absolute;right:10px;top:10px;display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(16,10,30,.62);border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(8px)}
+/* Top bar: HUD (left, ellipsizes) + controls (right, fixed) share one flex row so they never overlap. */
+.mg-topbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:flex-start;gap:8px;padding:10px 10px 0 14px;pointer-events:none}
+.mg-hud{flex:1 1 auto;min-width:0;pointer-events:none}
+.mg-hud b{display:block;font-size:16px;letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-hud span{display:block;color:var(--muted,#9a93b5);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-bar{flex:none;display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(16,10,30,.62);border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(8px);pointer-events:auto;max-width:100%}
 .mg-bar button,.mg-bar select{padding:3px 8px;font-size:11px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--muted,#9a93b5);cursor:pointer}
 .mg-bar button.on{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border-color:rgba(255,255,255,.14)}
 .mg-bar select{background:rgba(255,255,255,.06);color:#fff;border-color:rgba(255,255,255,.1)}
-.mg-cap{position:absolute;left:14px;bottom:10px;right:14px;font-size:10.5px;color:var(--muted,#9a93b5);pointer-events:none;background:rgba(10,7,20,.5);padding:4px 8px;border-radius:7px;max-width:max-content}
-.mg-leg{position:absolute;left:14px;bottom:40px;display:flex;gap:12px;font-size:10.5px;color:var(--muted,#9a93b5);pointer-events:none}
+/* Honesty caption: its OWN band BELOW the stage — on-canvas text never enters it. */
+.mg-cap{flex:none;font-size:10.5px;line-height:1.35;color:var(--muted,#9a93b5);background:rgba(10,7,20,.55);padding:5px 12px;border-top:1px solid rgba(255,255,255,.07)}
+/* Legend: top band under the HUD, clear of the bottom timeline the canvas draws. */
+.mg-leg{position:absolute;left:14px;top:54px;display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10.5px;color:var(--muted,#9a93b5);background:rgba(10,7,20,.5);padding:2px 7px;border-radius:7px;pointer-events:none;max-width:calc(100% - 24px)}
 .mg-leg i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:-1px}
-.mg-side{width:320px;flex:none;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,.07);background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01));min-height:0}
-.mg-sec{padding:9px 11px;border-bottom:1px solid rgba(255,255,255,.06)}
+/* Cramped stage: fold the HUD (narrow) and decorative legend (short) so they never collide
+   with the control bar or the bottom timeline. Window title still names the panel. */
+@container (max-width:300px){.mg-hud{display:none}}
+@container (max-height:170px){.mg-leg{display:none}}
+.mg-side{width:320px;max-width:60%;flex:none;display:flex;flex-direction:column;border-left:1px solid rgba(255,255,255,.07);background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01));min-height:0;overflow:hidden}
+.mg-sec{flex:none;padding:9px 11px;border-bottom:1px solid rgba(255,255,255,.06)}
 .mg-seg{display:inline-flex;border:1px solid rgba(255,255,255,.12);border-radius:8px;overflow:hidden}
 .mg-seg button{background:transparent;border:0;color:inherit;padding:4px 10px;cursor:pointer;opacity:.7;font:inherit}
 .mg-seg button.on{background:rgba(124,92,255,.28);opacity:1;font-weight:600}
@@ -138,7 +152,8 @@ const CSS = `
 .mg-row2 i{width:8px;height:8px;border-radius:50%}
 .mg-bars{height:6px;border-radius:4px;background:rgba(255,255,255,.06);overflow:hidden;display:flex}
 .mg-bars u{display:block;height:100%}
-.mg-list{flex:1;overflow:auto;padding:4px 10px 8px;min-height:0}
+.mg-scroll{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column}
+.mg-list{flex:1 1 auto;padding:4px 10px 8px;min-height:0}
 .mg-t{display:grid;grid-template-columns:54px 1fr auto;gap:6px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);font-variant-numeric:tabular-nums;animation:mgIn .35s ease}
 .mg-t time{color:var(--muted,#9a93b5);font-size:10.5px}
 .mg-t a{color:inherit;text-decoration:none}.mg-t a:hover{text-decoration:underline}
@@ -146,7 +161,22 @@ const CSS = `
 .mg-empty{padding:16px 6px;color:var(--muted,#9a93b5);text-align:center}
 .mg-hd{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px}
 .mg-hd small{color:var(--muted,#9a93b5)}
-.mg-foot{padding:6px 10px;font-size:10px;color:var(--muted,#9a93b5);border-top:1px solid rgba(255,255,255,.06)}
+.mg-foot{flex:none;padding:6px 10px;font-size:10px;line-height:1.35;color:var(--muted,#9a93b5);border-top:1px solid rgba(255,255,255,.06)}
+/* Top 5 · verified-contract swaps */
+.mg-top{display:flex;flex-direction:column;gap:2px}
+.mg-vnote{font-size:10px;color:var(--muted,#9a93b5);margin:-1px 0 4px}
+.mg-tv{display:grid;grid-template-columns:50px 1fr auto;gap:6px;align-items:center;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05);font-variant-numeric:tabular-nums;text-decoration:none;color:inherit}
+.mg-tv:last-child{border-bottom:0}
+.mg-tv time{color:var(--muted,#9a93b5);font-size:10px}
+.mg-tv a,.mg-tv.mg-tvlink:hover{text-decoration:none}
+a.mg-tv:hover{background:rgba(255,255,255,.05)}
+.mg-tv .mg-sym{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg-rank{display:inline-block;min-width:13px;color:var(--muted,#9a93b5);font-size:10px}
+.mg-vflag{font-size:9.5px;margin-left:3px;opacity:.9}
+.mg-vflag.ok{color:${BUY}}.mg-vflag.no{color:${SELL}}.mg-vflag.chk{color:var(--muted,#9a93b5)}
+/* Long window title must ellipsize and never ride over the control buttons. */
+.mini-win[data-key="coin-globe"] .mini-name{min-width:0;flex:1 1 auto}
+.mini-win[data-key="coin-globe"] .mini-title button{flex:0 0 auto}
 @keyframes mgIn{from{opacity:0;transform:translateX(6px)}to{opacity:1;transform:none}}
 `;
 
@@ -160,17 +190,20 @@ function build(body: HTMLElement): () => void {
     }
   };
 
-  body.innerHTML = `<div class="mg"><div class="mg-stage"><canvas></canvas>
-<div class="mg-hud"><b>Meme-coin flow</b><span data-k="sub">live on-chain swaps</span></div>
-<div class="mg-bar"><button data-mode="globe" title="3D globe">Globe</button><button data-mode="map" title="Flat world map">Map</button><button data-act="spin" title="Auto-rotate">Spin</button><label style="align-self:center;color:var(--muted);font-size:10px;padding:0 2px 0 6px">Min</label><select data-k="min" title="Hide swaps below this size">${MINS.map((v) => `<option value="${v}">${v ? usd(v) : 'All'}</option>`).join('')}</select></div>
-<div class="mg-leg"><span><i style="background:${BUY}"></i>Buy</span><span><i style="background:${SELL}"></i>Sell</span><span>● = blockchain node</span></div>
+  body.innerHTML = `<div class="mg"><div class="mg-stagecol"><div class="mg-stage"><canvas></canvas>
+<div class="mg-topbar"><div class="mg-hud"><b>Meme-coin flow</b><span data-k="sub">live on-chain swaps</span></div>
+<div class="mg-bar"><button data-mode="globe" title="3D globe">Globe</button><button data-mode="map" title="Flat world map">Map</button><button data-act="spin" title="Auto-rotate">Spin</button><label style="align-self:center;color:var(--muted);font-size:10px;padding:0 2px 0 6px">Min</label><select data-k="min" title="Hide swaps below this size">${MINS.map((v) => `<option value="${v}">${v ? usd(v) : 'All'}</option>`).join('')}</select></div></div>
+<div class="mg-leg"><span><i style="background:${BUY}"></i>Buy</span><span><i style="background:${SELL}"></i>Sell</span><span>● = blockchain node</span></div></div>
 <div class="mg-cap">⚠ ${esc(CAPTION)}</div></div>
 <div class="mg-side">
+<div class="mg-scroll">
 <div class="mg-sec"><div class="mg-hd"><b>Coins</b><span class="mg-seg"><button data-src="auto" title="Coins you track + the last coin you opened">Auto</button><button data-src="manual" title="Pick coins by address">Manual</button></span></div>
 <div data-k="coinctl"></div><div class="mg-chips" data-k="chips"></div></div>
 <div class="mg-sec"><div class="mg-kpis" data-k="kpis"></div></div>
+<div class="mg-sec"><div class="mg-hd"><b>Top 5 · verified contracts</b><small>5 min</small></div><div class="mg-vnote">Largest swaps whose token contract passed the on-chain verification scan — verified-contract coins only.</div><div class="mg-top" data-k="top5"></div></div>
 <div class="mg-sec"><div class="mg-hd"><b>By chain</b><small>5 min</small></div><div data-k="chains"></div></div>
-<div class="mg-list"><div class="mg-hd"><b>Recent swaps</b><small>click → explorer</small></div><div data-k="tape"></div></div>
+<div class="mg-list"><div class="mg-hd"><b>Recent swaps</b><small>all tracked · click → explorer</small></div><div data-k="tape"></div></div>
+</div>
 <div class="mg-foot">GeckoTerminal on-chain trades · polled ~8 s · dedup by tx · not financial advice</div></div></div>`;
 
   const winEl = body.closest<HTMLElement>('.mini-win');
@@ -193,6 +226,31 @@ function build(body: HTMLElement): () => void {
     let a = anchors.get(k);
     if (!a) ((a = coinAnchor(c)), anchors.set(k, a));
     return a;
+  };
+
+  // ── Contract verification (resolved ONCE per token via the shared explorer scan, then cached) ──
+  type VState = 'checking' | 'verified' | 'unverified';
+  const verifyCache = new Map<string, { state: VState; reason: string }>();
+  const vstate = (c: { chainId: string; address: string }): VState => verifyCache.get(tokenKey(c.chainId, c.address))?.state ?? 'checking';
+  const isCoinVerified = (c: { chainId: string; address: string }): boolean => vstate(c) === 'verified';
+  /** Kick off (once) the same on-chain verification the Auto-entry scanner uses: scanExplorer → interpretVerification. */
+  const resolveVerification = (coin: MemeCoin): void => {
+    const key = tokenKey(coin.chainId, coin.address);
+    if (verifyCache.has(key)) return;
+    verifyCache.set(key, { state: 'checking', reason: 'Scanning the contract on its chain explorer…' });
+    void scanExplorer(coin.address, { chainId: coin.chainId })
+      .then((rep) => {
+        const v = interpretVerification(rep);
+        verifyCache.set(key, { state: v.verified ? 'verified' : 'unverified', reason: v.reason });
+      })
+      .catch((e) => verifyCache.set(key, { state: 'unverified', reason: `Verification scan failed: ${e instanceof Error ? e.message : String(e)}` }))
+      .finally(() => renderPanel());
+  };
+  const vflag = (c: { chainId: string; address: string }): string => {
+    const s = verifyCache.get(tokenKey(c.chainId, c.address));
+    if (!s || s.state === 'checking') return `<span class="mg-vflag chk" title="Scanning the contract on its chain explorer…">verifying…</span>`;
+    if (s.state === 'verified') return `<span class="mg-vflag ok" title="${esc(s.reason)}">✓ verified</span>`;
+    return `<span class="mg-vflag no" title="${esc(s.reason)}">✗ unverified</span>`;
   };
 
   const onTrade = (t: MemeTrade) => {
@@ -225,6 +283,7 @@ function build(body: HTMLElement): () => void {
     if (my !== reloadToken) return; // superseded
     coins = resolved;
     anchors.clear();
+    for (const c of coins) resolveVerification(c); // resolve each tracked coin's contract verification once (cached)
     stream = new MemeFlowStream(coins, { minUsd: cfg.minUsd, onTrade });
     stream.start(8_000);
     $('sub').textContent = coins.length ? `${coins.length} coin${coins.length === 1 ? '' : 's'} · live` : 'no pools found';
@@ -470,13 +529,33 @@ function build(body: HTMLElement): () => void {
       ? list.map((c) => {
           const t = byCoin.get(`${c.chainId}:${c.address.toLowerCase()}`);
           const v = t ? t.buy + t.sell : 0;
-          return `<span class="mg-chip" data-open="${esc(c.chainId)}|${esc(c.address)}" title="${esc(c.symbol || short(c.address))} on ${esc(chainOf(c.chainId).label)}${t ? ` · ${usd(v)} in ${t.n} swaps (5 min)` : ''} · click to open in the Coin scanner"><i style="width:7px;height:7px;border-radius:50%;background:${chainNode(c.chainId).color};display:inline-block"></i><b>${esc(c.symbol || short(c.address))}</b> <span style="color:var(--muted);font-size:10px">${v ? usd(v) : esc(chainOf(c.chainId).label)}</span>${cfg.source === 'manual' ? `<u data-rm="${esc(c.chainId)}|${esc(c.address)}" title="Remove">✕</u>` : ''}</span>`;
+          return `<span class="mg-chip" data-open="${esc(c.chainId)}|${esc(c.address)}" title="${esc(c.symbol || short(c.address))} on ${esc(chainOf(c.chainId).label)}${t ? ` · ${usd(v)} in ${t.n} swaps (5 min)` : ''} · click to open in the Coin scanner"><i style="width:7px;height:7px;border-radius:50%;background:${chainNode(c.chainId).color};display:inline-block"></i><b>${esc(c.symbol || short(c.address))}</b> <span style="color:var(--muted);font-size:10px">${v ? usd(v) : esc(chainOf(c.chainId).label)}</span>${vflag(c)}${cfg.source === 'manual' ? `<u data-rm="${esc(c.chainId)}|${esc(c.address)}" title="Remove">✕</u>` : ''}</span>`;
         }).join('')
       : '<span style="font-size:11px;color:var(--muted)">No coins yet.</span>';
   };
 
+  const renderTop5 = () => {
+    const el = $('top5');
+    const top = topVerifiedSwaps(stream?.trades ?? [], isCoinVerified, 5, { windowMs: VERIFY_WINDOW_MS });
+    if (top.length) {
+      el.innerHTML = top
+        .map((t, i) => {
+          const u = txUrl(t.chainId, t.txHash);
+          const inner = `<time>${hhmmss(t.ts)}</time><span class="mg-sym"><span class="mg-rank">#${i + 1}</span><b style="color:${chainNode(t.chainId).color}">${esc(t.symbol || short(t.address))}</b> <span class="${t.kind === 'buy' ? 'mg-b' : 'mg-s'}">${t.kind === 'buy' ? 'BUY' : 'SELL'}</span> <span style="color:var(--muted)">${esc(short(t.wallet))}</span></span><b class="${t.kind === 'buy' ? 'mg-b' : 'mg-s'}">${usd(t.usd)}</b>`;
+          return u ? `<a class="mg-tv" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="Open this tx on the chain explorer">${inner}</a>` : `<div class="mg-tv">${inner}</div>`;
+        })
+        .join('');
+      return;
+    }
+    const tracked = cfg.source === 'manual' ? cfg.manual : coins;
+    const anyChecking = tracked.some((c) => vstate(c) === 'checking');
+    const anyVerified = tracked.some((c) => vstate(c) === 'verified');
+    el.innerHTML = `<div class="mg-empty">${anyChecking && !anyVerified ? 'Checking contracts…' : 'No verified-contract swaps yet'}</div>`;
+  };
+
   const renderPanel = () => {
     renderChips();
+    renderTop5();
     const byChain = totalsByChain(stream?.trades ?? []);
     let buy = 0, sell = 0, n = 0;
     for (const t of byChain.values()) { buy += t.buy; sell += t.sell; n += t.n; }

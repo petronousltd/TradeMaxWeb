@@ -5,7 +5,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const NAMES = new Set(['finnhubKey', 'alpacaKey', 'alpacaSecret', 'dextoolsKey', 'birdeyeKey', 'bitqueryKey', 'etherscanKey', 'solscanKey']);
+// 'coinHotEvmKey' / 'coinHotSolKey' are the trading-only hot-wallet private keys for unattended auto-sign: encrypted
+// with the OS keychain like every other secret here, never written in plain text and never logged.
+const NAMES = new Set(['finnhubKey', 'alpacaKey', 'alpacaSecret', 'dextoolsKey', 'birdeyeKey', 'bitqueryKey', 'etherscanKey', 'solscanKey', 'coinHotEvmKey', 'coinHotSolKey']);
 const MAX_LEN = 512;
 
 /**

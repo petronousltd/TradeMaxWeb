@@ -4,7 +4,7 @@
  * open, so every 'trademax:coin-trade-done' fill (paper or real) is recorded.
  * Read-only towards the chain: nothing here trades, signs or connects a wallet.
  */
-import { cachedScan, dexTokenPairs } from '../coin/api';
+import { cachedScan, dexTokens, dexTokenPairs } from '../coin/api';
 import { chainOf } from '../coin/chains';
 import {
   BUFFER_KEY,
@@ -19,6 +19,7 @@ import {
   JOURNAL_KEY,
   listen,
   MISTAKES,
+  openPnl,
   scoreBucket,
   snapshotContext,
   stats,
@@ -230,13 +231,21 @@ function build(body: HTMLElement, initial: Tab): () => void {
     const ts = filterTrips(j.trips(), v.f).slice().reverse();
     if (!ts.length) return `<div class="cj-card cj-empty">No ${v.f.mode} round trips match the filters.</div>`;
     const sel = ts.find((t) => t.id === v.sel);
-    const rows = ts.slice(0, 400).map(
-      (t) => `<tr data-trip="${esc(t.id)}"${t.id === v.sel ? ' class="sel"' : ''}><td>${when(t.openedAt)}</td><td><a class="cj-a" data-open="${esc(t.chainId)}|${esc(t.address)}" title="Open ${esc(t.symbol)} in the Coin drawer">${esc(t.symbol)}</a></td><td>${esc(chainOf(t.chainId).label)}</td>
+    const rows = ts.slice(0, 400).map((t) => {
+      // Open trips are marked to the live price (realized so far + unrealized on tokens still held).
+      const live = t.status === 'open' ? openPnl(t, livePx.get(pxKey(t.chainId, t.address))) : undefined;
+      const marked = !!live && live.mark !== undefined;
+      const plUsd = marked ? live!.totalUsd : t.pnlUsd;
+      const plPct = marked ? live!.totalPct : t.pnlPct;
+      const show = t.qtySold > 0 || marked;
+      const plTip = marked ? `Live: realized ${usd(t.pnlUsd, true)} + unrealized ${usd(live!.unrealizedUsd, true)} on ${qtyF(t.qtyOpen)} held @ ${price(live!.mark)} (value ${usd(live!.valueUsd)})` : '';
+      const dot = marked ? ' <span title="Marked to the live price" style="color:#3ee0a8">●</span>' : '';
+      return `<tr data-trip="${esc(t.id)}"${t.id === v.sel ? ' class="sel"' : ''}><td>${when(t.openedAt)}</td><td><a class="cj-a" data-open="${esc(t.chainId)}|${esc(t.address)}" title="Open ${esc(t.symbol)} in the Coin drawer">${esc(t.symbol)}</a></td><td>${esc(chainOf(t.chainId).label)}</td>
 <td>${price(t.avgEntry)}</td><td>${price(t.avgExit)}</td><td title="${qtyF(t.qtyBought)} tokens">${usd(t.cost)}</td><td>${dur(t.holdMs)}</td>
-<td class="${cls(t.pnlUsd)}">${t.qtySold ? usd(t.pnlUsd, true) : '–'}</td><td class="${cls(t.pnlUsd)}">${t.qtySold ? pct(t.pnlPct) : '–'}</td><td>${usd(t.feesUsd)}${t.taxPct ? ` / ${pct(t.taxPct, false)}` : ''}</td>
+<td class="${cls(plUsd)}" title="${esc(plTip)}">${show ? usd(plUsd, true) : '–'}${dot}</td><td class="${cls(plUsd)}">${show ? pct(plPct) : '–'}</td><td>${usd(t.feesUsd)}${t.taxPct ? ` / ${pct(t.taxPct, false)}` : ''}</td>
 <td>${t.r !== undefined ? `${t.r >= 0 ? '+' : ''}${t.r.toFixed(2)}R` : '–'}</td><td title="${esc(t.reasons.join(' → '))}">${t.status === 'open' ? `<span class="cj-chip" title="${qtyF(t.qtyOpen)} tokens still held">open</span>` : esc(exitGroup(t.exitReason))}</td><td>${verdictChip(t)}</td>
-<td title="Momentum / hold / pump score at entry (0–100)">${t.ctx ? `${t.ctx.momentum ?? '–'} / ${t.ctx.hold ?? '–'} / ${t.ctx.pump ?? '–'}` : '–'}</td><td>${t.unmatched ? '<span class="cj-chip" title="A sell exceeded the tokens the journal saw bought: cost basis incomplete, left out of the stats">partial</span>' : ''}${t.note?.notes || t.note?.tags.length ? ' 📝' : ''}</td></tr>`,
-    );
+<td title="Momentum / hold / pump score at entry (0–100)">${t.ctx ? `${t.ctx.momentum ?? '–'} / ${t.ctx.hold ?? '–'} / ${t.ctx.pump ?? '–'}` : '–'}</td><td>${t.unmatched ? '<span class="cj-chip" title="A sell exceeded the tokens the journal saw bought: cost basis incomplete, left out of the stats">partial</span>' : ''}${t.note?.notes || t.note?.tags.length ? ' 📝' : ''}</td></tr>`;
+    });
     return `<div class="cj-card"><table class="cj-t"><thead><tr>
 <th title="First buy (local)">Opened</th><th>Token</th><th>Chain</th><th title="Quantity-weighted average buy price">Entry</th><th title="Quantity-weighted average sell price">Exit</th><th title="USD spent on buys">Size</th><th title="First buy to last sell (open: until now)">Hold</th>
 <th title="Realized P/L, USD. Uses the trading helper's realized P/L when every sell reports it, else proceeds − FIFO cost (real: − gas fees). Open trips: realized part so far.">P/L $</th><th title="P/L ÷ cost of the quantity sold">P/L %</th><th title="Fees (USD) / highest token tax seen">Fees / tax</th><th title="R multiple: P/L ÷ ((entry − stop) × qty); only when a stop is known — set it in the editor">R</th>
@@ -468,6 +477,27 @@ ${cb('regime', 'Include the market regime', 'CoinGecko majors + meme sectors (ca
     }
   };
 
+  // Live mark-to-market: latest price per open-trip token, so the P/L reflects profit in real time.
+  const livePx = new Map<string, number>(); // 'chainId|address(lower)' → price USD
+  const pxKey = (chainId: string, address: string) => `${chainId}|${address.toLowerCase()}`;
+  let pollBusy = false;
+  const pollPrices = async () => {
+    if (pollBusy) return;
+    const open = j.trips().filter((t) => t.status === 'open' && t.qtyOpen > 0);
+    const refs = [...new Map(open.map((t) => [pxKey(t.chainId, t.address), { chainId: t.chainId, address: t.address }])).values()];
+    if (!refs.length) return;
+    pollBusy = true;
+    try {
+      const pairs = await dexTokens(refs);
+      for (const p of pairs) if (Number.isFinite(p.priceUsd) && p.priceUsd > 0) livePx.set(pxKey(p.chainId, p.address), p.priceUsd);
+      refresh();
+    } catch {
+      /* keep the last known prices */
+    } finally {
+      pollBusy = false;
+    }
+  };
+
   // Re-render on journal changes, but never under the user's cursor (an edit field with focus).
   const refresh = () => {
     const a = document.activeElement;
@@ -484,12 +514,18 @@ ${cb('regime', 'Include the market regime', 'CoinGecko majors + meme sectors (ca
   const tick = setInterval(() => {
     if (v.tab === 'trips') refresh(); // open trips' hold time
   }, 60_000);
+  // Poll live prices for open positions so the journal shows profit in real time.
+  const pxTick = setInterval(() => {
+    if (v.tab === 'trips' || v.tab === 'stats') void pollPrices();
+  }, 20_000);
+  void pollPrices();
   render();
   return () => {
     off();
     ro?.disconnect();
     builds.delete(refresh);
     clearInterval(tick);
+    clearInterval(pxTick);
     root.removeEventListener('click', onClick);
     root.removeEventListener('change', onChange);
     root.remove();

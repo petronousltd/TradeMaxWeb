@@ -483,6 +483,22 @@ export function stats(trips: readonly RoundTrip[]): Stats {
   };
 }
 
+/**
+ * Live mark-to-market of an OPEN trip at the current price: realized P/L so far plus the unrealized
+ * P/L on the tokens still held. Pure — the caller supplies the latest price. For a closed trip (or no
+ * price) it just echoes the realized P/L so the UI can use one path for both.
+ */
+export function openPnl(t: RoundTrip, price: number | undefined): { mark?: number; valueUsd: number; unrealizedUsd: number; totalUsd: number; totalPct: number } {
+  if (price === undefined || !Number.isFinite(price) || price < 0 || t.qtyOpen <= 0) {
+    return { mark: Number.isFinite(price as number) ? price : undefined, valueUsd: 0, unrealizedUsd: 0, totalUsd: t.pnlUsd, totalPct: t.pnlPct };
+  }
+  const valueUsd = price * t.qtyOpen;
+  const unrealizedUsd = (price - t.avgEntry) * t.qtyOpen;
+  const totalUsd = t.pnlUsd + unrealizedUsd;
+  const totalPct = t.cost > 0 ? (totalUsd / t.cost) * 100 : 0;
+  return { mark: price, valueUsd, unrealizedUsd, totalUsd, totalPct };
+}
+
 /** Cumulative realized P/L by close time. */
 export function equityCurve(trips: readonly RoundTrip[]): Array<{ ts: number; eq: number }> {
   let eq = 0;

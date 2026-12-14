@@ -42,7 +42,7 @@ function defaultDispatch(keys: string[]): void {
 }
 
 /** Never mirrored: live-trading locks / limits / audit and the desktop auto-trade engine (not part of the web build). */
-export const SYNC_EXCLUDE: RegExp[] = [/^trademax\.live\./, /^trademax\.autotrade/, /^trademax\.web\./];
+export const SYNC_EXCLUDE: RegExp[] = [/^trademax\.live\./, /^trademax\.autotrade/, /^trademax\.web\./, /^trademax\.coin\.hot/];
 export const syncable = (key: string): boolean => !SYNC_EXCLUDE.some((r) => r.test(key));
 
 export interface StateSnapshot {

@@ -7,6 +7,15 @@
 export type CoinKeyName = 'dextoolsKey' | 'birdeyeKey' | 'bitqueryKey' | 'etherscanKey' | 'solscanKey';
 export const COIN_KEYS: readonly CoinKeyName[] = ['dextoolsKey', 'birdeyeKey', 'bitqueryKey', 'etherscanKey', 'solscanKey'];
 
+/**
+ * Trading-only HOT-WALLET private keys for unattended auto-sign (src/coin/hotWallet.ts). Unlike the API keys above
+ * they are NEVER written to localStorage — on the desktop app they live in the OS-keychain-encrypted vault
+ * (electron/secretVault.cjs); in the browser build, where there is no encrypted vault, they are held in memory for
+ * this session only and must be re-loaded each session. They are never logged and never mirrored to the server.
+ */
+export type HotKeyName = 'coinHotEvmKey' | 'coinHotSolKey';
+export const HOT_KEYS: readonly HotKeyName[] = ['coinHotEvmKey', 'coinHotSolKey'];
+
 interface Vault {
   secretGet(name: string): Promise<string>;
   secretSet(name: string, value: string): Promise<{ ok: boolean }>;
@@ -73,6 +82,47 @@ export async function setCoinKey(n: CoinKeyName, value: string): Promise<void> {
   } catch {
     /* storage unavailable */
   }
+}
+
+// ── Hot-wallet keys (vault on desktop, memory-only on web; never localStorage) ──
+
+/** Whether an OS-encrypted vault is available (desktop app). In the browser build hot keys are memory-only. */
+export const hasSecretVault = (): boolean => !!vault();
+
+const hotMem: Record<HotKeyName, string> = { coinHotEvmKey: '', coinHotSolKey: '' };
+
+/** Reads a hot-wallet key (from the encrypted vault on desktop, else this session's memory). */
+export async function getHotKey(n: HotKeyName): Promise<string> {
+  const v = vault();
+  if (v) {
+    try {
+      return (await v.secretGet(n)) || '';
+    } catch {
+      return '';
+    }
+  }
+  return hotMem[n];
+}
+
+/** Stores a hot-wallet key: encrypted on disk when the vault is available, else in memory only. Empty clears it. */
+export async function setHotKey(n: HotKeyName, value: string): Promise<'encrypted' | 'session' | 'none'> {
+  const v = value.trim();
+  const vt = vault();
+  if (vt) {
+    try {
+      const r = await vt.secretSet(n, v);
+      if (r?.ok) return v ? 'encrypted' : 'none';
+    } catch {
+      /* fall through to memory */
+    }
+  }
+  hotMem[n] = v;
+  return v ? 'session' : 'none';
+}
+
+export async function clearHotKey(n: HotKeyName): Promise<void> {
+  hotMem[n] = '';
+  await setHotKey(n, '');
 }
 
 // DEXTools shorthands (older call sites).
