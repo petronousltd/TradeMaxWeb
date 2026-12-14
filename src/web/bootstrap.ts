@@ -7,6 +7,7 @@
  *  4. tabs push their changes back; automatic alerts are left to the server's alert engine while it runs.
  */
 import { createWebIpc, WebIpc } from './ipc';
+import { createStreamTracker } from './streamTracker';
 import { setIpc } from './electronShim';
 import { applyRemoteState, AuthRequired, pullState, startPush } from './stateSync';
 import type { ServerMsg } from './wire';
@@ -25,7 +26,6 @@ export interface TradeMaxWeb {
 /** Desktop-only parts of window.trademaxDesktop that have no meaning on a server (the app shows its browser fallback). */
 export const DESKTOP_ONLY = ['browser', 'onMt5', 'onMt5Conn', 'mt5Send', 'mt5Status', 'bridges', 'dtcPublish', 'dtcStatus', 'tvSignals', 'tvWebhook'] as const;
 /** Channels whose server-side state (open feeds / files) belongs to this page's socket. */
-const STATEFUL = new Set(['ccxt-start', 'vendor-open', 'rec-open']);
 
 const me = async (): Promise<unknown> => {
   try {
@@ -188,17 +188,24 @@ export async function bootWeb(): Promise<void> {
     if (e instanceof AuthRequired) toLogin();
     console.warn('TradeMax server state:', e instanceof Error ? e.message : e);
   }
-  let usedStateful = false;
+  // Server-side streams this page opened: re-opened after a reconnect (no page reload).
+  const streams = createStreamTracker();
   let status: WebStatus = { role, worker: false };
   const cbs = new Set<(s: WebStatus) => void>();
   const ws = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}api/ipc`;
   const raw = createWebIpc({
     url: ws,
     onAuthLost: toLogin,
-    // The server stopped this page's feeds when the socket dropped: start them again the way the app does at load.
-    onReconnect: () => usedStateful && location.reload(),
+    // The server stopped this page's feeds when the socket dropped: re-open just those streams (same ids, so the
+    // feeds' listeners keep matching) instead of reloading the whole page.
+    onReconnect: () => {
+      for (const [ch, args] of streams.open()) raw.invoke(ch, ...args).catch((e: unknown) => console.warn(`re-open ${ch} after reconnect:`, e instanceof Error ? e.message : e));
+    },
   });
-  const ipc: WebIpc = Object.assign(Object.create(raw) as WebIpc, { invoke: (ch: string, ...a: unknown[]) => ((usedStateful ||= STATEFUL.has(ch)), raw.invoke(ch, ...a)) });
+  const ipc: WebIpc = Object.assign(Object.create(raw) as WebIpc, {
+    invoke: (ch: string, ...a: unknown[]) => (streams.invoked(ch, a), raw.invoke(ch, ...a)),
+    send: (ch: string, ...a: unknown[]) => (streams.sent(ch, a), raw.send(ch, ...a)),
+  });
   // Another tab / device (or the Notifications panel there) changed the workspace: follow it live.
   raw.on('tm-state', (_e, p) => void applyRemoteState(localStorage, (p ?? {}) as { set?: Record<string, string>; del?: string[] }));
   raw.onServer((m: ServerMsg) => {
