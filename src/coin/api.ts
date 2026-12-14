@@ -292,7 +292,7 @@ export async function deepScan(pair: Pick<TokenPair, 'chainId' | 'address'>, opt
     const plan = opt.dextoolsPlan || 'trial';
     job(
       'DEXTools',
-      getJson(`https://public-api.dextools.io/${plan}/v2/token/${c.dextools}/${encodeURIComponent(a)}/audit`, SEC_TTL, { headers: { 'X-API-KEY': opt.dextoolsKey }, cacheKey: `dextools:${c.dextools}:${a}` }).then(parseDextoolsAudit),
+      getJson(`https://public-api.dextools.io/${plan}/v2/token/${c.dextools}/${encodeURIComponent(a)}/audit`, SEC_TTL, { headers: { 'X-API-KEY': opt.dextoolsKey }, cacheKey: `dextools:${plan}:${c.dextools}:${a}` }).then(parseDextoolsAudit),
     );
   }
   let traders: DeepScan['traders'];
@@ -361,6 +361,6 @@ export async function deepScan(pair: Pick<TokenPair, 'chainId' | 'address'>, opt
 export async function dextoolsInfo(chainId: string, address: string, key: string, plan = 'trial'): Promise<Record<string, unknown> | undefined> {
   const slug = chainOf(chainId).dextools;
   if (!slug || !key) return undefined;
-  const raw = (await getJson(`https://public-api.dextools.io/${plan}/v2/token/${slug}/${encodeURIComponent(address)}/info`, SEC_TTL, { headers: { 'X-API-KEY': key }, cacheKey: `dextools-info:${slug}:${address}` })) as { data?: Record<string, unknown> } | null;
+  const raw = (await getJson(`https://public-api.dextools.io/${plan}/v2/token/${slug}/${encodeURIComponent(address)}/info`, SEC_TTL, { headers: { 'X-API-KEY': key }, cacheKey: `dextools-info:${plan}:${slug}:${address}` })) as { data?: Record<string, unknown> } | null;
   return raw?.data;
 }

@@ -21,6 +21,7 @@ export const PERSONAL_KEYS: RegExp[] = [
   /^trademax\.drawalerts/,
   /^trademax\.drawings\.(?!templates|prefs|defaults)/,
   /^trademax\.journal/,
+  /^trademax\.coin\./, // Coin tab: watchlist, paper wallet, real-trade positions and rules, journal (per user)
   /^trademax\.notifyOut/,
   /^trademax\.setups\.(history|notify|muted|watchlist|prop)/,
   /^trademax\.paperLedger/,

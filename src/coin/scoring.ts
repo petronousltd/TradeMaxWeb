@@ -154,6 +154,8 @@ export function safetyScore({ pair, sec, code, evm }: SafetyInput): SafetyResult
     if (sec.mintable && live) gate('Owner / mint authority can mint new supply');
     if (sec.blacklist && live) gate('Owner can blacklist wallets');
     if (sec.freezeAuthority) gate('Freeze authority can freeze holder accounts');
+    // Not gated by `live`: like freezeAuthority this is an independent authority (Solana
+    // balance_mutable_authority survives a mint renounce), so it stays a gate regardless of renounce.
     if (sec.ownerChangeBalance) gate('Owner can change balances');
     if (sec.hiddenOwner) add('Hidden owner', -20, 'Control is kept by an address that is not the visible owner.');
     if (sec.canTakeBackOwnership) add('Can take back ownership', -25, 'A renounce can be reversed.');

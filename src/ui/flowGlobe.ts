@@ -927,6 +927,14 @@ function build(body: HTMLElement): () => void {
     if (e.key === 'Enter' && (e.target as HTMLElement).dataset.k === 'addsym') (body.querySelector('[data-act="addsym"]') as HTMLElement).click();
   };
   body.addEventListener('keydown', onKey);
+  const onMode = (e: Event) => {
+    const m = (e as CustomEvent<{ mode?: string }>).detail?.mode;
+    if (m !== 'globe' && m !== 'map') return;
+    cfg.mode = m;
+    save();
+    renderControls();
+  };
+  document.addEventListener('trademax:flow-mode', onMode);
   connect();
   renderControls();
   renderPanel();
@@ -936,6 +944,7 @@ function build(body: HTMLElement): () => void {
     body.removeEventListener('click', onClick);
     body.removeEventListener('change', onChange);
     body.removeEventListener('keydown', onKey);
+    document.removeEventListener('trademax:flow-mode', onMode);
     hub?.stop();
     chain.stop();
   };
@@ -947,17 +956,30 @@ export function mountFlowGlobe(): void {
   document.head.append(st);
   document.dispatchEvent(new CustomEvent('trademax:mini-register', { detail: { key: 'flow-globe', title: '🌐 Global Flow', build } }));
   const open = () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'flow-globe' } }));
-  // The Stats ribbon pane is (re)built by statsMount: keep our group in it.
-  const pane = document.querySelector<HTMLElement>('[data-rpane="stats"]');
-  if (!pane) return;
-  const ensure = () => {
-    if (pane.querySelector('#fgBtn')) return;
-    const grp = document.createElement('div');
-    grp.className = 'rgroup';
-    grp.innerHTML = '<div class="rrow"><button class="rbig" id="fgBtn" title="Live globe or map of where orders trade: whales, liquidations, options, impulses, markets"><span>🌐</span>Flow Globe</button></div><div class="rcap">Global flow</div>';
-    grp.querySelector('#fgBtn')!.addEventListener('click', open);
-    pane.append(grp);
+  /** Open the window, optionally in globe or map mode. */
+  const openIn = (mode?: 'globe' | 'map') => {
+    open();
+    if (mode) setTimeout(() => document.dispatchEvent(new CustomEvent('trademax:flow-mode', { detail: { mode } })), 0);
   };
-  ensure();
-  new MutationObserver(ensure).observe(pane, { childList: true });
+  // The Stats and Coin ribbon panes are (re)built by their own mounts: keep our group in each.
+  const attach = (paneSel: string, id: string, html: string) => {
+    const pane = document.querySelector<HTMLElement>(paneSel);
+    if (!pane) return;
+    const ensure = () => {
+      if (pane.querySelector('#' + id)) return;
+      const grp = document.createElement('div');
+      grp.className = 'rgroup';
+      grp.id = id;
+      grp.innerHTML = html;
+      grp.addEventListener('click', (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLElement>('[data-fg]');
+        if (b) openIn(b.dataset.fg === 'map' ? 'map' : b.dataset.fg === 'globe' ? 'globe' : undefined);
+      });
+      pane.append(grp);
+    };
+    ensure();
+    new MutationObserver(ensure).observe(pane, { childList: true });
+  };
+  attach('[data-rpane="stats"]', 'fgGrpStats', '<div class="rrow"><button class="rbig" id="fgBtn" data-fg="open" title="Live globe or map of where orders trade: whales, liquidations, options, impulses, markets"><span>🌐</span>Flow Globe</button></div><div class="rcap">Global flow</div>');
+  attach('[data-rpane="coin"]', 'fgGrpCoin', '<div class="rrow"><button class="rbig" data-fg="globe" title="3D globe of live crypto order flow: coins you pick, money flow between exchanges, whales, liquidations, on-chain BTC"><span>🌐</span>Globe</button><button class="rbig" data-fg="map" title="World map view of the same live flow"><span>🗺</span>Map</button></div><div class="rcap">Global flow</div>');
 }

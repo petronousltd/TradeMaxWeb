@@ -127,7 +127,7 @@ const winRec = (o: unknown, f: (x: unknown) => number = num): Record<Win, number
 
 export const emptySecurity = (): Security => ({ sources: [], topHolders: [], lpHolders: [], inCex: [], risks: [], notes: [] });
 
-const DEAD = /^(0x0{40}|0x0{36}dead|0x000000000000000000000000000000000000dead|11111111111111111111111111111111|1nc1nerator11111111111111111111111111111111)$/i;
+const DEAD = /^(0x0{40}|0x0{36}dead|0xdead[0-9a-f]{36}|0x000000000000000000000000000000000000dead|11111111111111111111111111111111|1nc1nerator11111111111111111111111111111111)$/i;
 export const isBurnAddress = (a: string) => DEAD.test(a.trim());
 
 // ── DexScreener ────────────────────────────────────────────────────────────
@@ -222,7 +222,9 @@ export function bestPairs(pairs: readonly TokenPair[]): TokenPair[] {
   for (const p of pairs) {
     const k = `${p.chainId}:${p.address.toLowerCase()}`;
     const o = m.get(k);
-    if (!o || p.liquidityUsd > o.liquidityUsd) m.set(k, { ...p, boosts: Math.max(p.boosts, o?.boosts ?? 0) });
+    const boosts = Math.max(p.boosts, o?.boosts ?? 0);
+    if (!o || p.liquidityUsd > o.liquidityUsd) m.set(k, { ...p, boosts });
+    else if (boosts !== o.boosts) m.set(k, { ...o, boosts }); // keep the deeper pair but don't lose a boost seen on the shallower one
   }
   return [...m.values()];
 }
@@ -363,7 +365,9 @@ export function parseGoPlusEvm(raw: unknown): Partial<Security> | undefined {
     proxy: flag(r.is_proxy),
     mintable: flag(r.is_mintable),
     ownerAddress: owner || undefined,
-    ownerRenounced: r.owner_address === undefined ? undefined : !owner || isBurnAddress(owner),
+    // Only an explicit zero/dead owner means renounced. An empty / unreported owner_address is
+    // "unknown", not renounced — reporting it as renounced would wrongly treat live owner powers as dead.
+    ownerRenounced: owner ? isBurnAddress(owner) : undefined,
     ownerChangeBalance: flag(r.owner_change_balance),
     hiddenOwner: flag(r.hidden_owner),
     canTakeBackOwnership: flag(r.can_take_back_ownership),

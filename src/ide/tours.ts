@@ -5,7 +5,8 @@
  * control is missing (admin-only items, modules not loaded) are skipped. Honours prefers-reduced-motion.
  *
  * APP_TOUR is the quick tour of the whole app (Home → App tour, and offered once on first run via offerTourOnce);
- * the other TOURS are topic tours listed in IDE → App tour. Progress is remembered in localStorage.
+ * the other TOURS are topic tours listed in IDE → App tour. COIN_TOUR walks the Coin ribbon (Coin → Tour, offered once
+ * on the first Coin visit via offerCoinTourOnce). Progress is remembered in localStorage.
  * Styles live here (injected <style id="tour-style">), not in glass.css.
  */
 export interface TourStep {
@@ -17,6 +18,13 @@ export interface TourStep {
   tryIt?: boolean;
   /** Ribbon tab (data-rtab) to open first, e.g. for a control that sits in that tab's ⋯ More menu. */
   tab?: string;
+  /**
+   * Fallback: a ribbon group (.rgroup) whose caption (.rcap) starts with this text, in the step's tab pane. For groups
+   * added by modules that may not be loaded: the step is skipped when no such group exists.
+   */
+  cap?: string;
+  /** Runs before the control is looked up (e.g. opens the mini window that holds it). */
+  before?: () => void;
 }
 export interface Tour {
   id: string;
@@ -53,9 +61,40 @@ export const APP_TOUR: Tour = {
   ],
 };
 
+const openMini = (key: string) => () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
+
+/** The Coin tab: every ribbon group, then the scanner window. Groups of modules that are not loaded are skipped. */
+export const COIN_TOUR: Tour = {
+  id: 'coin',
+  title: 'Coin tab tour',
+  desc: 'The meme-coin desk: scanner, safety checks, analysis, paper and real trading.',
+  steps: [
+    { title: 'The Coin tab', text: 'A quick look at the meme-coin desk. → and ← step, Esc ends. Scores are screens, not financial advice.' },
+    { sel: '#cnGrpScan', cap: 'Scan', tab: 'coin', title: 'Scan', text: 'Scanner, Trending and New pairs: DEX tokens on every chain, ranked and safety-checked.' },
+    { sel: '#cnGrpCheck', cap: 'Deep check', tab: 'coin', title: 'Deep check', text: 'Token check runs every security provider on one address. Watchlist holds your starred tokens.' },
+    { sel: '#cnGrpSetup', cap: 'Setup', tab: 'coin', title: 'Setup', text: 'Optional API keys, scan depth, auto-refresh and live source status. Tour replays this walk-through.' },
+    { sel: '#fgGrpCoin', cap: 'Global flow', tab: 'coin', title: 'Global flow', text: 'Globe and Map: live crypto order flow, whales and liquidations around the world.' },
+    { sel: '[data-cx-group]', cap: 'Explorers', tab: 'coin', title: 'Explorers', text: 'Explorer scan, Deployer check and BTC lookup: what the chain itself says about a contract.' },
+    { sel: '#cpGroup', cap: 'Analysis', tab: 'coin', title: 'Analysis', text: 'Pump analysis, Exit planner, LP monitor and New pools. Estimates, not certainties.' },
+    { sel: '.rgroup:has(#cpPaperBtn)', cap: 'Paper', tab: 'coin', title: 'Paper', text: 'Practise with a virtual wallet, and Sell test: can a token be bought and sold?' },
+    { sel: '[data-whales]', cap: 'Whales', tab: 'coin', title: 'Whales', text: 'Track big wallets 24/7 and see which tokens several of them buy.' },
+    { sel: '#ctGroup', cap: 'Trade', tab: 'coin', title: 'Trade', text: 'Real swaps: connect a wallet, set limits and rules. Every trade needs your approval in the wallet.' },
+    { cap: 'Tools', tab: 'coin', title: 'Tools', text: 'Extra Coin utilities.' },
+    { cap: 'Journal', tab: 'coin', title: 'Journal', text: 'Your coin trades with notes and results, for review.' },
+    {
+      sel: '.mini-win[data-key="coin-scanner"] .cn-results',
+      before: openMini('coin-scanner'),
+      title: 'Scanner results',
+      text: 'The table ranks tokens; badges give the safety verdict; the two lists pick short-term and longer-hold candidates.',
+    },
+    { title: 'You’re set', text: 'Start with Scanner and check every token before you trade. Replay any time from Coin → Tour.' },
+  ],
+};
+
 /** Topic tours (IDE → App tour), the quick tour first. */
 export const TOURS: Tour[] = [
   APP_TOUR,
+  COIN_TOUR,
   {
     id: 'start',
     title: 'Getting started: data on the chart',
@@ -178,6 +217,10 @@ function markDone(id: string) {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sels = (s: TourStep) => (s.sel === undefined ? [] : Array.isArray(s.sel) ? s.sel : [s.sel]);
+/** True when a ribbon caption matches a step's `cap` (case-insensitive prefix, so "Trade · armed" matches "Trade"). */
+export const capMatches = (caption: string | null | undefined, cap: string) => (caption ?? '').trim().toLowerCase().startsWith(cap.trim().toLowerCase());
+/** Steps that point at a control (anything but a centred card). */
+const targeted = (s: TourStep) => s.sel !== undefined || s.cap !== undefined;
 const visible = (el: Element | null | undefined): el is HTMLElement => {
   if (!el) return false;
   const r = el.getBoundingClientRect();
@@ -197,7 +240,13 @@ function find(s: TourStep): HTMLElement | null {
     if (v) return v;
     any ??= els[0] ?? null;
   }
-  return any;
+  if (any || !s.cap) return any;
+  // Fallback: the ribbon group with that caption (in the step's tab pane first, then anywhere, e.g. a ⋯ More menu).
+  const cap = s.cap;
+  const scope = (s.tab && document.querySelector(`.rpane[data-rpane="${s.tab}"]`)) || document;
+  const groups = [...scope.querySelectorAll<HTMLElement>('.rgroup'), ...document.querySelectorAll<HTMLElement>('.rfit-menu .rgroup')];
+  const hits = groups.filter((g) => capMatches(g.querySelector(':scope > .rcap')?.textContent, cap));
+  return hits.find(visible) ?? hits[0] ?? null;
 }
 const clickRibbonTab = (id: string) => {
   const t = document.querySelector<HTMLElement>(`.rtab[data-rtab="${id}"]`);
@@ -280,7 +329,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
   ensureStyle();
   // Steps whose control does not exist at all (admin-only, module not loaded) are left out up front; a control
   // that exists but cannot be shown is skipped when reached.
-  const steps = tour.steps.filter((s) => !s.sel || find(s));
+  const steps = tour.steps.filter((s) => !targeted(s) || s.before || find(s));
   if (!steps.length) return onEnd?.(false);
   const restore = !steps.some((s) => s.tryIt);
   const startRibbon = document.querySelector<HTMLElement>('.rtab.active')?.dataset.rtab;
@@ -395,7 +444,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
     const pct = ((k + 1) / steps.length) * 100;
     const dots =
       steps.length <= 18 ? `<div class="tt-dots">${steps.map((_, i) => `<button data-j="${i}" class="${i === k ? 'on' : i < k ? 'done' : ''}" aria-label="Step ${i + 1}"></button>`).join('')}</div>` : '';
-    const check = last && !s.sel ? '<svg class="tt-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l7 7 15-16"/></svg>' : '';
+    const check = last && !targeted(s) ? '<svg class="tt-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l7 7 15-16"/></svg>' : '';
     card.innerHTML =
       `${check}<div class="tt-top"><span class="tt-kicker">${esc(tour.title)}</span><span class="tt-count">${k + 1} / ${steps.length}</span></div>` +
       `<h4>${esc(s.title)}</h4><p>${esc(s.text)}</p>${s.tryIt && visible(target) ? '<p class="tt-try">Try it: click the highlighted control.</p>' : ''}` +
@@ -418,15 +467,20 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
     undoReveal = () => {};
     clearTimeout(timer);
     const s = steps[k];
-    target = s.sel ? find(s) : null;
+    try {
+      s.before?.();
+    } catch {
+      /* module not loaded */
+    }
+    target = targeted(s) ? find(s) : null;
     if (target) undoReveal = reveal(target, s);
     else if (s.tab) clickRibbonTab(s.tab);
     // Wait for the tab switch / render / scroll, then look again (some panes render on open).
     timer = setTimeout(
       () => {
         if (ended || my !== token) return;
-        target = s.sel ? find(s) : null;
-        if (s.sel && !visible(target)) {
+        target = targeted(s) ? find(s) : null;
+        if (targeted(s) && !visible(target)) {
           // Cannot be shown here: skip it in the direction of travel.
           const n = k + dir;
           if (n >= steps.length) return end(true);
@@ -449,7 +503,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
           unlisten = () => el.removeEventListener('click', h);
         }
       },
-      s.sel || s.tab ? 160 : 0,
+      s.before ? 280 : targeted(s) || s.tab ? 160 : 0,
     );
   };
   const go = (d: number) => {
@@ -505,7 +559,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
   /** Modules re-render their controls: when the spotlit element went away, look the step's control up again. */
   const refind = () => {
     const s = steps[k];
-    if (s.sel && !visible(target)) {
+    if (targeted(s) && !visible(target)) {
       const t = find(s);
       if (visible(t)) target = t;
     }
@@ -519,7 +573,7 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
   };
   const onScroll = (e: Event) => {
     if (ended || (e.target instanceof Node && root.contains(e.target))) return;
-    if (steps[k].sel && !visible(refind())) return;
+    if (targeted(steps[k]) && !visible(refind())) return;
     const b = boxOf(target);
     if (!raf && !same(b, to)) {
       moveTo(b, true);
@@ -599,28 +653,54 @@ export function offerTourOnce(start: () => void = () => runAppTour()): void {
     } catch {
       /* storage unavailable */
     }
-    ensureStyle();
-    const box = document.createElement('div');
-    box.className = 'tt-offer';
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', 'App tour');
-    box.innerHTML =
-      '<div class="tt-offer-ic" aria-hidden="true">🧭</div><div class="tt-offer-tx"><b>New to TradeMax?</b><span>Take a one-minute tour of the main tools.</span></div>' +
-      '<div class="tt-offer-btns"><button data-o="no" class="tt-ghost">Not now</button><button data-o="go" class="tt-go">Start tour</button></div>';
-    document.body.append(box);
-    const close = () => {
-      box.classList.add('tt-out');
-      setTimeout(() => box.remove(), reducedMotion() ? 0 : 240);
-    };
-    box.addEventListener('click', (e) => {
-      const o = (e.target as HTMLElement).closest<HTMLElement>('[data-o]')?.dataset.o;
-      if (!o) return;
-      close();
-      if (o === 'go') start();
-    });
-    setTimeout(() => box.isConnected && close(), 30000);
+    showOffer({ title: 'New to TradeMax?', text: 'Take a one-minute tour of the main tools.', label: 'App tour', start });
   };
   setTimeout(tick, 2500);
+}
+
+/** The small glass "Start tour / Not now" card (bottom right; closes itself after 30 s). */
+function showOffer(o: { title: string; text: string; label: string; icon?: string; start: () => void }): void {
+  ensureStyle();
+  const box = document.createElement('div');
+  box.className = 'tt-offer';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', o.label);
+  box.innerHTML =
+    `<div class="tt-offer-ic" aria-hidden="true">${esc(o.icon ?? '🧭')}</div><div class="tt-offer-tx"><b>${esc(o.title)}</b><span>${esc(o.text)}</span></div>` +
+    '<div class="tt-offer-btns"><button data-o="no" class="tt-ghost">Not now</button><button data-o="go" class="tt-go">Start tour</button></div>';
+  document.body.append(box);
+  const close = () => {
+    box.classList.add('tt-out');
+    setTimeout(() => box.remove(), reducedMotion() ? 0 : 240);
+  };
+  box.addEventListener('click', (e) => {
+    const k = (e.target as HTMLElement).closest<HTMLElement>('[data-o]')?.dataset.o;
+    if (!k) return;
+    close();
+    if (k === 'go') o.start();
+  });
+  setTimeout(() => box.isConnected && close(), 30000);
+}
+
+const COIN_OFFER_KEY = 'trademax.coin.tour.offered.v1';
+/**
+ * First visit to the Coin tab: offers the Coin tour once (remembered in localStorage; never when it was done, while a
+ * tour runs or while another offer card is up — then it asks again on the next visit). Returns true when shown.
+ */
+export function offerCoinTourOnce(start: () => void = () => runTour(COIN_TOUR)): boolean {
+  try {
+    if (localStorage.getItem(COIN_OFFER_KEY) || toursDone().includes(COIN_TOUR.id)) return false;
+  } catch {
+    return false;
+  }
+  if (active || document.querySelector('.tt-offer')) return false;
+  try {
+    localStorage.setItem(COIN_OFFER_KEY, String(Date.now()));
+  } catch {
+    /* storage unavailable */
+  }
+  showOffer({ title: 'New to the Coin tab?', text: 'Take a short animated tour of the scanner, safety checks and trading tools.', label: 'Coin tab tour', icon: '🪙', start });
+  return true;
 }
 
 const STYLE = `

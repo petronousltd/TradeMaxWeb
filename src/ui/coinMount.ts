@@ -9,7 +9,18 @@
  *  - Token check window: paste any address or name → the same deep report.
  *  - Settings: optional DEXTools key (admin only on the web build), scan depth, refresh, live source status.
  * Logic lives in src/coin/* (pure, tested); data comes from keyless public APIs (src/coin/api.ts).
- * Screening scores, not financial advice. Nothing here trades, signs or connects a wallet.
+ * Screening scores, not financial advice. This module never trades or signs: its drawer buttons hand a token to the
+ * other Coin modules (Pump analysis, Trade, Paper, Sell test, Whales, Explorer), and real trades there always need the
+ * user's wallet approval.
+ *  - Motion (src/ui/coinMotion.ts helpers): skeleton / shimmer while loading, radar + progress ring on the deep-scan
+ *    counter, row enter, price flash, score bars from 0 with count-up, sparkline draw-in, badge pulse (Honeypot /
+ *    Danger) and glow (Safe), drawer slide-in with staggered sections, FLIP reordering of the ranked lists, and the
+ *    token check's safety gauge and ticking checklist. Transform / opacity only; prefers-reduced-motion turns it off.
+ *  - Ribbon "Tour": the animated Coin tour (src/ide/tours.ts COIN_TOUR), offered once on the first Coin visit.
+ * Events: listens to 'trademax:coin-open' {chainId, address} (opens the token in the scanner drawer); dispatches
+ * 'trademax:coin-analyze' {chainId, address, pairAddress, mode:'pump'}, 'trademax:coin-trade' {chainId, address},
+ * 'trademax:explorer-prefill' {mode:'scan', input, chainId} and 'trademax:coin-action' {action:'paper-buy' |
+ * 'sell-test' | 'track-whales', chainId, address} (plus 'trademax:mini-open' of the matching window).
  * Settings: localStorage `trademax.coin.v1`; watchlist `trademax.coin.watch.v1`.
  *
  * Usage (main.ts): mountCoin();
@@ -36,6 +47,8 @@ import {
   type Technicals,
   type Verdict,
 } from '../coin/scoring';
+import { COIN_TOUR, offerCoinTourOnce, runTour } from '../ide/tours';
+import { changedChecks, countValue, expectedProviders, flipDeltas, gaugeGeometry, MotionMemory, phaseDelay, ringOffset, securityChecklist, type CheckState, type RowMotion } from './coinMotion';
 
 // ── Settings / storage ─────────────────────────────────────────────────────
 
@@ -105,6 +118,8 @@ interface Row {
   pair: TokenPair;
   scan?: DeepScan;
   scanning?: boolean;
+  /** Date.now() when the current deep scan started (live provider ticks in Token check). */
+  scanStart?: number;
   scanErr?: string;
   tech?: Technicals;
   candles?: Candle[];
@@ -165,6 +180,7 @@ function pump() {
     if (!r) continue;
     running++;
     r.scanning = true;
+    r.scanStart = Date.now();
     r.ver++;
     schedule();
     deepScan(r.pair, { dextoolsKey: dextoolsKey(), dextoolsPlan: cfg.dextoolsPlan, birdeyeKey: coinKey('birdeyeKey'), bitqueryKey: coinKey('bitqueryKey') })
@@ -305,13 +321,68 @@ const VERDICT: Record<Verdict, [string, string]> = {
   honeypot: ['Honeypot', 'cn-honeypot'],
   unknown: ['Unscanned', 'cn-unknown'],
 };
-const badge = (r: Row, s: Scored) => {
-  if (r.scanning && !r.scan) return '<span class="cn-badge cn-unknown"><i class="cn-spin"></i>Scanning</span>';
-  const [t, c] = VERDICT[s.safety.verdict];
-  return `<span class="cn-badge ${c}" title="${esc(s.safety.gates.join(' · ') || `Safety ${s.safety.score}/100`)}">${t}${s.safety.verdict !== 'unknown' ? ` <b>${s.safety.score}</b>` : ''}</span>`;
+// ── Motion ─────────────────────────────────────────────────────────────────
+
+const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const now = () => performance.now();
+/** Durations (ms) shared by the CSS below. */
+const MS = { enter: 420, stagger: 16, bar: 650, flash: 900, pop: 520, count: 650, pulse: 1800, glow: 3200, draw: 700, drawer: 700, tab: 260 };
+/** Count-up attributes for a number that changed `age` ms ago from `from` (the ticker below animates them). */
+const cu = (from: number, to: number, age: number, on: boolean) => (on && age < MS.count && from !== to ? ` data-cu="${from}" data-cu-to="${to}" data-cu-at="${(now() - age).toFixed(0)}"` : '');
+/** Sets the phase of the looping badge animations (pulse / glow) on a freshly written container, so they stay in step across repaints. */
+const syncLoops = (el: HTMLElement) => {
+  const t = now();
+  el.style.setProperty('--php', `${-Math.round(t % MS.pulse)}ms`);
+  el.style.setProperty('--phg', `${-Math.round(t % MS.glow)}ms`);
 };
-const bar = (v: number) => `<span class="cn-meter"><i style="width:${Math.max(0, Math.min(100, v))}%;background:${v >= 70 ? '#26a69a' : v >= 45 ? '#ffb300' : '#ef5350'}"></i><b>${Math.round(v)}</b></span>`;
-function spark(p: TokenPair): string {
+
+let tickRaf = 0;
+/** One rAF loop for every count-up in every Coin view: writes text only (no layout reads), stops when all are done. */
+function startTicker(): void {
+  if (tickRaf || reduced()) return;
+  const frame = () => {
+    tickRaf = 0;
+    const t = now();
+    let left = 0;
+    const roots: HTMLElement[] = [...views].map((v) => v.body).filter((b) => b.isConnected);
+    for (const root of roots) {
+      for (const el of root.querySelectorAll<HTMLElement>('[data-cu]')) {
+        const from = Number(el.dataset.cu);
+        const to = Number(el.dataset.cuTo);
+        const at = Number(el.dataset.cuAt);
+        const el2 = t - at;
+        if (!(el2 < MS.count) || !Number.isFinite(from) || !Number.isFinite(to)) {
+          el.textContent = String(to);
+          el.removeAttribute('data-cu');
+          continue;
+        }
+        el.textContent = String(countValue(from, to, Math.max(0, el2), MS.count));
+        left++;
+      }
+    }
+    if (left) tickRaf = requestAnimationFrame(frame);
+  };
+  tickRaf = requestAnimationFrame(frame);
+}
+
+const badge = (r: Row, s: Scored, m?: RowMotion, countUp = false) => {
+  if (r.scanning && !r.scan) return '<span class="cn-badge cn-unknown cn-shim"><i class="cn-spin"></i>Scanning</span>';
+  const vd = s.safety.verdict;
+  const [t, c] = VERDICT[vd];
+  const pop = m && !reduced() ? phaseDelay(m.verdictAge, MS.pop) : '';
+  const style = pop ? `--pd:${pop}` : '';
+  const num = vd !== 'unknown' ? ` <b${m ? cu(m.from.safety, s.safety.score, m.scoreAge.safety, countUp) : ''}>${s.safety.score}</b>` : '';
+  return `<span class="cn-badge ${c}${pop ? ' cn-pop' : ''}"${style ? ` style="${style}"` : ''} title="${esc(s.safety.gates.join(' · ') || `Safety ${s.safety.score}/100`)}">${t}${num}</span>`;
+};
+const meterCol = (v: number) => (v >= 70 ? '#26a69a' : v >= 45 ? '#ffb300' : '#ef5350');
+/** Score meter: a 40 px track whose fill is scaled (transform), growing from the previous value when it changed. */
+const bar = (v: number, title = '', from?: number, age = Infinity, countUp = false) => {
+  const c = Math.max(0, Math.min(100, v));
+  const grow = from !== undefined && age < MS.bar && !reduced();
+  const st = `--s:${(c / 100).toFixed(3)};background:${meterCol(v)}${grow ? `;--f:${(Math.max(0, Math.min(100, from)) / 100).toFixed(3)};animation-delay:${-Math.round(age)}ms` : ''}`;
+  return `<span class="cn-meter"${title ? ` title="${esc(title)}"` : ''}><i class="cn-trk"><u class="${grow ? 'cn-grow' : ''}" style="${st}"></u></i><b${from !== undefined ? cu(Math.round(from), Math.round(v), age, countUp) : ''}>${Math.round(v)}</b></span>`;
+};
+function spark(p: TokenPair, drawDelay?: number): string {
   const v = pathFromChanges(p);
   if (v.length < 2) return '';
   const lo = Math.min(...v);
@@ -320,7 +391,8 @@ function spark(p: TokenPair): string {
   const H = 20;
   const pts = v.map((x, i) => `${((i / (v.length - 1)) * W).toFixed(1)},${(H - 2 - ((x - lo) / (hi - lo || 1)) * (H - 4)).toFixed(1)}`).join(' ');
   const col = p.chg.h24 >= 0 ? '#26a69a' : '#ef5350';
-  return `<svg class="cn-spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><polyline fill="none" stroke="${col}" stroke-width="1.5" points="${pts}"/></svg>`;
+  const draw = drawDelay !== undefined ? ` pathLength="1" class="cn-draw" style="animation-delay:${Math.round(drawDelay)}ms"` : '';
+  return `<svg class="cn-spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-label="24h price path"><polyline fill="none" stroke="${col}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${pts}"${draw}/></svg>`;
 }
 const icon = (p: TokenPair, size = 20) =>
   safeUrl(p.imageUrl) ? `<img class="cn-ico" src="${esc(p.imageUrl)}" width="${size}" height="${size}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="cn-ico cn-ico0" style="width:${size}px;height:${size}px">${esc(p.symbol.slice(0, 1))}</span>`;
@@ -336,6 +408,21 @@ interface View {
   codeFile?: string;
   drawnVer?: string;
   checkMsg?: string;
+  /** Motion state: row change memory, last written HTML (unchanged parts are not rewritten), drawer / tab open times. */
+  mem: MotionMemory;
+  listsHtml?: string;
+  tableHtml?: string;
+  statusHtml?: string;
+  dAt?: number;
+  tabAt?: number;
+  /** Token check: last checklist / provider states (ticks animate on change) and the gauge's shown score. */
+  ckKey?: string;
+  ckSig?: string;
+  checks?: Map<string, CheckState>;
+  provs?: Map<string, string>;
+  gaugeScore?: number;
+  gaugeKey?: string;
+  liveTimer?: number;
 }
 const views = new Set<View>();
 let raf = 0;
@@ -354,7 +441,11 @@ const MODES: Array<[Mode, string]> = [
   ['watchlist', '★ Watchlist'],
 ];
 const chainOptions = (sel: string, all = 'All chains') => `<option value="">${all}</option>` + CHAINS.map((c) => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
-const NOTE = '<div class="cn-note">⚠ Screening scores, not financial advice. Meme coins are high risk. Nothing here trades or connects a wallet.</div>';
+const NOTE_TEXT = 'Screening scores, not financial advice. Meme coins are high risk. Real trades always need your wallet’s approval.';
+const NOTE = `<div class="cn-note">⚠ ${NOTE_TEXT}</div>`;
+/** Status line: a persistent radar + progress ring (so its transition runs) and the text. */
+const RING_C = 2 * Math.PI * 8;
+const STATUS = `<div class="cn-status"><span class="cn-radar" aria-hidden="true"><svg viewBox="0 0 20 20"><circle class="cn-rtrk" cx="10" cy="10" r="8"/><circle class="cn-rfill" cx="10" cy="10" r="8" style="stroke-dasharray:${RING_C.toFixed(2)};stroke-dashoffset:${RING_C.toFixed(2)}"/></svg><i></i></span><span class="cn-stxt"></span></div>`;
 
 function scannerShell(v: View) {
   v.body.innerHTML = `<div class="cn-root">
@@ -368,9 +459,9 @@ function scannerShell(v: View) {
   <button class="cn-go" data-act="scan">Scan</button>
 </div>
 ${NOTE}
-<div class="cn-status"></div>
-<div class="cn-lists"></div>
-<div class="cn-main"><div class="cn-tablewrap"></div><div class="cn-drawer" hidden></div></div>
+${STATUS}
+<div class="cn-results"><div class="cn-prog" aria-hidden="true"><i></i></div><div class="cn-lists"></div>
+<div class="cn-main"><div class="cn-tablewrap"></div><div class="cn-drawer" hidden></div></div></div>
 </div>`;
 }
 
@@ -382,7 +473,14 @@ function checkShell(v: View) {
   <button class="cn-go" data-act="check">Deep check</button>
 </div>
 ${NOTE}
-<div class="cn-status"></div>
+${STATUS}
+<div class="cn-ckhead" hidden>
+  <div class="cn-gauge" title="Safety score 0–100 from every provider and the code scan (a screen, not a guarantee)"><svg viewBox="0 0 120 72" aria-hidden="true"><defs><linearGradient id="cnGg" x1="0" x2="1"><stop offset="0" stop-color="#ef5350"/><stop offset=".5" stop-color="#ffb300"/><stop offset="1" stop-color="#26a69a"/></linearGradient></defs>
+    <path class="cn-gtrk" d="M12 64 A48 48 0 0 1 108 64" pathLength="100"/><path class="cn-garc" d="M12 64 A48 48 0 0 1 108 64" pathLength="100"/>
+    <g class="cn-gndl"><line x1="60" y1="64" x2="60" y2="24"/><circle cx="60" cy="64" r="4.5"/></g></svg>
+    <div class="cn-gval"><b>—</b><small>Safety</small></div><div class="cn-gverd cn-badge cn-unknown">Waiting</div></div>
+  <div class="cn-ckcol"><div class="cn-ckprov"></div><ul class="cn-cklist"></ul></div>
+</div>
 <div class="cn-main"><div class="cn-drawer cn-full" hidden></div></div>
 </div>`;
 }
@@ -405,16 +503,76 @@ const SORTS: Record<string, (s: Scored) => number | string> = {
   social: (s) => s.social.score,
 };
 
+function setStatus(v: View, html: string, ring?: { done: number; total: number; busy: boolean; title: string }) {
+  const st = v.body.querySelector<HTMLElement>('.cn-status');
+  if (!st) return;
+  const tx = st.querySelector<HTMLElement>('.cn-stxt');
+  if (tx && v.statusHtml !== html) {
+    tx.innerHTML = html;
+    v.statusHtml = html;
+  }
+  const rd = st.querySelector<HTMLElement>('.cn-radar');
+  if (!rd) return;
+  rd.classList.toggle('show', !!ring);
+  rd.classList.toggle('on', !!ring?.busy);
+  if (ring) {
+    rd.title = ring.title;
+    const fill = rd.querySelector<SVGElement>('.cn-rfill');
+    if (fill) fill.style.strokeDashoffset = ringOffset(ring.done, ring.total, RING_C).toFixed(2);
+  }
+}
+
+/** Positions of the ranked-list items (FLIP "first"); keyed by card + token so a token in both lists is two items. */
+function listPositions(li: HTMLElement): Map<string, number> {
+  const m = new Map<string, number>();
+  li.querySelectorAll<HTMLElement>('.cn-card').forEach((card, ci) => card.querySelectorAll<HTMLElement>('[data-pick]').forEach((el) => m.set(`${ci}|${el.dataset.pick}`, el.getBoundingClientRect().top)));
+  return m;
+}
+function listEls(li: HTMLElement): Map<string, HTMLElement> {
+  const m = new Map<string, HTMLElement>();
+  li.querySelectorAll<HTMLElement>('.cn-card').forEach((card, ci) => card.querySelectorAll<HTMLElement>('[data-pick]').forEach((el) => m.set(`${ci}|${el.dataset.pick}`, el)));
+  return m;
+}
+/** Rewrites the ranked lists only when they changed, animating moved items from their old place (FLIP) and new ones in. */
+function paintLists(v: View, li: HTMLElement, html: string) {
+  if (v.listsHtml === html) return;
+  const animate = !reduced() && typeof HTMLElement.prototype.animate === 'function' && v.listsHtml !== undefined;
+  const before = animate ? listPositions(li) : new Map<string, number>();
+  li.innerHTML = html;
+  v.listsHtml = html;
+  if (!animate) return;
+  const els = listEls(li);
+  const after = new Map<string, number>([...els].map(([k, el]) => [k, el.getBoundingClientRect().top]));
+  const moved = flipDeltas(before, after);
+  let n = 0;
+  for (const [k, el] of els) {
+    const d = moved.get(k);
+    if (d !== undefined) el.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 460, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    else if (!before.has(k)) el.animate([{ opacity: 0, transform: 'translateX(-10px)' }, { opacity: 1, transform: 'none' }], { duration: 380, delay: 40 * n++, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' });
+  }
+}
+
+const SKELETON = `<div class="cn-skel" aria-label="Loading tokens">${Array.from({ length: 10 }, (_, i) => `<div class="cn-skr" style="opacity:${(1 - i * 0.075).toFixed(2)}"><i style="width:18px;border-radius:50%"></i><i style="width:${90 + ((i * 37) % 60)}px"></i><i style="width:42px"></i><i style="width:56px"></i><i style="width:70px"></i><i style="width:64px"></i><i style="width:52px"></i><i style="width:64px"></i></div>`).join('')}</div>`;
+const emptyState = (html: string) => `<div class="cn-empty"><span class="cn-float" aria-hidden="true">🪙</span><div>${html}</div></div>`;
+
 function paint(v: View) {
   if (!v.body.isConnected) return;
-  const st = v.body.querySelector<HTMLElement>('.cn-status');
+  let countUps = false;
   if (v.kind === 'scanner') {
     const scored = order.map((k) => rows.get(k)).filter((r): r is Row => !!r).map((r) => ({ r, s: scoredOf(r) }));
     const lists = shortlists(scored.map((x) => x.s));
     const nScanned = scored.filter((x) => x.r.scan).length;
-    if (st) st.innerHTML = `${loading ? '<i class="cn-spin"></i>' : ''}${esc(status)}${order.length ? ` · ${nScanned}/${order.length} deep-scanned${queue.length || running ? ` (${queue.length + running} queued)` : ''}` : ''} ${sourceDots()}`;
+    const busy = loading || queue.length > 0 || running > 0;
+    // Lists first: FLIP reads the old positions before anything else is written this frame.
     const li = v.body.querySelector<HTMLElement>('.cn-lists');
-    if (li) li.innerHTML = listCard('⚡ Short-term trade candidates', 'Safe verdict + strong momentum (turnover, buy pressure, aligned price change, trend).', lists.trade, (s) => s.momentum.score, 'Mom') + listCard('🛡 Longer-hold candidates', 'Safe + ≥ 7 days old, ≥ $50K liquidity, real socials, steadier growth.', lists.hold, (s) => s.hold.score, 'Hold');
+    if (li) paintLists(v, li, listCard('⚡ Short-term trade candidates', 'Safe verdict + strong momentum (turnover, buy pressure, aligned price change, trend).', lists.trade, (s) => s.momentum.score, 'Mom') + listCard('🛡 Longer-hold candidates', 'Safe + ≥ 7 days old, ≥ $50K liquidity, real socials, steadier growth.', lists.hold, (s) => s.hold.score, 'Hold'));
+    const deepTarget = Math.min(order.length, Math.max(cfg.deepN, nScanned + queue.length + running));
+    setStatus(
+      v,
+      `${esc(status)}${order.length ? ` · ${nScanned}/${order.length} deep-scanned${queue.length || running ? ` (${queue.length + running} queued)` : ''}` : ''} ${sourceDots()}`,
+      order.length || loading ? { done: nScanned, total: deepTarget || 1, busy, title: loading ? 'Loading tokens…' : `${nScanned} of ${deepTarget} deep scans done` } : undefined,
+    );
+    v.body.querySelector('.cn-prog')?.classList.toggle('on', busy);
     const tw = v.body.querySelector<HTMLElement>('.cn-tablewrap');
     if (tw) {
       let list = scored;
@@ -425,22 +583,160 @@ function paint(v: View) {
         const y = f(b.s);
         return (typeof x === 'string' ? x.localeCompare(y as string) : (x as number) - (y as number)) * cfg.sortDir;
       });
+      const t = now();
+      v.mem.prune(new Set(order));
+      const moving = list.map((x) => ({
+        ...x,
+        m: v.mem.note(x.r.key, { price: x.r.pair.priceUsd, verdict: x.r.scanning && !x.r.scan ? 'scanning' : x.s.safety.verdict, scores: { safety: x.s.safety.score, mom: x.s.momentum.score, hold: x.s.hold.score, social: x.s.social.score } }, t),
+      }));
+      // Count-ups only for a handful of changes at once (a fresh 100-row load just grows its bars).
+      const nCount = moving.reduce((n, x) => n + (['safety', 'mom', 'hold', 'social'] as const).filter((k) => x.m.scoreAge[k] < MS.count && x.m.from[k] !== Math.round(k === 'safety' ? x.s.safety.score : k === 'mom' ? x.s.momentum.score : k === 'hold' ? x.s.hold.score : x.s.social.score)).length, 0);
+      const cuOn = !reduced() && nCount <= 48;
+      countUps = cuOn && nCount > 0;
+      const rm = reduced();
       const th = (k: string, t: string, title = '') => `<th data-sort="${k}" class="${cfg.sortK === k ? (cfg.sortDir > 0 ? 'asc' : 'desc') : ''}"${title ? ` title="${esc(title)}"` : ''}>${t}</th>`;
-      const scrollTop = tw.scrollTop;
-      tw.innerHTML = list.length
-        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age')}${th('price', 'Price')}${th('m5', '5m')}${th('h1', '1h')}${th('h6', '6h')}${th('h24', '24h')}<th>24h path</th>${th('liq', 'Liquidity')}${th('vol', 'Vol 24h')}${th('fdv', 'FDV')}${th('tx', 'Buys / sells', '24h transactions')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum')}${th('hold', 'Hold')}${th('social', 'Social')}<th>Screen</th></tr></thead><tbody>${list
-            .map(({ r, s }) => {
+      const html = list.length
+        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age', 'Pair age')}${th('price', 'Price', 'Price in USD (DexScreener); flashes green / red when it moves')}${th('m5', '5m', 'Price change, 5 minutes')}${th('h1', '1h', 'Price change, 1 hour')}${th('h6', '6h', 'Price change, 6 hours')}${th('h24', '24h', 'Price change, 24 hours')}<th title="Price path rebuilt from the 5m / 1h / 6h / 24h changes">24h path</th>${th('liq', 'Liquidity', 'Pool liquidity in USD')}${th('vol', 'Vol 24h', '24h volume in USD')}${th('fdv', 'FDV', 'Fully diluted valuation (market cap when FDV is missing)')}${th('tx', 'Buys / sells', '24h transactions')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum', 'Short-term momentum score 0–100 (a screen, not a forecast)')}${th('hold', 'Hold', 'Longer-hold quality score 0–100 (a screen, not advice)')}${th('social', 'Social', 'Social presence score 0–100 from listed links')}<th>Screen</th></tr></thead><tbody>${moving
+            .map(({ r, s, m }, i) => {
               const p = r.pair;
               const b = p.buys.h24;
               const se = p.sells.h24;
-              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}"><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(p.dexId)}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small></span></td><td>${age(p)}</td><td>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${badge(r, s)}</td><td>${bar(s.momentum.score)}</td><td>${bar(s.hold.score)}</td><td>${bar(s.social.score)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
+              const delay = Math.min(i, 24) * MS.stagger;
+              const entering = !rm && m.newAge < delay + MS.enter;
+              const flash = !rm && m.priceAge < MS.flash;
+              const drawing = !rm && m.newAge < delay + MS.draw;
+              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(p.dexId)}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small></span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
             })
             .join('')}</tbody></table>`
-        : `<div class="cn-empty">${loading ? 'Loading…' : cfg.safeOnly && scored.length ? 'No token passed the safety gates yet (scans still running?). Untick “Safe only” to see all.' : 'Press <b>Scan</b> to load tokens.'}</div>`;
-      tw.scrollTop = scrollTop;
+        : loading
+          ? SKELETON
+          : emptyState(cfg.safeOnly && scored.length ? 'No token passed the safety gates yet (scans still running?). Untick “Safe only” to see all.' : order.length ? 'Nothing to show.' : 'Press <b>Scan</b> to load tokens.');
+      if (html !== v.tableHtml) {
+        const scrollTop = tw.scrollTop;
+        tw.innerHTML = html;
+        v.tableHtml = html;
+        syncLoops(tw);
+        tw.scrollTop = scrollTop;
+      }
+      // Animations still running: repaint once they end so their markup (delays) is dropped.
+      if (!rm && moving.some((x) => x.m.newAge < 24 * MS.stagger + MS.draw || x.m.priceAge < MS.flash || x.m.verdictAge < MS.pop || Math.min(x.m.scoreAge.mom, x.m.scoreAge.hold, x.m.scoreAge.social, x.m.scoreAge.safety) < MS.bar)) settleLater();
     }
-  } else if (st) st.innerHTML = `${esc(v.checkMsg ?? 'Paste a contract / mint address: every security provider covering its chain runs, plus the source-code scan.')} ${sourceDots()}`;
+  } else {
+    const r = v.sel ? rows.get(v.sel) : undefined;
+    const sc = r ? !!r.scanning : false;
+    setStatus(v, `${esc(v.checkMsg ?? 'Paste a contract / mint address: every security provider covering its chain runs, plus the source-code scan.')} ${sourceDots()}`, r && (sc || r.scan) ? { done: r.scan ? 1 : 0, total: 1, busy: sc, title: sc ? 'Deep scan running' : 'Deep scan done' } : undefined);
+    paintCheckHead(v, r);
+  }
   paintDrawer(v);
+  if (countUps || v.body.querySelector('[data-cu]')) startTicker();
+}
+
+let settleT = 0;
+/** One trailing repaint ~1 s after the last animated change, so finished animations leave clean markup. */
+function settleLater() {
+  if (settleT) return;
+  settleT = window.setTimeout(() => {
+    settleT = 0;
+    schedule();
+  }, 1000);
+}
+
+/** Token check header: the safety gauge (needle + arc + count-up), live provider ticks and the checklist. */
+function paintCheckHead(v: View, r: Row | undefined) {
+  const head = v.body.querySelector<HTMLElement>('.cn-ckhead');
+  if (!head) return;
+  if (!r) {
+    head.hidden = true;
+    return;
+  }
+  head.hidden = false;
+  const c = chainOf(r.pair.chainId);
+  if (v.ckKey !== r.key) {
+    v.ckKey = r.key;
+    v.ckSig = undefined;
+    v.checks = new Map();
+    v.provs = new Map();
+    v.gaugeScore = undefined;
+  }
+  // Gauge
+  const s = scoredOf(r);
+  const known = !!r.scan && s.safety.verdict !== 'unknown';
+  const g = gaugeGeometry(known ? s.safety.score : undefined);
+  const gauge = head.querySelector<HTMLElement>('.cn-gauge');
+  if (gauge) {
+    gauge.classList.toggle('wait', !!r.scanning && !r.scan);
+    gauge.dataset.v = known ? s.safety.verdict : 'unknown';
+    const arc = gauge.querySelector<SVGElement>('.cn-garc');
+    if (arc) arc.style.strokeDashoffset = String(g.offset);
+    const ndl = gauge.querySelector<SVGElement>('.cn-gndl');
+    if (ndl) ndl.style.transform = `rotate(${g.angle}deg)`;
+    const num = gauge.querySelector<HTMLElement>('.cn-gval b');
+    const sig = `${r.key}|${known ? s.safety.score : '-'}`;
+    if (num && v.gaugeKey !== sig) {
+      v.gaugeKey = sig;
+      if (known) {
+        const from = v.gaugeScore ?? 0;
+        num.textContent = String(s.safety.score);
+        if (!reduced() && from !== s.safety.score) Object.assign(num.dataset, { cu: String(from), cuTo: String(s.safety.score), cuAt: now().toFixed(0) });
+        v.gaugeScore = s.safety.score;
+      } else num.textContent = '—';
+    }
+    const vd = gauge.querySelector<HTMLElement>('.cn-gverd');
+    if (vd) {
+      const [t, cls] = r.scanning && !r.scan ? ['Scanning…', 'cn-unknown'] : VERDICT[s.safety.verdict];
+      const want = `cn-gverd cn-badge ${cls}`;
+      if (vd.className !== want || vd.textContent !== t) {
+        vd.className = want;
+        vd.textContent = t;
+      }
+    }
+  }
+  // Providers: tick off live as each host answers during the scan (hostStatus), final from the scan result.
+  const provs = expectedProviders(c, r.pair.address);
+  const pstate = (name: string, host: string): string => {
+    if (r.scan) return r.scan.answered.includes(name) ? 'ok' : r.scan.errors[name] ? 'bad' : 'na';
+    const h = hostStatus.get(host);
+    if (r.scanning && h && h.at >= (r.scanStart ?? Infinity)) return h.ok ? 'ok' : 'bad';
+    return r.scanning ? 'wait' : 'na';
+  };
+  const pv = provs.map((x) => ({ ...x, st: pstate(x.name, x.host) }));
+  const checks = securityChecklist({ chain: { ...c, solana: c.id === 'solana' }, sec: r.scan?.security, code: r.scan?.code, verified: r.scan?.verified, answered: r.scan?.answered.length, covered: r.scan?.covered.length });
+  const sig = pv.map((x) => x.st).join(',') + '|' + checks.map((x) => `${x.id}:${x.state}:${x.note}`).join(',');
+  if (sig !== v.ckSig) {
+    v.ckSig = sig;
+    const prevP = v.provs ?? new Map<string, string>();
+    const pbox = head.querySelector<HTMLElement>('.cn-ckprov');
+    const PLBL: Record<string, string> = { ok: 'answered', bad: 'failed', wait: 'waiting', na: 'no data' };
+    if (pbox)
+      pbox.innerHTML = pv.length
+        ? `<small class="cn-mut">Providers</small>${pv.map((x) => `<span class="cn-pv ${x.st}${prevP.get(x.name) !== x.st && x.st !== 'wait' ? ' cn-tick' : ''}" title="${esc(`${x.name}: ${PLBL[x.st]}${r.scan?.errors[x.name] ? ` (${r.scan.errors[x.name]})` : ''}`)}"><i></i>${esc(x.name)}</span>`).join('')}`
+        : '<small class="cn-mut">No keyless security provider covers this chain: treat it as unverified.</small>';
+    v.provs = new Map(pv.map((x) => [x.name, x.st]));
+    const changed = changedChecks(v.checks ?? new Map(), checks);
+    const ul = head.querySelector<HTMLElement>('.cn-cklist');
+    const ICON: Record<CheckState, string> = {
+      pending: '<i class="cn-ckdot"></i>',
+      pass: '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>',
+      warn: '<b>!</b>',
+      fail: '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>',
+      na: '<b>–</b>',
+    };
+    const TIP: Record<CheckState, string> = { pending: 'Waiting for the deep scan', pass: 'Passed', warn: 'Caution', fail: 'Failed', na: 'Not reported by the providers for this chain' };
+    if (ul)
+      ul.innerHTML = checks
+        .map((x) => {
+          const ci = changed.indexOf(x.id);
+          return `<li class="cn-ck s-${x.state}${ci >= 0 && !reduced() ? ' cn-tick' : ''}"${ci >= 0 ? ` style="--ci:${ci}"` : ''} title="${esc(`${TIP[x.state]}${x.note ? ` · ${x.note}` : ''}`)}"><span class="cn-cki">${ICON[x.state]}</span><span>${esc(x.label)}</span><small class="cn-mut">${esc(x.note)}</small></li>`;
+        })
+        .join('');
+    v.checks = new Map(checks.map((x) => [x.id, x.state]));
+  }
+  // Live provider ticks need polling while the scan runs (hostStatus changes do not schedule a repaint).
+  if (r.scanning && !v.liveTimer)
+    v.liveTimer = window.setTimeout(() => {
+      v.liveTimer = 0;
+      schedule();
+    }, 250);
 }
 
 const imbBar = (b: number, s: number) => {
@@ -479,6 +775,16 @@ function sourceDots(): string {
 
 // ── Detail drawer ──────────────────────────────────────────────────────────
 
+/** Drawer buttons that hand the token to the other Coin modules (see coinAction). */
+const XACTS: Array<[string, string, string, string]> = [
+  ['pump', '📈', 'Pump analysis', 'Pump analysis: 3X+ potential heuristic, base rate of similar setups and an exit plan (estimates, not advice)'],
+  ['trade', '💱', 'Trade', 'Open the Trade window on this token. Real trades always need your wallet’s approval.'],
+  ['paper', '📒', 'Paper buy', 'Practise a buy in the paper wallet (virtual money, no real funds)'],
+  ['selltest', '🧪', 'Sell test', 'Can this token be bought AND sold? Simulated swap, taxes, pause / blacklist / freeze checks'],
+  ['whales', '🐋', 'Track whales', 'Open the Whale tracker to follow the big holders of this token'],
+  ['explorer', '🔎', 'Explorer scan', 'Explorer scan: verified source, proxy, owner, deployer, holders and bytecode'],
+];
+
 const DTABS: Array<[string, string]> = [
   ['overview', 'Overview'],
   ['security', 'Security'],
@@ -500,7 +806,24 @@ function paintDrawer(v: View) {
   const sig = `${r.key}|${r.ver}|${v.tab}|${v.tf}|${v.codeFile ?? ''}|${inWatch(r.pair.chainId, r.pair.address)}`;
   if (v.drawnVer === sig && !dr.hidden) return;
   v.drawnVer = sig;
+  // Motion: slide in when the drawer opens, stagger the sections for a new token, fade the body on a tab switch.
+  const fresh = dr.hidden;
+  const prevK = dr.dataset.k ?? '';
+  const t = now();
+  if (fresh || !prevK.startsWith(`${r.key}|`)) v.dAt = t;
+  else if (prevK !== `${r.key}|${v.tab}`) v.tabAt = t;
   dr.hidden = false;
+  if (fresh && !reduced()) {
+    dr.classList.remove('cn-slide');
+    void dr.offsetWidth; // restart the slide-in (once per open, not per repaint)
+    dr.classList.add('cn-slide');
+  }
+  const dAge = t - (v.dAt ?? -1e9);
+  const tAge = t - (v.tabAt ?? -1e9);
+  dr.classList.toggle('cn-stag', !reduced() && dAge < MS.drawer);
+  dr.classList.toggle('cn-tabfx', !reduced() && tAge < MS.tab && dAge >= MS.drawer);
+  dr.style.setProperty('--d', `${-Math.round(Math.min(dAge, MS.drawer))}ms`);
+  dr.style.setProperty('--t', `${-Math.round(Math.min(tAge, MS.tab))}ms`);
   const s = scoredOf(r);
   const p = r.pair;
   const scrollEl = dr.querySelector<HTMLElement>('.cn-dbody');
@@ -511,12 +834,15 @@ function paintDrawer(v: View) {
 <div class="cn-dprice">${price(p.priceUsd)}<br>${pct(p.chg.h24)} <small class="cn-mut">24h</small></div>
 <span class="cn-badge cn-big ${vc}">${r.scanning ? '<i class="cn-spin"></i>' : ''}${vt}${s.safety.verdict !== 'unknown' ? ` ${s.safety.score}` : ''}</span>
 <div class="cn-dacts"><button class="cn-mini${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}">${inWatch(p.chainId, p.address) ? '★ Watching' : '☆ Watch'}</button><button class="cn-mini" data-act="rescan" title="Run every provider again">↻ Rescan</button>${v.kind === 'scanner' ? '<button class="cn-mini" data-act="close" title="Close">✕</button>' : ''}</div></div>
+<div class="cn-xacts">${XACTS.map(([k, ic, t, tip]) => `<button class="cn-xa" data-xact="${k}" title="${esc(tip)}"><span aria-hidden="true">${ic}</span>${t}</button>`).join('')}</div>
 <div class="cn-links">${link(dextoolsUrl(p.chainId, p.pairAddress), 'DEXTools ↗')}${link(dexscreenerUrl(p.chainId, p.pairAddress), 'DexScreener ↗')}${link(geckoterminalUrl(p.chainId, p.pairAddress), 'GeckoTerminal ↗')}${link(birdeyeUrl(p.chainId, p.address), 'Birdeye ↗')}${link(dexguruUrl(p.chainId, p.address), 'DexGuru ↗')}${link(poocoinUrl(p.chainId, p.address), 'PooCoin ↗')}${link(explorerUrl(p.chainId, p.address), 'Explorer ↗')}${p.chainId === 'solana' ? link(`https://rugcheck.xyz/tokens/${encodeURIComponent(p.address)}`, 'RugCheck ↗') : ''}${chainOf(p.chainId).honeypotIs ? link(`https://honeypot.is/?address=${encodeURIComponent(p.address)}`, 'honeypot.is ↗') : ''}${chainOf(p.chainId).goplus ? link(`https://gopluslabs.io/token-security/${chainOf(p.chainId).goplus}/${encodeURIComponent(p.address)}`, 'GoPlus ↗') : ''}</div>
 ${sourcesLine(r)}
 <div class="cn-dtabs">${DTABS.map(([k, t]) => `<button data-dtab="${k}" class="${v.tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
 <div class="cn-dbody">${tabHtml(v, r, s)}</div>`;
+  syncLoops(dr);
   const nb = dr.querySelector<HTMLElement>('.cn-dbody');
   if (nb) nb.scrollTop = keepScroll;
+  if (dr.querySelector('[data-cu]')) startTicker();
   if (v.tab === 'chart') {
     if (r.candlesTf !== v.tf) {
       if (r.candlesTf !== `…${v.tf}`) {
@@ -558,7 +884,10 @@ function tabHtml(v: View, r: Row, s: Scored): string {
     default: {
       const g = s.safety.gates;
       const stat = (k: string, val: string) => `<div class="cn-stat"><small>${k}</small><b>${val}</b></div>`;
-      return `${g.length ? `<div class="cn-gates"><b>✖ Failed hard gates (excluded from the safe lists):</b><ul>${g.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : r.scan ? '<div class="cn-pass">✔ No hard gate failed.</div>' : r.scanning ? '<div class="cn-mut cn-pad"><i class="cn-spin"></i> Deep scan running…</div>' : ''}
+      const mAge = now() - (v.dAt ?? -1e9);
+      const meter = (k: string, val: number, tip: string) => `<div class="cn-stat cn-dm"><small>${k}</small>${bar(val, tip, 0, mAge, true)}</div>`;
+      const meters = `<div class="cn-dmeters">${meter('Safety', s.safety.verdict === 'unknown' ? 0 : s.safety.score, 'Safety score 0–100 (hard gates: honeypot, taxes, owner powers, LP, holders, code)')}${meter('Momentum', s.momentum.score, 'Short-term momentum 0–100 (a screen, not a forecast)')}${meter('Hold', s.hold.score, 'Longer-hold quality 0–100 (a screen, not advice)')}${meter('Social', s.social.score, 'Social presence 0–100 from listed links')}</div>`;
+      return `${meters}${g.length ? `<div class="cn-gates"><b>✖ Failed hard gates (excluded from the safe lists):</b><ul>${g.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : r.scan ? '<div class="cn-pass">✔ No hard gate failed.</div>' : r.scanning ? '<div class="cn-mut cn-pad"><i class="cn-spin"></i> Deep scan running…</div>' : ''}
 <div class="cn-stats">${stat('Liquidity', usd(p.liquidityUsd))}${stat('FDV', usd(p.fdv))}${stat('Market cap', usd(p.mcap))}${stat('FDV / liq', p.liquidityUsd > 0 ? `${((p.fdv || p.mcap) / p.liquidityUsd).toFixed(1)}×` : '—')}${stat('Holders', sec?.holderCount ? sec.holderCount.toLocaleString() : '—')}${stat('Pair age', age(p))}${r.scan?.traders ? stat(`24h traders (${esc(r.scan.traders.source)})`, [r.scan.traders.buyers !== undefined ? `${r.scan.traders.buyers.toLocaleString()} buyers` : '', r.scan.traders.sellers !== undefined ? `${r.scan.traders.sellers.toLocaleString()} sellers` : '', r.scan.traders.wallets24h !== undefined ? `${r.scan.traders.wallets24h.toLocaleString()} wallets` : ''].filter(Boolean).join(' · ') || '—') : ''}</div>
 <table class="cn-win"><tr><th></th>${WINS.map((w) => `<th>${w}</th>`).join('')}</tr><tr><td>Change</td>${WINS.map((w) => `<td>${pct(p.chg[w])}</td>`).join('')}</tr><tr><td>Volume</td>${WINS.map((w) => `<td>${usd(p.vol[w])}</td>`).join('')}</tr><tr><td>Buys</td>${WINS.map((w) => `<td class="cn-up">${p.buys[w].toLocaleString()}</td>`).join('')}</tr><tr><td>Sells</td>${WINS.map((w) => `<td class="cn-dn">${p.sells[w].toLocaleString()}</td>`).join('')}</tr><tr><td>Buy share</td>${WINS.map((w) => `<td>${p.buys[w] + p.sells[w] ? `${((p.buys[w] / (p.buys[w] + p.sells[w])) * 100).toFixed(0)}%` : '—'}</td>`).join('')}</tr></table>
 <div class="cn-scores">
@@ -825,6 +1154,55 @@ function select(v: View, key: string) {
   schedule();
 }
 
+/** A placeholder pair for an address DexScreener does not list (the security scan still runs on it). */
+const stubPair = (chainId: string, address: string): TokenPair => ({ chainId, dexId: '', pairAddress: address, address, name: short(address), symbol: '?', quoteSymbol: '', priceUsd: 0, liquidityUsd: 0, fdv: 0, mcap: 0, vol: { m5: 0, h1: 0, h6: 0, h24: 0 }, chg: { m5: 0, h1: 0, h6: 0, h24: 0 }, buys: { m5: 0, h1: 0, h6: 0, h24: 0 }, sells: { m5: 0, h1: 0, h6: 0, h24: 0 }, createdAt: 0, websites: [], socials: [], boosts: 0, source: 'dexscreener' });
+
+const openMini = (key: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
+const fire = (name: string, detail: unknown) => document.dispatchEvent(new CustomEvent(name, { detail }));
+
+/** Token picked by 'trademax:coin-open' before a scanner window existed; the next scanner window selects it. */
+let pendingSel: string | undefined;
+/** 'trademax:coin-open' {chainId, address}: opens the scanner window with that token in the drawer. */
+async function openToken(chainId: string, address: string): Promise<void> {
+  if (!chainId || !address) return;
+  openMini('coin-scanner');
+  const key = scanKey(chainId, address);
+  let r = rows.get(key);
+  if (!r) {
+    let p: TokenPair | undefined;
+    try {
+      p = bestPairs(await dexTokens([{ chainId, address }]))
+        .filter((x) => x.chainId === chainId && x.address.toLowerCase() === address.toLowerCase())
+        .sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0];
+    } catch {
+      /* not listed / offline: scan the bare address */
+    }
+    r = upsert(p ?? stubPair(chainId, address));
+  }
+  const v = [...views].find((x) => x.kind === 'scanner' && x.body.isConnected);
+  if (v) {
+    v.tab = 'overview';
+    select(v, r.key);
+  } else pendingSel = r.key;
+}
+
+/** Drawer action buttons: hand the token to the module that owns that feature. */
+function coinAction(kind: string, p: TokenPair): void {
+  const d = { chainId: p.chainId, address: p.address };
+  if (kind === 'pump') return void fire('trademax:coin-analyze', { ...d, pairAddress: p.pairAddress, mode: 'pump' });
+  if (kind === 'trade') return void fire('trademax:coin-trade', d);
+  if (kind === 'explorer') {
+    openMini('coin-explorer');
+    return void fire('trademax:explorer-prefill', { mode: 'scan', input: p.address, chainId: p.chainId });
+  }
+  // Paper wallet, Sell test and Whale tracker have no token hand-off event yet: open their window and announce it.
+  const m: Record<string, [string, string]> = { paper: ['paper-buy', 'coin-paper'], selltest: ['sell-test', 'coin-selltest'], whales: ['track-whales', 'coin-whales'] };
+  const x = m[kind];
+  if (!x) return;
+  openMini(x[1]);
+  fire('trademax:coin-action', { action: x[0], ...d });
+}
+
 async function runCheck(v: View, q: string, chain: string) {
   q = q.trim();
   if (!q) return;
@@ -843,7 +1221,7 @@ async function runCheck(v: View, q: string, chain: string) {
         schedule();
         return;
       }
-      p = { chainId: c, dexId: '', pairAddress: q, address: q, name: short(q), symbol: '?', quoteSymbol: '', priceUsd: 0, liquidityUsd: 0, fdv: 0, mcap: 0, vol: { m5: 0, h1: 0, h6: 0, h24: 0 }, chg: { m5: 0, h1: 0, h6: 0, h24: 0 }, buys: { m5: 0, h1: 0, h6: 0, h24: 0 }, sells: { m5: 0, h1: 0, h6: 0, h24: 0 }, createdAt: 0, websites: [], socials: [], boosts: 0, source: 'dexscreener' };
+      p = stubPair(c, q);
     }
     if (!p) {
       v.checkMsg = 'Nothing found on DexScreener for that.';
@@ -863,7 +1241,7 @@ function wire(v: View): () => void {
   const body = v.body;
   const onClick = (e: MouseEvent) => {
     const t = e.target as HTMLElement;
-    const btn = t.closest<HTMLElement>('[data-mode],[data-act],[data-sort],[data-watch],[data-copy],[data-dtab],[data-tf],[data-pick],[data-goto],tr[data-key]');
+    const btn = t.closest<HTMLElement>('[data-mode],[data-act],[data-sort],[data-watch],[data-copy],[data-dtab],[data-tf],[data-pick],[data-goto],[data-xact],tr[data-key]');
     if (!btn || !body.contains(btn)) return;
     if (btn.tagName === 'A') return;
     const d = btn.dataset;
@@ -878,6 +1256,16 @@ function wire(v: View): () => void {
       const q = body.querySelector<HTMLInputElement>('[data-k=checkQ]')?.value ?? '';
       const c = body.querySelector<HTMLSelectElement>('[data-k=checkChain]')?.value ?? '';
       void runCheck(v, q, c);
+    } else if (d.xact) {
+      const r = v.sel ? rows.get(v.sel) : undefined;
+      if (r) {
+        coinAction(d.xact, r.pair);
+        if (!reduced()) {
+          btn.classList.remove('cn-fired');
+          void btn.offsetWidth;
+          btn.classList.add('cn-fired');
+        }
+      }
     } else if (d.act === 'close') {
       v.sel = undefined;
       schedule();
@@ -985,11 +1373,13 @@ function enlarge(body: HTMLElement, w: number, h: number) {
 }
 
 function buildScanner(body: HTMLElement): () => void {
-  const v: View = { body, kind: 'scanner', tab: 'overview', tf: '1h' };
+  const v: View = { body, kind: 'scanner', tab: 'overview', tf: '1h', mem: new MotionMemory() };
   views.add(v);
   scannerShell(v);
   enlarge(body, 1320, 820);
   const off = wire(v);
+  if (pendingSel && rows.has(pendingSel)) select(v, pendingSel);
+  pendingSel = undefined;
   void loadDextoolsKey();
   if (!order.length && !loading) void runScan();
   else schedule();
@@ -1002,7 +1392,7 @@ function buildScanner(body: HTMLElement): () => void {
 }
 
 function buildCheck(body: HTMLElement): () => void {
-  const v: View = { body, kind: 'check', tab: 'overview', tf: '1h' };
+  const v: View = { body, kind: 'check', tab: 'overview', tf: '1h', mem: new MotionMemory() };
   views.add(v);
   checkShell(v);
   enlarge(body, 980, 800);
@@ -1012,6 +1402,7 @@ function buildCheck(body: HTMLElement): () => void {
   setTimeout(() => body.querySelector<HTMLInputElement>('[data-k=checkQ]')?.focus(), 50);
   return () => {
     off();
+    clearTimeout(v.liveTimer);
     views.delete(v);
   };
 }
@@ -1134,6 +1525,7 @@ const CSS = `
 .cn-imb{display:block;height:3px;background:rgba(239,83,80,.6);border-radius:2px;margin-top:2px}.cn-imb i{display:block;height:3px;background:#26a69a;border-radius:2px}
 .cn-lbl{font-size:10.5px;opacity:.85}
 .cn-empty,.cn-pad{padding:8px}
+.cn-li{position:relative;will-change:auto}
 .cn-drawer{width:min(560px,48%);flex:none;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:linear-gradient(160deg,rgba(30,36,44,.92),rgba(18,22,28,.92));backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(0,0,0,.35)}
 .cn-drawer.cn-full{width:100%}
 .cn-dhead{display:flex;gap:8px;align-items:center;padding:8px;border-bottom:1px solid rgba(255,255,255,.07);flex-wrap:wrap}
@@ -1172,23 +1564,115 @@ const CSS = `
 .cn-spin{display:inline-block;width:9px;height:9px;border:2px solid rgba(255,255,255,.25);border-top-color:#26a69a;border-radius:50%;animation:cnspin .8s linear infinite;margin-right:4px;vertical-align:-1px}
 @keyframes cnspin{to{transform:rotate(360deg)}}
 .cn-set{overflow:auto}.cn-row{display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap}.cn-row input[type=password]{flex:1;min-width:200px}
+/* ── Motion (transform / opacity; off under prefers-reduced-motion) ── */
+.cn-results{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;position:relative}
+.cn-prog{position:absolute;left:0;right:0;top:-4px;height:2px;border-radius:2px;overflow:hidden;opacity:0;transition:opacity .3s;pointer-events:none;z-index:2}
+.cn-prog.on{opacity:1}.cn-prog i{position:absolute;inset:0;width:35%;background:linear-gradient(90deg,transparent,#26a69a,#80cbc4,transparent);animation:cnIndet 1.25s cubic-bezier(.4,0,.2,1) infinite;will-change:transform}
+@keyframes cnIndet{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+.cn-stxt{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cn-radar{position:relative;width:18px;height:18px;flex:none;display:none}
+.cn-radar.show{display:inline-block}
+.cn-radar svg{width:18px;height:18px;transform:rotate(-90deg);display:block}
+.cn-rtrk{fill:none;stroke:rgba(255,255,255,.12);stroke-width:2.4}
+.cn-rfill{fill:none;stroke:#26a69a;stroke-width:2.4;stroke-linecap:round;transition:stroke-dashoffset .6s cubic-bezier(.2,.8,.2,1)}
+.cn-radar i{position:absolute;inset:4px;border-radius:50%;background:conic-gradient(from 0deg,rgba(38,166,154,0) 0deg,rgba(38,166,154,0) 250deg,rgba(128,203,196,.85) 360deg);opacity:0;transition:opacity .3s}
+.cn-radar.on i{opacity:1;animation:cnspin 1.1s linear infinite}
+.cn-skel{padding:6px 4px;position:relative;overflow:hidden}
+.cn-skr{display:flex;gap:14px;align-items:center;padding:7px 6px;border-bottom:1px solid rgba(255,255,255,.04)}
+.cn-skr i{display:block;height:9px;border-radius:5px;background:rgba(255,255,255,.07)}.cn-skr i:first-child{height:18px}
+.cn-skel::after{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.07) 45%,rgba(255,255,255,.12) 50%,rgba(255,255,255,.07) 55%,transparent 80%);transform:translateX(-100%);animation:cnShimmer 1.4s ease-in-out infinite;will-change:transform}
+@keyframes cnShimmer{to{transform:translateX(100%)}}
+.cn-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:140px;text-align:center;opacity:.85;animation:cnFadeUp .5s ease both}
+.cn-float{font-size:30px;display:inline-block;animation:cnFloat 3.2s ease-in-out infinite;filter:drop-shadow(0 6px 10px rgba(0,0,0,.35))}
+@keyframes cnFloat{50%{transform:translateY(-6px) rotate(-6deg)}}
+@keyframes cnFadeUp{from{opacity:0;transform:translateY(6px)}}
+.cn-t tbody tr.cn-in{animation:cnRowIn .42s cubic-bezier(.2,.8,.2,1) both}
+@keyframes cnRowIn{from{opacity:0;transform:translateY(6px)}}
+.cn-px{position:relative;font-variant-numeric:tabular-nums}
+.cn-fl::after{content:'';position:absolute;inset:2px 0;border-radius:5px;pointer-events:none;opacity:0;animation:cnFlash .9s ease-out var(--fd,0ms) both}
+.cn-fl-up::after{background:rgba(38,166,154,.32)}.cn-fl-dn::after{background:rgba(239,83,80,.32)}
+@keyframes cnFlash{0%{opacity:1}100%{opacity:0}}
+.cn-meter b{font-variant-numeric:tabular-nums;min-width:3ch}
+.cn-meter i.cn-trk{width:40px;max-width:none;background:rgba(255,255,255,.07);overflow:hidden}
+.cn-trk u{display:block;height:100%;border-radius:inherit;transform-origin:left center;transform:scaleX(var(--s,0))}
+.cn-trk u.cn-grow{animation:cnGrow .65s cubic-bezier(.2,.8,.2,1) both}
+@keyframes cnGrow{from{transform:scaleX(var(--f,0))}}
+.cn-draw{stroke-dasharray:1;stroke-dashoffset:0;animation:cnDraw .7s ease-out both}
+@keyframes cnDraw{from{stroke-dashoffset:1}}
+.cn-badge{position:relative}
+.cn-badge b{font-variant-numeric:tabular-nums}
+.cn-danger::after,.cn-honeypot::after{content:'';position:absolute;inset:-1px;border-radius:inherit;border:1px solid currentColor;pointer-events:none;opacity:0;animation:cnPulse 1.8s cubic-bezier(.2,.7,.3,1) var(--php,0ms) infinite}
+@keyframes cnPulse{0%{opacity:.75;transform:scale(1)}100%{opacity:0;transform:scale(1.35,1.6)}}
+.cn-safe{box-shadow:0 0 8px rgba(38,166,154,.28)}
+.cn-safe::after{content:'';position:absolute;inset:-3px;border-radius:inherit;pointer-events:none;box-shadow:0 0 12px 1px rgba(77,182,172,.45);opacity:.15;animation:cnGlow 3.2s ease-in-out var(--phg,0ms) infinite}
+@keyframes cnGlow{50%{opacity:.7}}
+.cn-pop{animation:cnPop .52s cubic-bezier(.2,1.4,.4,1) var(--pd,0ms) both}
+@keyframes cnPop{0%{transform:scale(.7);opacity:.3}60%{transform:scale(1.12);opacity:1}100%{transform:scale(1)}}
+.cn-shim{overflow:hidden}.cn-shim::before{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.14) 50%,transparent 70%);transform:translateX(-100%);animation:cnShimmer 1.3s ease-in-out infinite}
+.cn-drawer.cn-slide{animation:cnSlide .42s cubic-bezier(.2,.8,.2,1) both}
+@keyframes cnSlide{from{opacity:0;transform:translateX(28px)}}
+.cn-drawer.cn-full.cn-slide{animation-name:cnFadeUp}
+.cn-stag>*{animation:cnFadeUp .4s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--d,0ms) + var(--i,0) * 55ms)}
+.cn-stag>:nth-child(2){--i:1}.cn-stag>:nth-child(3){--i:2}.cn-stag>:nth-child(4){--i:3}.cn-stag>:nth-child(5){--i:4}.cn-stag>:nth-child(n+6){--i:5}
+.cn-tabfx>.cn-dbody{animation:cnFadeUp .26s ease-out var(--t,0ms) both}
+.cn-dmeters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:0 0 7px}
+.cn-dm .cn-meter{justify-content:flex-start;margin-top:3px}.cn-dm .cn-meter i.cn-trk{width:100%;flex:1;height:6px}
+.cn-xacts{display:flex;gap:5px;flex-wrap:wrap;padding:6px 8px 2px}
+.cn-xa{display:inline-flex;gap:5px;align-items:center;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:8px;padding:3px 9px;cursor:pointer;font:inherit;font-size:11.5px;transition:transform .12s,border-color .15s,background .15s}
+.cn-xa:hover{border-color:rgba(38,166,154,.5);background:rgba(38,166,154,.14);transform:translateY(-1px)}.cn-xa:active{transform:translateY(0) scale(.97)}
+.cn-xa.cn-fired{animation:cnPop .45s cubic-bezier(.2,1.4,.4,1)}
+.cn-ckhead{display:flex;gap:12px;align-items:stretch;padding:8px 10px;border-radius:10px;background:linear-gradient(135deg,rgba(255,255,255,.05),rgba(255,255,255,.015));border:1px solid rgba(255,255,255,.08);animation:cnFadeUp .4s ease both}
+.cn-gauge{position:relative;width:150px;flex:none;display:flex;flex-direction:column;align-items:center}
+.cn-gauge svg{width:150px;height:90px;overflow:visible}
+.cn-gtrk,.cn-garc{fill:none;stroke-width:9;stroke-linecap:round}
+.cn-gtrk{stroke:rgba(255,255,255,.08)}
+.cn-garc{stroke:url(#cnGg);stroke-dasharray:100;stroke-dashoffset:100;transition:stroke-dashoffset .95s cubic-bezier(.2,.8,.2,1)}
+.cn-gndl{transform-box:view-box;transform-origin:60px 64px;transform:rotate(-90deg);transition:transform 1s cubic-bezier(.25,1.3,.4,1)}
+.cn-gndl line{stroke:#e6e6e6;stroke-width:2.6;stroke-linecap:round}.cn-gndl circle{fill:#e6e6e6}
+.cn-gauge.wait .cn-gndl{animation:cnSwing 1.6s ease-in-out infinite;transition:none}
+@keyframes cnSwing{0%,100%{transform:rotate(-70deg)}50%{transform:rotate(70deg)}}
+.cn-gval{position:absolute;top:48px;left:0;right:0;text-align:center;display:flex;flex-direction:column;line-height:1}
+.cn-gval b{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}.cn-gval small{font-size:10px;opacity:.6;margin-top:2px}
+.cn-gverd{margin-top:8px}
+.cn-gauge[data-v=honeypot] .cn-gndl line,.cn-gauge[data-v=danger] .cn-gndl line{stroke:#ef5350}.cn-gauge[data-v=safe] .cn-gndl line{stroke:#4db6ac}
+.cn-ckcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.cn-ckprov{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.cn-pv{display:inline-flex;gap:5px;align-items:center;font-size:10.5px;padding:1px 8px;border-radius:9px;background:rgba(255,255,255,.06)}
+.cn-pv i{width:7px;height:7px;border-radius:50%;background:#777;display:inline-block}
+.cn-pv.ok i{background:#26a69a;box-shadow:0 0 6px #26a69a}.cn-pv.bad i{background:#ef5350}.cn-pv.na i{background:#555}
+.cn-pv.wait i{background:#ffb300;animation:cnBlink 1s ease-in-out infinite}
+@keyframes cnBlink{50%{opacity:.25}}
+.cn-pv.cn-tick{animation:cnPop .5s cubic-bezier(.2,1.4,.4,1) both}
+.cn-cklist{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:3px 10px}
+.cn-ck{display:flex;gap:7px;align-items:center;padding:2px 0;min-width:0}.cn-ck small{margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-cki{width:18px;height:18px;flex:none;border-radius:50%;display:inline-grid;place-items:center;background:rgba(255,255,255,.06);font-size:11px}
+.cn-cki svg{width:12px;height:12px;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;stroke:currentColor}
+.cn-ck.s-pass .cn-cki{background:rgba(38,166,154,.2);color:#4db6ac}.cn-ck.s-fail .cn-cki{background:rgba(239,83,80,.2);color:#ef5350}
+.cn-ck.s-warn .cn-cki{background:rgba(255,179,0,.18);color:#ffca28}.cn-ck.s-na{opacity:.55}
+.cn-ckdot{width:6px;height:6px;border-radius:50%;background:#ffb300;display:block;animation:cnBlink 1s ease-in-out infinite}
+.cn-ck.cn-tick .cn-cki{animation:cnPop .5s cubic-bezier(.2,1.4,.4,1) both;animation-delay:calc(var(--ci,0) * 110ms)}
+.cn-ck.cn-tick svg path{stroke-dasharray:20;stroke-dashoffset:0;animation:cnTickDraw .4s ease-out both;animation-delay:calc(var(--ci,0) * 110ms + 120ms)}
+@keyframes cnTickDraw{from{stroke-dashoffset:20}}
+.cn-ck.cn-tick>span:nth-child(2),.cn-ck.cn-tick small{animation:cnFadeUp .35s ease both;animation-delay:calc(var(--ci,0) * 110ms)}
+@media (prefers-reduced-motion:reduce){.cn-root *:not(.cn-spin),.cn-root *::before,.cn-root *::after,.cn-root{animation:none!important;transition:none!important}}
+@media (max-width:700px){.cn-ckhead{flex-direction:column;align-items:center}.cn-dmeters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:900px){.cn-lists{grid-template-columns:1fr}.cn-drawer:not(.cn-full){position:absolute;right:6px;top:6px;bottom:6px;width:calc(100% - 12px);z-index:5}.cn-main{position:relative}}
 `;
 
 const RIBBON = `
-<div class="rgroup"><div class="rrow">
+<div class="rgroup" id="cnGrpScan"><div class="rrow">
   <button class="rbig" data-coin="scanner" title="DEX token scanner: trending, new pairs, search, watchlist with safety, momentum and hold scores"><span>🪙</span>Scanner</button>
   <button class="rbig" data-coin="trending" title="Trending tokens (DexScreener boosts + GeckoTerminal trending pools)"><span>🔥</span>Trending</button>
   <button class="rbig" data-coin="new" title="Newest token profiles and pools"><span>✨</span>New pairs</button>
 </div><div class="rcap">Scan</div></div>
-<div class="rgroup"><div class="rrow">
+<div class="rgroup" id="cnGrpCheck"><div class="rrow">
   <button class="rbig" data-coin="check" title="Deep anti-honeypot check of any token address: simulation, taxes, owner powers, LP, holders, verified code"><span>🛡</span>Token check</button>
   <button class="rbig" data-coin="watchlist" title="Your starred tokens"><span>★</span>Watchlist</button>
 </div><div class="rcap">Deep check</div></div>
-<div class="rgroup"><div class="rrow">
+<div class="rgroup" id="cnGrpSetup"><div class="rrow">
   <button class="rbig" data-coin="settings" title="DEXTools key, scan depth, refresh, live source status"><span>⚙</span>Settings</button>
-</div><div class="rcap">Setup</div></div>
-<div class="rgroup"><div class="rrow" style="max-width:220px;font-size:11px;opacity:.7;line-height:1.3;padding:4px 6px">Screening scores, not financial advice. Meme coins are high risk. Never trades or connects a wallet.</div><div class="rcap">Note</div></div>`;
+  <button class="rbig" id="cnTourBtn" data-coin="tour" title="Animated tour of every Coin tool (about a minute)"><span>🧭</span>Tour</button>
+</div><div class="rcap">Setup</div></div>`;
 
 export function mountCoin(): void {
   const st = document.createElement('style');
@@ -1198,14 +1682,26 @@ export function mountCoin(): void {
   reg('coin-scanner', '🪙 Coin scanner — DEX tokens, anti-honeypot deep scan, safety / momentum / hold scores', buildScanner);
   reg('coin-check', '🛡 Token check — deep anti-honeypot scan', buildCheck);
   reg('coin-settings', '⚙ Coin settings', buildSettings);
-  const open = (key: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
+  const open = openMini;
+  // Other modules (Pump, Paper, Whales, Explorer) open a token in the scanner drawer.
+  const onOpen = (e: Event) => {
+    const d = (e as CustomEvent<{ chainId?: string; address?: string }>).detail;
+    if (d?.chainId && d.address) void openToken(String(d.chainId), String(d.address));
+  };
+  document.addEventListener('trademax:coin-open', onOpen);
+  window.addEventListener('trademax:coin-open', onOpen);
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;
   pane.innerHTML = RIBBON;
+  // First visit to the Coin tab: offer the animated Coin tour once.
+  const offer = () => setTimeout(() => !pane.hidden && offerCoinTourOnce(), 700);
+  document.querySelector<HTMLElement>('.rtab[data-rtab="coin"]')?.addEventListener('click', offer);
+  if (!pane.hidden && document.querySelector('.rtab[data-rtab="coin"].active')) setTimeout(offer, 2500);
   pane.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-coin]');
     if (!b) return;
     const k = b.dataset.coin;
+    if (k === 'tour') return runTour(COIN_TOUR);
     if (k === 'check') return open('coin-check');
     if (k === 'settings') return open('coin-settings');
     if (k === 'trending' || k === 'new' || k === 'watchlist') {

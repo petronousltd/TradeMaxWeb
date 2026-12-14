@@ -4,8 +4,8 @@
  * 'bitqueryKey'); browser build → localStorage (the settings are shown to the admin only). Never logged.
  * Each provider is used only when its key is set.
  */
-export type CoinKeyName = 'dextoolsKey' | 'birdeyeKey' | 'bitqueryKey';
-export const COIN_KEYS: readonly CoinKeyName[] = ['dextoolsKey', 'birdeyeKey', 'bitqueryKey'];
+export type CoinKeyName = 'dextoolsKey' | 'birdeyeKey' | 'bitqueryKey' | 'etherscanKey' | 'solscanKey';
+export const COIN_KEYS: readonly CoinKeyName[] = ['dextoolsKey', 'birdeyeKey', 'bitqueryKey', 'etherscanKey', 'solscanKey'];
 
 interface Vault {
   secretGet(name: string): Promise<string>;
@@ -16,7 +16,7 @@ const vault = (): Vault | undefined => {
   return d && typeof d.secretGet === 'function' && typeof d.secretSet === 'function' ? (d as Vault) : undefined;
 };
 const ls = (n: CoinKeyName) => `trademax.coin.${n}`;
-const mem: Record<CoinKeyName, string> = { dextoolsKey: '', birdeyeKey: '', bitqueryKey: '' };
+const mem: Record<CoinKeyName, string> = { dextoolsKey: '', birdeyeKey: '', bitqueryKey: '', etherscanKey: '', solscanKey: '' };
 let loading: Promise<void> | undefined;
 
 async function loadOne(n: CoinKeyName): Promise<void> {

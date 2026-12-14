@@ -117,9 +117,17 @@ export function functionsOf(code: string): Fn[] {
     if (open < 0 || (semi >= 0 && semi < open)) continue; // interface / abstract declaration
     let depth = 0;
     let j = open;
+    let str = ''; // current string delimiter while inside a "..." / '...' literal, else ''
     for (; j < code.length; j++) {
-      if (code[j] === '{') depth++;
-      else if (code[j] === '}' && --depth === 0) break;
+      const ch = code[j];
+      if (str) {
+        if (ch === '\\') j++; // skip the escaped char
+        else if (ch === str) str = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") str = ch;
+      else if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) break;
     }
     const line = code.slice(0, m.index).split('\n').length;
     out.push({
@@ -180,7 +188,7 @@ export function scanFile(file: SourceFile, skip: Array<[number, number]> = []): 
     const owner = OWNER_MOD.test(f.header) || /require\s*\(\s*(msg\.sender|_msgSender\(\))\s*==\s*(owner|_owner|\w*[Dd]ev\w*|\w*[Mm]arketing\w*)/.test(f.body);
     const isCtor = /^constructor/.test(f.header);
     const n = f.name;
-    if (/^(set|update|change|adjust)\w*(Fee|Fees|Tax|Taxes|Slippage)\w*$/i.test(n) || (/(Fee|Tax)/.test(n) && /\b_?\w*(fee|tax)\w*\s*=/i.test(f.body) && owner)) {
+    if (owner && (/^(set|update|change|adjust)\w*(Fee|Fees|Tax|Taxes|Slippage)\w*$/i.test(n) || (/(Fee|Tax)/.test(n) && /\b_?\w*(fee|tax)\w*\s*=/i.test(f.body)))) {
       const capped = CAP.test(f.body);
       add({
         id: capped ? 'feeSetterCapped' : 'feeSetterUncapped',

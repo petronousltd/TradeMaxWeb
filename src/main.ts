@@ -1125,6 +1125,16 @@ lazyMounts.push(import('./ui/statsMount').then((m) => m.mountStats({ app, chart 
 lazyMounts.push(import('./ui/flowGlobe').then((m) => m.mountFlowGlobe()));
 // Coin ribbon tab: DEX / meme-coin scanner with anti-honeypot deep scan, contract code review and screening scores.
 lazyMounts.push(import('./ui/coinMount').then((m) => m.mountCoin()));
+// Coin tab satellite windows: explorer scans, pump analysis + LP, paper wallet + sell test, whale tracker, real-wallet trading, journal.
+lazyMounts.push(import('./ui/coinExplorerMount').then((m) => m.mountCoinExplorer()));
+lazyMounts.push(import('./ui/coinPumpMount').then((m) => m.mountCoinPump()));
+lazyMounts.push(import('./ui/coinPaperMount').then((m) => m.mountCoinPaper()));
+lazyMounts.push(import('./ui/coinWhaleMount').then((m) => m.mountCoinWhales()));
+lazyMounts.push(import('./ui/coinTradeMount').then((m) => m.mountCoinTrade()));
+lazyMounts.push(import('./ui/coinExtrasMount').then((m) => m.mountCoinExtras()));
+lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()));
+lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
+lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

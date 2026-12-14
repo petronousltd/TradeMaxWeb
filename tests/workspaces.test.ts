@@ -22,6 +22,9 @@ describe('per-user workspaces: admin settings as defaults', () => {
     expect(user.snapshot().items).toEqual({ 'trademax.heatmap.v2': 'A' });
     expect(inheritable('trademax.drawings.v2.BTCUSDT')).toBe(false);
     expect(inheritable('trademax.drawings.templates.v1')).toBe(true);
+    // Coin tab positions, paper wallet and journal are per user: never inherited from the admin.
+    expect(inheritable('trademax.coin.trade.v1')).toBe(false);
+    expect(inheritable('trademax.coin.watch.v1')).toBe(false);
   });
 
   it("a user's change stays theirs; admin changes reach users who did not change that key", () => {
