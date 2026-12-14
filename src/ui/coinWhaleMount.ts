@@ -235,6 +235,25 @@ const rerenderAll = () => {
   for (const v of views) render(v);
 };
 
+/** A token handed in by the drawer's "Track whales" button before a whale-tracker window existed. */
+let pendingWhales: { chainId: string; address: string } | undefined;
+
+/** Preselects a token in the "Import top holders" panel of a (non-smart) whale-tracker view and runs the import. */
+function importHoldersInto(v: View, chainId: string, address: string): void {
+  v.importMode = 'holders';
+  v.form['imp-chain'] = chainId;
+  v.form['imp-token'] = address;
+  render(v);
+  void runImport(v);
+}
+
+/** Drawer hand-off: open the whale tracker and import the token's top holders. If none is open yet, remember it. */
+function trackWhalesFor(chainId: string, address: string): void {
+  const open = [...views].filter((v) => !v.smartOnly && v.body.isConnected);
+  if (open.length) open.forEach((v) => importHoldersInto(v, chainId, address));
+  else pendingWhales = { chainId, address };
+}
+
 async function runImport(v: View): Promise<void> {
   const chainId = v.form['imp-chain'] ?? 'solana';
   const token = (v.form['imp-token'] ?? '').trim();
@@ -369,6 +388,12 @@ function build(body: HTMLElement, smartOnly: boolean): () => void {
   body.addEventListener('change', onChange);
   body.addEventListener('input', onInput);
   render(v);
+  // A "Track whales" hand-off arrived before this window existed: import that token's top holders now.
+  if (!smartOnly && pendingWhales) {
+    const p = pendingWhales;
+    pendingWhales = undefined;
+    importHoldersInto(v, p.chainId, p.address);
+  }
   const off = t.onChange(() => render(v));
   const tick = setInterval(() => {
     const st = body.querySelector<HTMLElement>('.wh-status[data-main]');
@@ -396,6 +421,17 @@ export function mountCoinWhales(): void {
   reg('coin-whales', '🐋 Whale tracker — big wallets, their coins and moves (24/7)', (b) => build(b, false));
   reg('coin-smart', '🧠 Smart money — tokens bought by several tracked wallets', (b) => build(b, true));
   const open = (key: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
+
+  // Drawer hand-off: the scanner's "Track whales" button fires this. Open the tracker and import the token's top
+  // holders (the manual "Add wallet" / "Import top holders / large buyers" paths still work independently).
+  const onCoinAction = (e: Event) => {
+    const d = (e as CustomEvent<{ action?: string; chainId?: string; address?: string }>).detail;
+    if (d?.action !== 'track-whales' || !d.chainId || !d.address) return;
+    open('coin-whales');
+    trackWhalesFor(d.chainId, d.address);
+  };
+  document.addEventListener('trademax:coin-action', onCoinAction);
+  window.addEventListener('trademax:coin-action', onCoinAction);
 
   getOutbox().register([
     { name: SOURCE_NAME, group: 'Coin whales' },

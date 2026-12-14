@@ -1135,6 +1135,7 @@ lazyMounts.push(import('./ui/coinExtrasMount').then((m) => m.mountCoinExtras()))
 lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()));
 lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
 lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
+lazyMounts.push(import('./ui/coinGlobeMount').then((m) => m.mountCoinGlobe()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

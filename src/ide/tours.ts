@@ -73,7 +73,7 @@ export const COIN_TOUR: Tour = {
     { sel: '#cnGrpScan', cap: 'Scan', tab: 'coin', title: 'Scan', text: 'Scanner, Trending and New pairs: DEX tokens on every chain, ranked and safety-checked.' },
     { sel: '#cnGrpCheck', cap: 'Deep check', tab: 'coin', title: 'Deep check', text: 'Token check runs every security provider on one address. Watchlist holds your starred tokens.' },
     { sel: '#cnGrpSetup', cap: 'Setup', tab: 'coin', title: 'Setup', text: 'Optional API keys, scan depth, auto-refresh and live source status. Tour replays this walk-through.' },
-    { sel: '#fgGrpCoin', cap: 'Global flow', tab: 'coin', title: 'Global flow', text: 'Globe and Map: live crypto order flow, whales and liquidations around the world.' },
+    { sel: '#fgGrpCoin', cap: 'Global flow', tab: 'coin', title: 'Global flow', text: 'Globe and Map of live on-chain meme-coin swaps: buys and sells by blockchain, in real time. Positions are by chain, not real geography.' },
     { sel: '[data-cx-group]', cap: 'Explorers', tab: 'coin', title: 'Explorers', text: 'Explorer scan, Deployer check and BTC lookup: what the chain itself says about a contract.' },
     { sel: '#cpGroup', cap: 'Analysis', tab: 'coin', title: 'Analysis', text: 'Pump analysis, Exit planner, LP monitor and New pools. Estimates, not certainties.' },
     { sel: '.rgroup:has(#cpPaperBtn)', cap: 'Paper', tab: 'coin', title: 'Paper', text: 'Practise with a virtual wallet, and Sell test: can a token be bought and sold?' },

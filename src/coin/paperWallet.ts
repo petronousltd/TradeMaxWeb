@@ -87,6 +87,15 @@ export function newWallet(start = DEFAULT_START, now = Date.now()): Wallet {
   return { start: s, cash: s, realized: 0, positions: {}, history: [], created: now };
 }
 
+/**
+ * Resets a paper wallet to a fresh balance of `startUsd`: cash = startUsd, no open positions, empty history.
+ * Rejects a non-positive / non-finite starting balance (the UI validates and confirms before calling this).
+ */
+export function resetWallet(startUsd: number, now = Date.now()): Wallet {
+  if (!Number.isFinite(startUsd) || startUsd <= 0) throw new Error('Starting balance must be a positive number');
+  return newWallet(startUsd, now);
+}
+
 /** Price impact in percent for a trade of `usd` against a pool with `liquidityUsd` (capped at 99%). */
 export function impactPct(usd: number, liquidityUsd: number): number {
   if (!(liquidityUsd > 0)) return 99;

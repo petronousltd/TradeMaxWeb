@@ -782,6 +782,7 @@ const XACTS: Array<[string, string, string, string]> = [
   ['paper', '📒', 'Paper buy', 'Practise a buy in the paper wallet (virtual money, no real funds)'],
   ['selltest', '🧪', 'Sell test', 'Can this token be bought AND sold? Simulated swap, taxes, pause / blacklist / freeze checks'],
   ['whales', '🐋', 'Track whales', 'Open the Whale tracker to follow the big holders of this token'],
+  ['launch', '🎯', 'Launch check', 'Launch forensics: snipers, same-block bundles, dev holdings and sells, insider networks, launch fairness'],
   ['explorer', '🔎', 'Explorer scan', 'Explorer scan: verified source, proxy, owner, deployer, holders and bytecode'],
 ];
 
@@ -1194,6 +1195,10 @@ function coinAction(kind: string, p: TokenPair): void {
   if (kind === 'explorer') {
     openMini('coin-explorer');
     return void fire('trademax:explorer-prefill', { mode: 'scan', input: p.address, chainId: p.chainId });
+  }
+  if (kind === 'launch') {
+    openMini('coin-launch');
+    return void fire('trademax:coin-launch', { ...d, pairAddress: p.pairAddress });
   }
   // Paper wallet, Sell test and Whale tracker have no token hand-off event yet: open their window and announce it.
   const m: Record<string, [string, string]> = { paper: ['paper-buy', 'coin-paper'], selltest: ['sell-test', 'coin-selltest'], whales: ['track-whales', 'coin-whales'] };

@@ -956,12 +956,8 @@ export function mountFlowGlobe(): void {
   document.head.append(st);
   document.dispatchEvent(new CustomEvent('trademax:mini-register', { detail: { key: 'flow-globe', title: '🌐 Global Flow', build } }));
   const open = () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'flow-globe' } }));
-  /** Open the window, optionally in globe or map mode. */
-  const openIn = (mode?: 'globe' | 'map') => {
-    open();
-    if (mode) setTimeout(() => document.dispatchEvent(new CustomEvent('trademax:flow-mode', { detail: { mode } })), 0);
-  };
-  // The Stats and Coin ribbon panes are (re)built by their own mounts: keep our group in each.
+  // The Stats ribbon pane is (re)built by its own mount: keep our group in it.
+  // (The Coin tab has its own meme-coin on-chain flow globe — see coinGlobeMount.ts.)
   const attach = (paneSel: string, id: string, html: string) => {
     const pane = document.querySelector<HTMLElement>(paneSel);
     if (!pane) return;
@@ -973,7 +969,7 @@ export function mountFlowGlobe(): void {
       grp.innerHTML = html;
       grp.addEventListener('click', (e) => {
         const b = (e.target as HTMLElement).closest<HTMLElement>('[data-fg]');
-        if (b) openIn(b.dataset.fg === 'map' ? 'map' : b.dataset.fg === 'globe' ? 'globe' : undefined);
+        if (b) open();
       });
       pane.append(grp);
     };
@@ -981,5 +977,4 @@ export function mountFlowGlobe(): void {
     new MutationObserver(ensure).observe(pane, { childList: true });
   };
   attach('[data-rpane="stats"]', 'fgGrpStats', '<div class="rrow"><button class="rbig" id="fgBtn" data-fg="open" title="Live globe or map of where orders trade: whales, liquidations, options, impulses, markets"><span>🌐</span>Flow Globe</button></div><div class="rcap">Global flow</div>');
-  attach('[data-rpane="coin"]', 'fgGrpCoin', '<div class="rrow"><button class="rbig" data-fg="globe" title="3D globe of live crypto order flow: coins you pick, money flow between exchanges, whales, liquidations, on-chain BTC"><span>🌐</span>Globe</button><button class="rbig" data-fg="map" title="World map view of the same live flow"><span>🗺</span>Map</button></div><div class="rcap">Global flow</div>');
 }

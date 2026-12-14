@@ -14,7 +14,7 @@
 import { dexSearch, dexTokens } from '../coin/api';
 import { CHAINS, chainOf, isEvmAddress, isSolanaAddress } from '../coin/chains';
 import { bestPairs, type TokenPair } from '../coin/parsers';
-import { avgEntry, buy, DEFAULT_START, emitCoinTrade, paperTradeDetail, exitValue, loadWallet, mark, newWallet, posKey, ruleHit, sell, setRules, summary, valueOf, type Costs, type Position, type Rules, type Wallet } from '../coin/paperWallet';
+import { avgEntry, buy, DEFAULT_START, emitCoinTrade, paperTradeDetail, exitValue, loadWallet, mark, newWallet, posKey, resetWallet, ruleHit, sell, setRules, summary, valueOf, type Costs, type Position, type Rules, type Wallet } from '../coin/paperWallet';
 import { EVM, SellMonitor, tokenKey, type MonitorStore, type SellReport, type Verdict } from '../coin/sellTest';
 
 const WKEY = 'trademax.coin.paper.v1';
@@ -247,6 +247,10 @@ function buildPaper(body: HTMLElement): () => void {
 <div class="cp-msg" data-k="msg"></div>
 <div class="cp-tabs"><button data-tab="pos">Positions</button><button data-tab="hist">History</button><span class="cp-mut" data-k="upd"></span></div>
 <div class="cp-wrap" data-k="list"></div>
+<details class="cp-set"><summary title="Reset your paper trading balance to a chosen starting amount">⚙ Reset paper balance</summary>
+  <div class="cp-setrow"><label title="New starting balance in USD (must be positive)">Starting balance $ <input data-k="startAmt" type="number" min="1" step="any" value="${esc(wallet.start || DEFAULT_START)}" style="width:110px"></label><button class="cp-mini" data-act="resetbal" title="Clear positions and history and set the balance to this amount">Reset balance</button></div>
+  <div class="cp-mut" style="font-size:11px">Clears your paper positions and trade history and sets the balance. Your paper wallet only — stored on this device, per user.</div>
+</details>
 <div class="cp-foot">Paper trading only: no wallet, no transactions. Fills are estimates (impact ≈ size ÷ (liquidity ÷ 2), LP fee, measured taxes). Auto-rules run only while the app is open. Not financial advice.</div>
 </div>`;
   const $ = <T extends HTMLElement = HTMLElement>(k: string) => body.querySelector<T>(`[data-k="${k}"]`)!;
@@ -407,6 +411,14 @@ function buildPaper(body: HTMLElement): () => void {
       wallet = newWallet(Number.isFinite(n) && n > 0 ? n : DEFAULT_START);
       saveWallet();
       say(`Paper wallet reset to ${usd(wallet.start, 0)}.`);
+    } else if (act === 'resetbal') {
+      const raw = $<HTMLInputElement>('startAmt').value;
+      const n = Number(String(raw).replace(/[$,\s]/g, ''));
+      if (!(Number.isFinite(n) && n > 0)) return say('Enter a positive starting balance.', 'cp-dn');
+      if (!confirm(`This clears your paper positions and trade history and sets the balance to ${usd(n, 0)}. Continue?`)) return;
+      wallet = resetWallet(n);
+      saveWallet();
+      say(`Paper wallet reset to ${usd(wallet.start, 0)}.`, 'cp-up');
     }
   };
   const onChange = (e: Event) => {
@@ -713,6 +725,10 @@ const CSS = `
 .cp-monh{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:4px}.cp-monh button{margin-left:auto}
 .cp-alerts{margin:0;padding:0 0 0 14px;max-height:200px;overflow:auto}.cp-alerts li{margin:2px 0}
 .cp-foot{font-size:10.5px;opacity:.6;padding:2px 4px}
+.cp-set{border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.025);padding:6px 8px}
+.cp-set summary{cursor:pointer;opacity:.85}.cp-set>summary{list-style:revert}
+.cp-setrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 3px}
+.cp-set input{background:rgba(0,0,0,.25);color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:4px 7px;font:inherit}
 .cp-spin{display:inline-block;width:9px;height:9px;border:2px solid rgba(255,255,255,.25);border-top-color:#26a69a;border-radius:50%;animation:cpspin .8s linear infinite;margin-right:4px;vertical-align:-1px}
 @keyframes cpspin{to{transform:rotate(360deg)}}
 .cp-toasts{position:fixed;right:14px;bottom:14px;display:flex;flex-direction:column;gap:6px;z-index:99999;max-width:380px}
@@ -746,6 +762,16 @@ export function mountCoinPaper(): void {
     }),
   );
   monitor.start();
+  // Drawer hand-off: the scanner's "Paper buy" / "Sell test" buttons fire this. Open the right window preselected on
+  // the handed token (the manual Find / paste path still works independently).
+  const onCoinAction = (e: Event) => {
+    const d = (e as CustomEvent<{ action?: string; chainId?: string; address?: string }>).detail;
+    if (!d?.chainId || !d.address) return;
+    if (d.action === 'paper-buy') void openPaperWith({ chainId: d.chainId, address: d.address });
+    else if (d.action === 'sell-test') openSellTest(d.chainId, d.address);
+  };
+  document.addEventListener('trademax:coin-action', onCoinAction);
+  window.addEventListener('trademax:coin-action', onCoinAction);
   if (Object.keys(wallet.positions).length) startPrices();
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;

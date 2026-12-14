@@ -1024,6 +1024,128 @@ function buildLog(body: HTMLElement): () => void {
   return () => views.delete(draw);
 }
 
+// ── Recover funds: approve-and-send an UNSIGNED call from the Forensics tool ─
+// Forensics (coinForensicsMount) dispatches 'trademax:coin-recover' {chainId,to,data,value,label}. We open a minimal
+// panel showing the label, target and value, require the user's wallet on that chain, and send the EXACT call via the
+// wallet layer. The user approves in their own wallet; TradeMax never modifies the call and never signs automatically.
+
+interface RecoverReq {
+  chainId: string;
+  to: string;
+  data: string;
+  value: string;
+  label: string;
+}
+let pendingRecover: RecoverReq | undefined;
+const recoverViews = new Set<() => void>();
+
+/** Connects an EVM wallet and switches it to `chainId`'s network (recovery calls are EVM-only). Returns the address. */
+async function ensureEvmOn(chainId: string): Promise<string> {
+  const evmId = chainOf(chainId).evm;
+  if (!evmId) throw new Error('Recovery calls are EVM-only — this chain is not supported here');
+  if (RT() === 'desktop') throw new Error('Open the web version in a browser to sign (the desktop app has no wallet extensions)');
+  if (RT() === 'worker') throw new Error('The alert engine never signs');
+  if (!scanned) await scanWallets();
+  if (!sess.evm) {
+    if (!evmList[0]) throw new Error('No EVM wallet extension found (MetaMask, Rabby, Coinbase Wallet …). Connect one in Coin → Wallet.');
+    await connectEvm(evmList[0]);
+  }
+  await W.evmEnsureChain(sess.evm!.w, evmId);
+  sess.evm!.chainId = evmId;
+  return sess.evm!.address;
+}
+
+function nativeValueText(chainId: string, value: string): string {
+  let v = 0n;
+  try {
+    v = BigInt(value || '0');
+  } catch {
+    v = 0n;
+  }
+  if (v === 0n) return '0 (no native coin is sent)';
+  const c = S.tradeChain(chainId);
+  return `${amt(S.fromUnits(v, c?.decimals ?? 18))} ${c?.native ?? 'native'}`;
+}
+
+function buildRecoverSend(body: HTMLElement): () => void {
+  body.innerHTML = '<div class="ct-root"></div>';
+  const root = body.firstElementChild as HTMLElement;
+  let status = '';
+  let txHash = '';
+  const draw = () => {
+    const rt = RT();
+    const req = pendingRecover;
+    if (!req) {
+      root.innerHTML = '<div class="ct-card"><div class="ct-h">Recovery call</div><div class="ct-mut ct-pad">No recovery call prepared yet. Open Coin → Forensics → Recover funds, find a legitimate path and click “Prepare in wallet”.</div></div>';
+      return;
+    }
+    const evm = sess.evm;
+    const evmId = chainOf(req.chainId).evm;
+    const onChain = !!evm && evm.chainId === evmId;
+    const canSend = rt === 'web' && !busy;
+    root.innerHTML = `
+      ${rt === 'desktop' ? desktopNotice() : ''}
+      <div class="ct-card ct-safe-note">🔒 <b>You approve this in your own wallet.</b> TradeMax sends the exact call below unchanged — it never alters the target, value or calldata, and never signs or sends automatically.</div>
+      <div class="ct-card"><div class="ct-h">${esc(req.label)} <small>${esc(chainLabel(req.chainId))}</small></div>
+        <div class="ct-grid">
+          <span title="The contract this call is sent to">To (contract)</span><b><code title="${esc(req.to)}">${esc(short(req.to))}</code></b>
+          <span title="Native coin sent with the call">Value</span><b>${esc(nativeValueText(req.chainId, req.value))}</b>
+          <span title="ABI-encoded calldata — sent exactly as prepared by the Recover-funds tool">Calldata</span><b><code title="${esc(req.data)}">${esc(short(req.data))}</code></b>
+          <span title="The wallet that will sign">Your wallet</span><b>${evm ? `<code title="${esc(evm.address)}">${esc(short(evm.address))}</code> <small class="${onChain ? 'ct-ok' : 'ct-bad'}">${onChain ? `on ${esc(chainLabel(req.chainId))}` : 'wrong network'}</small>` : '<span class="ct-mut">not connected</span>'}</b>
+        </div>
+      </div>
+      ${status ? `<div class="ct-status">${esc(status)}</div>` : ''}
+      ${txHash ? `<div class="ct-status">Sent: <a href="${esc(S.txUrl(req.chainId, txHash))}" target="_blank" rel="noopener noreferrer" title="${esc(txHash)}">${esc(short(txHash))} ↗</a></div>` : ''}
+      <div class="ct-row ct-end">
+        ${evm && onChain ? '' : `<button class="ct-mini" data-ct-rconnect>${evm ? `Switch to ${esc(chainLabel(req.chainId))}` : 'Connect wallet'}</button>`}
+        <button class="ct-sign" data-ct-rsend ${canSend ? '' : 'disabled'} title="${canSend ? 'Opens your wallet to review and sign this exact call' : rt !== 'web' ? 'Open in browser to sign' : 'Please wait'}">Approve &amp; send — sign in wallet</button>
+      </div>
+      <div class="ct-foot">Only the exact call prepared by the Recover-funds tool is sent. You can also use its “Copy exact call” to sign in your own wallet or a block explorer. Not financial or legal advice.</div>`;
+  };
+  const send = async () => {
+    const req = pendingRecover;
+    if (!req || busy) return;
+    busy = 'recover';
+    status = 'Opening your wallet…';
+    draw();
+    try {
+      const from = await ensureEvmOn(req.chainId);
+      status = 'Confirm the call in your wallet…';
+      draw();
+      txHash = await W.evmSend(sess.evm!.w, { from, to: req.to, data: req.data, value: BigInt(req.value || '0') });
+      status = 'Sent — the call is on its way. Check your wallet or the explorer for confirmation.';
+    } catch (e) {
+      status = errText(e);
+    } finally {
+      busy = '';
+      draw();
+    }
+  };
+  root.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest<HTMLElement>('button,a');
+    if (!t) return;
+    if (t.hasAttribute('data-ct-open-web')) return (e.preventDefault(), openWeb());
+    if (t.hasAttribute('data-ct-rconnect')) {
+      return void ensureEvmOn(pendingRecover?.chainId ?? '').then(
+        () => draw(),
+        (er) => ((status = errText(er)), draw()),
+      );
+    }
+    if (t.hasAttribute('data-ct-rsend')) return void send();
+  });
+  draw();
+  recoverViews.add(draw);
+  return () => {
+    recoverViews.delete(draw);
+  };
+}
+
+function openRecover(req: RecoverReq): void {
+  pendingRecover = req;
+  openMini('coin-recover-send');
+  for (const d of recoverViews) d();
+}
+
 // ── Mount ───────────────────────────────────────────────────────────────────
 
 const openMini = (key: string) => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key } }));
@@ -1047,6 +1169,14 @@ export function mountCoinTrade(): void {
   reg('coin-trade', '💱 Trade — real swaps signed in your wallet', buildTrade);
   reg('coin-trade-rules', '🎯 Auto rules — arming, limits, exit rules, approvals', buildRules);
   reg('coin-trade-log', '🧾 Trade log — every real transaction', buildLog);
+  reg('coin-recover-send', '🛟 Recovery call — approve and send an unsigned call in your wallet', buildRecoverSend);
+  const onRecover = (e: Event) => {
+    const d = (e as CustomEvent<{ chainId?: string; to?: string; data?: string; value?: string; label?: string }>).detail;
+    if (!d?.chainId || !d.to || !d.data) return;
+    openRecover({ chainId: d.chainId, to: d.to, data: d.data, value: String(d.value ?? '0'), label: d.label || 'Recovery call' });
+  };
+  document.addEventListener('trademax:coin-recover', onRecover);
+  window.addEventListener('trademax:coin-recover', onRecover);
   const onTrade = (e: Event) => {
     const d = (e as CustomEvent).detail as { chainId?: string; address?: string; side?: 'buy' | 'sell' } | undefined;
     if (d?.chainId && d.address) openTrade({ chainId: d.chainId, address: d.address, side: d.side });
