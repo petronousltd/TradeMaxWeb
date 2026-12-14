@@ -1664,20 +1664,79 @@ const CSS = `
 @media (max-width:900px){.cn-lists{grid-template-columns:1fr}.cn-drawer:not(.cn-full){position:absolute;right:6px;top:6px;bottom:6px;width:calc(100% - 12px);z-index:5}.cn-main{position:relative}}
 `;
 
-const RIBBON = `
-<div class="rgroup" id="cnGrpScan"><div class="rrow">
-  <button class="rbig" data-coin="scanner" title="DEX token scanner: trending, new pairs, search, watchlist with safety, momentum and hold scores"><span>🪙</span>Scanner</button>
-  <button class="rbig" data-coin="trending" title="Trending tokens (DexScreener boosts + GeckoTerminal trending pools)"><span>🔥</span>Trending</button>
-  <button class="rbig" data-coin="new" title="Newest token profiles and pools"><span>✨</span>New pairs</button>
-</div><div class="rcap">Scan</div></div>
-<div class="rgroup" id="cnGrpCheck"><div class="rrow">
-  <button class="rbig" data-coin="check" title="Deep anti-honeypot check of any token address: simulation, taxes, owner powers, LP, holders, verified code"><span>🛡</span>Token check</button>
-  <button class="rbig" data-coin="watchlist" title="Your starred tokens"><span>★</span>Watchlist</button>
-</div><div class="rcap">Deep check</div></div>
-<div class="rgroup" id="cnGrpSetup"><div class="rrow">
-  <button class="rbig" data-coin="settings" title="DEXTools key, scan depth, refresh, live source status"><span>⚙</span>Settings</button>
-  <button class="rbig" id="cnTourBtn" data-coin="tour" title="Animated tour of every Coin tool (about a minute)"><span>🧭</span>Tour</button>
-</div><div class="rcap">Setup</div></div>`;
+// ── Ribbon: one curated Coin ribbon in a fixed order ──
+// The satellite modules (Paper, Explorers, Analysis, Trade, Whales, Tools, Forensics, Journal, Auto, Global flow)
+// still append their own ribbon groups and re-add them if removed, so those stay in the pane but hidden (and pinned
+// out of ribbon-fit). Each curated button either runs this module's own action (data-coin) or presses the matching
+// hidden module button (data-cnr = "Caption|Label|window key"), so every module keeps its own behaviour; the window
+// key opens it directly if that module has not loaded yet. Duplicates are left out: the Auto-entry Settings (in its
+// window), Journal Stats (a Journal tab), New pools (an LP monitor tab) and Smart money (a Whale tracker panel).
+interface RItem { l: string; i: string; tip: string; coin?: string; via?: string }
+const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> = [
+  { id: 'cnrFind', cap: 'Find', big: [{ l: 'Scanner', i: '🪙', coin: 'scanner', tip: 'DEX token scanner on every chain: search, safety, momentum and hold scores' }], small: [
+    { l: 'Trending', i: '🔥', coin: 'trending', tip: 'Trending tokens (DexScreener boosts + GeckoTerminal trending pools)' },
+    { l: 'New pairs', i: '✨', coin: 'new', tip: 'Newest token profiles and pools' },
+    { l: 'Watchlist', i: '★', coin: 'watchlist', tip: 'Your starred tokens' },
+  ] },
+  { id: 'cnrSafety', cap: 'Safety', big: [{ l: 'Token check', i: '🛡', coin: 'check', tip: 'Deep anti-honeypot check: simulation, taxes, owner powers, LP, holders, verified code' }], small: [
+    { l: 'Sell test', i: '🧪', via: 'Paper|Sell test|coin-selltest', tip: 'Can it be bought AND sold? Simulated round trip, no real funds' },
+    { l: 'Explorer scan', i: '🔎', via: 'Explorers|Explorer scan', tip: 'What the block explorer says: verified source, proxy, owner, holders' },
+    { l: 'Deployer check', i: '👤', via: 'Explorers|Deployer check', tip: 'Who deployed it and what else they launched' },
+    { l: 'Launch check', i: '🎯', via: 'Tools|Launch check|coin-launch', tip: 'Snipers, bundled buys and dev holdings at launch' },
+    { l: 'Scam autopsy', i: '🔬', via: 'Forensics|Scam autopsy|coin-autopsy', tip: 'How a token traps buyers, who deployed it, where the money went (read-only)' },
+  ] },
+  { id: 'cnrAnalysis', cap: 'Analysis', big: [{ l: 'Pump analysis', i: '📈', via: 'Analysis|Pump analysis|coin-pump', tip: '3X+ heuristic score, historical base rate and exit plan (estimates, not financial advice)' }], small: [
+    { l: 'Exit planner', i: '🎯', via: 'Analysis|Exit planner|coin-exit', tip: 'Stop, take-profit ladder, trailing and time stop, size cap' },
+    { l: 'LP monitor', i: '💧', via: 'Analysis|LP monitor|coin-lp', tip: 'Liquidity tracking, rug / LP-removal alerts, lock status, new pools' },
+    { l: 'Market', i: '🌡', via: 'Tools|Market|coin-market', tip: 'Meme-market regime: majors trend, sector heat, gas' },
+    { l: 'Compare', i: '⚖', via: 'Tools|Compare|coin-compare', tip: 'Compare 2–4 tokens side by side' },
+    { l: 'Globe', i: '🌐', via: 'Global flow|Globe|coin-globe', tip: 'Live on-chain meme-coin swaps on a 3D globe (positions by chain, not geography)' },
+    { l: 'Map', i: '🗺', via: 'Global flow|Map|coin-globe', tip: 'The same live swaps on a world map' },
+  ] },
+  { id: 'cnrTrade', cap: 'Trade & wallet', big: [
+    { l: 'Wallet', i: '👛', via: 'Trade|Wallet|coin-wallet', tip: 'Connect MetaMask / Rabby / Coinbase Wallet / Phantom (your key never enters TradeMax)' },
+    { l: 'Trade', i: '💱', via: 'Trade|Trade|coin-trade', tip: 'Real swaps signed in your wallet' },
+  ], small: [
+    { l: 'Auto rules', i: '⚙', via: 'Trade|Auto rules|coin-trade-rules', tip: 'Arm real trading, limits, take-profit / stop / trailing / rug-guard rules' },
+    { l: 'Auto entry', i: '🚀', via: 'Auto|Auto entry|coin-auto', tip: 'Verified-only early entries (you approve every real buy)' },
+    { l: 'Hot wallet', i: '🔥', via: 'Trade|Hot wallet|coin-hot-wallet', tip: 'Optional unattended auto-sign with a throwaway wallet (high risk, off by default)' },
+    { l: 'Paper wallet', i: '🧾', via: 'Paper|Paper wallet|coin-paper', tip: 'Practise with virtual money' },
+  ] },
+  { id: 'cnrTrack', cap: 'Track', big: [{ l: 'Journal', i: '📒', via: 'Journal|Journal|coin-journal', tip: 'Every coin trade recorded automatically, live P/L and stats' }], small: [
+    { l: 'Whale tracker', i: '🐋', via: 'Whales|Whale tracker|coin-whales', tip: 'Big wallets, their coins and moves 24/7, plus smart money' },
+    { l: 'Alerts', i: '🔔', via: 'Tools|Alerts|coin-alerts', tip: 'Price, volume, liquidity and safety alerts' },
+    { l: 'Trade log', i: '📜', via: 'Trade|Trade log|coin-trade-log', tip: 'Every real transaction with explorer links' },
+  ] },
+  { id: 'cnrMore', cap: 'More', big: [], small: [
+    { l: 'Calculator', i: '🧮', via: 'Tools|Calculator|coin-calc', tip: 'Position size and P/L from risk, stop, tax and slippage' },
+    { l: 'Recover funds', i: '🛟', via: 'Forensics|Recover funds|coin-recover-ui', tip: 'Legitimate recovery of your own stuck funds (read-only analysis)' },
+    { l: 'BTC lookup', i: '₿', via: 'Explorers|BTC lookup', tip: 'Bitcoin address / transaction lookup' },
+    { l: 'Settings', i: '⚙', coin: 'settings', tip: 'API keys, scan depth, refresh, live source status' },
+    { l: 'Tour', i: '🧭', coin: 'tour', tip: 'Animated tour of every Coin tool (about a minute)' },
+  ] },
+];
+const rbtn = (x: RItem, big: boolean) =>
+  `<button class="${big ? 'rbig' : 'cnr-s'}"${x.coin ? ` data-coin="${x.coin}"` : ` data-cnr="${x.via}"`}${x.coin === 'tour' ? ' id="cnTourBtn"' : ''} title="${x.tip}"><span>${x.i}</span>${x.l}</button>`;
+const RIBBON = RGROUPS.map(
+  (g) => `<div class="rgroup" id="${g.id}" data-cnr-group><div class="rrow">${g.big.map((x) => rbtn(x, true)).join('')}${g.small.length ? `<div class="cnr-grid">${g.small.map((x) => rbtn(x, false)).join('')}</div>` : ''}</div><div class="rcap">${g.cap}</div></div>`,
+).join('');
+const RIBBON_CSS = `.cnr-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,auto);gap:1px 2px;align-content:center}
+.cnr-s{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--text);font-size:11px;white-space:nowrap;cursor:pointer}
+.cnr-s span{font-size:12px;width:15px;text-align:center}
+.cnr-s:hover{background:#2c1d14;border-color:var(--border);filter:none}
+[data-rpane="coin"]>.rgroup.cnr-hidden{display:none!important}`;
+
+/** Presses the (hidden) satellite button behind a curated one; falls back to opening its window by key. */
+function pressOriginal(pane: HTMLElement, via: string): void {
+  const [cap, label, key] = via.split('|');
+  const norm = (x: string | null | undefined) => (x ?? '').replace(/\s+/g, ' ').trim();
+  for (const g of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .rgroup:not([data-cnr-group])'))) {
+    if (norm(g.querySelector('.rcap')?.textContent) !== cap) continue;
+    const b = Array.from(g.querySelectorAll<HTMLElement>('button')).find((x) => norm(x.textContent).endsWith(label));
+    if (b) return void b.click();
+  }
+  if (key) openMini(key);
+}
 
 export function mountCoin(): void {
   const st = document.createElement('style');
@@ -1698,13 +1757,28 @@ export function mountCoin(): void {
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;
   pane.innerHTML = RIBBON;
+  const rs = document.createElement('style');
+  rs.textContent = RIBBON_CSS;
+  document.head.append(rs);
+  // Satellite groups arrive later (and are re-added if removed): keep them hidden and out of ribbon-fit.
+  const hideOriginals = () => {
+    for (const g of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .rgroup'))) {
+      if (g.hasAttribute('data-cnr-group') || g.classList.contains('rfit-more') || g.classList.contains('cnr-hidden')) continue;
+      g.classList.add('cnr-hidden');
+      g.dataset.rfitPin = '1';
+    }
+  };
+  hideOriginals();
+  new MutationObserver(hideOriginals).observe(pane, { childList: true });
   // First visit to the Coin tab: offer the animated Coin tour once.
   const offer = () => setTimeout(() => !pane.hidden && offerCoinTourOnce(), 700);
   document.querySelector<HTMLElement>('.rtab[data-rtab="coin"]')?.addEventListener('click', offer);
   if (!pane.hidden && document.querySelector('.rtab[data-rtab="coin"].active')) setTimeout(offer, 2500);
   pane.addEventListener('click', (e) => {
+    const r = (e.target as HTMLElement).closest<HTMLElement>('[data-cnr]');
+    if (r) return pressOriginal(pane, r.dataset.cnr ?? '');
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-coin]');
-    if (!b) return;
+    if (!b || b.closest('.cnr-hidden')) return;
     const k = b.dataset.coin;
     if (k === 'tour') return runTour(COIN_TOUR);
     if (k === 'check') return open('coin-check');
