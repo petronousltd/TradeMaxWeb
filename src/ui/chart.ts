@@ -2355,8 +2355,14 @@ export function compact(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(a < 10 ? 2 : 1);
 }
 
+/**
+ * Price text. $1 and up: 2 decimals (unchanged). Below $1: 4 significant digits, so a $0.00001855 meme coin reads
+ * 0.00001855 instead of 0.00 (DOGE 0.08123, a 0.5 FX cross 0.5000). Never scientific notation; at most 12 decimals.
+ */
 export function fmt(p: number): string {
-  return p.toFixed(2);
+  const a = Math.abs(p);
+  if (!Number.isFinite(p) || a >= 1 || a === 0) return p.toFixed(2);
+  return p.toFixed(Math.min(12, Math.ceil(-Math.log10(a)) + 3));
 }
 
 function clamp(x: number, lo: number, hi: number): number {
