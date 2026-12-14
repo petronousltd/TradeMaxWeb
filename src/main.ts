@@ -8,6 +8,7 @@ import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { ensureWeltradeSpecs, weltradeSpec } from './feeds/weltrade';
+import { primeDexPoolPrice } from './feeds/dexPool';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
 import { checkFeed, FEED_CATALOG, probeKind } from './feeds/health';
@@ -90,6 +91,8 @@ const OTHER_DEFAULT_SYMBOL: Record<string, string> = {
   // Breakout Prop: 66 crypto pairs + XYZ100, S&P500, GOLD, SILVER, CL, BRENTOIL, NATGAS, COPPER (Hyperliquid prices).
   breakout: DEFAULT_SYMBOL.breakout,
   tradingview: DEFAULT_SYMBOL.tradingview,
+  // On-chain DEX pool (GeckoTerminal): network:poolAddress — the Coin chart's "Open on main chart" fills it in.
+  dexpool: DEFAULT_SYMBOL.dexpool,
   apex: DEFAULT_SYMBOL.apex,
   // Institutional FX venues (LMAX / Cboe FX / both): a currency pair, or a venue instrument id.
   'fx-lmax': DEFAULT_SYMBOL['fx-lmax'],
@@ -106,7 +109,7 @@ function hasSymbolPicker(kind: string): boolean {
 }
 /** 24/7 markets: crypto and Deriv (synthetic indices trade around the clock). */
 function isAroundTheClock(kind: string): boolean {
-  return isCrypto(kind) || isCryptoComposite(kind) || kind === 'deriv';
+  return isCrypto(kind) || isCryptoComposite(kind) || kind === 'deriv' || kind === 'dexpool';
 }
 
 // API keys for the free keyed feeds: typed by the user, sent only to the vendor's own endpoint by the feed adapter,
@@ -175,7 +178,7 @@ function applyFeedPreset(kind: string): void {
   // Minimum 5-min bar volume: coins for crypto, ticks for Deriv (tick volume), shares for IEX/Finnhub stocks.
   const participation = crypto ? '300' : kind === 'deriv' || kind === 'weltrade' ? '100' : kind === 'finnhub' || kind === 'alpaca' ? '1000' : '20000';
   $<HTMLInputElement>('participation').value = participation;
-  $<HTMLInputElement>('pointValue').value = crypto || kind === 'deriv' || kind === 'weltrade' || kind === 'finnhub' || kind === 'alpaca' ? '1' : '2';
+  $<HTMLInputElement>('pointValue').value = crypto || kind === 'dexpool' || kind === 'deriv' || kind === 'weltrade' || kind === 'finnhub' || kind === 'alpaca' ? '1' : '2';
   pointValueAuto = true; // a bridge hello may set the instrument's real point value until the user edits it
 }
 
@@ -521,6 +524,13 @@ $('start').addEventListener('click', async () => {
         app.pushEvent({ ts: Date.now(), level: 'info', text: `Weltrade has no ${asked}: auto-picked ${picked}` });
     }
   }
+  // DEX pool: the pool's USD price first (≤ 5 s), so the auto row size fits a $0.00001 meme coin as well as SOL.
+  if ($<HTMLSelectElement>('feed').value === 'dexpool') {
+    starting = true;
+    await Promise.race([primeDexPoolPrice(normalizeSymbol('dexpool', val('symbol'))), new Promise((r) => setTimeout(r, 5000))]);
+    starting = false;
+    $<HTMLInputElement>('symbol').value = normalizeSymbol('dexpool', val('symbol'));
+  }
   const feed = makeFeed();
   if (!feed) return;
   starting = true;
@@ -535,6 +545,20 @@ $('start').addEventListener('click', async () => {
   } finally {
     starting = false;
   }
+});
+
+// 'trademax:main-chart-open' {kind, symbol} (Coin chart → "Open on main chart"): pick that feed and symbol, then connect
+// through the Connect button's own handler (same broker / preset / row-size path as a manual connect).
+document.addEventListener('trademax:main-chart-open', (e) => {
+  const d = (e as CustomEvent<{ kind?: string; symbol?: string }>).detail;
+  const feedSel = $<HTMLSelectElement>('feed');
+  if (!d?.kind || ![...feedSel.options].some((o) => o.value === d.kind)) return;
+  if (feedSel.value !== d.kind) {
+    feedSel.value = d.kind;
+    feedSel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  if (d.symbol) $<HTMLInputElement>('symbol').value = d.symbol;
+  $('start').click();
 });
 
 const panels = new Panels(app, chart, { config: makeConfig, startFeed });
@@ -1136,6 +1160,8 @@ lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()
 lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
 lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
 lazyMounts.push(import('./ui/coinGlobeMount').then((m) => m.mountCoinGlobe()));
+// Coin → Chart: candlestick window for any token (EMA / VWAP / RSI, live swaps, entry + exit plan, open on the main chart).
+lazyMounts.push(import('./ui/coinChartMount').then((m) => m.mountCoinChart()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

@@ -12,6 +12,7 @@ import { VestFeed, vestSymbol } from './vest';
 import { normalizeWeltradeSymbol, WeltradeFeed, weltradeRowSize } from './weltrade';
 import { BreakoutFeed, breakoutCoin, breakoutMarketOf } from './breakout';
 import { MarketFeed } from './feed';
+import { DexPoolFeed, DEXPOOL_DEFAULT_SYMBOL, dexPoolPrice, normalizeDexPoolSymbol } from './dexPool';
 import { BitfinexFeed, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { FinnhubFeed } from './finnhub';
 import { futuresTick } from './futuresSpecs';
@@ -61,6 +62,8 @@ export const DEFAULT_SYMBOL: Record<string, string> = {
   'fx-lmax': VENUE_DEFAULT_SYMBOL,
   'fx-cboefx': VENUE_DEFAULT_SYMBOL,
   'fx-multivenue': VENUE_DEFAULT_SYMBOL,
+  // Any on-chain DEX pool, GeckoTerminal network slug + pool address (solana:…, eth:0x…, bsc:0x…, base:0x…).
+  dexpool: DEXPOOL_DEFAULT_SYMBOL,
   ...Object.fromEntries(CCXT_VENUES.map((v) => [v.kind, v.symbol])),
 };
 
@@ -84,6 +87,8 @@ export interface CreateFeedOptions {
 export function normalizeSymbol(kind: string, raw: string): string {
   // MT5 symbol names are broker-specific and case-sensitive (EURUSD.m, XAUUSDm, US500.cash): kept verbatim.
   if (kind === 'mt5') return raw.trim() || 'MT5';
+  // DEX pools: Solana (base58) pool addresses are case-sensitive — never upper-cased.
+  if (kind === 'dexpool') return normalizeDexPoolSymbol(raw.trim() || DEFAULT_SYMBOL.dexpool);
   const s = raw.trim() || DEFAULT_SYMBOL[kind] || (isVendorKind(kind) ? VENDOR_DEFAULT_SYMBOL : 'BTCUSDT');
   if (kind === 'deriv') return normalizeDerivSymbol(s);
   if (kind === 'weltrade') return normalizeWeltradeSymbol(s);
@@ -141,6 +146,11 @@ export function autoRowSize(kind: string, symbol: string): number {
   if (kind === 'deriv') return derivRowSize(symbol, cachedSymbol('deriv', symbol)?.pip);
   if (kind === 'weltrade') return weltradeRowSize(symbol);
   if (kind === 'oanda') return oandaRowSize(symbol);
+  // DEX pool: ~5 bp of the last known price (meme coins move several percent a bar; a finer row only adds empty rows).
+  if (kind === 'dexpool') {
+    const px = dexPoolPrice(symbol) ?? cachedPrice(kind, symbol);
+    return px ? rowSizeForPrice(px * 8) : 0.01;
+  }
   // Energy: the exchange-traded contract's own tick (CME CL/BZ 0.01, NG 0.001, HO 0.0001).
   if (kind === 'energy') return /NATGAS/.test(symbol) ? 0.001 : /:HO$/.test(symbol) ? 0.0001 : 0.01;
   if (kind === 'apex') return futuresTick(symbol) ?? 0.25;
@@ -243,6 +253,8 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
       return new PhemexFeed(symbol, row);
     case 'whitebit':
       return new WhitebitFeed(symbol, row);
+    case 'dexpool':
+      return new DexPoolFeed(symbol, row);
     case 'deriv':
       return new DerivFeed(symbol, row, { appId: opts.derivAppId || undefined });
     case 'finnhub':

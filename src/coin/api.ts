@@ -36,7 +36,7 @@ import {
 
 const SPACING: Record<string, number> = {
   'api.dexscreener.com': 220,
-  'api.geckoterminal.com': 2200,
+  'api.geckoterminal.com': 2600, // free tier ~30 calls/min per IP: keep headroom for the 429 burst rules
   'api.gopluslabs.io': 1500,
   'api.honeypot.is': 600,
   'api.rugcheck.xyz': 1000,
@@ -53,6 +53,8 @@ interface Entry {
 const cache = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 const nextSlot = new Map<string, number>();
+/** Hosts whose 429 responses carry no CORS headers (seen by the page as a plain network failure). */
+const CORSLESS_429 = new Set(['api.geckoterminal.com']);
 const MAX_CACHE = 1500;
 
 export interface CallLog {
@@ -126,6 +128,12 @@ export async function getJson(url: string, ttl: number, opt: { headers?: Record<
       return data;
     } catch (e) {
       hostStatus.set(host, { host, ok: false, status, ms: Date.now() - t0, at: Date.now(), error: e instanceof Error ? e.message : String(e) });
+      // GeckoTerminal answers its 429 without CORS headers, so the browser only reports a network failure (status 0).
+      // Treat that as the rate limit it almost always is: back the whole host off, like a readable 429.
+      const limited = (e instanceof HttpError && e.status === 429) || (status === 0 && CORSLESS_429.has(host));
+      if (limited) nextSlot.set(host, Math.max(nextSlot.get(host) ?? 0, Date.now() + 15_000));
+      // While rate-limited, the last good answer beats an empty chart / table (callers still see fresh data next time).
+      if (limited && hit) return hit.data;
       throw e;
     } finally {
       inflight.delete(key);

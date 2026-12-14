@@ -209,7 +209,8 @@ function route(cand: Candidate, manual: boolean): boolean {
   if (mode === 'real') {
     // Hand off to the existing Trade window: it runs checkLimits + guardBuy and the user signs in their own wallet.
     // usd lets the unattended hot-wallet path (coinTradeMount) size the auto-buy; the approve-each path ignores it.
-    document.dispatchEvent(new CustomEvent('trademax:coin-trade', { detail: { chainId: p.chainId, address: p.address, side: 'buy', usd } }));
+    // auto: only a proposal the scanner made by itself may be auto-signed; a Buy click always opens the ticket.
+    document.dispatchEvent(new CustomEvent('trademax:coin-trade', { detail: { chainId: p.chainId, address: p.address, side: 'buy', usd, auto: !manual } }));
     note = 'real buy ticket opened — approve in your wallet';
   } else {
     const w = loadWallet(lsGet(PAPER_KEY));

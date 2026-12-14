@@ -15,6 +15,7 @@ import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
 import { AlpacaIexFeed } from './alpaca';
 import { FinnhubFeed } from './finnhub';
 import { feedKey } from './keyStore';
+import { dexPoolCandles, DexPoolFeed, DEXPOOL_INTERVALS } from './dexPool';
 import { isCalendarTf, TF_MONTH, TF_WEEK, tfBucketStart } from '../core/timeframes';
 
 /**
@@ -270,6 +271,14 @@ function sourceFor(feed: MarketFeed): Source | undefined {
           return vestCandles(await fetchVestTrades(feed.symbol, s), ms);
         }
       },
+    };
+  // DEX pool: GeckoTerminal OHLCV (1m … 1d, up to 1000 candles in one request). No background paging of older
+  // candles: GeckoTerminal allows ~30 calls a minute for the whole app, and the live trade poll needs most of them.
+  if (feed instanceof DexPoolFeed)
+    return {
+      intervals: Object.keys(DEXPOOL_INTERVALS).map(Number),
+      max: 1000,
+      fetch: (ms, n) => dexPoolCandles(feed.network, feed.pool, ms, n),
     };
   const sym = encodeURIComponent(feed.symbol);
   if (feed instanceof BinanceFuturesFeed) {

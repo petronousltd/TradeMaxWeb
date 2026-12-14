@@ -18,7 +18,8 @@
  *    token check's safety gauge and ticking checklist. Transform / opacity only; prefers-reduced-motion turns it off.
  *  - Ribbon "Tour": the animated Coin tour (src/ide/tours.ts COIN_TOUR), offered once on the first Coin visit.
  * Events: listens to 'trademax:coin-open' {chainId, address} (opens the token in the scanner drawer); dispatches
- * 'trademax:coin-analyze' {chainId, address, pairAddress, mode:'pump'}, 'trademax:coin-trade' {chainId, address},
+ * 'trademax:coin-analyze' {chainId, address, pairAddress, mode:'pump'}, 'trademax:coin-chart' {chainId, address, pairAddress},
+ * 'trademax:coin-trade' {chainId, address},
  * 'trademax:explorer-prefill' {mode:'scan', input, chainId} and 'trademax:coin-action' {action:'paper-buy' |
  * 'sell-test' | 'track-whales', chainId, address} (plus 'trademax:mini-open' of the matching window).
  * Settings: localStorage `trademax.coin.v1`; watchlist `trademax.coin.watch.v1`.
@@ -778,6 +779,7 @@ function sourceDots(): string {
 /** Drawer buttons that hand the token to the other Coin modules (see coinAction). */
 const XACTS: Array<[string, string, string, string]> = [
   ['pump', '📈', 'Pump analysis', 'Pump analysis: 3X+ potential heuristic, base rate of similar setups and an exit plan (estimates, not advice)'],
+  ['chart', '📊', 'Chart', 'Candlestick chart: EMA / VWAP / RSI, live swaps, your entry and the exit plan; open it on the main chart'],
   ['trade', '💱', 'Trade', 'Open the Trade window on this token. Real trades always need your wallet’s approval.'],
   ['paper', '📒', 'Paper buy', 'Practise a buy in the paper wallet (virtual money, no real funds)'],
   ['selltest', '🧪', 'Sell test', 'Can this token be bought AND sold? Simulated swap, taxes, pause / blacklist / freeze checks'],
@@ -1192,6 +1194,10 @@ function coinAction(kind: string, p: TokenPair): void {
   const d = { chainId: p.chainId, address: p.address };
   if (kind === 'pump') return void fire('trademax:coin-analyze', { ...d, pairAddress: p.pairAddress, mode: 'pump' });
   if (kind === 'trade') return void fire('trademax:coin-trade', d);
+  if (kind === 'chart') {
+    openMini('coin-chart');
+    return void fire('trademax:coin-chart', { ...d, pairAddress: p.pairAddress });
+  }
   if (kind === 'explorer') {
     openMini('coin-explorer');
     return void fire('trademax:explorer-prefill', { mode: 'scan', input: p.address, chainId: p.chainId });
@@ -1686,6 +1692,7 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
     { l: 'Scam autopsy', i: '🔬', via: 'Forensics|Scam autopsy|coin-autopsy', tip: 'How a token traps buyers, who deployed it, where the money went (read-only)' },
   ] },
   { id: 'cnrAnalysis', cap: 'Analysis', big: [{ l: 'Pump analysis', i: '📈', via: 'Analysis|Pump analysis|coin-pump', tip: '3X+ heuristic score, historical base rate and exit plan (estimates, not financial advice)' }], small: [
+    { l: 'Chart', i: '📊', coin: 'chart', tip: 'Candlestick chart of a token: EMA 20 / 50, VWAP, RSI, live swaps, your entry and exit plan — and open it on the main chart' },
     { l: 'Exit planner', i: '🎯', via: 'Analysis|Exit planner|coin-exit', tip: 'Stop, take-profit ladder, trailing and time stop, size cap' },
     { l: 'LP monitor', i: '💧', via: 'Analysis|LP monitor|coin-lp', tip: 'Liquidity tracking, rug / LP-removal alerts, lock status, new pools' },
     { l: 'Market', i: '🌡', via: 'Tools|Market|coin-market', tip: 'Meme-market regime: majors trend, sector heat, gas' },
@@ -1783,6 +1790,7 @@ export function mountCoin(): void {
     if (k === 'tour') return runTour(COIN_TOUR);
     if (k === 'check') return open('coin-check');
     if (k === 'settings') return open('coin-settings');
+    if (k === 'chart') return open('coin-chart');
     if (k === 'trending' || k === 'new' || k === 'watchlist') {
       const changed = cfg.mode !== k;
       cfg.mode = k;

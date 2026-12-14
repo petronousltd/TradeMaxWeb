@@ -9,6 +9,7 @@ import { mt5Symbols } from './mt5Data';
 import { assetName, genericName, nameFromLogo, withNames } from './assetNames';
 import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
 import { BREAKOUT_MARKETS } from './breakout';
+import { dexPoolPickerSymbols } from './dexPool';
 import { parseWeltradeSymbols, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
 
 /**
@@ -533,6 +534,10 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         break;
       case 'phemex':
         symbols = parsePhemexTickers((await getJson(pub, 'https://api.phemex.com/md/v3/ticker/24hr/all')) as Json);
+        break;
+      case 'dexpool':
+        // GeckoTerminal trending pools on every network (any other pool: type network:poolAddress).
+        symbols = await dexPoolPickerSymbols();
         break;
       case 'whitebit':
         symbols = parseWhitebitTickers((await getJson(pub, 'https://whitebit.com/api/v4/public/ticker')) as Record<string, Json>);

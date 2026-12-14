@@ -1451,10 +1451,12 @@ export function mountCoinTrade(): void {
   document.addEventListener('trademax:coin-recover', onRecover);
   window.addEventListener('trademax:coin-recover', onRecover);
   const onTrade = (e: Event) => {
-    const d = (e as CustomEvent).detail as { chainId?: string; address?: string; side?: 'buy' | 'sell'; usd?: number } | undefined;
+    const d = (e as CustomEvent).detail as { chainId?: string; address?: string; side?: 'buy' | 'sell'; usd?: number; auto?: boolean } | undefined;
     if (!d?.chainId || !d.address) return;
-    // Unattended + hot key loaded → auto-sign the early-entry buy; otherwise open the approve-each Trade window.
-    if (d.side !== 'sell' && hotCanAuto(d.chainId)) {
+    // Only a request that says auto: true (Auto early entry) may be auto-signed, and only when unattended mode is on
+    // with a hot key loaded. Every other sender — the drawer, the Coin chart, any future button — opens the
+    // approve-each Trade window, so a person pressing Trade can never cause an unattended buy.
+    if (d.auto === true && d.side !== 'sell' && hotCanAuto(d.chainId)) {
       void autoBuy(d.chainId, d.address, Number(d.usd) || st.limits.perTradeUsd);
       return;
     }
