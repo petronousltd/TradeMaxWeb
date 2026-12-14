@@ -118,7 +118,7 @@ export interface Limits {
   deadlineMin: number;
 }
 
-export const DEFAULT_LIMITS: Limits = { perTradeUsd: 50, dailyUsd: 200, maxSlippagePct: 3, maxImpactPct: 5, maxTaxPct: 10, chains: ['solana', 'ethereum', 'bsc', 'base'], deadlineMin: 10 };
+export const DEFAULT_LIMITS: Limits = { perTradeUsd: 50, dailyUsd: 200, maxSlippagePct: 3, maxImpactPct: 5, maxTaxPct: 10, chains: ['solana', 'ethereum', 'bsc', 'base', 'polygon', 'arbitrum'], deadlineMin: 10 };
 
 /**
  * How a trade reaches the chain:

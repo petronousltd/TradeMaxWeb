@@ -113,7 +113,7 @@ describe('limits and guard', () => {
     expect(R.checkLimits(t(), { ...base, armed: false })[0]).toMatch(/off/);
   });
   it('per-trade, slippage, impact, tax, chain', () => {
-    const r = R.checkLimits(t({ usd: 80, slippagePct: 5, impactPct: 9, taxPct: 20, chainId: 'polygon' }), base).join('\n');
+    const r = R.checkLimits(t({ usd: 80, slippagePct: 5, impactPct: 9, taxPct: 20, chainId: 'avalanche' }), base).join('\n');
     for (const w of ['per-trade', 'Slippage', 'impact', 'tax', 'allowed chains']) expect(r).toContain(w);
   });
   it('daily max counts the last 24 h of buys only', () => {

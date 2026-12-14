@@ -509,7 +509,7 @@ function buildSellTest(body: HTMLElement): () => void {
   <input data-k="addr" type="search" placeholder="Paste token contract / mint address…" spellcheck="false">
   <button class="cp-go" data-act="run" title="Run the buy / sell test (no real funds)">Test buy &amp; sell</button>
 </div>
-<div class="cp-mut cp-hint">★ = full simulation (Ethereum, BNB Chain, Base via V2 routers · Solana via Jupiter). Other EVM chains: contract probes + GoPlus.</div>
+<div class="cp-mut cp-hint">★ = full simulation (Ethereum, BNB Chain, Base, Polygon, Arbitrum, OP, Linea via V2 routers · Solana via Jupiter). Other EVM chains: contract probes + GoPlus.</div>
 <div data-k="out" class="cp-out"></div>
 <div class="cp-mon"><div class="cp-monh"><b>Auto-test monitor</b>
  <label title="How often tracked tokens are re-tested">every <select data-k="iv">${[5, 10, 15, 30, 60].map((m) => `<option value="${m}"${m === monitor.store.intervalMin ? ' selected' : ''}>${m} min</option>`).join('')}</select></label>

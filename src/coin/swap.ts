@@ -154,6 +154,10 @@ export const TRADE_CHAINS: Record<string, TradeChain> = {
   ethereum: { id: 'ethereum', label: 'Ethereum', kind: 'evm', evm: 1, native: 'ETH', decimals: 18, router: EVM.ethereum.router, weth: EVM.ethereum.weth, dex: EVM.ethereum.dex ?? 'Uniswap V2', txUrl: 'https://etherscan.io/tx/' },
   bsc: { id: 'bsc', label: 'BNB Chain', kind: 'evm', evm: 56, native: 'BNB', decimals: 18, router: EVM.bsc.router, weth: EVM.bsc.weth, dex: EVM.bsc.dex ?? 'PancakeSwap V2', txUrl: 'https://bscscan.com/tx/' },
   base: { id: 'base', label: 'Base', kind: 'evm', evm: 8453, native: 'ETH', decimals: 18, router: EVM.base.router, weth: EVM.base.weth, dex: EVM.base.dex ?? 'Uniswap V2', txUrl: 'https://basescan.org/tx/' },
+  polygon: { id: 'polygon', label: 'Polygon', kind: 'evm', evm: 137, native: 'POL', decimals: 18, router: EVM.polygon.router, weth: EVM.polygon.weth, dex: EVM.polygon.dex ?? 'QuickSwap V2', txUrl: 'https://polygonscan.com/tx/' },
+  arbitrum: { id: 'arbitrum', label: 'Arbitrum', kind: 'evm', evm: 42161, native: 'ETH', decimals: 18, router: EVM.arbitrum.router, weth: EVM.arbitrum.weth, dex: EVM.arbitrum.dex ?? 'Uniswap V2', txUrl: 'https://arbiscan.io/tx/' },
+  optimism: { id: 'optimism', label: 'OP', kind: 'evm', evm: 10, native: 'ETH', decimals: 18, router: EVM.optimism.router, weth: EVM.optimism.weth, dex: EVM.optimism.dex ?? 'Uniswap V2', txUrl: 'https://optimistic.etherscan.io/tx/' },
+  linea: { id: 'linea', label: 'Linea', kind: 'evm', evm: 59144, native: 'ETH', decimals: 18, router: EVM.linea.router, weth: EVM.linea.weth, dex: EVM.linea.dex ?? 'SushiSwap V2', txUrl: 'https://lineascan.build/tx/' },
 };
 export const tradeChain = (id: string): TradeChain | undefined => TRADE_CHAINS[id];
 export const txUrl = (chainId: string, tx: string) => (TRADE_CHAINS[chainId] ? TRADE_CHAINS[chainId].txUrl + tx : '');

@@ -60,6 +60,9 @@ let engineMsg = '';
 let busy = '';
 
 const views = new Set<() => void>();
+/** EVM networks with a real-trading route, e.g. 'Ethereum · BNB Chain · Base · …'. */
+const EVM_LABELS = () => Object.values(S.TRADE_CHAINS).filter((c) => c.kind === 'evm').map((c) => c.label).join(' · ');
+
 function render(): void {
   for (const v of views) {
     try {
@@ -182,7 +185,7 @@ function buildWallet(body: HTMLElement): () => void {
       <div class="ct-card ct-safe-note">🔒 <b>Your key never enters TradeMax.</b> Every transaction opens in your wallet and is signed by you. TradeMax never asks for a seed phrase or private key — if anything does, it is a scam.</div>
       ${rt === 'desktop' ? desktopNotice() : ''}
       ${rt === 'worker' ? '<div class="ct-warn">Server alert engine page: no wallet here, it only watches rules and notifies.</div>' : ''}
-      <div class="ct-card"><div class="ct-h">EVM <small>Ethereum · BNB Chain · Base</small></div>
+      <div class="ct-card"><div class="ct-h">EVM <small>${esc(EVM_LABELS())}</small></div>
         ${evm ? `<div class="ct-row"><span class="ct-ok">● ${esc(evm.w.name)}</span><code title="${esc(evm.address)}">${esc(short(evm.address))}</code><span class="ct-mut" title="Network the wallet is on">${esc(Object.values(S.TRADE_CHAINS).find((c) => c.evm === evm.chainId)?.label ?? `chain ${evm.chainId}`)}</span><span title="Native balance on the selected network (public RPC)">${esc(bal.evm ?? '')}</span>
           <select data-ct-switch title="Ask the wallet to switch network">${Object.values(S.TRADE_CHAINS).filter((c) => c.kind === 'evm').map((c) => `<option value="${c.evm}" ${c.evm === evm.chainId ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
           <button class="ct-mini" data-ct-forget="evm" title="Forget the session here (disconnect fully in the wallet's own settings)">Forget</button></div>` : ''}
@@ -1357,7 +1360,7 @@ function buildHotWallet(body: HTMLElement): () => void {
         <div class="ct-warn"><b>High risk — opt-in.</b> This loads a private key so the engine can buy and sell with no wallet popup. Funds can be lost or stolen. Use a THROWAWAY wallet with only what you can afford to lose; keep the rest elsewhere. Every auto-trade still passes your limits. Not financial advice.</div>
         <div class="ct-mut">${hasSecretVault() ? '🔒 OS-encrypted vault: the key is stored encrypted on this machine and never leaves it.' : 'No encrypted vault in this browser build: the key is held in memory for this session only, is never written to disk and is never mirrored to the server. Re-load it after a refresh.'}</div>
       </div>
-      <div class="ct-card"><div class="ct-h">EVM hot key <small>Ethereum · BNB Chain · Base</small></div>
+      <div class="ct-card"><div class="ct-h">EVM hot key <small>${esc(EVM_LABELS())}</small></div>
         ${evmAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(evmAddr)}">${esc(short(evmAddr))}</code> <button class="ct-mini" data-hw-forget="evm">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="evm" class="ct-addr" placeholder="EVM private key (0x + 64 hex) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="evm">Load</button></div>`}
       </div>
       <div class="ct-card"><div class="ct-h">Solana hot key</div>

@@ -518,7 +518,7 @@ function build(body: HTMLElement): () => void {
     body.querySelectorAll<HTMLButtonElement>('[data-src]').forEach((b) => b.classList.toggle('on', b.dataset.src === cfg.source));
     $('min').querySelectorAll('option').forEach((o) => ((o as HTMLOptionElement).selected = Number((o as HTMLOptionElement).value) === cfg.minUsd));
     $('coinctl').innerHTML = cfg.source === 'manual'
-      ? `<div class="mg-add"><select data-k="mchain">${['solana', 'ethereum', 'bsc', 'base', 'arbitrum', 'polygon'].map((c) => `<option value="${c}">${esc(chainOf(c).label)}</option>`).join('')}</select><input data-k="maddr" placeholder="Token address"><button class="mg-go" data-act="add">Add</button></div>`
+      ? `<div class="mg-add"><select data-k="mchain">${['solana', 'ethereum', 'bsc', 'base', 'arbitrum', 'polygon', 'optimism', 'linea'].map((c) => `<option value="${c}">${esc(chainOf(c).label)}</option>`).join('')}</select><input data-k="maddr" placeholder="Token address"><button class="mg-go" data-act="add">Add</button></div>`
       : `<div style="font-size:11px;color:var(--muted)">Your watchlist (★) and the last coin you opened. Star tokens in the Scanner to add them.</div>`;
   };
 

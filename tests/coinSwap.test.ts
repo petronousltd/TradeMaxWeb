@@ -153,7 +153,7 @@ describe('EVM quote and plan', () => {
     expect(q.route).toContain('Uniswap V2');
   });
   it('refuses unknown chains and zero amounts', async () => {
-    await expect(S.quoteEvm('polygon', 'buy', USDC, 1n, 1)).rejects.toThrow(/router/);
+    await expect(S.quoteEvm('avalanche', 'buy', USDC, 1n, 1)).rejects.toThrow(/router/);
     await expect(S.quoteEvm('ethereum', 'buy', USDC, 0n, 1)).rejects.toThrow();
   });
   it('plans approve only when the allowance is short', () => {

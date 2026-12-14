@@ -1,7 +1,7 @@
 /**
  * "Can I buy AND sell this token?" — a keyless auto-test that never spends real funds.
  *
- * EVM (Ethereum, BNB Chain, Base):
+ * EVM (Ethereum, BNB Chain, Base, Polygon, Arbitrum, OP, Linea):
  *  1. Own on-chain simulation: a throw-away contract is injected with eth_call `stateOverride` (code + 100 native coins
  *     at a fake address) and, inside ONE simulated call on the latest block, it quotes the router, buys with the native
  *     coin, approves, quotes the sell, sells everything back and returns tokens received, coins returned and gas.
@@ -257,9 +257,10 @@ export const EVM: Record<string, EvmCfg> = {
   ethereum: { rpcs: ['https://ethereum-rpc.publicnode.com'], router: '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D', factory: '0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f', weth: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', dex: 'Uniswap V2', native: 'ETH', lpFee: 0.3 },
   bsc: { rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.bnbchain.org'], router: '0x10ED43C718714eb63d5aA57B78B54704E256024E', factory: '0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73', weth: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c', dex: 'PancakeSwap V2', native: 'BNB', lpFee: 0.25 },
   base: { rpcs: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'], router: '0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24', factory: '0x8909Dc15e40173Ff4699343b6eB8132c65e18eC6', weth: '0x4200000000000000000000000000000000000006', dex: 'Uniswap V2', native: 'ETH', lpFee: 0.3 },
-  arbitrum: { rpcs: ['https://arbitrum-one-rpc.publicnode.com'], native: 'ETH' },
-  polygon: { rpcs: ['https://polygon-bor-rpc.publicnode.com'], native: 'POL' },
-  optimism: { rpcs: ['https://optimism-rpc.publicnode.com'], native: 'ETH' },
+  arbitrum: { rpcs: ['https://arbitrum-one-rpc.publicnode.com'], router: '0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24', factory: '0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9', weth: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', dex: 'Uniswap V2', native: 'ETH', lpFee: 0.3 },
+  polygon: { rpcs: ['https://polygon-bor-rpc.publicnode.com'], router: '0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff', factory: '0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32', weth: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', dex: 'QuickSwap V2', native: 'POL', lpFee: 0.3 },
+  optimism: { rpcs: ['https://optimism-rpc.publicnode.com'], router: '0x4A7b5Da61326A6379179b40d00F57E5bbDC962c2', factory: '0x0c3c1c532F1e39EdF36BE9Fe0bE1410313E074Bf', weth: '0x4200000000000000000000000000000000000006', dex: 'Uniswap V2', native: 'ETH', lpFee: 0.3 },
+  linea: { rpcs: ['https://linea-rpc.publicnode.com'], router: '0x2ABf469074dc0b54d793850807E6eb5Faf2625b1', factory: '0xFbc12984689e5f15626Bad03Ad60160Fe98B303C', weth: '0xe5D7C2a44FfDDf6b295A15c148167daaAf5Cf34f', dex: 'SushiSwap V2', native: 'ETH', lpFee: 0.3 },
   avalanche: { rpcs: ['https://avalanche-c-chain-rpc.publicnode.com'], native: 'AVAX' },
 };
 const SOL_RPCS = ['https://solana-rpc.publicnode.com', 'https://api.mainnet-beta.solana.com'];
