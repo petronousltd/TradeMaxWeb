@@ -62,7 +62,9 @@ const CSS = `
 .wh-seg{display:inline-flex;border:1px solid rgba(255,255,255,.12);border-radius:8px;overflow:hidden}.wh-seg button{background:transparent;border:0;color:inherit;padding:4px 9px;cursor:pointer;font:inherit;opacity:.75}.wh-seg button.on{background:rgba(38,166,154,.28);opacity:1;font-weight:600}
 .wh-status{font-size:11px;opacity:.85;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .wh-card{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:6px 8px;min-height:0}
-.wh-card-h{display:flex;gap:8px;align-items:baseline;margin-bottom:4px}.wh-card-h small{opacity:.6}
+/* The root is the one scroll area: its sections keep their full height (never squashed under their content). */
+.wh-root>*{flex-shrink:0}
+.wh-card-h{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;margin-bottom:4px}.wh-card-h b{white-space:nowrap}.wh-card-h small{opacity:.6;min-width:0}
 .wh-grid{display:grid;grid-template-columns:3fr 2fr;gap:6px;flex-shrink:0}
 .wh-t{width:100%;border-collapse:collapse}.wh-t th{position:sticky;top:0;background:rgba(20,22,28,.92);text-align:left;font-weight:600;padding:4px 5px;font-size:11px;opacity:.85;cursor:help}
 .wh-t td{padding:4px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:middle}.wh-t tr:hover td{background:rgba(255,255,255,.03)}
