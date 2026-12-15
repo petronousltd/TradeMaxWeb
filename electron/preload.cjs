@@ -112,6 +112,14 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
   nasdaqCalendarDay(date) {
     return ipcRenderer.invoke('nasdaq-calendar-day', String(date));
   },
+  /** Option tab: Nasdaq US options chain {assetclass, body} for SYMBOL, expirations from..to (YYYY-MM-DD). */
+  nasdaqOptions(symbol, from, to) {
+    return ipcRenderer.invoke('nasdaq-options', String(symbol), String(from), String(to));
+  },
+  /** Option tab: Nasdaq daily price history {assetclass, body}. */
+  nasdaqHistory(symbol, from, to) {
+    return ipcRenderer.invoke('nasdaq-history', String(symbol), String(from), String(to));
+  },
   /** GS Quant risk sidecar (Tools → Risk): metrics for daily close series (JSON text) and status. */
   gsquant: {
     risk: (payload) => ipcRenderer.invoke('gsquant-risk', payload),

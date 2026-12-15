@@ -152,6 +152,8 @@ export function registerSharedModules(d: ModuleDeps): { stop(): void } {
   // never launched by the server; without it the options calls answer "OpenBB sidecar not running".
   const openbbMod = req('./openbb.cjs');
   ipc.handle('nasdaq-calendar-day', (_e, date) => openbbMod.nasdaqCalendarDay(date));
+  ipc.handle('nasdaq-options', (_e, s, from, to) => openbbMod.nasdaqOptionChain(s, from, to));
+  ipc.handle('nasdaq-history', (_e, s, from, to) => openbbMod.nasdaqHistory(s, from, to));
   openbbMod.registerOpenbb(ipc, { baseUrl: process.env.TRADEMAX_OPENBB_URL || 'http://127.0.0.1:6900' });
   // GS Quant risk sidecar (Tools → Risk): the compose service `gsquant`, never launched by the server.
   req('./gsquant.cjs').registerGsquant(ipc, { baseUrl: process.env.TRADEMAX_GSQUANT_URL || 'http://127.0.0.1:6910' });

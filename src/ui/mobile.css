@@ -73,6 +73,7 @@
   .rtab[data-rtab='news']::before { content: '\1F4F0'; }      /* newspaper */
   .rtab[data-rtab='stats']::before { content: '\03A3'; }      /* sigma */
   .rtab[data-rtab='coin']::before { content: '\1FA99'; }      /* coin */
+  .rtab[data-rtab='option']::before { content: '\03A9'; }    /* omega */
   .rtab[data-rtab='ide']::before { content: '{}'; }
   /* Top bar: logo only, collapse + a status dot stay on screen. */
   .ribbonTop .poweredBy { display: none; }

@@ -823,6 +823,9 @@ app.whenReady().then(() => {
   });
   // Nasdaq calendar (actual values), one `date=` query at a time; fixed URL, validated date (electron/openbb.cjs).
   ipcMain.handle('nasdaq-calendar-day', (_e, date) => require('./openbb.cjs').nasdaqCalendarDay(date));
+  // Option tab: Nasdaq listed-options chain and daily history (electron/openbb.cjs; fixed host, validated input).
+  ipcMain.handle('nasdaq-options', (_e, s, from, to) => require('./openbb.cjs').nasdaqOptionChain(s, from, to));
+  ipcMain.handle('nasdaq-history', (_e, s, from, to) => require('./openbb.cjs').nasdaqHistory(s, from, to));
   // OpenBB sidecar (stock / ETF options chains): started on first use, stopped on quit.
   {
     const { registerOpenbb, findLauncher } = require('./openbb.cjs');

@@ -1161,6 +1161,8 @@ lazyMounts.push(import('./ui/coinExtrasMount').then((m) => m.mountCoinExtras()))
 lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()));
 lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
 lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
+// Option tab: US listed options (chain, builder, finder, volatility, GEX, paper positions).
+lazyMounts.push(import('./ui/optionsMount').then((m) => m.mountOptions()));
 lazyMounts.push(import('./ui/coinGlobeMount').then((m) => m.mountCoinGlobe()));
 // Coin → Chart: candlestick window for any token (EMA / VWAP / RSI, live swaps, entry + exit plan, open on the main chart).
 lazyMounts.push(import('./ui/coinChartMount').then((m) => m.mountCoinChart()));

@@ -197,4 +197,53 @@ async function nasdaqCalendarDay(date, f = fetch) {
   return body;
 }
 
-module.exports = { createOpenbb, registerOpenbb, findLauncher, nasdaqCalendarDay, validDate, validTicker };
+/** Nasdaq quote endpoints answer only for the right asset class: stocks first, then ETFs (verified Dec 2026). */
+const NASDAQ_CLASSES = ['stocks', 'etf'];
+
+async function nasdaqGet(url, f, label, maxBytes) {
+  const get = () => f(url, { headers: NASDAQ_HEADERS, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+  let r;
+  try {
+    r = await get();
+  } catch {
+    // One retry: a cold connection to api.nasdaq.com sometimes fails before any response (seen Dec 2026).
+    await new Promise((res) => setTimeout(res, 400));
+    r = await get();
+  }
+  if (r.status === 429) throw new Error(`Nasdaq ${label} is rate-limiting this network (HTTP 429)`);
+  if (!r.ok) throw new Error(`Nasdaq ${label} HTTP ${r.status}`);
+  const body = await r.text();
+  if (body.length > maxBytes) throw new Error(`Nasdaq ${label} response too large`);
+  return body;
+}
+
+/**
+ * US listed options chain from Nasdaq (api.nasdaq.com/api/quote/<SYM>/option-chain, delayed quotes, all strikes,
+ * expirations from `fromDate` to `toDate`, YYYY-MM-DD). Returns {assetclass, body} with the raw JSON text; the asset
+ * class (stocks / etf) is found by trying each. Fixed host, validated ticker and dates, no cookies.
+ */
+async function nasdaqOptionChain(symbol, fromDate, toDate, f = fetch) {
+  const sym = String(symbol ?? '').toUpperCase();
+  if (!validTicker(sym) || !/^[A-Z.]{1,6}$/.test(sym)) throw new Error('bad ticker');
+  if (!validDate(fromDate) || !validDate(toDate)) throw new Error('bad option-chain dates');
+  for (const ac of NASDAQ_CLASSES) {
+    const q = `assetclass=${ac}&limit=10000&fromdate=${fromDate}&todate=${toDate}&excode=oprac&callput=callput&money=all&type=all`;
+    const body = await nasdaqGet(`https://api.nasdaq.com/api/quote/${encodeURIComponent(sym)}/option-chain?${q}`, f, 'option chain', 24 * 1024 * 1024);
+    if (!/"data"\s*:\s*null/.test(body.slice(0, 200))) return { assetclass: ac, body };
+  }
+  throw new Error(`Nasdaq has no listed options for ${sym}`);
+}
+
+/** Daily price history (about 1 year) from Nasdaq for realized volatility: {assetclass, body} raw JSON text. */
+async function nasdaqHistory(symbol, fromDate, toDate, f = fetch) {
+  const sym = String(symbol ?? '').toUpperCase();
+  if (!validTicker(sym) || !/^[A-Z.]{1,6}$/.test(sym)) throw new Error('bad ticker');
+  if (!validDate(fromDate) || !validDate(toDate)) throw new Error('bad history dates');
+  for (const ac of NASDAQ_CLASSES) {
+    const body = await nasdaqGet(`https://api.nasdaq.com/api/quote/${encodeURIComponent(sym)}/historical?assetclass=${ac}&fromdate=${fromDate}&todate=${toDate}&limit=800`, f, 'history', 4 * 1024 * 1024);
+    if (!/"data"\s*:\s*null/.test(body.slice(0, 200))) return { assetclass: ac, body };
+  }
+  throw new Error(`Nasdaq has no price history for ${sym}`);
+}
+
+module.exports = { createOpenbb, registerOpenbb, findLauncher, nasdaqCalendarDay, nasdaqOptionChain, nasdaqHistory, validDate, validTicker };
