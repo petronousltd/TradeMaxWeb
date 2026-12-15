@@ -18,7 +18,7 @@
 import { curveOf, launchpadName, type PumpLaunch } from './pumpfun';
 import type { Social, TokenPair } from './parsers';
 
-export type SourceId = 'dexscreener' | 'geckoterminal' | 'dexcto' | 'pumpportal' | 'jupiter' | 'coingecko' | 'zora' | 'clanker' | 'gtlaunch';
+export type SourceId = 'dexscreener' | 'geckoterminal' | 'dexcto' | 'pumpportal' | 'jupiter' | 'coingecko' | 'zora' | 'clanker' | 'gtlaunch' | 'dextools' | 'coinranking';
 export type ScanMode = 'trending' | 'new' | 'launchpads';
 
 export interface SourceDef {
@@ -39,9 +39,97 @@ export const SOURCE_DEFS: readonly SourceDef[] = [
   { id: 'pumpportal', label: 'pump.fun', host: 'pumpportal.fun', modes: ['launchpads'], on: true, desc: 'Live pump.fun launches and migrations (PumpPortal data socket)' },
   { id: 'zora', label: 'Zora', host: 'api-sdk.zora.engineering', modes: ['launchpads'], on: true, desc: 'Base: newest Zora coins' },
   { id: 'clanker', label: 'Clanker', host: 'www.clanker.world', modes: ['launchpads'], on: true, desc: 'Base: newest Clanker tokens (via the app proxy: no CORS)' },
+  { id: 'dextools', label: 'DEXTools', host: 'public-api.dextools.io', modes: ['trending'], on: true, desc: 'Hot pools and top gainers per chain. Needs your DEXTools API key (Coin → Settings); skipped without one' },
+  { id: 'coinranking', label: 'Coinranking', host: 'api.coinranking.com', modes: ['trending'], on: true, desc: 'Coinranking lists (pick them in Coin settings): Shitcoins, Top 100, Trending, Top gainers, Top losers, New coins, mapped to contracts. Keyless: 2,500 calls/month, so more lists = each refreshed less often' },
   { id: 'gtlaunch', label: 'four.meme', host: 'api.geckoterminal.com', modes: ['launchpads'], on: true, desc: 'BSC: busiest four.meme pools (GeckoTerminal)' },
 ];
 export const sourceDef = (id: SourceId) => SOURCE_DEFS.find((d) => d.id === id) as SourceDef;
+/**
+ * DEXTools v2 ranking response ({ data: [{ rank, address: pool, mainToken: { address, name, symbol }, ... }] }) as hits.
+ * Tolerant of shape drift: a row without a main-token address is skipped.
+ */
+export function parseDextoolsRanking(raw: unknown, chainId: string): SourceHit[] {
+  const rows = (raw as { data?: unknown } | null)?.data;
+  if (!Array.isArray(rows)) return [];
+  const out: SourceHit[] = [];
+  for (const r of rows) {
+    const t = (r as { mainToken?: { address?: unknown; name?: unknown; symbol?: unknown } } | null)?.mainToken;
+    const address = typeof t?.address === 'string' ? t.address : '';
+    if (!address) continue;
+    out.push({ chainId, address, origin: 'DEXTools', name: typeof t?.name === 'string' ? t.name : undefined, symbol: typeof t?.symbol === 'string' ? t.symbol : undefined, links: [] });
+  }
+  return out;
+}
+
+/** Coinranking lists the keyless API serves (All-time highs / Most favorited have no public endpoint). */
+export const CR_LISTS = [
+  { id: 'shitcoins', label: 'Shitcoins', path: 'coins?tags%5B%5D=shitcoins&orderBy=24hVolume&orderDirection=desc&limit=50' },
+  { id: 'top100', label: 'Top 100', path: 'coins?orderBy=marketCap&orderDirection=desc&limit=100' },
+  { id: 'trending', label: 'Trending', path: 'coins/trending?limit=50' },
+  { id: 'gainers', label: 'Top gainers', path: 'coins?orderBy=change&orderDirection=desc&timePeriod=24h&limit=50' },
+  { id: 'losers', label: 'Top losers', path: 'coins?orderBy=change&orderDirection=asc&timePeriod=24h&limit=50' },
+  { id: 'new', label: 'New coins', path: 'coins?orderBy=listedAt&orderDirection=desc&limit=50' },
+] as const;
+export type CrList = (typeof CR_LISTS)[number]['id'];
+export const CR_DEFAULT: CrList[] = ['shitcoins', 'trending', 'gainers', 'new'];
+/** At most this many lists: the keyless burst limit is 5 calls a minute. */
+export const CR_MAX_LISTS = 5;
+/** Saved list ids, cleaned (unknown dropped, at most CR_MAX_LISTS, default when none). */
+export function crListsOf(v: unknown): CrList[] {
+  const ids = new Set<string>(CR_LISTS.map((l) => l.id));
+  const out = Array.isArray(v) ? [...new Set(v.filter((x): x is CrList => typeof x === 'string' && ids.has(x)))].slice(0, CR_MAX_LISTS) : [];
+  return out.length ? out : [...CR_DEFAULT];
+}
+/** Cache time per list so all ticked lists together stay near 2,200 calls a month (20 min × number of lists). */
+export const crTtlMs = (n: number) => 20 * 60_000 * Math.max(1, n);
+
+/** Coinranking blockchain slugs → DexScreener chain ids (only chains the app can check / trade). */
+const CR_CHAINS: Record<string, string> = { ethereum: 'ethereum', 'bnb-smart-chain': 'bsc', solana: 'solana', base: 'base', polygon: 'polygon', arbitrum: 'arbitrum', optimism: 'optimism', avalanche: 'avalanche', 'linea': 'linea', tron: 'tron' };
+
+/**
+ * Coinranking /v2/coins answer as hits: each coin's first contract on a supported chain ("ethereum/0x…").
+ * Coins with no supported contract (native coins, Cosmos factory denoms…) are skipped.
+ */
+export function parseCoinranking(raw: unknown, origin = 'Coinranking'): SourceHit[] {
+  const coins = arr(obj(obj(raw)?.data)?.coins);
+  const out: SourceHit[] = [];
+  for (const c0 of coins) {
+    const c = obj(c0);
+    if (!c) continue;
+    let chainId = '';
+    let address = '';
+    for (const ca of arr(c.contractAddresses)) {
+      const s = str(ca).trim();
+      const i = s.indexOf('/');
+      const ch = i > 0 ? CR_CHAINS[s.slice(0, i)] : undefined;
+      const a = i > 0 ? s.slice(i + 1).trim() : '';
+      if (ch && a && !a.includes('/')) {
+        chainId = ch;
+        address = a;
+        break;
+      }
+    }
+    if (!chainId) continue;
+    const hit: SourceHit = { chainId, address, origin, name: str(c.name) || undefined, symbol: str(c.symbol) || undefined, links: [] };
+    const icon = str(c.iconUrl);
+    if (/^https:\/\//.test(icon)) hit.icon = icon;
+    const f = (v: unknown) => {
+      const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const mc = f(c.marketCap);
+    if (mc !== undefined) hit.mcapUsd = mc;
+    const px = f(c.price);
+    if (px !== undefined) hit.priceUsd = px;
+    const vol = f(c['24hVolume']);
+    if (vol !== undefined) hit.vol24 = vol;
+    const ch = f(c.change);
+    if (ch !== undefined) hit.chg24 = ch;
+    out.push(hit);
+  }
+  return out;
+}
+
 export const sourceOn = (id: SourceId, prefs: Partial<Record<string, boolean>> | undefined) => prefs?.[id] ?? sourceDef(id).on;
 
 export interface SourceHit {

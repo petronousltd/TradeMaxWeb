@@ -14,7 +14,9 @@
  *
  * Usage: mountCoinPipeline(); then 'trademax:mini-open' {key:'coin-pipeline'}.
  */
-import { cgDiscover, clankerNew, deepScan, dexCto, dexProfiles, dexTokens, gtDexPools, gtOhlcv, gtPools, jupTokens, resolveTokens, solUsd, zoraNew } from '../coin/api';
+import { cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dexProfiles, dexTokenPairs, dexTokens, dextoolsHot, gtDexPools, gtOhlcv, gtPools, gtTokenPools, HttpError, jupTokens, resolveTokens, solUsd, zoraNew } from '../coin/api';
+import { dextoolsKey } from '../coin/keys';
+import { crListsOf } from '../coin/sources';
 import { interpretVerification, isEvmVerifiable } from '../coin/autoEntry';
 import { CHAINS, chainOf, isSolanaAddress } from '../coin/chains';
 import { BUFFER_KEY, JOURNAL_KEY, buildTrips, mergeData, parseData } from '../coin/coinJournal';
@@ -93,6 +95,54 @@ let monRows: P.MonitorRow[] = [];
  * Until it is set the step shows "Entry timing: model not loaded" and never blocks.
  */
 const zoneOf = (k: KeyLevel | undefined) => (k ? { price: k.price, lo: k.lo, hi: k.hi, strength: k.strength } : undefined);
+/**
+ * Candles for the compulsory pump analysis, resilient to GeckoTerminal's ~30 calls/min limit:
+ *  - finds a pool when the coin has none yet (DexScreener first: higher limit; then GeckoTerminal token -> pools),
+ *  - retries a refused request (getJson backs the host off ~15 s after a rate limit, so each retry waits it out),
+ *  - falls back to 5-minute candles for a brand-new coin with too little hourly history.
+ * `deferred` = we could not get data (not a property of the coin): the next run tries again.
+ */
+/** Scanner settings saved by Coin → Settings (key trademax.coin.v1): DEXTools plan, Coinranking lists. */
+function savedScannerCfg(): { dextoolsPlan?: unknown; crLists?: unknown } {
+  try {
+    return (JSON.parse(localStorage.getItem('trademax.coin.v1') ?? '{}') ?? {}) as { dextoolsPlan?: unknown; crLists?: unknown };
+  } catch {
+    return {};
+  }
+}
+function dextoolsPlanSaved(): string {
+  const p = savedScannerCfg().dextoolsPlan;
+  return typeof p === 'string' && p ? p : 'trial';
+}
+
+async function candlesFor(p: { chainId: string; address: string; pairAddress?: string }): Promise<{ candles: Candle[]; error?: string; deferred?: boolean }> {
+  let pool = p.pairAddress || '';
+  if (!pool) {
+    const ds = await dexTokenPairs(p.chainId, p.address).catch(() => [] as TokenPair[]);
+    pool = ds.slice().sort((a, b) => (b.liquidityUsd || 0) - (a.liquidityUsd || 0))[0]?.pairAddress ?? '';
+  }
+  if (!pool) {
+    const gp = await gtTokenPools(p.chainId, p.address).catch(() => [] as TokenPair[]);
+    pool = gp[0]?.pairAddress ?? '';
+  }
+  if (!pool) return { candles: [], error: 'no pool indexed yet (too new) — will retry next run', deferred: true };
+  let last = '';
+  for (let i = 0; i < 3; i++) {
+    try {
+      const h = await gtOhlcv(p.chainId, pool, 'hour', 1, 200);
+      if (h.length >= 12) return { candles: h };
+      const m = await gtOhlcv(p.chainId, pool, 'minute', 5, 200);
+      if (m.length) return { candles: m };
+      if (h.length) return { candles: h };
+      return { candles: [], error: 'no candles yet — will retry next run', deferred: true };
+    } catch (e) {
+      last = errText(e);
+      if (e instanceof HttpError && e.status === 404) return { candles: [], error: 'GeckoTerminal does not know this pool' };
+    }
+  }
+  return { candles: [], error: `market data unavailable (GeckoTerminal rate limit: ${last}) — will retry next run`, deferred: true };
+}
+
 /** Adapts keyLevels.entrySignal to the pipeline's EntrySignal (zone fallback = nearest buyer zone; accumulating = acc.state). */
 const keyLevelsAdapter: P.EntrySignalFn = (candles, _trades, price) => {
   const s = keyLevelsEntrySignal(candles, undefined, price);
@@ -232,6 +282,8 @@ async function gather(f: P.FindCfg): Promise<TokenPair[]> {
       return addHits('pump.fun', pumpHits(fd.list().slice(0, 80), await sol));
     }]);
   if (runs('zora')) jobs.push(['zora', async () => addHits('Zora', await zoraNew())]);
+  if (runs('coinranking')) jobs.push(['coinranking', async () => addHits('Coinranking', await coinrankingLists(crListsOf(savedScannerCfg().crLists)))]);
+  if (runs('dextools') && dextoolsKey()) jobs.push(['dextools', async () => addHits('DEXTools', await dextoolsHot(f.chains.length ? f.chains : ['solana', 'ethereum', 'bsc', 'base'], dextoolsKey(), dextoolsPlanSaved()))]);
   if (runs('clanker')) jobs.push(['clanker', async () => addHits('Clanker', await clankerNew())]);
   if (runs('gtlaunch'))
     jobs.push(['gtlaunch', async () => {
@@ -379,16 +431,10 @@ async function run(dry: boolean): Promise<void> {
         continue;
       }
       // ANALYSIS (🔒 pump analysis compulsory: needs candles).
-      let candles: Candle[] = [];
-      let pumpError: string | undefined;
-      if (!p.pairAddress || p.source === 'launchpad') pumpError = 'no pool yet for candles';
-      else {
-        candles = await gtOhlcv(p.chainId, p.pairAddress, 'hour', 1, 200).catch((e) => {
-          pumpError = `candles failed: ${errText(e)}`;
-          return [] as Candle[];
-        });
-        if (!candles.length && !pumpError) pumpError = 'no candles';
-      }
+      const cd = await candlesFor(p);
+      const candles: Candle[] = cd.candles;
+      const pumpError: string | undefined = cd.error;
+      if (cd.deferred) c.actionNote = 'retry next run (market data unavailable)';
       const pump: PumpScore | undefined = candles.length ? pumpScore(p, candles, sec, safety.gates) : undefined;
       c.pump = pump;
       const tech = candles.length ? technicals(candles) : undefined;

@@ -17,7 +17,8 @@
  *    Danger) and glow (Safe), drawer slide-in with staggered sections, FLIP reordering of the ranked lists, and the
  *    token check's safety gauge and ticking checklist. Transform / opacity only; prefers-reduced-motion turns it off.
  *  - Ribbon "Tour": the animated Coin tour (src/ide/tours.ts COIN_TOUR), offered once on the first Coin visit.
- * Events: listens to 'trademax:coin-open' {chainId, address} (opens the token in the scanner drawer); dispatches
+ * Events: listens to 'trademax:coin-open' {chainId, address, tab?} (opens the token in the scanner drawer, on a drawer
+ * tab such as 'security' when given); dispatches
  * 'trademax:coin-analyze' {chainId, address, pairAddress, mode:'pump'}, 'trademax:coin-chart' {chainId, address, pairAddress},
  * 'trademax:coin-trade' {chainId, address},
  * 'trademax:explorer-prefill' {mode:'scan', input, chainId} and 'trademax:coin-action' {action:'paper-buy' |
@@ -26,9 +27,9 @@
  *
  * Usage (main.ts): mountCoin();
  */
-import { cachedScan, cgDiscover, clankerNew, deepScan, dexCto, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
+import { cachedScan, cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dextoolsHot, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
 import { curveText, PumpPortalFeed, type SocketLike } from '../coin/pumpfun';
-import { mergeHits, noteOrigins, pumpHits, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
+import { CR_LISTS, CR_MAX_LISTS, crListsOf, crTtlMs, mergeHits, noteOrigins, pumpHits, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
 import { birdeyeUrl, CHAINS, chainOf, dexguruUrl, dexscreenerUrl, dextoolsUrl, explorerUrl, geckoterminalUrl, isEvmAddress, isSolanaAddress, poocoinUrl } from '../coin/chains';
 import type { Finding } from '../coin/contractScan';
 import { coinKey, dextoolsKey, loadCoinKeys, loadDextoolsKey, setCoinKey, type CoinKeyName } from '../coin/keys';
@@ -67,6 +68,8 @@ interface Cfg {
   autoSec: number;
   deepN: number;
   dextoolsPlan: string;
+  /** Coinranking lists to read (coin/sources.ts CR_LISTS). */
+  crLists: string[];
   sortK: string;
   sortDir: 1 | -1;
   /** Discovery sources switched on / off (coin/sources.ts SOURCE_DEFS; missing = the source's default). */
@@ -76,7 +79,7 @@ interface Cfg {
 }
 const KEY = 'trademax.coin.v1';
 const WKEY = 'trademax.coin.watch.v1';
-const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', sortK: 'vol', sortDir: -1, src: {}, lpView: 'all' };
+const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', crLists: [], sortK: 'vol', sortDir: -1, src: {}, lpView: 'all' };
 const cfg: Cfg = (() => {
   try {
     return { ...DEF, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Cfg>) };
@@ -343,6 +346,9 @@ async function discover(mode: ScanMode, ch: string | undefined): Promise<TokenPa
       return addHits(pumpHits(f.list().slice(0, 80), await sol));
     }]);
   if (on('zora') && matchChain('base')) jobs.push(['zora', async () => addHits(await zoraNew())]);
+  if (on('coinranking')) jobs.push(['coinranking', async () => addHits((await coinrankingLists(crListsOf(cfg.crLists))).filter((h) => matchChain(h.chainId)))]);
+  // DEXTools only with the user's own key (paid API); without one the source is skipped, not failed.
+  if (on('dextools') && dextoolsKey()) jobs.push(['dextools', async () => addHits(await dextoolsHot(cfg.chain ? [cfg.chain] : ['solana', 'ethereum', 'bsc', 'base'], dextoolsKey(), cfg.dextoolsPlan))]);
   if (on('clanker') && matchChain('base')) jobs.push(['clanker', async () => addHits(await clankerNew())]);
   if (on('gtlaunch') && matchChain('bsc'))
     jobs.push(['gtlaunch', async () => {
@@ -375,6 +381,7 @@ function feedDots(): string {
     const tip = `${d.label}: ${ok ? `${n} tokens${live ? ' · live socket connected' : ''}` : s.error ?? 'failed'} (${d.host})`;
     return `<span class="cn-dot ${ok ? 'ok' : 'bad'}" title="${esc(tip)}">${esc(d.label)}${live ? ' live' : ''}${ok ? ` ${n}` : ''}</span>`;
   });
+  if (cfg.mode === 'trending' && sourceOn('dextools', cfg.src) && !dextoolsKey()) items.push(`<span class="cn-dot" title="DEXTools needs your own API key: Coin → Settings → API keys">DEXTools · add key</span>`);
   return items.length ? `<span class="cn-dots" data-feeds><small class="cn-mut">Feeds:</small>${items.join('')}</span>` : '';
 }
 
@@ -992,6 +999,8 @@ const XACTS: Array<[string, string, string, string]> = [
   ['whales', '🐋', 'Track whales', 'Open the Whale tracker to follow the big holders of this token'],
   ['launch', '🎯', 'Launch check', 'Launch forensics: snipers, same-block bundles, dev holdings and sells, insider networks, launch fairness'],
   ['explorer', '🔎', 'Explorer scan', 'Explorer scan: verified source, proxy, owner, deployer, holders and bytecode'],
+  ['autopsy', '🔬', 'Scam autopsy', 'Scam autopsy: how this token could trap buyers — honeypot mechanism, owner powers, trapped value, deployer, money trail (read-only)'],
+  ['radar', '🚨', 'Pump radar', 'Pump radar: this token\u2019s pump phase and P(≥2×) / P(≥3×) prediction with its top drivers (probabilities, not promises)'],
 ];
 
 const DTABS: Array<[string, string]> = [
@@ -1372,8 +1381,11 @@ const fire = (name: string, detail: unknown) => document.dispatchEvent(new Custo
 
 /** Token picked by 'trademax:coin-open' before a scanner window existed; the next scanner window selects it. */
 let pendingSel: string | undefined;
+/** Drawer tab asked for with that pending token. */
+let pendingTab: string | undefined;
 /** 'trademax:coin-open' {chainId, address}: opens the scanner window with that token in the drawer. */
-async function openToken(chainId: string, address: string): Promise<void> {
+async function openToken(chainId: string, address: string, tab = 'overview'): Promise<void> {
+  if (!DTABS.some(([k]) => k === tab)) tab = 'overview';
   if (!chainId || !address) return;
   openMini('coin-scanner');
   const key = scanKey(chainId, address);
@@ -1391,9 +1403,12 @@ async function openToken(chainId: string, address: string): Promise<void> {
   }
   const v = [...views].find((x) => x.kind === 'scanner' && x.body.isConnected);
   if (v) {
-    v.tab = 'overview';
+    v.tab = tab;
     select(v, r.key);
-  } else pendingSel = r.key;
+  } else {
+    pendingSel = r.key;
+    pendingTab = tab;
+  }
 }
 
 /** Drawer action buttons: hand the token to the module that owns that feature. */
@@ -1408,6 +1423,14 @@ function coinAction(kind: string, p: TokenPair): void {
   if (kind === 'explorer') {
     openMini('coin-explorer');
     return void fire('trademax:explorer-prefill', { mode: 'scan', input: p.address, chainId: p.chainId });
+  }
+  if (kind === 'autopsy') {
+    openMini('coin-autopsy');
+    return void fire('trademax:coin-autopsy', d);
+  }
+  if (kind === 'radar') {
+    openMini('coin-radar');
+    return void fire('trademax:coin-radar-predict', { ...d, symbol: p.symbol });
   }
   if (kind === 'launch') {
     openMini('coin-launch');
@@ -1599,8 +1622,12 @@ function buildScanner(body: HTMLElement): () => void {
   scannerShell(v);
   enlarge(body, 1320, 820);
   const off = wire(v);
-  if (pendingSel && rows.has(pendingSel)) select(v, pendingSel);
+  if (pendingSel && rows.has(pendingSel)) {
+    v.tab = pendingTab ?? 'overview';
+    select(v, pendingSel);
+  }
   pendingSel = undefined;
+  pendingTab = undefined;
   void loadDextoolsKey();
   if (!order.length && !loading) void runScan();
   else schedule();
@@ -1647,6 +1674,7 @@ ${member ? '<p class="cn-mut">Set up by the admin.</p>' : `<p class="cn-mut">Eac
 <h4>Discovery sources</h4>
 <p class="cn-mut">Where the scanner finds tokens. Each mode (Trending, New pairs, 🎉 Launchpads) uses the sources ticked here; the scanner's “Feeds” line shows each one live / failed.</p>
 <table class="cn-sec">${SOURCE_DEFS.map((d) => `<tr><td><label class="cn-chk"><input type="checkbox" data-src="${d.id}"${sourceOn(d.id, cfg.src) ? ' checked' : ''}>${esc(d.label)}</label></td><td class="cn-mut">${esc(d.desc)}</td><td class="cn-mut">${d.modes.map((m) => MODES.find(([k]) => k === m)?.[1] ?? m).join(', ')}</td></tr>`).join('')}</table>
+<div class="cn-row" style="flex-wrap:wrap;gap:8px" title="Up to ${CR_MAX_LISTS} lists (keyless burst limit: 5 calls/min). All-time highs and Most favorited have no public API."><b>Coinranking lists</b>${CR_LISTS.map((l) => `<label class="cn-chk"><input type="checkbox" data-crl="${l.id}"${crListsOf(cfg.crLists).includes(l.id) ? ' checked' : ''}>${esc(l.label)}</label>`).join('')}<small class="cn-mut">each refreshed every ${Math.round(crTtlMs(crListsOf(cfg.crLists).length) / 60_000)} min (free tier: 2,500 calls/month)</small></div>
 <h4>Sources (live status)</h4>
 <table class="cn-sec">${[...HOSTS, ...DISC_HOSTS].map(([h, n]) => {
       const s = hostStatus.get(h);
@@ -1674,6 +1702,17 @@ ${NOTE}</div>`;
   };
   const onChange = (e: Event) => {
     const t = e.target as HTMLInputElement;
+    if (t.dataset.crl) {
+      const cur = crListsOf(cfg.crLists).filter((x) => x !== t.dataset.crl);
+      if (t.checked) cur.push(t.dataset.crl as never);
+      if (cur.length > CR_MAX_LISTS || !cur.length) {
+        t.checked = !t.checked; // at least one, at most CR_MAX_LISTS
+        return;
+      }
+      cfg.crLists = cur;
+      saveCfg();
+      return void render();
+    }
     if (t.dataset.src) {
       cfg.src[t.dataset.src as SourceId] = t.checked;
       saveCfg();
@@ -1984,8 +2023,8 @@ export function mountCoin(): void {
   const open = openMini;
   // Other modules (Pump, Paper, Whales, Explorer) open a token in the scanner drawer.
   const onOpen = (e: Event) => {
-    const d = (e as CustomEvent<{ chainId?: string; address?: string }>).detail;
-    if (d?.chainId && d.address) void openToken(String(d.chainId), String(d.address));
+    const d = (e as CustomEvent<{ chainId?: string; address?: string; tab?: string }>).detail;
+    if (d?.chainId && d.address) void openToken(String(d.chainId), String(d.address), typeof d.tab === 'string' ? d.tab : undefined);
   };
   document.addEventListener('trademax:coin-open', onOpen);
   window.addEventListener('trademax:coin-open', onOpen);

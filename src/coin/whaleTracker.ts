@@ -36,6 +36,8 @@ export interface TrackedWallet {
   addedAt: number;
   /** The token it was imported from (top holder / large buyer of). */
   from?: { chainId: string; address: string; symbol: string };
+  /** Found by the auto scan (coin/whaleAutoScan.ts): rotated out when quiet; your own wallets never are. */
+  auto?: boolean;
 }
 
 export interface WhaleConfig {
@@ -721,7 +723,7 @@ export class WhaleTracker {
   }
 
   /** Adds a wallet (returns why not, or undefined). */
-  add(w: { address: string; chainId: string; label?: string; source?: WalletSource; from?: TrackedWallet['from']; alert?: boolean }): string | undefined {
+  add(w: { address: string; chainId: string; label?: string; source?: WalletSource; from?: TrackedWallet['from']; alert?: boolean; auto?: boolean }): string | undefined {
     const address = w.address.trim();
     if (!validAddress(w.chainId, address)) return `Not a ${chainOf(w.chainId).label} address`;
     const sup = support(w.chainId, !!this.d.etherscanKey());
@@ -729,7 +731,7 @@ export class WhaleTracker {
     const id = walletId(w.chainId, address);
     if (this.cfg.wallets.some((x) => x.id === id)) return 'Already tracked';
     if (this.cfg.wallets.length >= MAX_WALLETS) return `Limit reached: ${MAX_WALLETS} wallets (free API rate limits)`;
-    this.cfg.wallets.push({ id, address, chainId: w.chainId, label: (w.label ?? '').trim().slice(0, 40) || short(address), alert: w.alert ?? true, source: w.source ?? 'manual', addedAt: this.d.now(), from: w.from });
+    this.cfg.wallets.push({ id, address, chainId: w.chainId, label: (w.label ?? '').trim().slice(0, 40) || short(address), alert: w.alert ?? true, source: w.source ?? 'manual', addedAt: this.d.now(), from: w.from, ...(w.auto ? { auto: true } : {}) });
     this.state(id).nextAt = this.d.now() + Math.round(this.d.rand() * 20_000);
     this.saveConfig();
     return undefined;

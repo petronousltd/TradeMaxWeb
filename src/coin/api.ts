@@ -34,7 +34,7 @@ import {
   type Traders,
 } from './parsers';
 import { PUBLIC_REST_HOSTS, publicFetch } from '../feeds/publicRest';
-import { cgHits, parseCgCoins, parseCgPlatforms, parseClanker, parseJupTokens, parseZoraExplore, type CgPlatforms, type SourceHit } from './sources';
+import { cgHits, parseCgCoins, parseCgPlatforms, parseClanker, parseJupTokens, parseZoraExplore, type CgPlatforms, type SourceHit, parseDextoolsRanking, parseCoinranking, CR_LISTS, crTtlMs, type CrList } from './sources';
 
 const SPACING: Record<string, number> = {
   'api.dexscreener.com': 220,
@@ -44,6 +44,7 @@ const SPACING: Record<string, number> = {
   'api.rugcheck.xyz': 1000,
   'sourcify.dev': 400,
   'public-api.dextools.io': 1200,
+  'api.coinranking.com': 3_000, // keyless: 5 calls/min (≤ 5 lists per scan), 2,500/month (long cache, see crTtlMs)
   'public-api.birdeye.so': 1100,
   'streaming.bitquery.io': 1500,
   // Discovery sources (coin/sources.ts). Jupiter's keyless tier also serves the Trade window's quotes: keep it light.
@@ -244,6 +245,34 @@ export async function zoraNew(count = 40): Promise<SourceHit[]> {
 export async function clankerNew(): Promise<SourceHit[]> {
   return parseClanker(await getJson('https://www.clanker.world/api/tokens?sort=desc&page=1', 2 * MIN));
 }
+/**
+ * Coinranking lists (coinranking.com: Shitcoins, Top 100, Trending, Top gainers / losers, New coins) as hits, one call
+ * per list. Each answer is cached crTtlMs(lists) so the keyless 2,500 calls/month hold even with the app open 24/7.
+ */
+export async function coinrankingLists(lists: readonly CrList[]): Promise<SourceHit[]> {
+  const ttl = crTtlMs(lists.length);
+  const out: SourceHit[] = [];
+  const errs: string[] = [];
+  for (const id of lists) {
+    const l = CR_LISTS.find((x) => x.id === id);
+    if (!l) continue;
+    try {
+      out.push(...parseCoinranking(await getJson(`https://api.coinranking.com/v2/${l.path}`, ttl), `Coinranking · ${l.label}`));
+    } catch (e) {
+      errs.push(`${l.label}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  if (!out.length && errs.length) throw new Error(errs.join('; '));
+  return out;
+}
+
+/** GeckoTerminal pools of one token (deepest first): finds a pool when DexScreener has none yet (e.g. a fresh launchpad coin). */
+export async function gtTokenPools(chainId: string, address: string): Promise<TokenPair[]> {
+  const net = chainOf(chainId).gt;
+  if (!net) return [];
+  return parseGtPools(await getJson(`${GT}/networks/${encodeURIComponent(net)}/tokens/${encodeURIComponent(address)}/pools?include=base_token&page=1`, 5 * MIN));
+}
+
 /** GeckoTerminal pools of one launchpad dex (busiest first), e.g. ('bsc', 'four-meme'). */
 export async function gtDexPools(net: string, dex: string): Promise<TokenPair[]> {
   return parseGtPools(await getJson(`${GT}/networks/${encodeURIComponent(net)}/dexes/${encodeURIComponent(dex)}/pools?include=base_token&sort=h24_tx_count_desc`, 3 * MIN));
@@ -424,6 +453,25 @@ export async function deepScan(pair: Pick<TokenPair, 'chainId' | 'address'>, opt
 }
 
 // ── DEXTools info (optional) ───────────────────────────────────────────────
+
+/**
+ * DEXTools rankings (hot pools + top gainers) as scanner hits, one call per ranking per chain. Needs the user's own
+ * DEXTools API key (paid plans; the key is sent as X-API-KEY straight from the page to public-api.dextools.io).
+ * Chains map through chains.ts `dextools` slugs; at most 4 chains per run (the trial plan allows ~1 call/s).
+ */
+export async function dextoolsHot(chainIds: readonly string[], key: string, plan = 'trial'): Promise<SourceHit[]> {
+  if (!key) return [];
+  const out: SourceHit[] = [];
+  for (const chainId of chainIds.slice(0, 4)) {
+    const slug = chainOf(chainId).dextools;
+    if (!slug) continue;
+    for (const list of ['hotpools', 'gainers'] as const) {
+      const raw = await getJson(`https://public-api.dextools.io/${plan}/v2/ranking/${slug}/${list}`, 3 * MIN, { headers: { 'X-API-KEY': key }, cacheKey: `dextools-rank:${plan}:${slug}:${list}` });
+      out.push(...parseDextoolsRanking(raw, chainId));
+    }
+  }
+  return out;
+}
 
 export async function dextoolsInfo(chainId: string, address: string, key: string, plan = 'trial'): Promise<Record<string, unknown> | undefined> {
   const slug = chainOf(chainId).dextools;

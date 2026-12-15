@@ -349,6 +349,9 @@ let openViews = 0;
 /** Tab requested by 'trademax:coin-radar-tab' {tab} (e.g. the pipeline's Model accuracy link) before the window was built. */
 let wantTab: Tab | undefined;
 const tabSwitchers = new Set<(t: Tab) => void>();
+/** Token handed over by 'trademax:coin-radar-predict' before the window was built (scored on build). */
+let wantPredict: { chainId: string; address: string; symbol: string } | undefined;
+const predictRunners = new Set<(t: { chainId: string; address: string; symbol: string }) => void>();
 const isTab = (t: unknown): t is Tab => t === 'radar' || t === 'predict' || t === 'model';
 
 function build(body: HTMLElement): () => void {
@@ -391,7 +394,7 @@ function build(body: HTMLElement): () => void {
 
   const acts = (chainId: string, address: string, pool: string | undefined, symbol: string) => {
     const d = `data-c="${esc(chainId)}" data-a="${esc(address)}" data-p="${esc(pool ?? '')}" data-s="${esc(symbol)}"`;
-    return `<button class="cr-ib" data-act="drawer" ${d} title="Open in the Coin drawer">🗂</button><button class="cr-ib" data-act="chart" ${d} title="Chart">📊</button><button class="cr-ib" data-act="sell" ${d} title="Sell test (simulated, no funds)">🧪</button><button class="cr-ib" data-act="watch" ${d} title="Add to the watchlist the Auto pipeline scans">★</button><button class="cr-ib" data-act="predict" ${d} title="Predict P(≥2×) / P(≥3×)">🎯</button>`;
+    return `<button class="cr-ib" data-act="drawer" ${d} title="Open in the Coin drawer">🗂</button><button class="cr-ib" data-act="safety" ${d} title="Safety: the token's security check (honeypot, taxes, owner powers, holders, LP) in the Coin drawer">🛡</button><button class="cr-ib" data-act="pump" ${d} title="Pump analysis: 3X+ potential, base rate of similar setups and an exit plan (estimates, not advice)">📈</button><button class="cr-ib" data-act="chart" ${d} title="Chart">📊</button><button class="cr-ib" data-act="sell" ${d} title="Sell test (simulated, no funds)">🧪</button><button class="cr-ib" data-act="watch" ${d} title="Add to the watchlist the Auto pipeline scans">★</button><button class="cr-ib" data-act="predict" ${d} title="Predict P(≥2×) / P(≥3×)">🎯</button>`;
   };
 
   const predictHtml = (): string => {
@@ -520,6 +523,17 @@ ${ledgerChart ? `<div class="cr-chart">${ledgerChart.svg}</div>` : `<div class="
     render();
   };
 
+  const predictOne = (t: { chainId: string; address: string; symbol: string }) => {
+    switchTab('predict');
+    void scoreList([t]);
+  };
+  predictRunners.add(predictOne);
+  if (wantPredict) {
+    const t = wantPredict;
+    wantPredict = undefined;
+    setTimeout(() => predictOne(t), 0);
+  }
+
   const onClick = (ev: Event) => {
     const el = (ev.target as HTMLElement).closest<HTMLElement>('[data-tab],[data-act]');
     if (!el) return;
@@ -530,6 +544,11 @@ ${ledgerChart ? `<div class="cr-chart">${ledgerChart.svg}</div>` : `<div class="
     }
     const d = { chainId: el.dataset.c ?? '', address: el.dataset.a ?? '' };
     switch (el.dataset.act) {
+      case 'safety':
+        return fire('trademax:coin-open', { ...d, tab: 'security' });
+      case 'pump':
+        openMini('coin-pump');
+        return fire('trademax:coin-analyze', { ...d, pairAddress: el.dataset.p || undefined, mode: 'pump' });
       case 'drawer':
         return fire('trademax:coin-open', d);
       case 'chart':
@@ -620,6 +639,7 @@ ${ledgerChart ? `<div class="cr-chart">${ledgerChart.svg}</div>` : `<div class="
   if (tab !== 'radar') switchTab(tab);
   return () => {
     tabSwitchers.delete(switchTab);
+    predictRunners.delete(predictOne);
     listeners.delete(onChange);
     body.removeEventListener('click', onClick);
     body.removeEventListener('change', onCtl);
@@ -647,6 +667,13 @@ export function mountCoinRadar(): void {
     if (!isTab(t)) return;
     if (tabSwitchers.size) tabSwitchers.forEach((f) => f(t));
     else wantTab = t;
+  });
+  document.addEventListener('trademax:coin-radar-predict', (e) => {
+    const d = (e as CustomEvent<{ chainId?: unknown; address?: unknown; symbol?: unknown }>).detail;
+    if (typeof d?.chainId !== 'string' || typeof d.address !== 'string' || !d.chainId || !d.address) return;
+    const t = { chainId: d.chainId, address: d.address, symbol: typeof d.symbol === 'string' ? d.symbol : '' };
+    if (predictRunners.size) predictRunners.forEach((f) => f(t));
+    else wantPredict = t;
   });
   if (prefs.bg) radar().start();
   // Resolve due ledger entries every 10 min (≤ 6 GeckoTerminal calls per run).

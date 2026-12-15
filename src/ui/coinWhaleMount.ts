@@ -6,7 +6,8 @@
  * server engine runs, the outbox holds the browser tab's copy so each alert is sent once.
  * Read-only: nothing here trades, signs or connects a wallet.
  */
-import { deepScan, dexTokenPairs, hostStatus } from '../coin/api';
+import { deepScan, dexTokenPairs, gtPools, hostStatus } from '../coin/api';
+import { AUTO_KEY, autoScanOnce, loadAutoCfg, type AutoRun, type AutoScanCfg } from '../coin/whaleAutoScan';
 import { CHAINS, chainOf, explorerUrl } from '../coin/chains';
 import { coinKey, loadCoinKeys, setCoinKey } from '../coin/keys';
 import {
@@ -46,6 +47,65 @@ function sendAlert(a: Alert): void {
   notifyOut({ kind: 'strategy', source: a.kind === 'smart' ? SMART_NAME : SOURCE_NAME, stage: a.kind, title: a.title, status: a.status, body: a.body, symbol: a.symbol, ts: a.ts, dedupeKey: a.dedupeKey, entry: false, scanned: true });
 }
 
+// ── Auto scan: finds whale wallets by itself (hot pools → their largest recent buyers). ──
+let autoCfg: AutoScanCfg = loadAutoCfg(lsGet(AUTO_KEY));
+let autoLast: AutoRun | undefined;
+let autoBusy = false;
+let autoNext = 0;
+const autoRecent = new Map<string, number>();
+function lsGet(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function saveAuto(): void {
+  try {
+    localStorage.setItem(AUTO_KEY, JSON.stringify(autoCfg));
+  } catch {
+    /* storage full / blocked: the setting lasts for this session */
+  }
+}
+/** One runner only: the 24/7 server engine when it runs, otherwise this app. */
+const autoHere = () => isEngine() || !engineRuns();
+async function runAutoScan(force = false): Promise<void> {
+  if (autoBusy || (!force && (!autoCfg.on || !autoHere() || Date.now() < autoNext))) return;
+  autoBusy = true;
+  autoNext = Date.now() + autoCfg.everyMin * 60_000;
+  rerenderAll();
+  const t = getTracker();
+  try {
+    autoLast = await autoScanOnce(
+      {
+        trending: (c) => gtPools('trending', c),
+        buyers: (c, pool, min) => poolBuyers(c, pool, min),
+        wallets: () => t.cfg.wallets,
+        state: (id) => t.state(id),
+        add: (w) => t.add(w),
+        remove: (id) => t.remove(id),
+        now: () => Date.now(),
+      },
+      autoCfg,
+      autoRecent,
+    );
+  } catch (e) {
+    autoLast = { at: Date.now(), tokens: [], added: 0, removed: 0, errors: [e instanceof Error ? e.message : String(e)] };
+  } finally {
+    autoBusy = false;
+    rerenderAll();
+  }
+}
+function autoHtml(): string {
+  const n = getTracker().cfg.wallets.filter((w) => w.auto).length;
+  const last = autoLast
+    ? `last: ${autoLast.tokens.length ? esc(autoLast.tokens.join(', ')) : 'no new hot token'} · +${autoLast.added}${autoLast.removed ? ` −${autoLast.removed}` : ''}${autoLast.errors.length ? ` · ⚠ ${esc(autoLast.errors[0])}` : ''}`
+    : '';
+  const where = autoHere() ? '' : ' · runs in the server engine';
+  const tip = `Auto scan: every ${autoCfg.everyMin} min, the hottest pools on ${autoCfg.chains.map((c) => chainOf(c).label).join(' / ')} (≥ ${usd(autoCfg.minLiqUsd)} liquidity) → their largest recent buyers (≥ ${usd(autoCfg.minBuyUsd)}) are tracked as 🤖 auto wallets, at most ${autoCfg.maxAuto}. An auto wallet with no move for ${autoCfg.staleH} h is swapped out; wallets you add are never removed. Read-only.`;
+  return `<div class="wh-status wh-auto" title="${esc(tip)}"><button class="wh-go${autoCfg.on ? '' : ' wh-off'}" data-act="auto-toggle">🤖 Auto scan ${autoCfg.on ? 'ON' : 'OFF'}</button><button class="wh-mini" data-act="auto-now"${autoBusy ? ' disabled' : ''}>${autoBusy ? 'Scanning…' : 'Scan now'}</button><span class="wh-mut">${n}/${autoCfg.maxAuto} auto wallets${autoCfg.on && !autoBusy && autoNext > Date.now() ? ` · next in ${Math.ceil((autoNext - Date.now()) / 60_000)} min` : ''}${where}</span>${last ? `<span class="wh-mut">· ${last}</span>` : ''}</div>`;
+}
+
 function getTracker(): WhaleTracker {
   tracker ??= new WhaleTracker({ etherscanKey: () => coinKey('etherscanKey'), onAlert: sendAlert });
   return tracker;
@@ -59,6 +119,10 @@ const CSS = `
 .wh-go{background:linear-gradient(135deg,#26a69a,#00897b);border:0;color:#fff;border-radius:8px;padding:5px 12px;font-weight:600;cursor:pointer}
 .wh-mini{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:inherit;border-radius:6px;padding:2px 8px;cursor:pointer;font:inherit}
 .wh-mini.on{color:#ffca28;border-color:rgba(255,202,40,.4)}
+.wh-auto{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.wh-auto .wh-go{padding:3px 10px}
+.wh-go.wh-off{background:rgba(255,255,255,.08);color:inherit;border:1px solid rgba(255,255,255,.15)}
+.wh-mini:disabled{opacity:.5;cursor:default}
 .wh-seg{display:inline-flex;border:1px solid rgba(255,255,255,.12);border-radius:8px;overflow:hidden}.wh-seg button{background:transparent;border:0;color:inherit;padding:4px 9px;cursor:pointer;font:inherit;opacity:.75}.wh-seg button.on{background:rgba(38,166,154,.28);opacity:1;font-weight:600}
 .wh-status{font-size:11px;opacity:.85;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .wh-card{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:6px 8px;min-height:0}
@@ -124,7 +188,7 @@ ${Number.isFinite(next) ? `<span class="wh-mut">· next poll ${next <= Date.now(
 }
 
 function walletsHtml(t: WhaleTracker): string {
-  if (!t.cfg.wallets.length) return '<div class="wh-mut" style="padding:8px">No wallets yet. Paste an address above, or import the top holders / large buyers of a token.</div>';
+  if (!t.cfg.wallets.length) return '<div class="wh-mut" style="padding:8px">No wallets yet. Auto scan adds the large buyers of hot tokens (first run within a minute), or paste an address above / import the top holders / large buyers of a token.</div>';
   const rows = [...t.cfg.wallets]
     .sort((a, b) => (t.state(b.id).snap?.totalUsd ?? 0) - (t.state(a.id).snap?.totalUsd ?? 0))
     .map((w) => {
@@ -226,6 +290,7 @@ function render(v: View): void {
 <span class="wh-seg"><button data-act="imp-holders" class="${v.importMode === 'holders' ? 'on' : ''}" title="Import the top holders of a token">Top holders</button><button data-act="imp-buyers" class="${v.importMode === 'buyers' ? 'on' : ''}" title="Import the largest recent buyers of a token">Large buyers</button></span></div>
 ${v.msg ? `<div class="wh-status">${esc(v.msg)}</div>` : ''}
 <div class="wh-status" data-main>${statusHtml(t)}</div>
+${autoHtml()}
 ${importHtml(v)}
 <div class="wh-grid"><div class="wh-card"><div class="wh-card-h"><b>🐋 Tracked wallets</b><small>sorted by total value</small></div><div class="wh-scroll">${walletsHtml(t)}</div></div>
 <div class="wh-card"><div class="wh-card-h"><b>Activity</b><small>newest first</small></div><div class="wh-scroll">${feedHtml(t)}</div></div></div>
@@ -316,6 +381,15 @@ function build(body: HTMLElement, smartOnly: boolean): () => void {
     }
     if (b.dataset.rm) return t.remove(b.dataset.rm);
     const act = b.dataset.act;
+    if (act === 'auto-toggle') {
+      autoCfg = { ...autoCfg, on: !autoCfg.on };
+      saveAuto();
+      if (autoCfg.on) autoNext = 0;
+      rerenderAll();
+      if (autoCfg.on) void runAutoScan();
+      return;
+    }
+    if (act === 'auto-now') return void runAutoScan(true);
     if (act === 'add') {
       const chainId = v.form.chain ?? 'solana';
       const address = v.form.addr ?? '';
@@ -447,7 +521,14 @@ export function mountCoinWhales(): void {
   });
   window.addEventListener('storage', (e) => {
     if (e.key === CFG_KEY) t.reloadConfig();
+    if (e.key === AUTO_KEY) autoCfg = loadAutoCfg(e.newValue);
   });
+  window.addEventListener('trademax:state', (e) => {
+    if ((e as CustomEvent<{ keys?: string[] }>).detail?.keys?.includes(AUTO_KEY)) autoCfg = loadAutoCfg(lsGet(AUTO_KEY));
+  });
+  // Auto scan: first pass ~45 s after start (after the keys and first polls), then every autoCfg.everyMin.
+  setTimeout(() => void runAutoScan(), 45_000);
+  setInterval(() => void runAutoScan(), 60_000);
   window.addEventListener('pagehide', () => t.flush());
   void loadCoinKeys().finally(() => {
     // Wallets whose chain needs the Etherscan key are only polled once keys are loaded.

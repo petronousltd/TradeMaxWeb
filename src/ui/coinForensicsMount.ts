@@ -190,6 +190,10 @@ const KEYROWS: Array<[CoinKeyName, string, string]> = [
   ['solscanKey', 'Solscan', 'optional: holder count + creator on Solana'],
 ];
 
+/** Token handed over by 'trademax:coin-autopsy' before the window was built (run on build). */
+let wantAutopsy: { chainId: string; address: string } | undefined;
+const autopsyRunners = new Set<(t: { chainId: string; address: string }) => void>();
+
 function buildAutopsy(body: HTMLElement): () => void {
   body.innerHTML = `<div class="cn-root cx-root cf-root">
 <div class="cn-bar"><input type="search" class="cx-in" placeholder="Token or contract address, or explorer link (EVM 0x…, Solana, Tron T…)" spellcheck="false" autocomplete="off"><select class="cx-chain" title="Chain (Auto-detect probes bytecode on the main EVM chains)">${chainOptions('auto')}</select><button class="cn-go" data-act="go">Autopsy</button><button class="cn-mini" data-act="keys" title="Optional API keys">🔑 Keys</button></div>
@@ -231,6 +235,18 @@ function buildAutopsy(body: HTMLElement): () => void {
     }
   };
 
+  const runFor = (t: { chainId: string; address: string }) => {
+    inp.value = t.address;
+    chainSel.value = [...chainSel.options].some((o) => o.value === t.chainId) ? t.chainId : 'auto';
+    void run();
+  };
+  autopsyRunners.add(runFor);
+  if (wantAutopsy) {
+    const t = wantAutopsy;
+    wantAutopsy = undefined;
+    runFor(t);
+  }
+
   const copy = (text: string, b: HTMLElement) => void navigator.clipboard?.writeText(text).then(() => {
     const old = b.textContent;
     b.textContent = '✓ copied';
@@ -269,6 +285,7 @@ function buildAutopsy(body: HTMLElement): () => void {
   body.addEventListener('keydown', onKey);
   setTimeout(() => inp.focus(), 0);
   return () => {
+    autopsyRunners.delete(runFor);
     alive = false;
     body.removeEventListener('click', onClick);
     body.removeEventListener('keydown', onKey);
@@ -420,6 +437,14 @@ export function mountCoinForensics(): void {
   document.head.append(st);
   const reg = (key: string, title: string, b: (body: HTMLElement) => () => void) => document.dispatchEvent(new CustomEvent('trademax:mini-register', { detail: { key, title, build: b } }));
   reg(KEYS.autopsy, '🔬 Scam autopsy — how a token traps buyers (verdict, mechanism, trapped value, deployer, money trail)', buildAutopsy);
+  // Token hand-off (token card 🔬 Scam autopsy): open the window, fill the address and chain, run.
+  document.addEventListener('trademax:coin-autopsy', (e) => {
+    const d = (e as CustomEvent<{ chainId?: unknown; address?: unknown }>).detail;
+    if (typeof d?.address !== 'string' || !d.address) return;
+    const t = { chainId: typeof d.chainId === 'string' ? d.chainId : 'auto', address: d.address };
+    if (autopsyRunners.size) autopsyRunners.forEach((f) => f(t));
+    else wantAutopsy = t;
+  });
   reg(KEYS.recover, '🛟 Recover funds — legitimate recovery of your own stuck funds (unsigned tx you approve)', buildRecover);
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;

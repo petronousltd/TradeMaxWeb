@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { backoffMs, CURVE_DONE_MCAP_SOL, curveOf, curveProgressFromMcapSol, curveProgressFromVTokens, curveText, launchpadName, parsePumpPortal, PumpPortalFeed, type SocketLike } from '../src/coin/pumpfun';
-import { cgHits, hitToPair, mergeHits, noteOrigins, parseCgCoins, parseCgPlatforms, parseClanker, parseJupTokens, parseZoraExplore, pumpHits, SOURCE_DEFS, sourceOn, type SourceHit } from '../src/coin/sources';
-import { clearCache, jupTokens, setFetch } from '../src/coin/api';
+import { cgHits, hitToPair, mergeHits, noteOrigins, parseCgCoins, parseCgPlatforms, parseClanker, parseDextoolsRanking, parseJupTokens, parseZoraExplore, pumpHits, SOURCE_DEFS, sourceOn, type SourceHit } from '../src/coin/sources';
+import { clearCache, dextoolsHot, jupTokens, setFetch } from '../src/coin/api';
 import type { TokenPair } from '../src/coin/parsers';
 
 const MINT = 'FJ4SDXMWYFzKHZUwKs8Ns2ageSfFKat9cT5G9f4X4T7N';
@@ -256,5 +256,41 @@ describe('pump.fun follow-ups', () => {
     const { upstreamFor, XREST_HOSTS } = await import('../server/proxy');
     expect(XREST_HOSTS.clanker).toBe('www.clanker.world');
     expect(upstreamFor('/xrest/clanker/api/tokens?sort=desc&page=1')).toBe('https://www.clanker.world/api/tokens?sort=desc&page=1');
+  });
+});
+
+describe('DEXTools source', () => {
+  afterEach(() => {
+    setFetch((...a) => fetch(...a));
+    clearCache();
+  });
+  it('is listed, on by default, trending mode', () => {
+    const d = SOURCE_DEFS.find((x) => x.id === 'dextools');
+    expect(d).toMatchObject({ label: 'DEXTools', host: 'public-api.dextools.io', modes: ['trending'], on: true });
+    expect(sourceOn('dextools', { dextools: false })).toBe(false);
+  });
+  it('parses ranking rows and skips rows without a main token', () => {
+    const raw = { statusCode: 200, data: [{ rank: 1, address: 'POOL1', mainToken: { address: PMINT, name: 'Pump', symbol: 'PMP' } }, { rank: 2, address: 'POOL2' }, null, { mainToken: { address: 7 } }] };
+    const hs = parseDextoolsRanking(raw, 'solana');
+    expect(hs).toEqual([{ chainId: 'solana', address: PMINT, origin: 'DEXTools', name: 'Pump', symbol: 'PMP', links: [] }]);
+    expect(parseDextoolsRanking(null, 'solana')).toEqual([]);
+    expect(parseDextoolsRanking({ data: 'x' }, 'solana')).toEqual([]);
+  });
+  it('makes no request without a key', async () => {
+    let n = 0;
+    setFetch((async () => { n++; return new Response('{}', { status: 200 }); }) as unknown as typeof fetch);
+    expect(await dextoolsHot(['solana'], '')).toEqual([]);
+    expect(n).toBe(0);
+  });
+  it('calls hot pools + gainers per chain with the key header and the chosen plan', async () => {
+    const seen: Array<{ u: string; k: string | null }> = [];
+    setFetch((async (u: string, init?: RequestInit) => {
+      seen.push({ u: String(u), k: new Headers(init?.headers).get('X-API-KEY') });
+      return new Response(JSON.stringify({ data: [{ mainToken: { address: PMINT } }] }), { status: 200 });
+    }) as unknown as typeof fetch);
+    const hs = await dextoolsHot(['solana', 'nochain'], 'test-key', 'standard');
+    expect(seen.map((s) => s.u)).toEqual(['https://public-api.dextools.io/standard/v2/ranking/solana/hotpools', 'https://public-api.dextools.io/standard/v2/ranking/solana/gainers']);
+    expect(seen.every((s) => s.k === 'test-key')).toBe(true);
+    expect(hs).toHaveLength(2);
   });
 });
