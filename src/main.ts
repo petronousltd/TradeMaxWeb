@@ -8,7 +8,7 @@ import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { ensureWeltradeSpecs, weltradeSpec } from './feeds/weltrade';
-import { primeDexPoolPrice } from './feeds/dexPool';
+import { dexPoolName, primeDexPoolPrice } from './feeds/dexPool';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
 import { checkFeed, FEED_CATALOG, probeKind } from './feeds/health';
@@ -756,7 +756,9 @@ function renderStats(): void {
   // Badge: ● SYMBOL STATE — one short word per state; hover shows the full detail.
   const state = String(app.status.state);
   const word = ({ live: 'LIVE', connecting: 'CONNECTING', reconnecting: 'RECONNECTING', stopped: 'OFFLINE', idle: 'OFFLINE', error: 'ERROR', closed: 'CLOSED', replay: 'REPLAY' } as Record<string, string>)[state] ?? state.toUpperCase();
-  const sym = app.feed?.symbol ?? '';
+  const raw = app.feed?.symbol ?? '';
+  // DEX pool: the coin name ("BONK / SOL"), not the pool address.
+  const sym = (raw && app.feed?.name.startsWith('DEX pool') && dexPoolName(raw)) || raw;
   const html = `<i class="sb-dot"></i>${sym ? `<b class="sb-sym">${sym.replace(/[&<>"']/g, '')}</b>` : ''}<span class="sb-state">${word}</span>`;
   const full = `${app.feed?.name ?? '—'} · ${state}${app.status.detail ? ` (${app.status.detail})` : ''}`;
   if (st.innerHTML !== html) st.innerHTML = html;

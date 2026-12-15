@@ -15,6 +15,7 @@
  *
  * Usage (main.ts, after mountMiniScreens): mountConnectionsHub({ app });
  */
+import { dexPoolName } from '../feeds/dexPool';
 import type { OrderflowApp } from '../app';
 import type { IndicatorManager } from '../indicators/manager';
 
@@ -466,7 +467,7 @@ export function mountConnectionsHub(ctx: { app: OrderflowApp; indicators?: Indic
         ? `Auto-connect: ${first.label}`
         : 'Pick a feed below and press Connect.';
     dot.className = `cx-dot ${cls}`;
-    cur.textContent = app.feed ? app.feed.symbol : 'off';
+    cur.textContent = app.feed ? (app.feed.name.startsWith('DEX pool') && dexPoolName(app.feed.symbol)) || app.feed.symbol : 'off';
     for (const b of winBodies) {
       const d = b.querySelector<HTMLElement>('.cx-status .cx-dot');
       if (d) d.className = `cx-dot ${cls}`;

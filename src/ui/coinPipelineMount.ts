@@ -17,6 +17,7 @@
 import { cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dexProfiles, dexTokenPairs, dexTokens, dextoolsHot, gtDexPools, gtOhlcv, gtPools, gtTokenPools, HttpError, jupTokens, resolveTokens, solUsd, zoraNew } from '../coin/api';
 import { dextoolsKey } from '../coin/keys';
 import { crListsOf } from '../coin/sources';
+import { noteCoins } from '../coin/universe';
 import { interpretVerification, isEvmVerifiable } from '../coin/autoEntry';
 import { CHAINS, chainOf, isSolanaAddress } from '../coin/chains';
 import { BUFFER_KEY, JOURNAL_KEY, buildTrips, mergeData, parseData } from '../coin/coinJournal';
@@ -357,6 +358,7 @@ async function run(dry: boolean): Promise<void> {
   redraw();
   try {
     const found = bestPairs(await gather(cfg.find));
+    noteCoins(found, 'Auto pipeline');
     const evals: Array<P.CandEval & Extra> = found.map((pair) => ({ key: P.tokenKey(pair.chainId, pair.address), pair, stages: P.emptyStages(), rank: P.preRank(pair, cfg.find, now), action: 'skipped', actionNote: '' }));
     for (const c of evals) {
       c.stages.find = P.findGate(c.pair, cfg.find, now);

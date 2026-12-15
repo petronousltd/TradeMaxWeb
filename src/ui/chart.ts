@@ -20,6 +20,7 @@ import {
   SeriesBar,
 } from '../core/chartTypes';
 import { maxOf } from '../core/arrayStats';
+import { dexPoolLabel, dexPoolName } from '../feeds/dexPool';
 import { revealedBars } from '../replay/replayCore';
 import { barAfter, isCalendarTf, TF_MONTH, tfBarLength, tfLabel as coreTfLabel } from '../core/timeframes';
 
@@ -1451,7 +1452,7 @@ export class ChartView {
     const up = b.close >= b.open;
     const typeName = this.chartType === 'candles' ? (this.opts.mode === 'footprint' ? 'Footprint' : 'Candles') : this.chartType;
     const parts: Array<[string, string]> = [
-      [`${app.feed?.symbol ?? ''} · ${app.cfg.bars ? barSpecLabel({ ...app.cfg.bars, size: app.fp?.barSize ?? 0 }) : tfLabel(app.cfg.timeframeMs)} · ${typeName}${this.replayIndex !== undefined ? ' · REPLAY' : ''}  `, C.textBright],
+      [`${this.feedLabel(app)} · ${app.cfg.bars ? barSpecLabel({ ...app.cfg.bars, size: app.fp?.barSize ?? 0 }) : tfLabel(app.cfg.timeframeMs)} · ${typeName}${this.replayIndex !== undefined ? ' · REPLAY' : ''}  `, C.textBright],
       ['O ', C.text],
       [`${this.fmtPrice(b.open)} `, up ? C.up : C.down],
       ['H ', C.text],
@@ -1814,10 +1815,18 @@ export class ChartView {
     g.setLineDash([]);
   }
 
+  /** Legend symbol text: DEX pools by name ("BONK / SOL · Solana"), every other feed by its symbol. */
+  private feedLabel(app: OrderflowApp): string {
+    const s = app.feed?.symbol ?? '';
+    return s && app.feed?.name.startsWith('DEX pool') ? dexPoolLabel(s) : s;
+  }
+
   /** A very faint symbol watermark centred in the price pane (two fillText calls per frame). */
   private drawWatermark(g: CanvasRenderingContext2D, app: OrderflowApp, plotR: number, top: number, bottom: number): void {
-    const sym = app.feed?.symbol;
-    if (!sym || this.hideOverlays) return;
+    const raw = app.feed?.symbol;
+    if (!raw || this.hideOverlays) return;
+    // DEX pool: the coin name ("BONK / SOL"), not the pool address.
+    const sym = (app.feed?.name.startsWith('DEX pool') && dexPoolName(raw)) || raw;
     const size = Math.round(clamp(Math.min(plotR * 0.1, (bottom - top) * 0.2), 18, 80));
     const cx = plotR / 2;
     const cy = top + (bottom - top) / 2;

@@ -3,6 +3,10 @@ import { clearCache, setFetch } from '../src/coin/api';
 import { dexPoolCandles, dexPoolOhlcvUrl, DexPoolFeed, dexPoolPrice, normalizeDexPoolSymbol, parseDexPoolSymbol, parseDexPoolTrades, primeDexPoolPrice, rememberDexPoolPrice, TxDedupe } from '../src/feeds/dexPool';
 import { autoRowSize, createFeed, normalizeSymbol } from '../src/feeds/registry';
 import type { Trade } from '../src/core/types';
+import { dexCoinFilter, dexPoolLabel, dexPoolName, dexSources, mergePicker, parseGtTrendingPicker, rememberDexPoolName, universePicker } from '../src/feeds/dexPool';
+import { _resetUniverse, chartSymbol, noteCoins, universe } from '../src/coin/universe';
+import type { TokenPair } from '../src/coin/parsers';
+import type { SymbolInfo } from '../src/feeds/symbols';
 
 const SOL_POOL = '58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2';
 const row = (o: Record<string, unknown>) => ({ type: 'trade', attributes: o });
@@ -144,5 +148,59 @@ describe('dexpool history + price', () => {
     expect(await primeDexPoolPrice('base:0xfeed000000000000000000000000000000000001')).toBeCloseTo(0.0000421);
     expect(dexPoolPrice('base:0xFEED000000000000000000000000000000000001')).toBeCloseTo(0.0000421);
     expect(await primeDexPoolPrice('nope')).toBeUndefined();
+  });
+});
+
+describe('DEX pool market list: names and every Coin source', () => {
+  const pair = (o: Partial<TokenPair>): TokenPair => ({ chainId: 'solana', dexId: 'raydium', pairAddress: 'PoolBonk1111111111111111', address: 'MintBonk1111111111111111', name: 'Bonk', symbol: 'BONK', quoteSymbol: 'SOL', priceUsd: 0.00002, liquidityUsd: 9e6, fdv: 0, mcap: 0, vol: { m5: 0, h1: 0, h6: 0, h24: 5e7 }, chg: { m5: 0, h1: 0, h6: 0, h24: 4.2 }, buys: { m5: 0, h1: 0, h6: 0, h24: 0 }, sells: { m5: 0, h1: 0, h6: 0, h24: 0 }, createdAt: 1, websites: [], socials: [], boosts: 0, source: 'dexscreener', ...o }) as TokenPair;
+  afterEach(() => _resetUniverse());
+
+  it('keeps one entry per token with the deeper pool, the union of sources, and skips pool-less launchpad rows', () => {
+    _resetUniverse();
+    expect(noteCoins([pair({ origins: ['DexScreener'] })], undefined, 1000)).toBe(1);
+    noteCoins([pair({ pairAddress: 'ShallowPool111111111111', liquidityUsd: 10, origins: ['pump.fun'] }), pair({ address: 'X', pairAddress: '', source: 'launchpad' })], 'Auto pipeline', 2000);
+    const u = universe(3000);
+    expect(u).toHaveLength(1);
+    expect(u[0]).toMatchObject({ pool: 'PoolBonk1111111111111111', origins: ['DexScreener', 'pump.fun', 'Auto pipeline'], seen: 2000 });
+    expect(chartSymbol({ chainId: 'ethereum', pool: '0xABC' })).toBe('eth:0xabc');
+    expect(chartSymbol({ chainId: 'nochain', pool: 'p' })).toBe('');
+  });
+
+  it('lists universe coins by name with their sources and remembers the name for the chart legend', () => {
+    _resetUniverse();
+    noteCoins([pair({ origins: ['Jupiter'] })]);
+    const [s] = universePicker();
+    expect(s).toMatchObject({ symbol: 'solana:PoolBonk1111111111111111', base: 'BONK', quote: 'SOL', name: 'BONK / SOL · Bonk', market: 'Solana', chain: 'solana', token: 'MintBonk1111111111111111', sources: ['Jupiter'] });
+    expect(dexPoolName('solana:PoolBonk1111111111111111')).toBe('BONK / SOL');
+    expect(dexPoolLabel('solana:PoolBonk1111111111111111')).toBe('BONK / SOL · Solana');
+    expect(dexPoolLabel('solana:UnknownPool11111111111')).toBe('solana:UnknownPool11111111111');
+  });
+
+  it('parses GeckoTerminal trending pools (fee suffix dropped) and merges with universe rows', () => {
+    const raw = { data: [{ attributes: { address: '0xABCD', name: 'PEPE / WETH 0.3%', base_token_price_usd: '0.00001', volume_usd: { h24: '900' }, price_change_percentage: { h24: '-2.5' }, reserve_in_usd: '50000', pool_created_at: '2026-12-01T00:00:00Z' }, relationships: { network: { data: { id: 'eth' } }, base_token: { data: { id: 'eth_0xtoken' } } } }] };
+    const gt = parseGtTrendingPicker(raw);
+    expect(gt[0]).toMatchObject({ symbol: 'eth:0xabcd', base: 'PEPE', quote: 'WETH', market: 'Ethereum', chain: 'ethereum', token: '0xtoken', chg24: -2.5, liq: 50000, sources: ['GeckoTerminal trending'] });
+    expect(dexPoolName('eth:0xabcd')).toBe('PEPE / WETH');
+    rememberDexPoolName('eth:0xabcd', 'PEPE / WETH');
+    const m = mergePicker([{ ...gt[0], sources: ['Coinranking · Trending'], quoteVolume: undefined }], gt);
+    expect(m).toHaveLength(1);
+    expect(m[0].sources).toEqual(['Coinranking · Trending', 'GeckoTerminal trending']);
+    expect(m[0].quoteVolume).toBe(900);
+  });
+
+  it('filters by chain / source / search and sorts', () => {
+    const L: SymbolInfo[] = [
+      { symbol: 'solana:A', base: 'BONK', quote: 'SOL', name: 'BONK / SOL · Bonk', chain: 'solana', token: 'MintA', sources: ['Jupiter', 'DexScreener'], quoteVolume: 10, chg24: 5, liq: 1, createdAt: 1 },
+      { symbol: 'eth:b', base: 'PEPE', quote: 'WETH', chain: 'ethereum', token: '0xb', sources: ['Coinranking · Trending'], quoteVolume: 30, chg24: -9, liq: 3, createdAt: 3 },
+      { symbol: 'solana:C', base: 'BONKY', quote: 'SOL', chain: 'solana', sources: ['pump.fun', 'DexScreener'], quoteVolume: 20, chg24: 50, liq: 2, createdAt: 2 },
+    ];
+    expect(dexSources(L)).toEqual(['DexScreener', 'Coinranking · Trending', 'Jupiter', 'pump.fun']);
+    expect(dexCoinFilter(L, {}).map((s) => s.base)).toEqual(['PEPE', 'BONKY', 'BONK']);
+    expect(dexCoinFilter(L, { chain: 'solana', sort: 'chg' }).map((s) => s.base)).toEqual(['BONKY', 'BONK']);
+    expect(dexCoinFilter(L, { sort: 'los' })[0].base).toBe('PEPE');
+    expect(dexCoinFilter(L, { sort: 'new' })[0].base).toBe('PEPE');
+    expect(dexCoinFilter(L, { source: 'DexScreener' }).map((s) => s.base)).toEqual(['BONKY', 'BONK']);
+    expect(dexCoinFilter(L, { q: 'bonk' }).map((s) => s.base)).toEqual(['BONK', 'BONKY']);
+    expect(dexCoinFilter(L, { q: '0xb' }).map((s) => s.base)).toEqual(['PEPE']);
   });
 });

@@ -38,6 +38,13 @@ export interface SymbolInfo {
   /** The venue's maximum leverage for this market and its maintenance margin (% of the order value), when it says. */
   maxLeverage?: number;
   mmPct?: number;
+  /** DEX pool coins (src/coin/universe.ts): 24 h change %, pool liquidity USD, chain id, token address, pair creation (ms), sources that listed it. */
+  chg24?: number;
+  liq?: number;
+  chain?: string;
+  token?: string;
+  createdAt?: number;
+  sources?: string[];
 }
 
 export interface SymbolList {

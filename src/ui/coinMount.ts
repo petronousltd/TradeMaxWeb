@@ -29,6 +29,7 @@
  */
 import { cachedScan, cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dextoolsHot, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
 import { curveText, PumpPortalFeed, type SocketLike } from '../coin/pumpfun';
+import { noteCoins } from '../coin/universe';
 import { CR_LISTS, CR_MAX_LISTS, crListsOf, crTtlMs, mergeHits, noteOrigins, pumpHits, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
 import { birdeyeUrl, CHAINS, chainOf, dexguruUrl, dexscreenerUrl, dextoolsUrl, explorerUrl, geckoterminalUrl, isEvmAddress, isSolanaAddress, poocoinUrl } from '../coin/chains';
 import type { Finding } from '../coin/contractScan';
@@ -262,6 +263,7 @@ async function runScan(): Promise<void> {
     syncFeed();
     if (cfg.mode === 'trending' || cfg.mode === 'new' || cfg.mode === 'launchpads') {
       pairs = await discover(cfg.mode, ch);
+      noteCoins(pairs);
     } else if (cfg.mode === 'search') {
       if (!cfg.q.trim()) {
         status = 'Type a name, symbol or address to search.';
@@ -302,7 +304,7 @@ let solPx = 0;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Every source that is switched on and serves this mode, run in parallel, then resolved through DexScreener. */
-async function discover(mode: ScanMode, ch: string | undefined): Promise<TokenPair[]> {
+async function discover(mode: ScanMode, ch: string | undefined, track = true): Promise<TokenPair[]> {
   const on = (id: SourceId) => sourceOn(id, cfg.src) && sourceDef(id).modes.includes(mode);
   const refs: TokenRef[] = [];
   const gt: TokenPair[] = [];
@@ -356,15 +358,16 @@ async function discover(mode: ScanMode, ch: string | undefined): Promise<TokenPa
       gt.push(...ps);
       return addHits(ps.map((p) => ({ chainId: p.chainId, address: p.address, origin: 'four.meme', launchpad: 'four.meme', links: [] })));
     }]);
-  srcRunMode = mode;
+  if (track) srcRunMode = mode;
   if (!jobs.length) {
+    if (!track) return [];
     srcRun.clear();
     status = 'All sources for this mode are off (or not on the chosen chain): switch some on under ⚙ Sources.';
     return [];
   }
   const res = await Promise.allSettled(jobs.map(([, run]) => run()));
-  srcRun.clear();
-  res.forEach((r, i) => srcRun.set(jobs[i][0], r.status === 'fulfilled' ? { ok: true, n: r.value } : { ok: false, n: 0, error: errText(r.reason) }));
+  if (track) srcRun.clear();
+  if (track) res.forEach((r, i) => srcRun.set(jobs[i][0], r.status === 'fulfilled' ? { ok: true, n: r.value } : { ok: false, n: 0, error: errText(r.reason) }));
   const hitRefs: TokenRef[] = hits.map((h) => ({ chainId: h.chainId, address: h.address, links: [] }));
   const pairs = await resolveTokens(dedupeRefs([...hitRefs, ...refs]).slice(0, 240), gt);
   return mergeHits(pairs, hits, origins, await sol);
@@ -2032,6 +2035,24 @@ export function mountCoin(): void {
     syncWatch();
     for (const v of views) v.drawnVer = undefined;
     schedule();
+  });
+  // 'trademax:coin-discover-all' (the main chart's DEX pool list asks): every switched-on source of every discovery mode,
+  // in the background, into the shared coin list (src/coin/universe.ts). At most once per 5 min; answers are cached.
+  let allAt = 0;
+  let allBusy = false;
+  window.addEventListener('trademax:coin-discover-all', () => {
+    if (allBusy || Date.now() - allAt < 5 * 60_000) return;
+    allBusy = true;
+    allAt = Date.now();
+    void (async () => {
+      for (const m of ['trending', 'new', 'launchpads'] as const) {
+        try {
+          noteCoins(await discover(m, undefined, false));
+        } catch {
+          /* one mode failing must not stop the others */
+        }
+      }
+    })().finally(() => (allBusy = false));
   });
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;

@@ -14,6 +14,9 @@
 import type { Trade } from '../core/types';
 import { getJson } from '../coin/api';
 import { parseGtOhlcv } from '../coin/parsers';
+import { chainOf, CHAINS } from '../coin/chains';
+import { chartSymbol, universe } from '../coin/universe';
+import type { SymbolInfo } from './symbols';
 import { FeedBase } from './feed';
 
 export const GT_API = 'https://api.geckoterminal.com/api/v2';
@@ -57,6 +60,47 @@ export function rememberDexPoolPrice(symbol: string, price: number): void {
 }
 export const dexPoolPrice = (symbol: string): number | undefined => lastPx.get(normalizeDexPoolSymbol(symbol));
 
+// ── Pool names (the chart shows "BONK / SOL", not the pool address) ──────────
+
+const NAMES_KEY = 'trademax.dexpool.names.v1';
+const names: Map<string, string> = (() => {
+  try {
+    const j = JSON.parse(globalThis.localStorage?.getItem(NAMES_KEY) ?? '{}') as Record<string, unknown>;
+    return new Map(Object.entries(j).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return new Map<string, string>();
+  }
+})();
+let namesTimer: ReturnType<typeof setTimeout> | undefined;
+/** Remembers a pool's display name ("BONK / SOL"); kept in localStorage (newest 2,000). */
+export function rememberDexPoolName(symbol: string, name: string): void {
+  const k = normalizeDexPoolSymbol(symbol);
+  const n = name.trim().slice(0, 60);
+  if (!n || names.get(k) === n) return;
+  names.delete(k);
+  names.set(k, n);
+  while (names.size > 2000) names.delete(names.keys().next().value as string);
+  if (namesTimer) return;
+  namesTimer = setTimeout(() => {
+    namesTimer = undefined;
+    try {
+      globalThis.localStorage?.setItem(NAMES_KEY, JSON.stringify(Object.fromEntries(names)));
+    } catch {
+      /* storage full: memory only */
+    }
+  }, 500);
+}
+/** "BONK / SOL" for a known pool symbol, else undefined. */
+export const dexPoolName = (symbol: string): string | undefined => names.get(normalizeDexPoolSymbol(symbol));
+/** Chain label of a GeckoTerminal network slug ('eth' → 'Ethereum'), or the slug. */
+export const dexNetLabel = (net: string): string => CHAINS.find((c) => c.gt === net)?.label ?? net;
+/** Display label of a DEX pool symbol: "BONK / SOL · Solana", or the symbol itself when its name is unknown. */
+export function dexPoolLabel(symbol: string): string {
+  const p = parseDexPoolSymbol(symbol);
+  const n = dexPoolName(symbol);
+  return p && n ? `${n} · ${dexNetLabel(p.network)}` : symbol;
+}
+
 const poolUrl = (p: { network: string; pool: string }) => `${GT_API}/networks/${p.network}/pools/${encodeURIComponent(p.pool)}`;
 
 /** Fetches the pool's base-token USD price (remembered for the auto row size). undefined when unknown / offline. */
@@ -64,9 +108,12 @@ export async function primeDexPoolPrice(symbol: string): Promise<number | undefi
   const p = parseDexPoolSymbol(symbol);
   if (!p) return undefined;
   const known = dexPoolPrice(symbol);
-  if (known) return known;
+  if (known && dexPoolName(symbol)) return known;
   try {
-    const px = num(obj(obj(obj(await getJson(poolUrl(p), 60_000))?.data)?.attributes)?.base_token_price_usd);
+    const a = obj(obj(obj(await getJson(poolUrl(p), 60_000))?.data)?.attributes);
+    const nm = str(a?.name);
+    if (nm) rememberDexPoolName(symbol, nm.replace(/\s+\d+(\.\d+)?%$/, ''));
+    const px = num(a?.base_token_price_usd);
     if (px > 0) rememberDexPoolPrice(symbol, px);
     return px > 0 ? px : undefined;
   } catch {
@@ -270,22 +317,119 @@ export async function dexPoolCandles(
 
 // ── Symbol picker (trending pools) ─────────────────────────────────────────────
 
-/** GeckoTerminal trending pools across networks as picker entries (symbol = network:pool). */
-export async function dexPoolPickerSymbols(): Promise<Array<{ symbol: string; base: string; quote: string; last?: number; quoteVolume?: number; name?: string; market?: string }>> {
-  const raw = await getJson(`${GT_API}/networks/trending_pools?page=1`, 5 * MIN);
-  const out: Array<{ symbol: string; base: string; quote: string; last?: number; quoteVolume?: number; name?: string; market?: string }> = [];
+/** GeckoTerminal trending pools across networks (pages 1-3) as picker entries. Exported for tests. */
+export function parseGtTrendingPicker(raw: unknown): SymbolInfo[] {
+  const out: SymbolInfo[] = [];
   for (const it of arr(obj(raw)?.data)) {
     const o = obj(it);
     const a = obj(o?.attributes);
     const net = str(obj(obj(obj(o?.relationships)?.network)?.data)?.id);
     const pool = str(a?.address);
     if (!a || !net || !pool) continue;
-    const name = str(a.name);
+    const name = str(a.name).replace(/\s+\d+(\.\d+)?%$/, '');
     const [base, quote] = name.split(' / ');
     const symbol = `${net}:${normAddr(pool)}`;
     const last = num(a.base_token_price_usd);
     if (last > 0) rememberDexPoolPrice(symbol, last);
-    out.push({ symbol, base: base || name || pool.slice(0, 6), quote: quote ?? '', last: last || undefined, quoteVolume: num(obj(a.volume_usd)?.h24) || undefined, name: name || undefined, market: net });
+    if (name) rememberDexPoolName(symbol, name);
+    const tokenId = str(obj(obj(obj(o?.relationships)?.base_token)?.data)?.id);
+    const chain = CHAINS.find((c) => c.gt === net)?.id;
+    out.push({
+      symbol,
+      base: base || name || pool.slice(0, 6),
+      quote: quote ?? '',
+      last: last || undefined,
+      quoteVolume: num(obj(a.volume_usd)?.h24) || undefined,
+      name: name || undefined,
+      market: dexNetLabel(net),
+      chg24: num(obj(a.price_change_percentage)?.h24),
+      liq: num(a.reserve_in_usd) || undefined,
+      chain,
+      token: tokenId.startsWith(`${net}_`) ? tokenId.slice(net.length + 1) : undefined,
+      createdAt: Date.parse(str(a.pool_created_at)) || undefined,
+      sources: ['GeckoTerminal trending'],
+    });
   }
   return out;
+}
+
+/** Coins from every Coin source (src/coin/universe.ts) as picker entries; coins on chains without a GeckoTerminal network are skipped. */
+export function universePicker(): SymbolInfo[] {
+  const out: SymbolInfo[] = [];
+  for (const c of universe()) {
+    const symbol = chartSymbol(c);
+    if (!symbol) continue;
+    const name = `${c.symbol}${c.quote ? ` / ${c.quote}` : ''}`;
+    rememberDexPoolName(symbol, name);
+    if (c.priceUsd > 0) rememberDexPoolPrice(symbol, c.priceUsd);
+    out.push({ symbol, base: c.symbol, quote: c.quote, last: c.priceUsd || undefined, quoteVolume: c.vol24 || undefined, name: c.name && c.name !== c.symbol ? `${name} · ${c.name}` : name, market: chainOf(c.chainId).label, chg24: c.chg24, liq: c.liq || undefined, chain: c.chainId, token: c.address, createdAt: c.createdAt || undefined, sources: c.origins.length ? c.origins : ['Coin scanner'] });
+  }
+  return out;
+}
+
+/** Merges picker lists by symbol: first entry wins its fields, sources are united. */
+export function mergePicker(...lists: SymbolInfo[][]): SymbolInfo[] {
+  const m = new Map<string, SymbolInfo>();
+  for (const l of lists)
+    for (const s of l) {
+      const o = m.get(s.symbol);
+      if (!o) m.set(s.symbol, { ...s });
+      else {
+        o.sources = [...new Set([...(o.sources ?? []), ...(s.sources ?? [])])];
+        o.quoteVolume ??= s.quoteVolume;
+        o.liq ??= s.liq;
+        o.token ??= s.token;
+        o.createdAt ??= s.createdAt;
+      }
+    }
+  return [...m.values()].sort((a, b) => (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0));
+}
+
+/**
+ * The DEX pool market list: every coin the Coin sources found (scanner modes + pipeline, src/coin/universe.ts) plus
+ * GeckoTerminal's trending pools on every network (3 pages, cached 5 min). Each row is named "BONK / SOL".
+ */
+export async function dexPoolPickerSymbols(): Promise<SymbolInfo[]> {
+  const pages = await Promise.allSettled([1, 2, 3].map((n) => getJson(`${GT_API}/networks/trending_pools?page=${n}`, 5 * MIN)));
+  const gt = pages.flatMap((r) => (r.status === 'fulfilled' ? parseGtTrendingPicker(r.value) : []));
+  const all = mergePicker(universePicker(), gt);
+  if (!all.length && pages.every((r) => r.status === 'rejected')) throw (pages[0] as PromiseRejectedResult).reason;
+  return all;
+}
+
+// ── DEX pool list filtering (main-chart market picker) ─────────────────────────
+
+export type DexSort = 'vol' | 'chg' | 'los' | 'liq' | 'new' | 'name';
+
+/** Distinct source names over a picker list, most common first. */
+export function dexSources(list: readonly SymbolInfo[]): string[] {
+  const n = new Map<string, number>();
+  for (const s of list) for (const o of s.sources ?? []) n.set(o, (n.get(o) ?? 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k]) => k);
+}
+
+/**
+ * Filters and sorts DEX pool picker rows. Search matches the coin symbol / pair name / full name (any part), the token
+ * address and the pool symbol; exact symbol matches come first.
+ */
+export function dexCoinFilter(list: readonly SymbolInfo[], f: { q?: string; chain?: string; source?: string; sort?: DexSort }): SymbolInfo[] {
+  const q = (f.q ?? '').trim().toLowerCase();
+  const rows = list.filter((s) => {
+    if (f.chain && s.chain !== f.chain) return false;
+    if (f.source && !(s.sources ?? []).includes(f.source)) return false;
+    if (!q) return true;
+    return s.base.toLowerCase().includes(q) || (s.name ?? '').toLowerCase().includes(q) || (s.token ?? '').toLowerCase() === q || s.symbol.toLowerCase().includes(q);
+  });
+  const by: Record<DexSort, (a: SymbolInfo, b: SymbolInfo) => number> = {
+    vol: (a, b) => (b.quoteVolume ?? 0) - (a.quoteVolume ?? 0),
+    chg: (a, b) => (b.chg24 ?? -Infinity) - (a.chg24 ?? -Infinity),
+    los: (a, b) => (a.chg24 ?? Infinity) - (b.chg24 ?? Infinity),
+    liq: (a, b) => (b.liq ?? 0) - (a.liq ?? 0),
+    new: (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0),
+    name: (a, b) => a.base.localeCompare(b.base),
+  };
+  const sorted = rows.sort(by[f.sort ?? 'vol']);
+  if (!q) return sorted;
+  const exact = sorted.filter((s) => s.base.toLowerCase() === q);
+  return [...exact, ...sorted.filter((s) => s.base.toLowerCase() !== q)];
 }

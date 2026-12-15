@@ -4,12 +4,15 @@
  *   - Market: every feed (venue) grouped like the Connect window — picking one connects it;
  *   - Timeframe chips;
  *   - the venue's symbols, searchable (↑ / ↓ / Enter, Esc closes) — picking one switches the chart.
+ *   - DEX pool market: every coin from every Coin source (src/coin/universe.ts) + GeckoTerminal trending, listed by
+ *     name (BONK / SOL), with chain / source filters, sort, price, 24 h change, liquidity, age and sources.
  * It drives the same controls as Home → Connect (#feed, #symbol, #tf, Connect / Disconnect).
  *
  * Usage (main.ts): mountLegendPicker({ app, chart });
  */
 import type { OrderflowApp } from '../app';
-import { fetchSymbols, searchSymbols, SymbolInfo } from '../feeds/symbols';
+import { clearSymbolCache, fetchSymbols, searchSymbols, SymbolInfo } from '../feeds/symbols';
+import { dexCoinFilter, dexSources, type DexSort } from '../feeds/dexPool';
 import type { ChartView } from './chart';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -32,6 +35,15 @@ const CSS = `
 .lp li span{color:var(--muted);font-size:11px}
 .lp li small{display:block;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lp .lp-note{color:var(--muted);padding:6px 10px;display:block}
+.lp.lp-dex{width:520px}
+.lp-flt{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px 6px;align-items:center}
+.lp-flt select{font-size:11px;padding:1px 4px;max-width:150px}
+.lp-flt small{color:var(--muted);font-size:10.5px;margin-left:auto}
+.lp li.lp-coin{grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center}
+.lp li.lp-coin b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.lp li.lp-coin .lp-ch{font-size:9.5px;padding:0 5px;border-radius:8px;background:rgba(255,255,255,.08);color:var(--muted);margin-left:5px;font-weight:400}
+.lp li.lp-coin .up{color:#26a69a}.lp li.lp-coin .dn{color:#ef5350}
+.lp li.lp-coin .px{color:var(--text);font-variant-numeric:tabular-nums}
 `;
 
 export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }): { destroy(): void } {
@@ -55,6 +67,15 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
   let shown: SymbolInfo[] = [];
   let sel = 0;
   let loadedKind = '';
+  /** DEX pool list filters (kept while the app runs). */
+  const dex = { chain: '', source: '', sort: 'vol' as DexSort };
+  const isDex = () => loadedKind === 'dexpool';
+  const fmtPx = (v?: number) => (v === undefined || !(v > 0) ? '' : v >= 1 ? v.toFixed(v >= 1000 ? 0 : 2) : v.toPrecision(3));
+  const ago = (t?: number) => {
+    if (!t) return '';
+    const h = (Date.now() - t) / 3_600_000;
+    return h < 1 ? `${Math.max(1, Math.round(h * 60))}m old` : h < 48 ? `${Math.round(h)}h old` : `${Math.round(h / 24)}d old`;
+  };
 
   const reconnect = () => {
     if (app.feed) document.getElementById('stop')?.click();
@@ -72,9 +93,34 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     reconnect();
   };
 
+  const dexRow = (s: SymbolInfo, i: number, cur: string) => {
+    const pair = s.quote ? `${s.base} / ${s.quote}` : s.base;
+    const full = s.name && s.name.includes(' · ') ? s.name.split(' · ').slice(1).join(' · ') : '';
+    const meta = [full, s.liq ? `liq ${fmtVol(s.liq)}` : '', ago(s.createdAt), (s.sources ?? []).slice(0, 3).join(', ')].filter(Boolean).join(' · ');
+    const chg = s.chg24 ?? 0;
+    const tip = `${pair} · ${s.market ?? ''}\nToken: ${s.token ?? '—'}\nPool: ${s.symbol}\nSources: ${(s.sources ?? []).join(', ') || '—'}`;
+    return `<li data-i="${i}" class="lp-coin${i === sel ? ' sel' : ''}${s.symbol.toUpperCase() === cur ? ' cur' : ''}" title="${esc(tip)}"><div><b>${esc(pair)}<span class="lp-ch">${esc(s.market ?? '')}</span></b><small>${esc(meta)}</small></div><span class="px">${fmtPx(s.last)}</span><span class="${chg >= 0 ? 'up' : 'dn'}">${s.chg24 !== undefined ? `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%` : ''}</span><span>${s.quoteVolume ? `${fmtVol(s.quoteVolume)}` : ''}</span></li>`;
+  };
+  const renderFilters = () => {
+    const f = box.querySelector<HTMLElement>('.lp-flt');
+    if (!f) return;
+    if (!isDex()) {
+      f.hidden = true;
+      return;
+    }
+    f.hidden = false;
+    const chains = [...new Map(symbols.filter((s) => s.chain).map((s) => [s.chain!, s.market ?? s.chain!])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    const srcs = dexSources(symbols);
+    const opt = (v: string, l: string, on: string) => `<option value="${esc(v)}"${v === on ? ' selected' : ''}>${esc(l)}</option>`;
+    f.innerHTML =
+      `<select data-f="chain" title="Chain">${opt('', 'All chains', dex.chain)}${chains.map(([v, l]) => opt(v, l, dex.chain)).join('')}</select>` +
+      `<select data-f="source" title="Source that listed the coin">${opt('', 'All sources', dex.source)}${srcs.map((s) => opt(s, s, dex.source)).join('')}</select>` +
+      `<select data-f="sort" title="Sort">${([['vol', 'Volume 24h'], ['chg', 'Gainers 24h'], ['los', 'Losers 24h'], ['liq', 'Liquidity'], ['new', 'Newest'], ['name', 'Name']] as const).map(([v, l]) => opt(v, l, dex.sort)).join('')}</select>` +
+      `<small>${symbols.length} coins from ${srcs.length} sources</small>`;
+  };
   const renderList = () => {
     const q = box.querySelector<HTMLInputElement>('.lp-q')?.value ?? '';
-    shown = searchSymbols(symbols, q, 120);
+    shown = isDex() ? dexCoinFilter(symbols, { q, ...dex }).slice(0, 300) : searchSymbols(symbols, q, 120);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
     const cur = (app.feed?.symbol ?? symEl()?.value ?? '').toUpperCase();
     const ul = box.querySelector('ul');
@@ -83,16 +129,21 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
       ? shown
           .map(
             (s, i) =>
-              `<li data-i="${i}" class="${i === sel ? 'sel' : ''}${s.symbol.toUpperCase() === cur ? ' cur' : ''}"><div><b>${esc(s.symbol)}</b>${s.name ? `<small>${esc(s.name)}</small>` : ''}</div><span>${s.last !== undefined ? esc(String(s.last)) : ''}</span><span>${fmtVol(s.quoteVolume)}</span></li>`,
+              isDex() ? dexRow(s, i, cur) : `<li data-i="${i}" class="${i === sel ? 'sel' : ''}${s.symbol.toUpperCase() === cur ? ' cur' : ''}"><div><b>${esc(s.symbol)}</b>${s.name ? `<small>${esc(s.name)}</small>` : ''}</div><span>${s.last !== undefined ? esc(String(s.last)) : ''}</span><span>${fmtVol(s.quoteVolume)}</span></li>`,
           )
           .join('')
-      : `<li class="lp-note">${symbols.length ? 'No match — press Enter to use what you typed.' : 'Loading symbols…'}</li>`;
+      : `<li class="lp-note">${symbols.length ? (isDex() ? 'No coin matches — clear a filter, or paste network:poolAddress and press Enter.' : 'No match — press Enter to use what you typed.') : isDex() ? 'Loading coins from every source…' : 'Loading symbols…'}</li>`;
     ul.querySelector('li.sel')?.scrollIntoView({ block: 'nearest' });
   };
-  const loadSymbols = async (kind: string) => {
+  const loadSymbols = async (kind: string, keep = false) => {
     loadedKind = kind;
-    symbols = [];
-    renderList();
+    box.classList.toggle('lp-dex', kind === 'dexpool');
+    if (kind === 'dexpool') window.dispatchEvent(new CustomEvent('trademax:coin-discover-all'));
+    if (!keep) {
+      symbols = [];
+      renderList();
+    }
+    renderFilters();
     try {
       const list = await fetchSymbols(kind);
       if (loadedKind !== kind) return;
@@ -102,6 +153,7 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     }
     if (loadedKind !== kind) return;
     const ul = box.querySelector('ul');
+    renderFilters();
     if (!symbols.length && ul) ul.innerHTML = '<li class="lp-note">This market has no symbol list — type the symbol and press Enter, or pick another market.</li>';
     else renderList();
   };
@@ -122,7 +174,7 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
       `<div class="lp-tfs">${Array.from(tf?.options ?? [])
         .map((o) => `<button type="button" data-tf="${o.value}" class="${o.value === tf?.value ? 'on' : ''}">${esc(o.textContent ?? '')}</button>`)
         .join('')}</div>` +
-      `<input class="lp-q" placeholder="Search symbol…" spellcheck="false" autocomplete="off"><ul></ul>`;
+      `<input class="lp-q" placeholder="${fs?.value === 'dexpool' ? 'Search name, symbol, token or pool address…' : 'Search symbol…'}" spellcheck="false" autocomplete="off"><div class="lp-flt" hidden></div><ul></ul>`;
     box.hidden = false;
     box.style.left = `${Math.max(8, Math.min(innerWidth - box.offsetWidth - 8, x))}px`;
     box.style.top = `${y}px`;
@@ -134,6 +186,12 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
   box.addEventListener('mousedown', (e) => e.stopPropagation());
   box.addEventListener('change', (e) => {
     const el = e.target as HTMLSelectElement;
+    const f = el.dataset.f as 'chain' | 'source' | 'sort' | undefined;
+    if (f) {
+      (dex as Record<string, string>)[f] = el.value;
+      sel = 0;
+      return renderList();
+    }
     if (!el.classList.contains('lp-feed')) return;
     const fs = feedSel();
     if (!fs) return;
@@ -209,12 +267,24 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     if (hit(e)) canvas.style.cursor = 'pointer';
     else if (canvas.style.cursor === 'pointer') canvas.style.cursor = '';
   };
+  // New coins found by any Coin source while the DEX pool list is open: refresh it (GeckoTerminal part is cached).
+  let uniTimer: ReturnType<typeof setTimeout> | undefined;
+  const onUniverse = () => {
+    if (box.hidden || !isDex() || uniTimer) return;
+    uniTimer = setTimeout(() => {
+      uniTimer = undefined;
+      clearSymbolCache('dexpool');
+      void loadSymbols('dexpool', true);
+    }, 1500);
+  };
+  window.addEventListener('trademax:coin-universe', onUniverse);
   window.addEventListener('mousedown', onDown, true);
   canvas.addEventListener('mousemove', onMove);
 
   return {
     destroy() {
       window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('trademax:coin-universe', onUniverse);
       canvas.removeEventListener('mousemove', onMove);
       box.remove();
     },
