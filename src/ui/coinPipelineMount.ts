@@ -1,8 +1,8 @@
 /**
  * Coin tab → "Auto pipeline": an adjustable end-to-end flow FIND → SAFETY → ANALYSIS → TRADE & WALLET → MONITOR.
  *
- * Every stage reuses the existing Coin modules: discovery through coin/api + coin/sources (+ the pump.fun PumpPortal
- * feed and the watchlist), deepScan + scoring.safetyScore, explorers.scanExplorer → autoEntry.interpretVerification,
+ * Every stage reuses the existing Coin modules: discovery through coin/api + coin/sources (+ the
+ * watchlist), deepScan + scoring.safetyScore, explorers.scanExplorer → autoEntry.interpretVerification,
  * launchForensics.launchCheck, sellTest, a scratch paper round trip (paperWallet), pumpModel (score + exit plan),
  * scoring momentum / hold / social, marketContext.regime, whaleTracker.smartMoney, tradeRules limits, the paper wallet,
  * the 'trademax:coin-trade' hand-off to the Trade window, the coin journal and coin alerts. The decisions (gates,
@@ -29,13 +29,12 @@ import { fetchMajors, fetchSectors, regime } from '../coin/marketContext';
 import { bestPairs, type Candle, type TokenPair, type TokenRef } from '../coin/parsers';
 import { buy as paperBuy, emitCoinTrade, loadWallet, mark, paperTradeDetail, posKey, ruleHit, sell as paperSell, setRules } from '../coin/paperWallet';
 import * as P from '../coin/pipeline';
-import { PumpPortalFeed, type SocketLike } from '../coin/pumpfun';
 import { exitPlan, pumpScore, type ExitPlan, type PumpScore } from '../coin/pumpModel';
 import { predict as pumpPredict, PRIOR_WEIGHTS, qualFromToken } from '../coin/pumpPredict';
 import { phase as pumpPhase } from '../coin/pumpRadar';
 import { holdScore, momentumScore, safetyScore, socialScore, technicals } from '../coin/scoring';
 import { EVM, sellTest, type SellReport } from '../coin/sellTest';
-import { mergeHits, noteOrigins, pumpHits, type SourceHit } from '../coin/sources';
+import { mergeHits, noteOrigins, type SourceHit } from '../coin/sources';
 import { loadState as loadTradeState, type RuleSet } from '../coin/tradeRules';
 import { STATE_KEY as WHALE_STATE, smartMoney, type WhaleEvent } from '../coin/whaleTracker';
 import { notifyOut } from '../notify/outbox';
@@ -116,7 +115,7 @@ function dextoolsPlanSaved(): string {
   return typeof p === 'string' && p ? p : 'trial';
 }
 
-async function candlesFor(p: { chainId: string; address: string; pairAddress?: string }): Promise<{ candles: Candle[]; error?: string; deferred?: boolean }> {
+async function candlesFor(p: { chainId: string; address: string; pairAddress?: string }): Promise<{ candles: Candle[]; error?: string; deferred?: boolean; tf?: 'hour' | 'm5' }> {
   let pool = p.pairAddress || '';
   if (!pool) {
     const ds = await dexTokenPairs(p.chainId, p.address).catch(() => [] as TokenPair[]);
@@ -131,10 +130,11 @@ async function candlesFor(p: { chainId: string; address: string; pairAddress?: s
   for (let i = 0; i < 3; i++) {
     try {
       const h = await gtOhlcv(p.chainId, pool, 'hour', 1, 200);
-      if (h.length >= 12) return { candles: h };
+      if (h.length >= 12) return { candles: h, tf: 'hour' };
+      // Under 12 hours old: 5-minute bars (shape-based reads only; the hourly-trained P(≥2×) model is skipped).
       const m = await gtOhlcv(p.chainId, pool, 'minute', 5, 200);
-      if (m.length) return { candles: m };
-      if (h.length) return { candles: h };
+      if (m.length) return { candles: m, tf: 'm5' };
+      if (h.length) return { candles: h, tf: 'hour' };
       return { candles: [], error: 'no candles yet — will retry next run', deferred: true };
     } catch (e) {
       last = errText(e);
@@ -198,21 +198,6 @@ const redraw = () => views.forEach((v) => v.dyn());
 
 // ── FIND ──────────────────────────────────────────────────────────────────────
 
-let feed: PumpPortalFeed | undefined;
-function ensureFeed(): PumpPortalFeed {
-  feed ??= new PumpPortalFeed(
-    (u) => new WebSocket(u) as unknown as SocketLike,
-    () => undefined,
-  );
-  feed.start();
-  return feed;
-}
-function syncFeed(): void {
-  const f = state.config.find;
-  const want = !!f.sources.pumpportal && f.modes.includes('launchpads') && (!f.chains.length || f.chains.includes('solana')) && (state.running || busy);
-  if (want) ensureFeed();
-  else if (feed?.active) feed.stop();
-}
 
 function dedupeRefs(refs: TokenRef[]): TokenRef[] {
   const m = new Map<string, TokenRef>();
@@ -276,12 +261,6 @@ async function gather(f: P.FindCfg): Promise<TokenPair[]> {
       return addHits('Jupiter', await all(ps));
     }]);
   if (runs('coingecko')) jobs.push(['coingecko', async () => addHits('CoinGecko', await cgDiscover())]);
-  if (runs('pumpportal'))
-    jobs.push(['pumpportal', async () => {
-      const fd = ensureFeed();
-      if (!fd.status.connected && !fd.launches.size) throw new Error(fd.status.error ?? 'connecting… (live socket; next run has launches)');
-      return addHits('pump.fun', pumpHits(fd.list().slice(0, 80), await sol));
-    }]);
   if (runs('zora')) jobs.push(['zora', async () => addHits('Zora', await zoraNew())]);
   if (runs('coinranking')) jobs.push(['coinranking', async () => addHits('Coinranking', await coinrankingLists(crListsOf(savedScannerCfg().crLists)))]);
   if (runs('dextools') && dextoolsKey()) jobs.push(['dextools', async () => addHits('DEXTools', await dextoolsHot(f.chains.length ? f.chains : ['solana', 'ethereum', 'bsc', 'base'], dextoolsKey(), dextoolsPlanSaved()))]);
@@ -354,7 +333,6 @@ async function run(dry: boolean): Promise<void> {
   const now = Date.now();
   status = `${dry ? 'Dry run' : 'Run'}: finding candidates…`;
   progress = '';
-  syncFeed();
   redraw();
   try {
     const found = bestPairs(await gather(cfg.find));
@@ -369,7 +347,8 @@ async function run(dry: boolean): Promise<void> {
       c.stages.find = { stage: 'find', status: 'fail', ok: [], fails: [{ tag: 'candidate cap', text: `Beyond the ${cfg.find.maxCandidates} best candidates` }] };
       c.actionNote = 'over the candidate cap';
     }
-    const heavy = kept.slice(0, Math.min(cfg.find.maxCandidates, cfg.run.maxEval));
+    // Coins rejected in a recent run go to the back of the queue, so the next-best ones get checked.
+    const heavy = P.pickHeavy(kept.slice(0, cfg.find.maxCandidates), state.rejected, Math.min(cfg.find.maxCandidates, cfg.run.maxEval), now);
     // Waiting for entry: drop expired, re-check the ones whose price entered their zone (ahead of new candidates).
     if (state.waiting.length) {
       const wp = bestPairs(await dexTokens(state.waiting.map((w) => ({ chainId: w.chainId, address: w.address }))).catch(() => [] as TokenPair[]));
@@ -389,7 +368,7 @@ async function run(dry: boolean): Promise<void> {
       }
       save();
     }
-    for (const c of kept.slice(heavy.length, cfg.find.maxCandidates)) c.actionNote = `not evaluated (max ${cfg.run.maxEval} heavy checks per run)`;
+    for (const c of kept.slice(0, cfg.find.maxCandidates)) if (!heavy.includes(c)) c.actionNote = P.recentlyRejected(state, c.key, now) ? 'rejected in a recent run (re-checked later)' : `not evaluated (max ${cfg.run.maxEval} heavy checks per run; next run rotates)`;
     const tradeSt = loadTradeState();
     const smart = smartMap();
     const rg = cfg.analysis.enabled && cfg.analysis.regime !== 'any' ? await regimeRead() : regimeCache?.read ?? 'unknown';
@@ -448,7 +427,6 @@ async function run(dry: boolean): Promise<void> {
         } catch (e) {
           log('warn', `${p.symbol}: entry model failed — ${errText(e)}`);
         }
-      const ent = P.entryDecision(sig, cfg.analysis.entry, p.priceUsd, !!entrySignalFn);
       // Pump phase & probability: same candles as the pump analysis (no new request).
       let ph: P.PhaseRead | undefined;
       let prob: P.ProbRead | undefined;
@@ -458,7 +436,8 @@ async function run(dry: boolean): Promise<void> {
         } catch (e) {
           log('warn', `${p.symbol}: phase read failed — ${errText(e)}`);
         }
-        try {
+        // The probability model was trained on hourly bars: 5-minute bars would turn "6 h momentum" into 30 minutes.
+        if (cd.tf !== 'm5') try {
           prob = predictFn?.(candles, p, cfg.analysis.phase.horizonH);
         } catch (e) {
           log('warn', `${p.symbol}: prediction failed — ${errText(e)}`);
@@ -466,6 +445,7 @@ async function run(dry: boolean): Promise<void> {
       }
       const radarPts = radarScoreOf(p.chainId, p.address);
       const phs = P.phaseDecision(ph, prob, cfg.analysis.phase, radarPts);
+      const ent = P.entryDecision(sig, cfg.analysis.entry, p.priceUsd, !!entrySignalFn, { phase: ph?.phase, radar: radarPts });
       c.phase = ph?.phase;
       c.prob = prob;
       const an = P.analysisGate(
@@ -552,6 +532,12 @@ async function run(dry: boolean): Promise<void> {
     }
     // A waiting coin that now fails Safety leaves the waiting list.
     for (const c of heavy) if (P.firstFail(c) === 'safety') P.removeWaiting(state, c.key);
+    // Remember rejections so the next run rotates to unchecked candidates (dry runs too: they read the same data).
+    for (const c of heavy) {
+      if (c.actionNote === 'rejected at Safety') P.noteRejected(state, c.key, 'safety', now);
+      else if (c.actionNote === 'rejected at Analysis') P.noteRejected(state, c.key, 'analysis', now);
+    }
+    save();
     cands = P.sortCands(evals);
     lastRunAt = Date.now();
     const pass = evals.filter((c) => P.STAGES.slice(0, 4).every((s) => P.passes(c.stages[s.id]))).length;
@@ -563,7 +549,6 @@ async function run(dry: boolean): Promise<void> {
   } finally {
     busy = false;
     progress = '';
-    syncFeed();
     redrawSettings();
     redraw();
     void refreshMonitor();
@@ -607,7 +592,6 @@ function stop(): void {
   if (timer) clearTimeout(timer);
   timer = undefined;
   log('info', 'Continuous stopped');
-  syncFeed();
   redraw();
 }
 
@@ -759,7 +743,7 @@ function analysisCard(): string {
     <div class="pl-sep">Ranking weights</div><div class="pl-fields">${w}</div>
     ${phaseSection()}
     <div class="pl-sep">Entry timing — buyers waiting <small>${entrySignalFn ? 'key-level model' : 'Entry timing: model not loaded'}</small></div>
-    <div class="pl-row">${ck('analysis.entry.enabled', 'Use entry timing', 'Last Analysis step: BUY proceeds, WAIT goes to the waiting list, AVOID rejects')}${ck('analysis.entry.requireBuy', 'Require BUY state', 'Off: WAIT also proceeds when every floor is met')}${ck('analysis.entry.requireAccumulating', 'Require accumulating zone', 'Revisit buying, repeat buyers, absorption')}</div>
+    <div class="pl-row">${ck('analysis.entry.enabled', 'Use entry timing', 'Last Analysis step: BUY proceeds, WAIT goes to the waiting list, AVOID rejects')}${ck('analysis.entry.requireBuy', 'Require BUY state', 'Off: WAIT also proceeds when every floor is met')}${ck('analysis.entry.requireAccumulating', 'Require accumulating zone', 'Revisit buying, repeat buyers, absorption')}${ck('analysis.entry.breakout', 'Breakout entries', 'An early / igniting coin (phase early, or pre-pump with radar ≥ 50) may enter at its highs instead of waiting for a pullback that early runners rarely give')}</div>
     <div class="pl-fields">${num('analysis.entry.minZoneStrength', 'Min buyer-zone strength', '0–100')}${num('analysis.entry.minRR', 'Min reward:risk', 'To the nearest supply zone', 0.1)}${num('analysis.entry.maxWaitH', 'Max wait (h)', 'Waiting list expiry', 1)}${num('analysis.entry.maxAboveFairPct', 'Max above fair %', '0 = entry at or below fair value', 0.5)}</div>`,
     'Off = only the compulsory pump analysis gates; rank is still computed',
   );

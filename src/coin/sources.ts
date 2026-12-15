@@ -5,7 +5,6 @@
  * Tokens DexScreener has not indexed yet (minutes-old bonding-curve launches) become 'launchpad' rows built from the hit.
  *
  * Verified live 2026-12-14 (Node fetch, `Origin: https://example.com`):
- *   PumpPortal socket  wss://pumpportal.fun/api/data       ✔ foreign Origin accepted (new tokens + migrations, keyless)
  *   Jupiter tokens v2  lite-api.jup.ag/tokens/v2/…          ✔ 200, ACAO echoes the Origin, x-ratelimit headers
  *   CoinGecko public   api.coingecko.com/api/v3/…           ✔ 200, ACAO * (coins/list?include_platform=true ≈ 3.8 MB)
  *   DexScreener CTO    api.dexscreener.com/community-takeovers/latest/v1  ✔ 200, ACAO *
@@ -15,10 +14,10 @@
  *   pump.fun frontend API                                   ✖ 403 "Not allowed by CORS" (404 without an Origin)
  *   four.meme own API                                        ✖ no public listing endpoint found (404) → GeckoTerminal
  */
-import { curveOf, launchpadName, type PumpLaunch } from './pumpfun';
+import { curveOf, launchpadName } from './pumpfun';
 import type { Social, TokenPair } from './parsers';
 
-export type SourceId = 'dexscreener' | 'geckoterminal' | 'dexcto' | 'pumpportal' | 'jupiter' | 'coingecko' | 'zora' | 'clanker' | 'gtlaunch' | 'dextools' | 'coinranking';
+export type SourceId = 'dexscreener' | 'geckoterminal' | 'dexcto' | 'jupiter' | 'coingecko' | 'zora' | 'clanker' | 'gtlaunch' | 'dextools' | 'coinranking';
 export type ScanMode = 'trending' | 'new' | 'launchpads';
 
 export interface SourceDef {
@@ -36,7 +35,6 @@ export const SOURCE_DEFS: readonly SourceDef[] = [
   { id: 'dexcto', label: 'DexScreener CTO', host: 'api.dexscreener.com', modes: ['trending'], on: true, desc: 'Community takeovers (latest)' },
   { id: 'jupiter', label: 'Jupiter', host: 'lite-api.jup.ag', modes: ['trending', 'new', 'launchpads'], on: true, desc: 'Solana: trending / newest tokens with launchpad, organic score and audit fields' },
   { id: 'coingecko', label: 'CoinGecko', host: 'api.coingecko.com', modes: ['trending'], on: true, desc: 'Trending coins and top meme-token markets, mapped to contracts' },
-  { id: 'pumpportal', label: 'pump.fun', host: 'pumpportal.fun', modes: ['launchpads'], on: true, desc: 'Live pump.fun launches and migrations (PumpPortal data socket)' },
   { id: 'zora', label: 'Zora', host: 'api-sdk.zora.engineering', modes: ['launchpads'], on: true, desc: 'Base: newest Zora coins' },
   { id: 'clanker', label: 'Clanker', host: 'www.clanker.world', modes: ['launchpads'], on: true, desc: 'Base: newest Clanker tokens (via the app proxy: no CORS)' },
   { id: 'dextools', label: 'DEXTools', host: 'public-api.dextools.io', modes: ['trending'], on: true, desc: 'Hot pools and top gainers per chain. Needs your DEXTools API key (Coin → Settings); skipped without one' },
@@ -384,19 +382,6 @@ export function parseClanker(raw: unknown): SourceHit[] {
     out.push(hit);
   }
   return out;
-}
-
-// ── pump.fun live launches ────────────────────────────────────────────────
-
-/** PumpPortal launches → hits (market cap in USD needs the SOL price; 0 leaves it unknown). */
-export function pumpHits(launches: readonly PumpLaunch[], solUsd: number): SourceHit[] {
-  return launches.map((l) => {
-    const hit: SourceHit = { chainId: 'solana', address: l.mint, origin: 'pump.fun', launchpad: 'pump.fun', name: l.name || undefined, symbol: l.symbol || undefined, createdAt: l.seenAt, links: [] };
-    if (l.creator) hit.creator = l.creator;
-    if (l.marketCapSol !== undefined && solUsd > 0) hit.mcapUsd = l.marketCapSol * solUsd;
-    hit.curve = l.migratedAt ? { complete: true, progress: 100, migratedAt: l.migratedAt, migratedTo: l.migratedPool === 'pump-amm' || !l.migratedPool ? 'PumpSwap' : l.migratedPool } : { complete: false, ...(l.progress !== undefined ? { progress: l.progress } : {}) };
-    return hit;
-  });
 }
 
 // ── Merging ────────────────────────────────────────────────────────────────

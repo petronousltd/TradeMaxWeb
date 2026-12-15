@@ -41,7 +41,7 @@ export interface FindSourceDef {
 }
 
 /** Chains of the chain-specific scanner sources (coinMount's matchChain rules); unknown / new sources = every chain. */
-const SOURCE_CHAINS: Partial<Record<FindSource, string[]>> = { jupiter: ['solana'], pumpportal: ['solana'], zora: ['base'], clanker: ['base'], gtlaunch: ['bsc'] };
+const SOURCE_CHAINS: Partial<Record<FindSource, string[]>> = { jupiter: ['solana'], zora: ['base'], clanker: ['base'], gtlaunch: ['bsc'] };
 
 /** Every scanner source (read from coin/sources SOURCE_DEFS, so a source added there appears here) + the watchlist. */
 export function findSources(defs: readonly SourceDef[] = SOURCE_DEFS): FindSourceDef[] {
@@ -230,6 +230,9 @@ export interface EntryCfg {
   maxWaitH: number;
   /** Entry price may be at most this % above fair value (0 = at or below fair). */
   maxAboveFairPct: number;
+  /** Breakout entries: an early / igniting coin may enter at its highs (no pullback, no discount needed). Off: only
+   * pullback-to-buyers entries (an early runner then sits on the waiting list and is later rejected as extended). */
+  breakout: boolean;
 }
 
 export type SignMode = 'approve' | 'unattended';
@@ -288,7 +291,7 @@ export function defaultConfig(): PipelineConfig {
     v: 1,
     find: { enabled: true, modes: ['trending', 'new'], sources: { ...defaultSources(), coingecko: false }, chains: [], minAgeMin: 10, maxAgeH: 72, minLiqUsd: 20_000, maxLiqUsd: 5_000_000, minVolH24: 20_000, minMcap: 50_000, maxMcap: 50_000_000, curve: 'no-curve', maxCandidates: 60 },
     safety: { enabled: true, blockDanger: true, minSafetyScore: 55, requireVerified: true, maxBuyTaxPct: 5, maxSellTaxPct: 5, minLpLockedPct: 80, maxTop10Pct: 40, launchCheck: true, minLaunchScore: 45, noDevDump: true, strictUnknown: false, maxSellRoundTripPct: 15, maxPaperRoundTripPct: 15, paperProbeUsd: 10 },
-    analysis: { enabled: true, minPump: 50, minMomentum: 45, minHold: 0, regime: 'skip-risk-off', smartBoost: 5, smartMaxBoost: 15, weights: { pump: 3, momentum: 2, hold: 1, social: 1, safety: 2, fresh: 1 }, minRank: 50, phase: { mode: 'rank', rejectLateExhausted: true, minPump2x: 0, horizonH: 24, probWeight: 1 }, entry: { enabled: true, requireBuy: true, minZoneStrength: 50, requireAccumulating: false, minRR: 2, maxWaitH: 24, maxAboveFairPct: 0 } },
+    analysis: { enabled: true, minPump: 50, minMomentum: 45, minHold: 0, regime: 'skip-risk-off', smartBoost: 5, smartMaxBoost: 15, weights: { pump: 3, momentum: 2, hold: 1, social: 1, safety: 2, fresh: 1 }, minRank: 50, phase: { mode: 'rank', rejectLateExhausted: true, minPump2x: 0, horizonH: 24, probWeight: 1 }, entry: { enabled: true, requireBuy: true, minZoneStrength: 50, requireAccumulating: false, minRR: 2, maxWaitH: 24, maxAboveFairPct: 0, breakout: true } },
     trade: { enabled: true, target: 'paper', sizeUsd: 25, maxImpactPct: 2, maxOpen: 3, maxPerDay: 5, maxPerRun: 1, cooldownMin: 720, realSign: 'approve' },
     monitor: { enabled: true, rules: cloneRules(DEFAULT_RULES), usePumpPlan: true, useEntryLevels: true, trackWhales: false, alertEntry: true, alertExit: true, journal: true },
     run: { intervalSec: 300, maxEval: 4, act: false },
@@ -889,7 +892,15 @@ export interface EntryResult {
  * Decides BUY (proceed to Trade now) / WAIT (waiting list) / AVOID (reject). The model's state plus the user's floors:
  * zone strength, accumulating zone, reward:risk to supply, and price vs fair value. An unmet floor turns a BUY into WAIT.
  */
-export function entryDecision(sig: EntrySignal | undefined, e: EntryCfg, price: number, loaded = true): EntryResult {
+/** Phase / radar context for the breakout path of entryDecision. */
+export interface Ignition {
+  phase?: PumpPhase;
+  radar?: number;
+}
+/** An igniting coin: the phase read says early (fresh breakout), or pre-pump with the live radar confirming flow. */
+export const igniting = (g: Ignition | undefined) => !!g && (g.phase === 'early' || (g.phase === 'pre-pump' && (g.radar ?? 0) >= 50));
+
+export function entryDecision(sig: EntrySignal | undefined, e: EntryCfg, price: number, loaded = true, ign?: Ignition): EntryResult {
   if (!e.enabled) return { decision: 'off', ok: ['entry timing off'], fails: [] };
   if (!loaded) return { decision: 'unavailable', ok: ['Entry timing: model not loaded'], fails: [] };
   if (!sig) return { decision: 'unavailable', ok: ['Entry timing: no signal (no candles)'], fails: [] };
@@ -897,19 +908,30 @@ export function entryDecision(sig: EntrySignal | undefined, e: EntryCfg, price: 
     const reason = `Entry model: avoid${sig.reasons[0] ? ` — ${sig.reasons[0]}` : ''}`;
     return { decision: 'avoid', ok: [], fails: [{ tag: 'entry avoid', text: reason }], reason, signal: sig };
   }
+  // Blue sky: no supply above price, so reward:risk to supply is unknown — that is not a failure.
+  const rrKnown = Number.isFinite(sig.rrToSupply);
+  const rrText = rrKnown ? sig.rrToSupply.toFixed(1) : 'open (no supply above)';
+  if (e.breakout && sig.state !== 'buy' && igniting(ign)) {
+    if (rrKnown && sig.rrToSupply < 1) {
+      const reason = `Wait for entry: breakout into supply (reward:risk ${rrText})`;
+      return { decision: 'wait', ok: [], fails: [{ tag: 'entry wait', text: reason }], reason, signal: sig };
+    }
+    const stop = Number.isFinite(sig.stop) && sig.stop > 0 ? ` · stop ${sig.stop.toPrecision(4)}` : '';
+    return { decision: 'buy', ok: [`entry BUY (breakout: ${ign?.phase}${ign?.radar !== undefined ? `, radar ${Math.round(ign.radar)}` : ''}) · R:R ${rrText}${stop}`], fails: [], signal: sig };
+  }
   const unmet: string[] = [];
   if (e.requireBuy && sig.state !== 'buy') unmet.push(`model says wait${sig.reasons[0] ? ` (${sig.reasons[0]})` : ''}`);
   const d = sig.nearestDemand;
   if (e.minZoneStrength > 0 && !(d && d.strength >= e.minZoneStrength)) unmet.push(`buyer zone strength ${d ? Math.round(d.strength) : '—'} below ${e.minZoneStrength}`);
   if (e.requireAccumulating && !d?.accumulating) unmet.push('buyer zone not accumulating');
-  if (e.minRR > 0 && !(sig.rrToSupply >= e.minRR)) unmet.push(`reward:risk ${Number.isFinite(sig.rrToSupply) ? sig.rrToSupply.toFixed(1) : '—'} below ${e.minRR}`);
+  if (e.minRR > 0 && (rrKnown ? sig.rrToSupply < e.minRR : !!sig.nearestSupply)) unmet.push(`reward:risk ${rrKnown ? rrText : '—'} below ${e.minRR}`);
   if (sig.fair > 0 && price > sig.fair * (1 + e.maxAboveFairPct / 100)) unmet.push(`price ${(((price / sig.fair) - 1) * 100).toFixed(1)}% above fair value`);
   if (unmet.length) {
     const reason = `Wait for entry: ${unmet[0]}`;
     return { decision: 'wait', ok: [], fails: [{ tag: 'entry wait', text: reason }], reason, signal: sig };
   }
   const z = Number.isFinite(sig.entryZone.lo) && Number.isFinite(sig.entryZone.hi) ? ` in zone ${sig.entryZone.lo.toPrecision(4)}–${sig.entryZone.hi.toPrecision(4)}` : '';
-  return { decision: 'buy', ok: [`entry BUY${z} · R:R ${sig.rrToSupply.toFixed(1)}${d?.accumulating ? ' · accumulating' : ''}`], fails: [], signal: sig };
+  return { decision: 'buy', ok: [`entry BUY${z} · R:R ${rrText}${d?.accumulating ? ' · accumulating' : ''}`], fails: [], signal: sig };
 }
 
 export interface WaitItem {
@@ -930,6 +952,27 @@ export interface WaitItem {
 }
 
 /** Adds / refreshes a waiting coin; the original expiry is kept (re-checks never extend the wait). */
+// ── Rotation: don't re-check the same rejected coins every run ───────────────────────────────────────────────────
+
+/** How long a rejected coin is skipped. Safety failures (honeypot, mint authority, taxes) rarely change; analysis
+ * failures (phase, timing, momentum) can change within the hour. */
+export const REJECT_TTL_MS: Record<'safety' | 'analysis', number> = { safety: 6 * 3_600_000, analysis: 45 * 60_000 };
+const REJECT_CAP = 400;
+/** The n coins to fully check this run: best-ranked first, but coins rejected recently go to the back of the queue. */
+export function pickHeavy<T extends { key: string }>(kept: readonly T[], memo: Record<string, number> | undefined, n: number, now = Date.now()): T[] {
+  const due = (k: string) => !(memo && (memo[k] ?? 0) > now);
+  return [...kept.filter((c) => due(c.key)), ...kept.filter((c) => !due(c.key))].slice(0, Math.max(0, n));
+}
+export function noteRejected(s: Pick<PipeState, 'rejected'>, key: string, stage: 'safety' | 'analysis', now = Date.now()): void {
+  const m = { ...(s.rejected ?? {}) };
+  for (const [k, until] of Object.entries(m)) if (until <= now) delete m[k];
+  m[key] = now + REJECT_TTL_MS[stage];
+  const keys = Object.keys(m);
+  if (keys.length > REJECT_CAP) for (const k of keys.sort((a, b) => m[a] - m[b]).slice(0, keys.length - REJECT_CAP)) delete m[k];
+  s.rejected = m;
+}
+export const recentlyRejected = (s: Pick<PipeState, 'rejected'>, key: string, now = Date.now()) => (s.rejected?.[key] ?? 0) > now;
+
 export function upsertWaiting(s: Pick<PipeState, 'waiting'>, it: Omit<WaitItem, 'addedAt' | 'expiresAt'>, maxWaitH: number, now = Date.now()): WaitItem {
   const old = s.waiting.find((w) => w.key === it.key);
   const item: WaitItem = { ...it, addedAt: old?.addedAt ?? now, expiresAt: old?.expiresAt ?? now + maxWaitH * 3_600_000 };
@@ -1013,6 +1056,8 @@ export interface PipeState {
   running: boolean;
   /** "Waiting for entry": coins that passed everything but the entry timing (WAIT). */
   waiting: WaitItem[];
+  /** Rejection memo: key → time it may be re-checked, so each run rotates to candidates it has not checked yet. */
+  rejected?: Record<string, number>;
 }
 
 const CAP = 200;
@@ -1287,6 +1332,7 @@ export function loadPipeState(kv: KV | undefined = localKV()): PipeState {
       log: Array.isArray(s.log) ? s.log.slice(0, CAP) : [],
       running: s.running === true,
       waiting: Array.isArray(s.waiting) ? s.waiting.filter((w) => isObj(w) && typeof w.key === 'string' && isObj(w.zone)).slice(0, 100) : [],
+      ...(isObj(s.rejected) ? { rejected: Object.fromEntries(Object.entries(s.rejected).filter(([, v]) => typeof v === 'number' && v > Date.now()).slice(0, REJECT_CAP)) as Record<string, number> } : {}),
     };
   } catch {
     return d;

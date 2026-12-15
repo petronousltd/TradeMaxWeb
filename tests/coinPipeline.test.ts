@@ -600,7 +600,7 @@ describe('find source picker', () => {
   it('lists every scanner source from SOURCE_DEFS plus the watchlist', () => {
     for (const d of SOURCE_DEFS) expect(ids).toContain(d.id);
     expect(ids).toContain('watchlist');
-    expect(ids).toContain('pumpportal');
+    expect(ids).not.toContain('pumpportal');
     const extra = findSources([...SOURCE_DEFS, { id: 'newsrc' as never, label: 'New', host: 'x', modes: ['new'], on: true, desc: '' }]);
     expect(extra.map((d) => d.id)).toContain('newsrc');
     expect(FIND_SOURCES.find((d) => d.id === 'zora')?.chains).toEqual(['base']);
@@ -618,7 +618,7 @@ describe('find source picker', () => {
     expect(all.modes).toEqual(['trending', 'new', 'launchpads']);
     const lp = pickSources(f, 'launchpads');
     expect(lp.modes).toEqual(['launchpads']);
-    expect(lp.sources.zora && lp.sources.pumpportal && lp.sources.jupiter).toBe(true);
+    expect(lp.sources.zora && lp.sources.jupiter).toBe(true);
     expect(lp.sources.dexscreener).toBe(false);
     const tr = pickSources(f, 'trending');
     expect(tr.modes).toEqual(['trending']);
@@ -685,7 +685,7 @@ describe('entry timing — buyers waiting (mocked key-level model)', () => {
   });
   const mock: EntrySignalFn = vi.fn((_c, _t, price) => (price <= 0.0105 ? sig() : sig({ state: 'wait', reasons: ['price above the buyer zone'] })));
   it('defaults', () => {
-    expect(e).toEqual({ enabled: true, requireBuy: true, minZoneStrength: 50, requireAccumulating: false, minRR: 2, maxWaitH: 24, maxAboveFairPct: 0 });
+    expect(e).toEqual({ enabled: true, requireBuy: true, minZoneStrength: 50, requireAccumulating: false, minRR: 2, maxWaitH: 24, maxAboveFairPct: 0, breakout: true });
   });
   it('BUY proceeds, WAIT waits, AVOID rejects with reasons', () => {
     expect(entryDecision(mock([], undefined, 0.01), e, 0.01).decision).toBe('buy');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entryCandidate, phase, phaseStudy, tapeCandles, ingestSnap, ingestTrades, newTape, parsePumpTrade, PumpRadar, RadarAlerter, radarFeatures, radarScore, scoreTape, type RadarTrade } from '../src/coin/pumpRadar';
+import { entryCandidate, phase, phaseStudy, tapeCandles, ingestSnap, ingestTrades, newTape, PumpRadar, RadarAlerter, radarFeatures, radarScore, scoreTape, type RadarTrade } from '../src/coin/pumpRadar';
 import type { Candle, TokenPair } from '../src/coin/parsers';
 
 const MIN = 60_000;
@@ -95,19 +95,10 @@ describe('alerter: threshold, cooldown, de-dupe', () => {
   });
 });
 
-describe('pump.fun trades and the live driver', () => {
-  it('parses PumpPortal trade messages', () => {
-    const t = parsePumpTrade({ txType: 'buy', mint: 'Mint1pump', solAmount: 2, traderPublicKey: 'W', marketCapSol: 50, vTokensInBondingCurve: 900_000_000, signature: 'sig' }, 150, 5)!;
-    expect(t).toMatchObject({ mint: 'Mint1pump', kind: 'buy', usd: 300, wallet: 'W', tx: 'sig', ts: 5 });
-    expect(t.priceUsd).toBeCloseTo((50 * 150) / 1e9, 15);
-    expect(t.curve).toBeGreaterThan(0);
-    expect(parsePumpTrade({ txType: 'create', mint: 'x' }, 150)).toBeUndefined();
-    expect(parsePumpTrade('not json', 150)).toBeUndefined();
-  });
-  it('alerts once per token through onAlert, caps subscriptions', async () => {
+describe('the live driver', () => {
+  it('alerts once per token through onAlert', async () => {
     let clock = 1_000 * MIN;
     const alerts: string[] = [];
-    const sent: string[] = [];
     const pair = (addr: string): TokenPair => ({ chainId: 'base', dexId: 'u', pairAddress: `P${addr}`, address: addr, name: addr, symbol: addr, quoteSymbol: 'WETH', priceUsd: 1, liquidityUsd: 40_000, fdv: 1e5, mcap: 1e5, vol: { m5: 0, h1: 0, h6: 0, h24: 0 }, chg: { m5: 0, h1: 0, h6: 0, h24: 0 }, buys: { m5: 5, h1: 10, h6: 0, h24: 0 }, sells: { m5: 1, h1: 2, h6: 0, h24: 0 }, createdAt: 0, websites: [], socials: [], boosts: 0, source: 'geckoterminal' });
     let k = 0;
     const radar = new PumpRadar(
@@ -123,7 +114,7 @@ describe('pump.fun trades and the live driver', () => {
         onAlert: (a) => alerts.push(a.symbol),
         now: () => clock,
       },
-      { maxPools: 5, maxMints: 2, pollMs: 1e9, poolsMs: 1e9, snapMs: 1e9, pumpfun: false, alert: { threshold: 50, cooldownMs: 30 * MIN, rearm: 15 } },
+      { maxPools: 5, pollMs: 1e9, poolsMs: 1e9, snapMs: 1e9, alert: { threshold: 50, cooldownMs: 30 * MIN, rearm: 15 } },
     );
     await radar.refreshPools();
     const tape = radar.tapes.get('base:0xa')!;
@@ -133,14 +124,6 @@ describe('pump.fun trades and the live driver', () => {
     radar.evaluate();
     expect(alerts).toEqual(['0xA']);
     expect(radar.scoreOf('base', '0xA')).toBeGreaterThanOrEqual(50);
-    // Socket path: create events subscribe; the cap drops the quietest mint.
-    (radar as unknown as { ws: { send: (s: string) => void } }).ws = { send: (s: string) => sent.push(s) } as never;
-    for (const m of ['M1', 'M2', 'M3']) radar.handleSocket(JSON.stringify({ txType: 'create', mint: m, symbol: m, solAmount: 1 }));
-    expect(radar.status.mints).toBe(2);
-    expect(sent.some((s) => s.includes('unsubscribeTokenTrade'))).toBe(true);
-    clock += MIN;
-    radar.handleSocket({ txType: 'buy', mint: 'M3', solAmount: 1, traderPublicKey: 'z', signature: 'q' });
-    expect(radar.tapes.get('solana:m3')?.trades.length).toBeGreaterThan(0);
   });
 });
 

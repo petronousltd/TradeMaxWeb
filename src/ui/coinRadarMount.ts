@@ -9,11 +9,10 @@
  * Exports for the auto pipeline (inject as deps): predictToken, radarScoreOf, radarRows.
  * Never trades.
  */
-import { cachedScan, dexTokenPairs, dexTokens, getJson, gtOhlcv, gtPools, solUsd } from '../coin/api';
+import { cachedScan, dexTokenPairs, dexTokens, getJson, gtOhlcv, gtPools } from '../coin/api';
 import { chainOf } from '../coin/chains';
 import { fetchPoolTrades, WATCH_KEY } from '../coin/memeFlow';
 import { parseGtPools, type Candle, type TokenPair } from '../coin/parsers';
-import type { SocketLike } from '../coin/pumpfun';
 import {
   DEFAULT_MODELS,
   HORIZONS,
@@ -105,8 +104,6 @@ function radar(): PumpRadar {
     trades: async (chainId, pool, address): Promise<RadarTrade[]> =>
       (await fetchPoolTrades({ chainId, address, poolAddress: pool, symbol: '' })).map((t) => ({ ts: t.ts, kind: t.kind, usd: t.usd, wallet: t.wallet, priceUsd: t.priceUsd, tx: t.txHash })),
     pairs: (refs) => dexTokens(refs),
-    openSocket: typeof WebSocket !== 'undefined' ? (url) => new WebSocket(url) as unknown as SocketLike : undefined,
-    solUsd: () => solUsd(),
     onAlert: radarNotify,
     onChange: () => listeners.forEach((f) => f()),
   });
@@ -379,7 +376,7 @@ function build(body: HTMLElement): () => void {
       .map((x) => ({ ...x, ph: radarPhase(x.chainId, x.address) }))
       .sort((a, b) => PHASE_RANK[a.ph?.phase ?? 'none'] - PHASE_RANK[b.ph?.phase ?? 'none'] || b.score - a.score);
     const st = r.status;
-    const head = `<div class="cr-note">Watching <b>${st.pools}</b> GeckoTerminal pools (round-robin trades, ≤ ~8 req/min) and <b>${st.mints}</b> new pump.fun mints (PumpPortal socket: <b>${esc(st.socket)}</b>). Score = live flow vs the 15–60 min baseline; alerts at ≥ ${r.alerter.cfg.threshold} with a ${Math.round(r.alerter.cfg.cooldownMs / 60_000)} min cooldown per token. A fast start is not a forecast: most fade.</div>`;
+    const head = `<div class="cr-note">Watching <b>${st.pools}</b> GeckoTerminal pools (round-robin trades, ≤ ~8 req/min). Score = live flow vs the 15–60 min baseline; alerts at ≥ ${r.alerter.cfg.threshold} with a ${Math.round(r.alerter.cfg.cooldownMs / 60_000)} min cooldown per token. A fast start is not a forecast: most fade.</div>`;
     if (!rows.length) return `${head}<div class="cr-empty">Warming up — collecting swaps…</div>`;
     return `${head}<div class="cr-list">${rows
       .map(

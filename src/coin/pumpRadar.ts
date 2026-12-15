@@ -7,14 +7,12 @@
  *   features: volume acceleration, buy-count spike, new unique buyers / min, buy/sell imbalance, price breakout out of a
  *   low-volatility range, liquidity added, bonding-curve progress velocity (pump.fun).
  *
- * Small live driver (`PumpRadar`): pump.fun token trades from PumpPortal's free socket (subscribeNewToken +
- * subscribeTokenTrade for the newest mints), plus GeckoTerminal trades polled round-robin for a capped set of
+ * Small live driver (`PumpRadar`): GeckoTerminal trades polled round-robin for a capped set of
  * new / trending pools (GeckoTerminal ~30 req/min — already queued in api.getJson; the radar adds ≤ ~8/min), and
  * batched DexScreener lookups (30 tokens per call) for liquidity snapshots. Never trades. A score is a flow reading,
  * not a forecast: most fast starts fade.
  */
 import type { Candle, TokenPair } from './parsers';
-import { curveProgressFromVTokens, PUMPPORTAL_WS, type SocketLike } from './pumpfun';
 import { atr } from './pumpModel';
 import { peakAfter, type Series } from './pumpPredict';
 import { rsi } from './scoring';
@@ -281,40 +279,6 @@ export class RadarAlerter {
   }
 }
 
-// ── pump.fun trade messages ─────────────────────────────────────────────────────────────────────────────────────
-
-/** PumpPortal token-trade message → trade (USD via SOL price). undefined for anything else. */
-export function parsePumpTrade(raw: unknown, solUsd: number, now = Date.now()): (RadarTrade & { mint: string; marketCapSol?: number }) | undefined {
-  let v = raw;
-  if (typeof raw === 'string') {
-    try {
-      v = JSON.parse(raw);
-    } catch {
-      return undefined;
-    }
-  }
-  const m = v && typeof v === 'object' ? (v as Record<string, unknown>) : undefined;
-  if (!m) return undefined;
-  const tx = String(m.txType ?? '').toLowerCase();
-  if (tx !== 'buy' && tx !== 'sell') return undefined;
-  const mint = typeof m.mint === 'string' ? m.mint : '';
-  const sol = Number(m.solAmount);
-  if (!mint || !fin(sol)) return undefined;
-  const mc = Number(m.marketCapSol);
-  const vt = Number(m.vTokensInBondingCurve);
-  return {
-    mint,
-    ts: now,
-    kind: tx,
-    usd: sol * (solUsd > 0 ? solUsd : 0),
-    wallet: typeof m.traderPublicKey === 'string' ? m.traderPublicKey : '',
-    priceUsd: fin(mc) && mc > 0 && solUsd > 0 ? (mc * solUsd) / 1e9 : 0,
-    tx: typeof m.signature === 'string' ? m.signature : undefined,
-    curve: fin(vt) ? curveProgressFromVTokens(vt) : undefined,
-    marketCapSol: fin(mc) ? mc : undefined,
-  };
-}
-
 // ── Live driver ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface RadarRow {
@@ -351,8 +315,6 @@ export interface RadarDeps {
   trades: (chainId: string, pool: string, address: string) => Promise<RadarTrade[]>;
   /** DexScreener batched lookup (≤ 30 per call). */
   pairs: (refs: Array<{ chainId: string; address: string }>) => Promise<TokenPair[]>;
-  openSocket?: (url: string) => SocketLike;
-  solUsd?: () => Promise<number>;
   onAlert?: (a: RadarAlert) => void;
   onChange?: () => void;
   now?: () => number;
@@ -361,29 +323,23 @@ export interface RadarDeps {
 export interface RadarCfg {
   /** Max GeckoTerminal pools polled for trades. */
   maxPools: number;
-  /** Max pump.fun mints subscribed to on the socket. */
-  maxMints: number;
   /** ms between two GeckoTerminal trade polls (round-robin over the pools). */
   pollMs: number;
   /** ms between pool-list refreshes. */
   poolsMs: number;
   /** ms between DexScreener snapshot batches. */
   snapMs: number;
-  pumpfun: boolean;
   alert: AlertCfg;
 }
-export const DEFAULT_RADAR: RadarCfg = { maxPools: 20, maxMints: 40, pollMs: 8_000, poolsMs: 2 * MIN, snapMs: 60_000, pumpfun: true, alert: DEFAULT_ALERT };
+export const DEFAULT_RADAR: RadarCfg = { maxPools: 20, pollMs: 8_000, poolsMs: 2 * MIN, snapMs: 60_000, alert: DEFAULT_ALERT };
 
 export class PumpRadar {
   readonly tapes = new Map<string, TokenTape>();
   readonly alerts: RadarAlert[] = [];
   readonly alerter: RadarAlerter;
-  status = { pools: 0, mints: 0, socket: 'off' as 'off' | 'connecting' | 'live' | 'error', lastPoll: 0, error: '' };
+  status = { pools: 0, lastPoll: 0, error: '' };
   private timers: Array<ReturnType<typeof setInterval>> = [];
-  private ws: SocketLike | undefined;
-  private subscribed: string[] = [];
   private rr = 0;
-  private sol = 0;
   private running = false;
   constructor(
     private readonly deps: RadarDeps,
@@ -405,24 +361,11 @@ export class PumpRadar {
     this.timers.push(setInterval(() => void this.pollNext(), this.cfg.pollMs));
     this.timers.push(setInterval(() => void this.snapshots(), this.cfg.snapMs));
     this.timers.push(setInterval(() => this.evaluate(), 10_000));
-    if (this.cfg.pumpfun && this.deps.openSocket) this.connect();
   }
   stop(): void {
     this.running = false;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
-    const ws = this.ws;
-    this.ws = undefined;
-    if (ws) {
-      ws.onclose = ws.onerror = ws.onmessage = ws.onopen = null;
-      try {
-        ws.close();
-      } catch {
-        /* closed */
-      }
-    }
-    this.status.socket = 'off';
-    this.subscribed = [];
   }
   /** Add / refresh a token on the radar (also used by tests). */
   watch(t: { chainId: string; address: string; symbol?: string; pool?: string; source?: TokenTape['source']; pair?: TokenPair }): TokenTape {
@@ -498,8 +441,6 @@ export class PumpRadar {
       this.alerts.length = Math.min(this.alerts.length, 100);
       this.deps.onAlert?.(a);
     }
-    // Forget silent pump.fun tapes after an hour.
-    for (const t of this.tapes.values()) if (t.source === 'pump.fun' && now - (t.trades[t.trades.length - 1]?.ts ?? t.firstSeen) > TAPE_MS) this.tapes.delete(t.key);
     this.deps.onChange?.();
     return rows;
   }
@@ -516,74 +457,6 @@ export class PumpRadar {
   scoreOf(chainId: string, address: string): number | undefined {
     const t = this.tapes.get(`${chainId}:${address.toLowerCase()}`);
     return t ? scoreTape(t, this.now()).score : undefined;
-  }
-  // pump.fun socket ------------------------------------------------------------------------------------------------
-  private connect(): void {
-    if (!this.running || !this.deps.openSocket) return;
-    this.status.socket = 'connecting';
-    void this.deps.solUsd?.().then((s) => (this.sol = s || this.sol), () => undefined);
-    let ws: SocketLike;
-    try {
-      ws = this.deps.openSocket(PUMPPORTAL_WS);
-    } catch {
-      this.status.socket = 'error';
-      return;
-    }
-    this.ws = ws;
-    ws.onopen = () => {
-      this.status.socket = 'live';
-      ws.send(JSON.stringify({ method: 'subscribeNewToken' }));
-      if (this.subscribed.length) ws.send(JSON.stringify({ method: 'subscribeTokenTrade', keys: this.subscribed }));
-    };
-    ws.onmessage = (ev) => this.handleSocket(ev.data);
-    ws.onerror = () => {
-      this.status.socket = 'error';
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = undefined;
-      this.status.socket = 'error';
-      if (this.running) setTimeout(() => this.connect(), 15_000);
-    };
-  }
-  /** One socket message (exposed for tests). */
-  handleSocket(raw: unknown): void {
-    const now = this.now();
-    let m: Record<string, unknown> | undefined;
-    try {
-      m = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    if (!m || typeof m !== 'object') return;
-    const tx = String(m.txType ?? '').toLowerCase();
-    if (tx === 'create' && typeof m.mint === 'string') {
-      const mint = m.mint;
-      const tape = this.watch({ chainId: 'solana', address: mint, symbol: typeof m.symbol === 'string' ? m.symbol : '', source: 'pump.fun' });
-      const t = parsePumpTrade({ ...m, txType: 'buy' }, this.sol, now);
-      if (t && t.usd > 0) ingestTrades(tape, [t], now);
-      this.subscribe(mint);
-      return;
-    }
-    const t = parsePumpTrade(m, this.sol, now);
-    if (!t) return;
-    const tape = this.tapes.get(`solana:${t.mint.toLowerCase()}`);
-    if (tape) ingestTrades(tape, [t], now);
-  }
-  private subscribe(mint: string): void {
-    this.subscribed.push(mint);
-    const ws = this.ws;
-    if (this.subscribed.length > this.cfg.maxMints) {
-      // Keep the hottest mints; drop the quietest one.
-      const now = this.now();
-      const ranked = this.subscribed.map((k) => ({ k, s: this.tapes.get(`solana:${k.toLowerCase()}`) })).sort((a, b) => (a.s ? scoreTape(a.s, now).score : -1) - (b.s ? scoreTape(b.s, now).score : -1) || (a.s?.firstSeen ?? 0) - (b.s?.firstSeen ?? 0));
-      const drop = ranked[0].k;
-      this.subscribed = this.subscribed.filter((k) => k !== drop);
-      this.tapes.delete(`solana:${drop.toLowerCase()}`);
-      ws?.send(JSON.stringify({ method: 'unsubscribeTokenTrade', keys: [drop] }));
-    }
-    ws?.send(JSON.stringify({ method: 'subscribeTokenTrade', keys: [mint] }));
-    this.status.mints = this.subscribed.length;
   }
 }
 

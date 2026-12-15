@@ -1,13 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { backoffMs, CURVE_DONE_MCAP_SOL, curveOf, curveProgressFromMcapSol, curveProgressFromVTokens, curveText, launchpadName, parsePumpPortal, PumpPortalFeed, type SocketLike } from '../src/coin/pumpfun';
-import { cgHits, hitToPair, mergeHits, noteOrigins, parseCgCoins, parseCgPlatforms, parseClanker, parseDextoolsRanking, parseJupTokens, parseZoraExplore, pumpHits, SOURCE_DEFS, sourceOn, type SourceHit } from '../src/coin/sources';
+import { afterEach, describe, expect, it } from 'vitest';
+import { CURVE_DONE_MCAP_SOL, curveOf, curveProgressFromMcapSol, curveProgressFromVTokens, curveText, launchpadName } from '../src/coin/pumpfun';
+import { cgHits, hitToPair, mergeHits, noteOrigins, parseCgCoins, parseCgPlatforms, parseClanker, parseDextoolsRanking, parseJupTokens, parseZoraExplore, SOURCE_DEFS, sourceOn, type SourceHit } from '../src/coin/sources';
 import { clearCache, dextoolsHot, jupTokens, setFetch } from '../src/coin/api';
 import type { TokenPair } from '../src/coin/parsers';
 
 const MINT = 'FJ4SDXMWYFzKHZUwKs8Ns2ageSfFKat9cT5G9f4X4T7N';
 const PMINT = 'GK2bdf1cN3c9f1dHLQ5DLBdzJBb5ztUwx83gg6btpump';
-// A real PumpPortal create event (2026-12-14), trimmed.
-const CREATE = { signature: 'x', mint: MINT, traderPublicKey: '7JXZxeQ2TUjJyZw1mdME2GYNeWvyUE6SmiSw39NJMxZs', txType: 'create', initialBuy: 2115327.7, solAmount: 0.059259258, vTokensInBondingCurve: 1070884672.297204, vSolInBondingCurve: 30.059259258, marketCapSol: 28.069557848389476, name: 'Chan Club', symbol: 'CHANCLUB', uri: 'https://ipfs.io/ipfs/Qm', pool: 'pump' };
 
 const pair = (over: Partial<TokenPair> = {}): TokenPair => ({
   chainId: 'solana',
@@ -66,89 +64,6 @@ describe('pump.fun bonding curve', () => {
   });
 });
 
-describe('PumpPortal messages', () => {
-  it('parses create, migrate, acks and junk totally', () => {
-    const c = parsePumpPortal(JSON.stringify(CREATE), 1000);
-    expect(c.kind).toBe('create');
-    if (c.kind !== 'create') throw new Error('x');
-    expect(c.launch).toMatchObject({ mint: MINT, name: 'Chan Club', symbol: 'CHANCLUB', creator: CREATE.traderPublicKey, seenAt: 1000 });
-    expect(c.launch.progress).toBeGreaterThan(0);
-    expect(c.launch.progress).toBeLessThan(1);
-    expect(parsePumpPortal({ signature: 's', mint: MINT, txType: 'migrate', pool: 'pump-amm' })).toEqual({ kind: 'migrate', mint: MINT, pool: 'pump-amm' });
-    expect(parsePumpPortal({ message: 'Successfully subscribed to token creation events.' }).kind).toBe('ack');
-    expect(parsePumpPortal('not json').kind).toBe('other');
-    expect(parsePumpPortal({ mint: 'bad mint!', txType: 'create' }).kind).toBe('other');
-    expect(parsePumpPortal({ mint: MINT, txType: 'buy' }).kind).toBe('other');
-    expect(parsePumpPortal(null).kind).toBe('other');
-  });
-});
-
-class FakeSocket implements SocketLike {
-  sent: string[] = [];
-  closed = false;
-  onopen: ((ev: unknown) => void) | null = null;
-  onmessage: ((ev: { data: unknown }) => void) | null = null;
-  onclose: ((ev: unknown) => void) | null = null;
-  onerror: ((ev: unknown) => void) | null = null;
-  send(d: string) {
-    this.sent.push(d);
-  }
-  close() {
-    this.closed = true;
-  }
-}
-
-describe('PumpPortalFeed', () => {
-  afterEach(() => vi.useRealTimers());
-  it('subscribes to launches + migrations, keeps newest first, marks migrations, reconnects with backoff, stops cleanly', () => {
-    vi.useFakeTimers();
-    const socks: FakeSocket[] = [];
-    const changes: string[] = [];
-    const f = new PumpPortalFeed(
-      () => {
-        const s = new FakeSocket();
-        socks.push(s);
-        return s;
-      },
-      (k) => changes.push(k),
-      2,
-    );
-    f.start();
-    f.start(); // idempotent
-    expect(socks).toHaveLength(1);
-    socks[0].onopen?.({});
-    expect(socks[0].sent.map((s) => JSON.parse(s).method)).toEqual(['subscribeNewToken', 'subscribeMigration']);
-    expect(f.status.connected).toBe(true);
-    socks[0].onmessage?.({ data: JSON.stringify(CREATE) });
-    vi.advanceTimersByTime(5);
-    socks[0].onmessage?.({ data: JSON.stringify({ ...CREATE, mint: PMINT, name: 'Second' }) });
-    expect(f.list().map((l) => l.name)).toEqual(['Second', 'Chan Club']);
-    socks[0].onmessage?.({ data: JSON.stringify({ mint: MINT, txType: 'migrate', pool: 'pump-amm' }) });
-    expect(f.launches.get(MINT)?.migratedAt).toBeGreaterThan(0);
-    expect(f.launches.size).toBe(2);
-    expect(changes).toContain('migrate');
-    // Drop → reconnect after 1 s, then 2 s on the next failure.
-    socks[0].onclose?.({});
-    expect(f.status.connected).toBe(false);
-    vi.advanceTimersByTime(999);
-    expect(socks).toHaveLength(1);
-    vi.advanceTimersByTime(1);
-    expect(socks).toHaveLength(2);
-    socks[1].onclose?.({});
-    vi.advanceTimersByTime(1999);
-    expect(socks).toHaveLength(2);
-    vi.advanceTimersByTime(1);
-    expect(socks).toHaveLength(3);
-    f.stop();
-    expect(socks[2].closed).toBe(true);
-    vi.advanceTimersByTime(120_000);
-    expect(socks).toHaveLength(3);
-    expect(f.active).toBe(false);
-    expect(backoffMs(0)).toBe(1000);
-    expect(backoffMs(20)).toBe(60_000);
-  });
-});
-
 describe('discovery source parsers', () => {
   it('Jupiter tokens v2: launchpad, graduation, socials, creator, stats', () => {
     const hs = parseJupTokens([
@@ -192,13 +107,11 @@ describe('discovery source parsers', () => {
 
 describe('merging source hits into scanner rows', () => {
   it('enriches resolved pairs, keeps origins, and builds launchpad rows for tokens DexScreener does not know yet', () => {
-    const launches = [
-      { mint: MINT, name: 'Chan Club', symbol: 'CHAN', creator: 'C1', seenAt: 5000, marketCapSol: 28, progress: 0.3 },
-      { mint: PMINT, name: 'ZkyLab', symbol: 'ZKY', creator: 'C2', seenAt: 4000, migratedAt: 4500, migratedPool: 'pump-amm' },
+    // Launchpad-list hits (as a token list reports them): one still on its curve, one migrated.
+    const hs: SourceHit[] = [
+      { chainId: 'solana', address: MINT, origin: 'pump.fun', launchpad: 'pump.fun', name: 'Chan Club', symbol: 'CHAN', createdAt: 5000, creator: 'C1', mcapUsd: 28 * 150, curve: { complete: false, progress: 0.3 }, links: [] },
+      { chainId: 'solana', address: PMINT, origin: 'pump.fun', launchpad: 'pump.fun', name: 'ZkyLab', symbol: 'ZKY', createdAt: 4000, creator: 'C2', curve: { complete: true, progress: 100, migratedAt: 4500, migratedTo: 'PumpSwap' }, links: [] },
     ];
-    const hs = pumpHits(launches, 150);
-    expect(hs[0].mcapUsd).toBeCloseTo(28 * 150);
-    expect(hs[1].curve).toMatchObject({ complete: true, migratedTo: 'PumpSwap' });
     const jup: SourceHit = { chainId: 'solana', address: PMINT, origin: 'Jupiter', launchpad: 'pump.fun', links: [{ type: 'twitter', url: 'https://x.com/z' }], icon: 'https://i/z.png' };
     const origins = new Map<string, Set<string>>();
     noteOrigins(origins, 'pump.fun', hs);
@@ -219,10 +132,12 @@ describe('merging source hits into scanner rows', () => {
     expect(hitToPair({ chainId: 'base', address: '0x1', origin: 'Zora', links: [] }).quoteSymbol).toBe('');
   });
   it('source switches default on and respect saved prefs', () => {
-    expect(SOURCE_DEFS.map((d) => d.id)).toEqual(expect.arrayContaining(['pumpportal', 'jupiter', 'coingecko', 'zora', 'clanker', 'gtlaunch', 'dexcto']));
-    expect(sourceOn('pumpportal', {})).toBe(true);
-    expect(sourceOn('pumpportal', { pumpportal: false })).toBe(false);
-    expect(SOURCE_DEFS.find((d) => d.id === 'pumpportal')?.modes).toEqual(['launchpads']);
+    expect(SOURCE_DEFS.map((d) => d.id)).toEqual(expect.arrayContaining(['jupiter', 'coingecko', 'zora', 'clanker', 'gtlaunch', 'dexcto']));
+    // The pump.fun live socket source is gone (launchpad coins come from Jupiter / GeckoTerminal / DexScreener).
+    expect(SOURCE_DEFS.some((d) => (d.id as string) === 'pumpportal' || d.host === 'pumpportal.fun')).toBe(false);
+    expect(sourceOn('jupiter', {})).toBe(true);
+    expect(sourceOn('jupiter', { jupiter: false })).toBe(false);
+    expect(SOURCE_DEFS.find((d) => d.id === 'zora')?.modes).toEqual(['launchpads']);
   });
 });
 
@@ -251,7 +166,7 @@ describe('pump.fun follow-ups', () => {
     expect(g.curve).toMatchObject({ complete: true, progress: 100 });
     expect(g.curve?.migratedTo).toBeUndefined();
     expect(curveText(g.curve)).toBe('migrated');
-    const stub = pumpHits([{ mint: MINT, name: '', symbol: '', creator: '', seenAt: 1, migratedAt: 2 }], 150);
+    const stub: SourceHit[] = [{ chainId: 'solana', address: MINT, origin: 'pump.fun', launchpad: 'pump.fun', createdAt: 1, curve: { complete: true, progress: 100, migratedAt: 2, migratedTo: 'PumpSwap' }, links: [] }];
     expect(mergeHits([], stub, new Map(), 150)).toEqual([]);
     const { upstreamFor, XREST_HOSTS } = await import('../server/proxy');
     expect(XREST_HOSTS.clanker).toBe('www.clanker.world');

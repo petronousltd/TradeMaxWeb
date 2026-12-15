@@ -28,9 +28,12 @@
  * Usage (main.ts): mountCoin();
  */
 import { cachedScan, cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dextoolsHot, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
-import { curveText, PumpPortalFeed, type SocketLike } from '../coin/pumpfun';
+import { curveText } from '../coin/pumpfun';
 import { noteCoins } from '../coin/universe';
-import { CR_LISTS, CR_MAX_LISTS, crListsOf, crTtlMs, mergeHits, noteOrigins, pumpHits, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
+import { HUNT_TIER_TEXT, HuntTape, huntScore, huntText, type HuntScore } from '../coin/hunter';
+import { notifyOut } from '../notify/outbox';
+import { radarScoreOf } from './coinRadarMount';
+import { CR_LISTS, CR_MAX_LISTS, crListsOf, crTtlMs, mergeHits, noteOrigins, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
 import { birdeyeUrl, CHAINS, chainOf, dexguruUrl, dexscreenerUrl, dextoolsUrl, explorerUrl, geckoterminalUrl, isEvmAddress, isSolanaAddress, poocoinUrl } from '../coin/chains';
 import type { Finding } from '../coin/contractScan';
 import { coinKey, dextoolsKey, loadCoinKeys, loadDextoolsKey, setCoinKey, type CoinKeyName } from '../coin/keys';
@@ -77,10 +80,14 @@ interface Cfg {
   src: Partial<Record<SourceId, boolean>>;
   /** Launchpads mode: all tokens, only those still on a bonding curve, or only migrated ones. */
   lpView: LpView;
+  /** Show only 3X Hunter "3X watch" / "Building" coins. */
+  huntOnly: boolean;
+  /** Notify (outbox: desktop / Telegram / WhatsApp as configured) when a safe coin enters "3X watch". */
+  huntAlert: boolean;
 }
 const KEY = 'trademax.coin.v1';
 const WKEY = 'trademax.coin.watch.v1';
-const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', crLists: [], sortK: 'vol', sortDir: -1, src: {}, lpView: 'all' };
+const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', crLists: [], sortK: 'vol', sortDir: -1, src: {}, lpView: 'all', huntOnly: false, huntAlert: true };
 const cfg: Cfg = (() => {
   try {
     return { ...DEF, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Cfg>) };
@@ -164,6 +171,7 @@ let loading = false;
 
 function upsert(p: TokenPair): Row {
   const key = scanKey(p.chainId, p.address);
+  huntTape.note(key, p);
   const r = rows.get(key);
   if (r) {
     r.pair = { ...p, websites: p.websites.length ? p.websites : r.pair.websites, socials: p.socials.length ? p.socials : r.pair.socials };
@@ -260,7 +268,6 @@ async function runScan(): Promise<void> {
   try {
     let pairs: TokenPair[] = [];
     const ch = cfg.chain || undefined;
-    syncFeed();
     if (cfg.mode === 'trending' || cfg.mode === 'new' || cfg.mode === 'launchpads') {
       pairs = await discover(cfg.mode, ch);
       noteCoins(pairs);
@@ -341,12 +348,6 @@ async function discover(mode: ScanMode, ch: string | undefined, track = true): P
   if (on('jupiter') && matchChain('solana'))
     jobs.push(['jupiter', async () => addHits(mode === 'trending' ? await jupTokens('toptrending', '1h', 50) : mode === 'new' ? await jupTokens('recent') : await both(jupTokens('recent'), jupTokens('toptrending', '1h', 100).then((hs) => hs.filter((h) => h.launchpad))))]);
   if (on('coingecko')) jobs.push(['coingecko', async () => addHits(await cgDiscover())]);
-  if (on('pumpportal') && matchChain('solana'))
-    jobs.push(['pumpportal', async () => {
-      const f = ensureFeed();
-      if (!f.status.connected && !f.launches.size) throw new Error(f.status.error ?? 'connecting…');
-      return addHits(pumpHits(f.list().slice(0, 80), await sol));
-    }]);
   if (on('zora') && matchChain('base')) jobs.push(['zora', async () => addHits(await zoraNew())]);
   if (on('coinranking')) jobs.push(['coinranking', async () => addHits((await coinrankingLists(crListsOf(cfg.crLists))).filter((h) => matchChain(h.chainId)))]);
   // DEXTools only with the user's own key (paid API); without one the source is skipped, not failed.
@@ -378,66 +379,12 @@ function feedDots(): string {
   if (cfg.mode !== srcRunMode || !(cfg.mode === 'trending' || cfg.mode === 'new' || cfg.mode === 'launchpads')) return '';
   const items = [...srcRun].map(([id, s]) => {
     const d = sourceDef(id);
-    const live = id === 'pumpportal' && feed?.status.connected;
-    const ok = s.ok || !!live;
-    const n = live && feed ? Math.max(s.n, feed.launches.size) : s.n;
-    const tip = `${d.label}: ${ok ? `${n} tokens${live ? ' · live socket connected' : ''}` : s.error ?? 'failed'} (${d.host})`;
-    return `<span class="cn-dot ${ok ? 'ok' : 'bad'}" title="${esc(tip)}">${esc(d.label)}${live ? ' live' : ''}${ok ? ` ${n}` : ''}</span>`;
+    const ok = s.ok;
+    const tip = `${d.label}: ${ok ? `${s.n} tokens` : s.error ?? 'failed'} (${d.host})`;
+    return `<span class="cn-dot ${ok ? 'ok' : 'bad'}" title="${esc(tip)}">${esc(d.label)}${ok ? ` ${s.n}` : ''}</span>`;
   });
   if (cfg.mode === 'trending' && sourceOn('dextools', cfg.src) && !dextoolsKey()) items.push(`<span class="cn-dot" title="DEXTools needs your own API key: Coin → Settings → API keys">DEXTools · add key</span>`);
   return items.length ? `<span class="cn-dots" data-feeds><small class="cn-mut">Feeds:</small>${items.join('')}</span>` : '';
-}
-
-// ── pump.fun live socket (PumpPortal): runs only while a scanner window shows the Launchpads mode ──
-
-let feed: PumpPortalFeed | undefined;
-let feedT = 0;
-function ensureFeed(): PumpPortalFeed {
-  feed ??= new PumpPortalFeed(
-    (u) => new WebSocket(u) as unknown as SocketLike,
-    (k) => {
-      const st = feed?.status;
-      if (st) hostStatus.set('pumpportal.fun', { host: 'pumpportal.fun', ok: st.ok || st.connected, status: st.connected ? 101 : 0, ms: 0, at: st.at || Date.now(), error: st.error });
-      if (k === 'status') schedule();
-      else liveLaunch();
-    },
-  );
-  feed.start();
-  return feed;
-}
-function syncFeed(): void {
-  const want = cfg.mode === 'launchpads' && sourceOn('pumpportal', cfg.src) && matchChain('solana') && [...views].some((v) => v.kind === 'scanner' && v.body.isConnected);
-  if (want) ensureFeed();
-  else if (feed?.active) {
-    feed.stop();
-    clearTimeout(feedT);
-    feedT = 0;
-  }
-}
-/** New launches / migrations from the socket go straight into the table (throttled; no automatic deep scan). */
-function liveLaunch(): void {
-  if (feedT) return;
-  feedT = window.setTimeout(() => {
-    feedT = 0;
-    if (!feed || cfg.mode !== 'launchpads' || loading) return;
-    const hs = pumpHits(feed.list().slice(0, 60), solPx);
-    const known = new Set(order);
-    const fresh = hs.filter((h) => !known.has(scanKey(h.chainId, h.address)));
-    for (const h of hs) {
-      const r = rows.get(scanKey(h.chainId, h.address));
-      if (!r || !h.curve?.complete || r.pair.curve?.complete) continue;
-      r.pair = { ...r.pair, curve: { ...h.curve, migratedTo: r.pair.curve?.migratedTo ?? h.curve.migratedTo } };
-      r.ver++;
-    }
-    if (fresh.length) {
-      const origins = new Map<string, Set<string>>();
-      noteOrigins(origins, 'pump.fun', fresh);
-      const keys = mergeHits([], fresh, origins, solPx).map((p) => upsert(p).key);
-      order = [...keys, ...order.filter((k) => !keys.includes(k))].slice(0, 200);
-      status = `${order.length} tokens · ${fresh.length} new pump.fun launch${fresh.length > 1 ? 'es' : ''} just now (live)`;
-    }
-    schedule();
-  }, 1500);
 }
 
 function dedupeRefs(refs: TokenRef[]): TokenRef[] {
@@ -659,6 +606,8 @@ function scannerShell(v: View) {
     .map(([k, l]) => `<option value="${k}"${cfg.lpView === k ? ' selected' : ''}>${l}</option>`)
     .join('')}</select>
   <label class="cn-chk"><input type="checkbox" data-k="safeOnly"${cfg.safeOnly ? ' checked' : ''}>Safe only</label>
+  <label class="cn-chk" title="Only coins the 3X Hunter rates 3X watch or Building"><input type="checkbox" data-k="huntOnly"${cfg.huntOnly ? ' checked' : ''}>🎯 3X only</label>
+  <label class="cn-chk" title="Notify when a coin with a clean safety scan enters 3X watch (once per coin per 2 h)"><input type="checkbox" data-k="huntAlert"${cfg.huntAlert ? ' checked' : ''}>3X alerts</label>
   <label class="cn-chk" title="Refresh every ${cfg.autoSec}s while this window is open"><input type="checkbox" data-k="auto"${cfg.auto ? ' checked' : ''}>Auto</label>
   <button class="cn-mini" data-act="sources" title="Switch discovery sources on / off (Coin settings)">⚙ Sources</button>
   <button class="cn-go" data-act="scan">Scan</button>
@@ -691,7 +640,40 @@ ${STATUS}
 </div>`;
 }
 
+// ── 3X Hunter (coin/hunter.ts): velocity across rescans + breadth + radar on top of the pump score ──
+
+const huntTape = new HuntTape();
+const huntCache = new Map<string, { ver: number; scanAt: number; radar?: number; h: HuntScore }>();
+function huntOf(r: Row, s: Scored): HuntScore {
+  const radar = radarScoreOf(r.pair.chainId, r.pair.address);
+  const scanAt = r.scan?.at ?? 0;
+  const c = huntCache.get(r.key);
+  if (c && c.ver === r.ver && c.scanAt === scanAt && c.radar === radar) return c.h;
+  const h = huntScore({ pair: r.pair, snaps: huntTape.get(r.key), candles: r.candlesTf === '1h' || r.candlesTf === 'hour' ? r.candles : undefined, sec: r.scan?.security, safety: r.scan ? { verdict: s.safety.verdict, gates: s.safety.gates } : undefined, radar });
+  huntCache.set(r.key, { ver: r.ver, scanAt, radar, h });
+  if (huntCache.size > 1000) huntCache.delete(huntCache.keys().next().value as string);
+  return h;
+}
+const huntAlerted = new Map<string, number>();
+/** A coin with a clean safety scan that enters "3X watch" → one notification per coin per 2 hours. */
+function huntAlert(r: Row, s: Scored, h: HuntScore): void {
+  if (!cfg.huntAlert || h.tier !== '3x-watch' || s.safety.verdict !== 'safe') return;
+  const now = Date.now();
+  if (now - (huntAlerted.get(r.key) ?? 0) < 2 * 3_600_000) return;
+  huntAlerted.set(r.key, now);
+  const p = r.pair;
+  const body = `${p.symbol} (${chainOf(p.chainId).label}) · cap ${usd(p.mcap || p.fdv)} · liq ${usd(p.liquidityUsd)} — ${huntText(h)}`;
+  try {
+    notifyOut({ kind: 'strategy', source: 'Coin 3X hunter', title: `3X watch · ${p.symbol} ${h.score}/100`, body, status: 'ALERT', symbol: p.symbol, ts: now, dedupeKey: `hunt:${r.key}:${Math.floor(now / 7_200_000)}` });
+  } catch {
+    /* outbox unavailable */
+  }
+  fire('trademax:coin-hunt-alert', { chainId: p.chainId, address: p.address, symbol: p.symbol, score: h.score, text: body });
+}
+const huntCell = (h: HuntScore) => `<span class="cn-hunt cn-hunt-${h.tier}" title="${esc(huntText(h))}"><b>${h.score}</b><small>${HUNT_TIER_TEXT[h.tier]}${h.velocity ? ` · ×${(Math.round(h.velocity.mcapX * 100) / 100).toFixed(2)}` : ''}</small></span>`;
+
 const SORTS: Record<string, (s: Scored) => number | string> = {
+  hunt: (s) => huntCache.get(scanKey(s.pair.chainId, s.pair.address))?.h.score ?? -1,
   sym: (s) => s.pair.symbol.toLowerCase(),
   price: (s) => s.pair.priceUsd,
   m5: (s) => s.pair.chg.m5,
@@ -784,7 +766,9 @@ function paint(v: View) {
     const tw = v.body.querySelector<HTMLElement>('.cn-tablewrap');
     if (tw) {
       let list = scored;
+      for (const x of list) huntAlert(x.r, x.s, huntOf(x.r, x.s));
       if (cfg.safeOnly) list = list.filter((x) => x.s.safety.verdict === 'safe');
+      if (cfg.huntOnly) list = list.filter((x) => { const tr = huntOf(x.r, x.s).tier; return tr === '3x-watch' || tr === 'building'; });
       if (lpOn && cfg.lpView !== 'all') list = list.filter((x) => (cfg.lpView === 'migrated' ? !!x.r.pair.curve?.complete : !!x.r.pair.curve && !x.r.pair.curve.complete));
       const f = SORTS[cfg.sortK] ?? SORTS.vol;
       list = [...list].sort((a, b) => {
@@ -805,7 +789,7 @@ function paint(v: View) {
       const rm = reduced();
       const th = (k: string, t: string, title = '') => `<th data-sort="${k}" class="${cfg.sortK === k ? (cfg.sortDir > 0 ? 'asc' : 'desc') : ''}"${title ? ` title="${esc(title)}"` : ''}>${t}</th>`;
       const html = list.length
-        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age', 'Pair age')}${th('price', 'Price', 'Price in USD (DexScreener); flashes green / red when it moves')}${th('m5', '5m', 'Price change, 5 minutes')}${th('h1', '1h', 'Price change, 1 hour')}${th('h6', '6h', 'Price change, 6 hours')}${th('h24', '24h', 'Price change, 24 hours')}<th title="Price path rebuilt from the 5m / 1h / 6h / 24h changes">24h path</th>${th('liq', 'Liquidity', 'Pool liquidity in USD')}${th('vol', 'Vol 24h', '24h volume in USD')}${th('fdv', 'FDV', 'Fully diluted valuation (market cap when FDV is missing)')}${th('tx', 'Buys / sells', '24h transactions')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum', 'Short-term momentum score 0–100 (a screen, not a forecast)')}${th('hold', 'Hold', 'Longer-hold quality score 0–100 (a screen, not advice)')}${th('social', 'Social', 'Social presence score 0–100 from listed links')}<th>Screen</th></tr></thead><tbody>${moving
+        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age', 'Pair age')}${th('price', 'Price', 'Price in USD (DexScreener); flashes green / red when it moves')}${th('m5', '5m', 'Price change, 5 minutes')}${th('h1', '1h', 'Price change, 1 hour')}${th('h6', '6h', 'Price change, 6 hours')}${th('h24', '24h', 'Price change, 24 hours')}<th title="Price path rebuilt from the 5m / 1h / 6h / 24h changes">24h path</th>${th('liq', 'Liquidity', 'Pool liquidity in USD')}${th('vol', 'Vol 24h', '24h volume in USD')}${th('fdv', 'FDV', 'Fully diluted valuation (market cap when FDV is missing)')}${th('tx', 'Buys / sells', '24h transactions')}${th('hunt', '3X', '3X Hunter 0–100: pump-score setup + market cap / liquidity / buyer growth across rescans + source breadth + radar, minus "already ran". Rescan (or Auto) to build the growth reading. A ranking screen, not a forecast.')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum', 'Short-term momentum score 0–100 (a screen, not a forecast)')}${th('hold', 'Hold', 'Longer-hold quality score 0–100 (a screen, not advice)')}${th('social', 'Social', 'Social presence score 0–100 from listed links')}<th>Screen</th></tr></thead><tbody>${moving
             .map(({ r, s, m }, i) => {
               const p = r.pair;
               const b = p.buys.h24;
@@ -814,7 +798,7 @@ function paint(v: View) {
               const entering = !rm && m.newAge < delay + MS.enter;
               const flash = !rm && m.priceAge < MS.flash;
               const drawing = !rm && m.newAge < delay + MS.draw;
-              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(dexLabel(p))}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small>${lpTags(p)}</span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
+              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(dexLabel(p))}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small>${lpTags(p)}</span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${huntCell(huntOf(r, s))}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
             })
             .join('')}</tbody></table>`
         : loading
@@ -979,7 +963,6 @@ const HOSTS: Array<[string, string]> = [
 const DISC_HOSTS: Array<[string, string]> = [
   ['lite-api.jup.ag', 'Jupiter'],
   ['api.coingecko.com', 'CoinGecko'],
-  ['pumpportal.fun', 'pump.fun (PumpPortal socket)'],
   ['api-sdk.zora.engineering', 'Zora'],
   ['www.clanker.world', 'Clanker (via app proxy)'],
 ];
@@ -1565,6 +1548,8 @@ function wire(v: View): () => void {
     if (k === 'chain') cfg.chain = t.value;
     else if (k === 'minLiq') cfg.minLiq = Number(t.value) || 0;
     else if (k === 'safeOnly') cfg.safeOnly = t.checked;
+    else if (k === 'huntOnly') cfg.huntOnly = t.checked;
+    else if (k === 'huntAlert') cfg.huntAlert = t.checked;
     else if (k === 'lpView') cfg.lpView = (['all', 'curve', 'migrated'].includes(t.value) ? t.value : 'all') as LpView;
     else if (k === 'auto') cfg.auto = t.checked;
     else if (k === 'codeFile') {
@@ -1602,7 +1587,6 @@ function wire(v: View): () => void {
 
 let timer = 0;
 function syncTimer() {
-  syncFeed();
   const want = cfg.auto && [...views].some((v) => v.kind === 'scanner' && v.body.isConnected);
   if (want && !timer) timer = window.setInterval(() => void runScan(), Math.max(30, cfg.autoSec) * 1000);
   else if (!want && timer) {
@@ -1683,7 +1667,7 @@ ${member ? '<p class="cn-mut">Set up by the admin.</p>' : `<p class="cn-mut">Eac
       const s = hostStatus.get(h);
       return `<tr><td>${esc(n)}</td><td>${s ? (s.ok ? `<span class="cn-up">✔ OK</span> ${s.ms} ms` : `<span class="cn-dn">✖ ${esc(s.error ?? 'error')}</span>`) : '<span class="cn-mut">not called yet</span>'}</td><td class="cn-mut">${esc(h)}</td></tr>`;
     }).join('')}</table>
-<p class="cn-mut">With a key: DEXTools (audit), Birdeye (security / overview), Bitquery (GraphQL trader counts). Keyless: DexScreener (pairs, profiles, boosts, community takeovers), GeckoTerminal (trending / new pools, four.meme pools, OHLCV), Jupiter (Solana token lists with launchpad + organic score), CoinGecko (trending + meme markets), pump.fun live launches (PumpPortal socket), Zora and Clanker (Base launchpads), GoPlus Security (EVM, Solana, Tron), honeypot.is (buy / sell simulation on Ethereum, BSC, Base), RugCheck (Solana), Sourcify (verified source). All are called directly from the app.</p>
+<p class="cn-mut">With a key: DEXTools (audit), Birdeye (security / overview), Bitquery (GraphQL trader counts). Keyless: DexScreener (pairs, profiles, boosts, community takeovers), GeckoTerminal (trending / new pools, four.meme pools, OHLCV), Jupiter (Solana token lists with launchpad + organic score), CoinGecko (trending + meme markets), Zora and Clanker (Base launchpads), GoPlus Security (EVM, Solana, Tron), honeypot.is (buy / sell simulation on Ethereum, BSC, Base), RugCheck (Solana), Sourcify (verified source). All are called directly from the app.</p>
 ${NOTE}</div>`;
   };
   render();
@@ -1719,7 +1703,6 @@ ${NOTE}</div>`;
     if (t.dataset.src) {
       cfg.src[t.dataset.src as SourceId] = t.checked;
       saveCfg();
-      syncFeed();
       return;
     }
     if (t.dataset.k === 'deepN') cfg.deepN = Math.max(0, Math.min(100, Number(t.value) || 0));
@@ -1801,6 +1784,11 @@ const CSS = `
 .cn-meter b{font-weight:600;min-width:20px;text-align:right}
 .cn-imb{display:block;height:3px;background:rgba(239,83,80,.6);border-radius:2px;margin-top:2px}.cn-imb i{display:block;height:3px;background:#26a69a;border-radius:2px}
 .cn-lbl{font-size:10.5px;opacity:.85}
+.cn-hunt{display:inline-flex;flex-direction:column;align-items:center;min-width:44px;padding:1px 5px;border-radius:5px;line-height:1.15;background:rgba(127,127,127,.12)}
+.cn-hunt b{font-size:12px}.cn-hunt small{font-size:9.5px;opacity:.85;white-space:nowrap}
+.cn-hunt-3x-watch{background:rgba(38,166,154,.22);color:#26a69a;box-shadow:inset 0 0 0 1px rgba(38,166,154,.55)}
+.cn-hunt-building{background:rgba(255,179,0,.16);color:#ffb300}
+.cn-hunt-blocked{background:rgba(239,83,80,.14);color:#ef5350}
 .cn-empty,.cn-pad{padding:8px}
 .cn-li{position:relative;will-change:auto}
 .cn-drawer{width:min(560px,48%);flex:none;overflow:hidden;display:flex;flex-direction:column;border-radius:10px;border:1px solid rgba(255,255,255,.1);background:linear-gradient(160deg,rgba(30,36,44,.92),rgba(18,22,28,.92));backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(0,0,0,.35)}
@@ -1949,7 +1937,6 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
   { id: 'cnrFind', cap: 'Find', big: [{ l: 'Scanner', i: '🪙', coin: 'scanner', tip: 'DEX token scanner on every chain: search, safety, momentum and hold scores' }], small: [
     { l: 'Trending', i: '🔥', coin: 'trending', tip: 'Trending tokens (DexScreener boosts + GeckoTerminal trending pools)' },
     { l: 'New pairs', i: '✨', coin: 'new', tip: 'Newest token profiles and pools' },
-    { l: 'pump.fun', i: '🎉', coin: 'launchpads', tip: 'Launchpads: live pump.fun launches and migrations, plus LaunchLab, Meteora DBC, four.meme, Clanker and Zora tokens (extremely high risk)' },
     { l: 'Watchlist', i: '★', coin: 'watchlist', tip: 'Your starred tokens' },
   ] },
   { id: 'cnrSafety', cap: 'Safety', big: [{ l: 'Token check', i: '🛡', coin: 'check', tip: 'Deep anti-honeypot check: simulation, taxes, owner powers, LP, holders, verified code' }], small: [

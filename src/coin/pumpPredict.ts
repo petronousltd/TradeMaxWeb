@@ -714,6 +714,8 @@ export interface PumpPrediction {
   qual: QualPart[];
   qualValidated: boolean;
   blocked?: string;
+  /** Features outside the model's training range (|z| > OOD_Z): the logit used them clamped, confidence is low. */
+  ood?: string[];
   confidence: {
     level: 'low' | 'medium' | 'high';
     /** Out-of-sample test rows behind the model's accuracy numbers. */
@@ -741,6 +743,23 @@ export interface PredictInput {
   now?: number;
 }
 
+/** A feature this many training standard deviations away is out of distribution (the fit never saw such a token). */
+export const OOD_Z = 4;
+/** Clamp each feature to ±3 training SDs and name the ones that were beyond OOD_Z (e.g. a 12-hour-old coin vs a model
+ * trained on two-week-old pools). Keeps a young coin from being pushed into the top bucket by extrapolation alone. */
+export function oodClamp(m: Pick<LogReg, 'mean' | 'std'>, x: readonly number[]): { x: number[]; ood: number[] } {
+  const ood: number[] = [];
+  const out = x.map((v, j) => {
+    const sd = m.std[j] > 0 ? m.std[j] : 1;
+    const z = (v - m.mean[j]) / sd;
+    if (Math.abs(z) > OOD_Z) ood.push(j);
+    return Math.abs(z) > 3 ? m.mean[j] + Math.sign(z) * 3 * sd : v;
+  });
+  return { x: out, ood };
+}
+/** A fit that diverged (huge intercept / non-finite weights) is not used. */
+export const usableFit = (m: Pick<LogReg, 'w' | 'b'>) => fin(m.b) && Math.abs(m.b) < 50 && m.w.every((w) => fin(w) && Math.abs(w) < 50);
+
 function bucketOf(bins: readonly CalBin[], p: number): CalBin | undefined {
   if (!bins.length) return undefined;
   return bins.find((b) => p <= b.hi) ?? bins[bins.length - 1];
@@ -749,11 +768,14 @@ function bucketOf(bins: readonly CalBin[], p: number): CalBin | undefined {
 /** P(≥2×), P(≥3×) within the model's horizon. Pure. Returns undefined when there is not enough candle history. */
 export function predict(input: PredictInput, model: QuantModel, weights: QualWeights = PRIOR_WEIGHTS, validatedQual = false): PumpPrediction | undefined {
   const c = input.candles;
-  const x = input.x ?? (c && c.length > WARMUP ? quantFeaturesAt(c, c.length - 1, input.createdAt) : undefined);
-  if (!x) return undefined;
+  const x0 = input.x ?? (c && c.length > WARMUP ? quantFeaturesAt(c, c.length - 1, input.createdAt) : undefined);
+  if (!x0) return undefined;
+  const { x, ood } = oodClamp(model.m2, x0);
   const q = input.qual ? { ...input.qual, radar: input.radar ?? input.qual.radar } : input.radar !== undefined ? { radar: input.radar } : undefined;
   const l2 = logRegLogit(model.m2, x);
-  const l3 = logRegLogit(model.m3, x);
+  const ok3 = usableFit(model.m3);
+  // A diverged 3× fit falls back to the 2× score scaled by the ratio of base rates.
+  const l3 = ok3 ? logRegLogit(model.m3, x) : logit(Math.min(0.999, sigmoid(l2) * (fin(model.eval3.baseRate) && model.eval2.baseRate > 0 ? model.eval3.baseRate / model.eval2.baseRate : 0.5)));
   const adj = qualAdjust(q, weights);
   // Calibrate on the walk-forward reliability table: the probability shown is what past, unseen tokens with a
   // similar score actually did (bin hit rate, shrunk toward the base rate by 20 pseudo-observations).
@@ -779,7 +801,7 @@ export function predict(input: PredictInput, model: QuantModel, weights: QualWei
   // high needs: big OOS sample, AUC ≥ 0.7, every fold ≥ 0.6, Brier better than the base rate; low: small / weak.
   const foldsOk = e2.folds.length > 0 && e2.folds.every((f) => !fin(f.auc) || f.auc >= 0.6);
   const level: PumpPrediction['confidence']['level'] =
-    e2.n < 300 || !(e2.auc >= 0.65) || (bucket?.n ?? 0) < 30 || e2.pos < 20 ? 'low' : e2.n >= 2000 && e2.auc >= 0.7 && foldsOk && e2.brier < e2.brierBase && (bucket?.n ?? 0) >= 100 ? 'high' : 'medium';
+    ood.length || !(e2.brier < e2.brierBase) || e2.n < 300 || !(e2.auc >= 0.65) || (bucket?.n ?? 0) < 30 || e2.pos < 20 ? 'low' : e2.n >= 2000 && e2.auc >= 0.7 && foldsOk && e2.brier < e2.brierBase && (bucket?.n ?? 0) >= 100 ? 'high' : 'medium';
   return {
     pump2x: p2,
     pump3x: p3,
@@ -790,17 +812,18 @@ export function predict(input: PredictInput, model: QuantModel, weights: QualWei
     qual: adj.parts,
     qualValidated: validatedQual,
     blocked: adj.blocked,
+    ...(ood.length ? { ood: ood.map((j) => QUANT_FEATURES[j].label) } : {}),
     confidence: {
       level,
       testN: e2.n,
       auc2: e2.auc,
       auc3: model.eval3.auc,
       bucket,
-      note: `Out-of-sample AUC ${fin(e2.auc) ? e2.auc.toFixed(2) : '—'} on ${e2.n} later rows; tokens scored like this one hit ≥2× ${bucket ? `${(bucket.hitRate * 100).toFixed(0)}% of the time (N = ${bucket.n})` : '— (no bucket)'}. Qualitative adjustment ${validatedQual ? 'refit from the ledger' : 'not yet validated'}.`,
+      note: `Out-of-sample AUC ${fin(e2.auc) ? e2.auc.toFixed(2) : '—'} on ${e2.n} later rows; tokens scored like this one hit ≥2× ${bucket ? `${(bucket.hitRate * 100).toFixed(0)}% of the time (N = ${bucket.n})` : '— (no bucket)'}. Qualitative adjustment ${validatedQual ? 'refit from the ledger' : 'not yet validated'}.${ood.length ? ` Outside the training range (${ood.map((j) => QUANT_FEATURES[j].label).join(', ')}): the model never saw a token like this, so treat the number as a rough guess.` : ''}${!(e2.brier < e2.brierBase) ? ' Its probabilities are not better calibrated than the base rate.' : ''}${ok3 ? '' : ' The 3× fit diverged; 3× is scaled from the 2× model.'}`,
     },
     topDrivers: drivers.filter((d) => Math.abs(d.logOdds) > 0.02).slice(0, 6),
     earlyRadarScore: input.radar ?? input.qual?.radar,
-    features: x,
+    features: x0,
     qualVec: q ? qualVector(q) : QUAL_RULES.map(() => 0),
     at: input.now ?? Date.now(),
   };
@@ -816,6 +839,8 @@ export const REFIT_MIN_N = 200;
 export const REFIT_MIN_POS = 15;
 
 export interface LedgerEntry {
+  /** Resolution impossible: the candles available no longer cover the prediction window (never counted). */
+  uncovered?: boolean;
   id: string;
   chainId: string;
   address: string;
@@ -913,7 +938,7 @@ export class PumpLedger {
   }
   /** Open entries whose horizon has elapsed. */
   due(now = Date.now()): LedgerEntry[] {
-    return this.state.entries.filter((e) => !e.outcome && e.t + e.horizonH * H_MS <= now);
+    return this.state.entries.filter((e) => !e.outcome && !e.uncovered && e.t + e.horizonH * H_MS <= now);
   }
   /**
    * Resolve an entry from candles: peak over bars that START strictly after the prediction time and no later than
@@ -923,6 +948,13 @@ export class PumpLedger {
     const e = this.state.entries.find((x) => x.id === id);
     if (!e || e.outcome || e.t + e.horizonH * H_MS > now) return undefined;
     const end = e.t + e.horizonH * H_MS;
+    // The candles fetched late may no longer reach back to the prediction: that is missing data, not a miss
+    // (scoring it as a miss would bias the refit). A pool with bars around the window but none in it is dead → miss.
+    if (!candles.length || candles[0].t > e.t + H_MS) {
+      e.uncovered = true;
+      this.save();
+      return undefined;
+    }
     const win = candles.filter((c) => c.t > e.t && c.t <= end);
     const pk = win.reduce((m, c) => Math.max(m, peakOn === 'high' ? c.h : c.c), 0);
     const peak = pk > 0 ? pk / e.price0 : 0;

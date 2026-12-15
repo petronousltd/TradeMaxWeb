@@ -259,7 +259,20 @@ describe('prediction ledger', () => {
     const c = walk(100, 10);
     const t0 = c[c.length - 1].t;
     const e = L.log({ chainId: 'base', address: '0xabc', pool: '0xp', price: 2 }, predict({ candles: c, now: t0 }, m)!)!;
-    expect(L.resolve(e.id, [], t0 + 7 * H)!.outcome).toMatchObject({ hit2: false, peak: 0, bars: 0 });
+    // Bars up to the prediction, none after it: the pool died → a miss.
+    expect(L.resolve(e.id, c, t0 + 7 * H)!.outcome).toMatchObject({ hit2: false, peak: 0, bars: 0 });
+  });
+  it("candles that no longer reach back to the prediction are missing data, not a miss", () => {
+    const m = model();
+    const L = new PumpLedger();
+    const c = walk(100, 10);
+    const t0 = c[c.length - 1].t;
+    const e = L.log({ chainId: "base", address: "0xabc", pool: "0xp", price: 2 }, predict({ candles: c, now: t0 }, m)!)!;
+    const later = walk(50, 11).map((b, i) => ({ ...b, t: t0 + 30 * H + i * H }));
+    expect(L.resolve(e.id, later, t0 + 90 * H)).toBeUndefined();
+    expect(L.resolve(e.id, [], t0 + 90 * H)).toBeUndefined();
+    expect(L.resolved()).toHaveLength(0);
+    expect(L.due(t0 + 90 * H).map((x) => x.id)).not.toContain(e.id);
   });
   it('refits qualitative weights once N is large enough', () => {
     const m = model();

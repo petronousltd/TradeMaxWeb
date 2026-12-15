@@ -1,13 +1,7 @@
 /**
- * pump.fun (Solana meme-coin launchpad) for the Coin scanner: PumpPortal data-socket parsing, bonding-curve maths and
- * launchpad naming. Pure logic plus a small reconnecting socket client with an injectable WebSocket (testable).
- *
- * Source facts (verified live 2026-12-14 from Node with `Origin: https://example.com`):
- *  - wss://pumpportal.fun/api/data accepts a foreign Origin; {"method":"subscribeNewToken"} and
- *    {"method":"subscribeMigration"} are free without a key; {"method":"subscribeTokenTrade"} needs a funded API key
- *    (answers "only available when connecting with an API key funded with at least 0.02 SOL") so it is not used.
- *  - pump.fun's own frontend API (frontend-api-v3.pump.fun) answers 403 "Not allowed by CORS" to a foreign Origin and
- *    404 without one, so it is not used.
+ * Launchpad helpers for the Coin scanner: pump.fun-style bonding-curve maths (progress / completion market cap) and
+ * launchpad / venue naming for tokens that Jupiter, GeckoTerminal or DexScreener report as still on a curve or migrated.
+ * (The live pump.fun launch socket was removed: launchpad coins come from the other sources.)
  *
  * Bonding curve (pump.fun's standard curve, constant product, fees ignored): virtual reserves start at 30 SOL and
  * 1,073,000,000 tokens; 793,100,000 tokens are sold along the curve, then it completes and the token migrates
@@ -15,7 +9,6 @@
  */
 import type { TokenPair } from './parsers';
 
-export const PUMPPORTAL_WS = 'wss://pumpportal.fun/api/data';
 const V_TOKENS0 = 1_073_000_000;
 const V_SOL0 = 30;
 const CURVE_TOKENS = 793_100_000;
@@ -37,65 +30,6 @@ export function curveProgressFromMcapSol(mcapSol: number): number | undefined {
 /** Market cap in SOL at which the curve completes (≈ 411 SOL). */
 export const CURVE_DONE_MCAP_SOL = (K / (V_TOKENS0 - CURVE_TOKENS) ** 2) * SUPPLY;
 
-export interface PumpLaunch {
-  mint: string;
-  name: string;
-  symbol: string;
-  creator: string;
-  /** Metadata URI (IPFS / worker JSON); not fetched by the scanner. */
-  uri?: string;
-  /** Date.now() when the create (or migrate) event arrived. */
-  seenAt: number;
-  marketCapSol?: number;
-  progress?: number;
-  initialBuySol?: number;
-  /** Set when a migration event arrived for this mint. */
-  migratedAt?: number;
-  migratedPool?: string;
-}
-
-export type PumpMsg = { kind: 'create'; launch: PumpLaunch } | { kind: 'migrate'; mint: string; pool?: string } | { kind: 'ack'; text: string } | { kind: 'other' };
-
-const o = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
-const s = (v: unknown) => (typeof v === 'string' ? v : '');
-const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : undefined);
-const isMint = (m: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(m);
-
-/** One PumpPortal message (string or parsed JSON). Total: anything unexpected is { kind: 'other' }. */
-export function parsePumpPortal(raw: unknown, now = Date.now()): PumpMsg {
-  let v = raw;
-  if (typeof raw === 'string') {
-    try {
-      v = JSON.parse(raw);
-    } catch {
-      return { kind: 'other' };
-    }
-  }
-  const m = o(v);
-  if (!m) return { kind: 'other' };
-  if (typeof m.message === 'string' && !m.mint) return { kind: 'ack', text: m.message };
-  const mint = s(m.mint);
-  if (!isMint(mint)) return { kind: 'other' };
-  const tx = s(m.txType).toLowerCase();
-  if (tx === 'migrate' || tx === 'migration' || s(m.method).toLowerCase() === 'migrate') return { kind: 'migrate', mint, pool: s(m.pool) || undefined };
-  if (tx !== 'create') return { kind: 'other' };
-  const vTok = n(m.vTokensInBondingCurve);
-  const launch: PumpLaunch = {
-    mint,
-    name: s(m.name).slice(0, 80) || mint.slice(0, 6),
-    symbol: s(m.symbol).slice(0, 24) || '?',
-    creator: s(m.traderPublicKey),
-    seenAt: now,
-  };
-  if (s(m.uri)) launch.uri = s(m.uri);
-  const mc = n(m.marketCapSol);
-  if (mc !== undefined) launch.marketCapSol = mc;
-  const pr = vTok !== undefined ? curveProgressFromVTokens(vTok) : mc !== undefined ? curveProgressFromMcapSol(mc) : undefined;
-  if (pr !== undefined) launch.progress = pr;
-  const ib = n(m.solAmount);
-  if (ib !== undefined) launch.initialBuySol = ib;
-  return { kind: 'create', launch };
-}
 
 // ── Launchpad naming ───────────────────────────────────────────────────────
 
@@ -172,120 +106,4 @@ export function curveText(c: TokenPair['curve'] | undefined): string {
   if (!c) return '';
   if (c.complete) return `migrated${c.migratedTo ? ` → ${c.migratedTo}` : ''}`;
   return `on curve${c.progress !== undefined ? ` ${Math.round(c.progress)}%` : ''}`;
-}
-
-// ── Reconnecting PumpPortal client ────────────────────────────────────────
-
-export interface SocketLike {
-  send(data: string): void;
-  close(): void;
-  onopen: ((ev: unknown) => void) | null;
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  onclose: ((ev: unknown) => void) | null;
-  onerror: ((ev: unknown) => void) | null;
-}
-
-/** Reconnect delay after `attempt` consecutive failures: 1 s, 2 s, 4 s … capped at 60 s. */
-export const backoffMs = (attempt: number) => Math.min(60_000, 1000 * 2 ** Math.max(0, attempt));
-
-/**
- * Live pump.fun launches and migrations from PumpPortal's free data socket. Keeps the newest `cap` launches (by mint).
- * start() / stop() are idempotent; stop() closes the socket and cancels any pending reconnect.
- */
-export class PumpPortalFeed {
-  readonly launches = new Map<string, PumpLaunch>();
-  status: { ok: boolean; at: number; error?: string; connected: boolean } = { ok: false, at: 0, connected: false };
-  private ws: SocketLike | undefined;
-  private attempt = 0;
-  private retry: ReturnType<typeof setTimeout> | undefined;
-  private running = false;
-  constructor(
-    private readonly open: (url: string) => SocketLike,
-    private readonly onChange: (kind: 'create' | 'migrate' | 'status') => void,
-    private readonly cap = 300,
-  ) {}
-  get active(): boolean {
-    return this.running;
-  }
-  start(): void {
-    if (this.running) return;
-    this.running = true;
-    this.connect();
-  }
-  stop(): void {
-    this.running = false;
-    if (this.retry) clearTimeout(this.retry);
-    this.retry = undefined;
-    const ws = this.ws;
-    this.ws = undefined;
-    if (ws) {
-      ws.onclose = ws.onerror = ws.onmessage = ws.onopen = null;
-      try {
-        ws.close();
-      } catch {
-        /* already closed */
-      }
-    }
-    this.status = { ...this.status, connected: false };
-  }
-  /** Newest first. */
-  list(): PumpLaunch[] {
-    return [...this.launches.values()].sort((a, b) => b.seenAt - a.seenAt);
-  }
-  /** Feed one message (also used by tests). */
-  handle(raw: unknown, now = Date.now()): void {
-    const m = parsePumpPortal(raw, now);
-    if (m.kind === 'create') {
-      const old = this.launches.get(m.launch.mint);
-      this.launches.set(m.launch.mint, old?.migratedAt ? { ...m.launch, migratedAt: old.migratedAt, migratedPool: old.migratedPool } : m.launch);
-      this.trim();
-      this.onChange('create');
-    } else if (m.kind === 'migrate') {
-      const old = this.launches.get(m.mint);
-      this.launches.set(m.mint, { ...(old ?? { mint: m.mint, name: '', symbol: '', creator: '', seenAt: now }), migratedAt: now, migratedPool: m.pool });
-      this.trim();
-      this.onChange('migrate');
-    }
-  }
-  private trim() {
-    if (this.launches.size <= this.cap) return;
-    const drop = this.list().slice(this.cap);
-    for (const l of drop) this.launches.delete(l.mint);
-  }
-  private connect() {
-    if (!this.running) return;
-    let ws: SocketLike;
-    try {
-      ws = this.open(PUMPPORTAL_WS);
-    } catch (e) {
-      this.fail(e instanceof Error ? e.message : String(e));
-      return;
-    }
-    this.ws = ws;
-    ws.onopen = () => {
-      this.attempt = 0;
-      this.status = { ok: true, at: Date.now(), connected: true };
-      ws.send(JSON.stringify({ method: 'subscribeNewToken' }));
-      ws.send(JSON.stringify({ method: 'subscribeMigration' }));
-      this.onChange('status');
-    };
-    ws.onmessage = (ev) => this.handle(ev.data);
-    ws.onerror = () => {
-      this.status = { ...this.status, ok: false, error: 'socket error', at: Date.now() };
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = undefined;
-      this.fail(this.status.error ?? 'closed');
-    };
-  }
-  private fail(error: string) {
-    this.status = { ok: false, at: Date.now(), error, connected: false };
-    this.onChange('status');
-    if (!this.running) return;
-    this.retry = setTimeout(() => {
-      this.retry = undefined;
-      this.connect();
-    }, backoffMs(this.attempt++));
-  }
 }

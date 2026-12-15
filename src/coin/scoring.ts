@@ -151,6 +151,9 @@ export function safetyScore({ pair, sec, code, evm }: SafetyInput): SafetyResult
     if (st > 20) gate(`Sell tax ${r1(st)}% (> 20%)`);
     if (bt > 20) add('High buy tax', -25, `Buy tax ${r1(bt)}%.`);
     if (st + bt > 0) add('Taxes', -clamp(Math.round(st + bt), 0, 30), `Buy ${r1(bt)}% · sell ${r1(st)}%.`);
+    // Missing data is not safe data: an unanswered field costs points instead of counting as 0 / clean.
+    if (evm && sec.sellTax === undefined && sec.simulationOk !== true) add('Sell tax unknown', -10, 'No provider measured the sell tax and no buy / sell simulation ran.');
+    if (pair.chainId === 'solana' && sec.mintable === undefined && sec.freezeAuthority === undefined) add('Authorities unknown', -15, 'No provider reported the mint / freeze authority.');
     if (sec.mintable && live) gate('Owner / mint authority can mint new supply');
     if (sec.blacklist && live) gate('Owner can blacklist wallets');
     if (sec.freezeAuthority) gate('Freeze authority can freeze holder accounts');
@@ -183,7 +186,7 @@ export function safetyScore({ pair, sec, code, evm }: SafetyInput): SafetyResult
       const t = sec.top10Pct;
       if (t > 50) add('Concentrated holders', -20, `Top 10 wallets hold ${r1(t)}%.`);
       else if (t > 30) add('Holder concentration', -10, `Top 10 wallets hold ${r1(t)}%.`);
-    }
+    } else add('Top holders unknown', -8, 'No provider reported the top-10 holder share.');
     if ((sec.creatorPct ?? 0) > 5) add('Creator holds a lot', -10, `Creator wallet holds ${r1(sec.creatorPct ?? 0)}%.`);
     if (sec.holderCount !== undefined && sec.holderCount < 100) add('Few holders', -10, `${sec.holderCount} holders.`);
     const danger = sec.risks.filter((r) => r.level === 'danger');

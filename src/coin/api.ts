@@ -165,6 +165,13 @@ export async function dexSearch(q: string): Promise<TokenPair[]> {
 }
 
 /** Pairs for up to 30 token addresses per call, grouped by chain. */
+/** Tokens dropped by DexScreener lookups that failed twice (shown on the scanner status so a gap is visible). */
+export let dexTokensDropped = 0;
+export const takeDexTokensDropped = () => {
+  const n = dexTokensDropped;
+  dexTokensDropped = 0;
+  return n;
+};
 export async function dexTokens(refs: ReadonlyArray<{ chainId: string; address: string }>): Promise<TokenPair[]> {
   const byChain = new Map<string, string[]>();
   for (const r of refs) {
@@ -179,7 +186,12 @@ export async function dexTokens(refs: ReadonlyArray<{ chainId: string; address: 
       jobs.push(
         getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(',')}`, MIN)
           .then(parseDexPairs)
-          .catch(() => []),
+          // One retry after a pause: a rate-limited chunk used to drop 30 coins silently.
+          .catch(() => new Promise<void>((r) => setTimeout(r, 1500)).then(() => getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(",")}`, MIN).then(parseDexPairs)))
+          .catch(() => {
+            dexTokensDropped += chunk.length;
+            return [] as TokenPair[];
+          }),
       );
     }
   }
@@ -340,7 +352,8 @@ const scans = new Map<string, DeepScan>();
 export const scanKey = (chainId: string, address: string) => `${chainId}:${address.toLowerCase()}`;
 export const cachedScan = (chainId: string, address: string): DeepScan | undefined => {
   const s = scans.get(scanKey(chainId, address));
-  return s && Date.now() - s.at < SEC_TTL ? s : undefined;
+  // A scan where a provider failed (rate limit, timeout) is only reused for a minute, so the retry can fill the gaps.
+  return s && Date.now() - s.at < (Object.keys(s.errors ?? {}).length ? MIN : SEC_TTL) ? s : undefined;
 };
 
 /** Drops a token's deep scan and every cached provider answer for it (Rescan). */
