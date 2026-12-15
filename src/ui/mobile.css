@@ -67,6 +67,18 @@
   .rtab[data-rtab='toolsR']::before { content: '\2699'; }       /* gear */
   .rtab[data-rtab='view']::before { content: '\25A3'; }         /* window */
   .rtab[data-rtab='help']::before { content: '?'; }
+  .rtab[data-rtab='simTrades']::before { content: '\1F3AF'; } /* target */
+  .rtab[data-rtab='report']::before { content: '\1F4CA'; }    /* bar chart */
+  .rtab[data-rtab='tradmax']::before { content: '\2605'; }    /* star */
+  .rtab[data-rtab='news']::before { content: '\1F4F0'; }      /* newspaper */
+  .rtab[data-rtab='stats']::before { content: '\03A3'; }      /* sigma */
+  .rtab[data-rtab='coin']::before { content: '\1FA99'; }      /* coin */
+  .rtab[data-rtab='ide']::before { content: '{}'; }
+  /* Top bar: logo only, collapse + a status dot stay on screen. */
+  .ribbonTop .poweredBy { display: none; }
+  .ribbonTop > .rcollapse, .ribbonTop > .status { flex: 0 0 auto; }
+  .ribbonTop .sb-state { display: none; }
+  .ribbonTop .rcollapse { margin-left: 0; padding: 0 6px; }
   .rcollapse { min-width: var(--touch); min-height: var(--touch); }
 
   .rbody { min-height: 0; }
@@ -159,4 +171,26 @@
   :root { --sheet-h: 70vh; --sheet-peek: 44px; }
   .rtab { min-height: 40px; font-size: 0; }
   .rtab::before { font-size: 16px; }
+}
+
+/*
+ * Tablets in landscape and small laptops (901–1400 px): the full ribbon tab row is ~1250 px wide, so it shrinks
+ * (tighter tabs, no "Powered by") and, when still too wide, scrolls sideways instead of pushing tabs off screen.
+ */
+@media (min-width: 901px) and (max-width: 1400px) {
+  .ribbonTop { gap: 6px; }
+  .ribbonTop .poweredBy { display: none; }
+  .rtabs { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+  .rtabs::-webkit-scrollbar { height: 3px; }
+  .rtab { flex: 0 0 auto; padding: 0 8px; white-space: nowrap; }
+  .ribbonTop > .rcollapse, .ribbonTop > .status, .ribbonTop > .brand { flex: 0 0 auto; }
+}
+@media (min-width: 901px) and (max-width: 1100px) {
+  .rtab { padding: 0 6px; font-size: 12px; }
+}
+/* Touch tablets in landscape: finger-size ribbon tabs and buttons. */
+@media (min-width: 901px) and (pointer: coarse) {
+  .ribbonTop { height: 40px; }
+  .rtab { min-height: 40px; }
+  .rbig, .rpane button { min-height: 36px; }
 }

@@ -99,10 +99,21 @@ function rectOf(el: HTMLElement): { x: number; y: number; w: number; h: number }
   return { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
 }
 
-/** Keeps a window's title bar reachable inside the viewport. */
+/**
+ * Keeps a window usable inside the viewport: never larger than the screen (a layout saved on a laptop shrinks on a
+ * tablet / phone) and, on narrow screens, fully on screen; on wide screens only the title bar must stay reachable.
+ */
 function clamp(root: HTMLElement): void {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const m = 4;
+  if (root.offsetWidth > vw - 2 * m) root.style.width = `${Math.max(200, vw - 2 * m)}px`;
+  if (root.offsetHeight > vh - 2 * m) root.style.height = `${Math.max(120, vh - 2 * m)}px`;
+  if (vw < 1100) {
+    root.style.left = `${Math.max(m, Math.min(root.offsetLeft, vw - root.offsetWidth - m))}px`;
+    root.style.top = `${Math.max(m, Math.min(root.offsetTop, vh - root.offsetHeight - m))}px`;
+    return;
+  }
   root.style.left = `${Math.max(0, Math.min(root.offsetLeft, vw - 120))}px`;
   root.style.top = `${Math.max(0, Math.min(root.offsetTop, vh - 32))}px`;
 }
@@ -207,15 +218,22 @@ function open(src: Source, at?: { x: number; y: number }): Win {
     `<button data-act="min" title="Minimise">–</button>` +
     `<button data-act="max" title="Maximise / restore (double-click title)">□</button>` +
     (src.el ? `<button data-act="dock" title="Attach back to the side panel">⇲</button>` : '') +
-    `<button data-act="close" class="mini-x" title="${src.el ? 'Close (docks it back)' : 'Close'}">✕</button></div><div class="mini-body"></div>`;
+    `<button data-act="close" class="mini-x" title="${src.el ? 'Close (docks it back)' : 'Close'}">✕</button></div><div class="mini-body"></div>` +
+    `<div class="mini-grip" title="Drag to resize" aria-hidden="true"></div>`;
   root.querySelector('.mini-name')!.textContent = src.title;
   const body = root.querySelector<HTMLElement>('.mini-body')!;
   document.body.append(root);
 
   const w: Win = { src, root, body, state: 'normal' };
   const def = { w: src.key === 'quote' ? 270 : src.key === 'dom' ? 340 : 440, h: src.key === 'quote' ? 230 : 480 };
-  const x = at?.x ?? saved?.x ?? Math.max(20, window.innerWidth - def.w - 440 - wins.size * 28);
-  const y = at?.y ?? saved?.y ?? 130 + wins.size * 28;
+  // Phones / small tablets: open near full width, ~60% high, stacked a little, so the window can still be dragged.
+  const narrow = window.innerWidth < 760;
+  if (narrow && !saved) {
+    def.w = window.innerWidth - 8;
+    def.h = Math.min(def.h, Math.round(window.innerHeight * 0.62));
+  }
+  const x = at?.x ?? saved?.x ?? (narrow ? 4 : Math.max(20, window.innerWidth - def.w - 440 - wins.size * 28));
+  const y = at?.y ?? saved?.y ?? (narrow ? 56 + wins.size * 24 : 130 + wins.size * 28);
   root.style.left = `${x}px`;
   root.style.top = `${y}px`;
   root.style.width = `${saved?.w ?? def.w}px`;
@@ -246,6 +264,18 @@ function open(src: Source, at?: { x: number; y: number }): Win {
   wireWindow(w);
   front(w);
   clamp(root);
+  // Widen to the content's own width so it does not scroll sideways, never past the screen: on first open
+  // everywhere; on tablets / small laptops (< 1100 px) also over a saved size (often saved on a bigger screen).
+  if ((!saved && !at) || window.innerWidth < 1100)
+    requestAnimationFrame(() => {
+      if (!root.isConnected || w.state !== 'normal') return;
+      const need = body.scrollWidth - body.clientWidth;
+      if (need > 4) {
+        root.style.width = `${Math.min(root.offsetWidth + need + 2, window.innerWidth - 8)}px`;
+        if (root.offsetLeft + root.offsetWidth > window.innerWidth - 4) root.style.left = `${Math.max(4, window.innerWidth - root.offsetWidth - 4)}px`;
+        clamp(root);
+      }
+    });
   if (saved?.state === 'min' || saved?.state === 'max') setState(w, saved.state);
   save();
   return w;
@@ -301,12 +331,20 @@ function setState(w: Win, s: WinState): void {
 
 /** Minimised windows line up along the bottom edge. */
 function layoutTray(): void {
+  // Left to right, wrapping upward into a new row when the screen is too narrow (phones / tablets).
   let x = 8;
+  let row = 0;
   for (const w of wins.values()) {
     if (w.state !== 'min') continue;
+    const ww = w.root.offsetWidth;
+    const hh = w.root.offsetHeight || 30;
+    if (x > 8 && x + ww > window.innerWidth - 4) {
+      x = 8;
+      row++;
+    }
     w.root.style.left = `${x}px`;
-    w.root.style.top = `${window.innerHeight - 34}px`;
-    x += w.root.offsetWidth + 6;
+    w.root.style.top = `${window.innerHeight - (hh + 4) * (row + 1)}px`;
+    x += ww + 6;
   }
 }
 
@@ -332,21 +370,35 @@ function wireWindow(w: Win): void {
     if ((e.target as HTMLElement).closest('button') || e.button !== 0 || w.state !== 'normal') return;
     const dx = e.clientX - root.offsetLeft;
     const dy = e.clientY - root.offsetTop;
-    title.setPointerCapture(e.pointerId);
+    try {
+      title.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already released: the drag still follows move events on title */
+    }
     root.classList.add('dragging');
     const overSide = (x: number, y: number) => {
       if (!w.src.el || !side || getComputedStyle(side).display === 'none') return false;
       const r = side.getBoundingClientRect();
       return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     };
+    const narrow = window.innerWidth < 1100;
     const move = (ev: PointerEvent) => {
-      root.style.left = `${ev.clientX - dx}px`;
-      root.style.top = `${Math.max(0, ev.clientY - dy)}px`;
+      ev.preventDefault();
+      let x = ev.clientX - dx;
+      let y = Math.max(0, ev.clientY - dy);
+      // Touch screens: keep the whole title bar under the finger's reach (never lost off an edge).
+      if (narrow) {
+        x = Math.max(-root.offsetWidth + 80, Math.min(x, window.innerWidth - 80));
+        y = Math.min(y, window.innerHeight - 40);
+      }
+      root.style.left = `${x}px`;
+      root.style.top = `${y}px`;
       side?.classList.toggle('mini-drop', overSide(ev.clientX, ev.clientY));
     };
     const up = (ev: PointerEvent) => {
       title.removeEventListener('pointermove', move);
       title.removeEventListener('pointerup', up);
+      title.removeEventListener('pointercancel', up);
       root.classList.remove('dragging');
       side?.classList.remove('mini-drop');
       if (overSide(ev.clientX, ev.clientY)) return dock(w);
@@ -355,6 +407,40 @@ function wireWindow(w: Win): void {
     };
     title.addEventListener('pointermove', move);
     title.addEventListener('pointerup', up);
+    title.addEventListener('pointercancel', up);
+  });
+
+  // Corner grip: resize with a finger or pen (CSS `resize` is mouse-only and is switched off on touch screens).
+  const grip = root.querySelector<HTMLElement>('.mini-grip');
+  grip?.addEventListener('pointerdown', (e) => {
+    if (w.state !== 'normal') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const sw = root.offsetWidth;
+    const sh = root.offsetHeight;
+    try {
+      grip.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already released: the drag still follows move events on grip */
+    }
+    root.classList.add('dragging');
+    const move = (ev: PointerEvent) => {
+      ev.preventDefault();
+      root.style.width = `${Math.max(200, Math.min(sw + ev.clientX - sx, window.innerWidth - root.offsetLeft - 2))}px`;
+      root.style.height = `${Math.max(120, Math.min(sh + ev.clientY - sy, window.innerHeight - root.offsetTop - 2))}px`;
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', up);
+      grip.removeEventListener('pointercancel', up);
+      root.classList.remove('dragging');
+      save();
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
   });
 
   // CSS `resize` handles resizing; persist the new size.

@@ -56,3 +56,45 @@ nav.tabs .tab.floated::after { content: ' ⧉'; color: var(--accent); }
 .mq-grid span { color: var(--muted); }
 .mq-grid b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .mq-st { margin-top: auto; color: var(--muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Title bar drags with a finger too: the browser must not take the gesture for scrolling. */
+.mini-title { touch-action: none; }
+.mini-grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none; display: none;
+  background: linear-gradient(135deg, transparent 50%, var(--accent) 50%, var(--accent) 60%, transparent 60%, transparent 72%, var(--accent) 72%, var(--accent) 82%, transparent 82%); opacity: .75; }
+.mini-win.min .mini-grip, .mini-win.max .mini-grip { display: none !important; }
+/* Touch screens (any width) and anything under 900 px: show the grip, drop the mouse-only resize corner. */
+@media (pointer: coarse), (max-width: 900px) {
+  .mini-win { resize: none; }
+  .mini-grip { display: block; width: 30px; height: 30px; }
+  .mini-win.dragging { opacity: .92; box-shadow: 0 16px 40px rgba(0, 0, 0, .7); }
+}
+/* ── Tablets and phones (< 900 px): touch-size title bar and buttons. ── */
+@media (max-width: 900px) {
+  .mini-win { max-width: calc(100vw - 8px); max-height: calc(100dvh - 8px); }
+  .mini-title { height: 40px; flex: 0 0 40px; }
+  .mini-title button { width: 36px; height: 32px; min-height: 32px; font-size: 15px; line-height: 32px; }
+  .mini-win.min { height: 40px !important; }
+}
+/* ── Phones (< 640 px): bigger grab area; maximise fills the screen; no "open in a separate window". ── */
+@media (max-width: 640px) {
+  .mini-title { height: 46px; flex: 0 0 46px; padding-left: 12px; }
+  .mini-name { font-size: 14px; }
+  .mini-title button { width: 42px; height: 38px; min-height: 38px; font-size: 17px; }
+  .mini-title [data-act='window'] { display: none; }
+  .mini-win.max { left: 0 !important; top: 0 !important; width: 100vw !important; height: 100dvh !important; border: 0; border-radius: 0;
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .mini-win.min { width: 172px !important; }
+  .mini-win.min .mini-title { height: 40px; flex-basis: 40px; padding-left: 8px; }
+  .mini-win.min .mini-title [data-act='max'], .mini-win.min .mini-title [data-act='dock'], .mini-win.min .mini-title [data-act='window'] { display: none; }
+  .mini-win.min .mini-title button { width: 36px; height: 34px; min-height: 34px; }
+  .mini-win.min .mini-name { font-size: 12px; }
+  .mini-menu { left: 6px !important; right: 6px; min-width: 0; max-width: calc(100vw - 12px); }
+}
+/* ── Narrow screens: window content drops its desktop minimum width; toolbars wrap; long dropdowns shrink.
+   Wide result tables still scroll sideways inside the window. ── */
+@media (max-width: 760px) {
+  .mini-body > * { min-width: 0 !important; max-width: 100%; box-sizing: border-box; }
+  .mini-body label { max-width: 100%; min-width: 0; flex-wrap: wrap; }
+  .mini-body select, .mini-body input:not([type='checkbox']):not([type='radio']), .mini-body textarea { max-width: 100%; min-width: 0; box-sizing: border-box; }
+  .mini-body [class$='-bar'], .mini-body [class*='-bar '] { flex-wrap: wrap; }
+}
