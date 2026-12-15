@@ -353,3 +353,14 @@ export function overlaps(boxes: readonly Box[]): Array<[number, number]> {
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (boxesOverlap(boxes[i], boxes[j])) out.push([i, j]);
   return out;
 }
+
+// ── Key-level bands (src/coin/keyLevels.ts) ────────────────────────────────────────
+
+/**
+ * Fill colour for a key-level band: buyer-demand zones green and primary, supply zones red and dimmer; opacity scales
+ * with strength (0…100).
+ */
+export function zoneFill(kind: 'demand' | 'supply', strength: number): string {
+  const s = Math.max(0, Math.min(100, strength)) / 100;
+  return kind === 'demand' ? `rgba(38,166,154,${(0.07 + 0.23 * s).toFixed(3)})` : `rgba(239,83,80,${(0.04 + 0.12 * s).toFixed(3)})`;
+}

@@ -72,8 +72,8 @@ export const COIN_TOUR: Tour = {
     { title: 'The Coin tab', text: 'A quick look at the meme-coin desk. → and ← step, Esc ends. Scores are screens, not financial advice.' },
     { sel: '#cnrFind', cap: 'Find', tab: 'coin', title: 'Find', text: 'Scanner, Trending, New pairs and your Watchlist: DEX tokens on every chain, ranked and safety-checked.' },
     { sel: '#cnrSafety', cap: 'Safety', tab: 'coin', title: 'Safety', text: 'Token check, Sell test, Explorer and Deployer checks, Launch check and Scam autopsy: is it safe to touch?' },
-    { sel: '#cnrAnalysis', cap: 'Analysis', tab: 'coin', title: 'Analysis', text: 'Pump analysis, Exit planner, LP monitor, Market, Compare and the live meme-coin Globe / Map. Estimates, not certainties.' },
-    { sel: '#cnrTrade', cap: 'Trade & wallet', tab: 'coin', title: 'Trade & wallet', text: 'Connect a Wallet, Trade, set Auto rules and limits, Auto entry, the optional Hot wallet, and the Paper wallet to practise.' },
+    { sel: '#cnrAnalysis', cap: 'Analysis', tab: 'coin', title: 'Analysis', text: 'Pump analysis, Exit planner, LP monitor, Market, Compare, the live meme-coin Globe / Map, and the Radar: early pumps from live swap flow, P(≥2×) predictions and their out-of-sample accuracy. Estimates, not certainties.' },
+    { sel: '#cnrTrade', cap: 'Trade & wallet', tab: 'coin', title: 'Trade & wallet', text: 'Connect a Wallet, Trade, run the auto Pipeline (find → safety → analysis → trade → monitor; dry run and paper by default), set Auto rules and limits, Auto entry, the optional Hot wallet, and the Paper wallet to practise.' },
     { sel: '#cnrTrack', cap: 'Track', tab: 'coin', title: 'Track', text: 'Journal with live P/L, Whale tracker, Alerts and the Trade log.' },
     { sel: '#cnrMore', cap: 'More', tab: 'coin', title: 'More', text: 'Calculator, Recover funds, BTC lookup, Settings and this Tour.' },
     {

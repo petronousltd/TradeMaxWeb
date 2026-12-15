@@ -9,6 +9,10 @@
  *    levels: your paper / real average entry (paper wallet `trademax.coin.paper.v1`, journal open trips) and the
  *    Pump-analysis exit plan (src/coin/pumpModel.ts exitPlan on hourly candles: stop + take-profit ladder) — anchored
  *    on your entry, or "Plan@now" on the current price when you hold none.
+ *  - Key levels (toggle, on by default; src/coin/keyLevels.ts): "Buyers waiting NN" demand bands (green, primary, with
+ *    the accumulation read), dimmer red supply bands, POC / VAH / VAL, fair value, equilibrium + discount shading, and
+ *    an entry badge (BUY ZONE / WAIT — buyers waiting at a–b / AVOID) whose tooltip gives the reasons and the
+ *    walk-forward hold rate vs a random baseline. Estimated supply / demand from history, not an order book.
  *  - Crosshair with an OHLCV tooltip, wheel zoom, drag pan, double-click reset, price + time axes, current price line.
  *    Every canvas label goes through a clip-aware no-overlap placement (src/coin/coinChart.ts placeLabels).
  *  - Toolbar: "Open on main chart" (dispatches 'trademax:main-chart-open' {kind:'dexpool', symbol:'net:pool'}; main.ts
@@ -42,11 +46,13 @@ import {
   TIMEFRAMES,
   viewWindow,
   vwapSeries,
+  zoneFill,
   zoomAt,
   type Box,
   type Level,
   type TfSpec,
 } from '../coin/coinChart';
+import { entrySignal, levelText, walkForward, type EntrySignal, type Validation } from '../coin/keyLevels';
 import { MemeFlowStream, type MemeTrade } from '../coin/memeFlow';
 import { loadWallet, posKey } from '../coin/paperWallet';
 import { bestPairs, parseGtOhlcv, type Candle, type TokenPair } from '../coin/parsers';
@@ -59,7 +65,7 @@ const PAPER_KEY = 'trademax.coin.paper.v1';
 const CANDLE_POLL_MS = 20_000;
 const LEVEL_POLL_MS = 30_000;
 
-type Toggle = 'ema20' | 'ema50' | 'vwap' | 'vol' | 'rsi' | 'swaps' | 'levels';
+type Toggle = 'ema20' | 'ema50' | 'vwap' | 'vol' | 'rsi' | 'swaps' | 'levels' | 'keys';
 const TOGGLES: Array<[Toggle, string, string]> = [
   ['ema20', 'EMA20', 'Exponential moving average, 20 bars'],
   ['ema50', 'EMA50', 'Exponential moving average, 50 bars'],
@@ -68,6 +74,7 @@ const TOGGLES: Array<[Toggle, string, string]> = [
   ['rsi', 'RSI', 'RSI 14 pane'],
   ['swaps', 'Swaps', 'Live swaps as bubbles: buy green, sell red, size by USD'],
   ['levels', 'Levels', 'Your paper / real average entry and the exit plan (stop, take-profit ladder)'],
+  ['keys', 'Key levels', 'Buyers waiting (estimated demand) and supply zones, POC / value area, fair value, discount and the entry badge. Estimated from history, not an order book. Not financial advice.'],
 ];
 
 interface Cfg {
@@ -75,7 +82,7 @@ interface Cfg {
   show: Record<Toggle, boolean>;
   last?: { chainId: string; address: string; pairAddress?: string };
 }
-const DEF: Cfg = { tf: '5m', show: { ema20: true, ema50: true, vwap: true, vol: true, rsi: true, swaps: true, levels: true } };
+const DEF: Cfg = { tf: '5m', show: { ema20: true, ema50: true, vwap: true, vol: true, rsi: true, swaps: true, levels: true, keys: true } };
 function loadCfg(): Cfg {
   try {
     const c = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Cfg> | null;
@@ -143,6 +150,11 @@ interface View {
   raf: number;
   /** Accepted canvas label boxes of the last frame (CSS px) — the live no-overlap check reads them. */
   labels: Box[];
+  /** Key levels + entry signal (recomputed when the candles / swaps change). */
+  sig?: EntrySignal;
+  sigKey: string;
+  val?: Validation;
+  valKey: string;
 }
 
 const views = new Set<View>();
@@ -270,6 +282,11 @@ function loadPair(v: View, p: TokenPair): void {
   v.hourly = [];
   v.hourlyAt = 0;
   v.levels = [];
+  v.sig = undefined;
+  v.sigKey = '';
+  v.val = undefined;
+  v.valKey = '';
+  paintSig(v);
   v.offset = 0;
   v.count = 120;
   cfg.last = { chainId: p.chainId, address: p.address, pairAddress: p.pairAddress };
@@ -296,6 +313,11 @@ function setTf(v: View, id: string): void {
   if (!v.pair) return;
   v.gen++;
   v.candles = [];
+  v.sig = undefined;
+  v.sigKey = '';
+  v.val = undefined;
+  v.valKey = '';
+  paintSig(v);
   v.offset = 0;
   v.count = 120;
   const gen = v.gen;
@@ -303,6 +325,66 @@ function setTf(v: View, id: string): void {
   void refreshCandles(v, gen, true);
   startStream(v);
   schedule(v);
+}
+
+// ── Key levels / entry signal ────────────────────────────────────────────────
+
+const NFA = 'Estimated supply / demand from candle volume, swings and swaps, not an order book. Not financial advice.';
+
+/** Recomputes the key levels + entry signal when the candles or swaps changed (walk-forward only on a new closed bar). */
+function ensureSignal(v: View): void {
+  const c = v.candles;
+  const n = c.length;
+  const p = v.pair;
+  if (!p || n < 30) {
+    if (v.sig) {
+      v.sig = undefined;
+      paintSig(v);
+    }
+    return;
+  }
+  const last = c[n - 1];
+  const key = `${n}|${last.t}|${last.c}|${last.v}|${v.swaps.length}`;
+  if (key === v.sigKey) return;
+  v.sigKey = key;
+  try {
+    const vk = `${p.pairAddress}|${v.tf.id}|${n}|${c[n - 2].t}`;
+    if (vk !== v.valKey) {
+      v.valKey = vk;
+      v.val = walkForward(c.slice(0, -1), v.swaps);
+    }
+    v.sig = entrySignal(c, v.swaps, last.c, { validation: v.val }, fmtPrice);
+  } catch (e) {
+    console.error('[coin chart] key levels failed', e);
+    v.sig = undefined;
+  }
+  paintSig(v);
+}
+
+function paintSig(v: View): void {
+  const el = v.body.querySelector<HTMLElement>('.cc-sig');
+  if (!el) return;
+  const s = v.sig;
+  if (!s || !cfg.show.keys) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.className = `cc-sig cc-sig-${s.state}`;
+  el.textContent = s.headline;
+  const nd = s.nearestDemand;
+  const ns = s.nearestSupply;
+  el.title = [
+    `${s.headline}  (confidence ${s.confidence}/100)`,
+    ...s.reasons.map((r) => `• ${r}`),
+    nd ? `Buyers waiting: ${fmtPrice(nd.lo)}–${fmtPrice(nd.hi)} · ${levelText(nd)}` : 'No strong buyer zone below price',
+    ns ? `Next supply (target): ${fmtPrice(ns.lo)}–${fmtPrice(ns.hi)} · ${ns.label}` : '',
+    `Fair ${fmtPrice(s.fair)} · ${Number.isFinite(s.discountPct) ? `${s.discountPct >= 0 ? s.discountPct.toFixed(1) + '% below' : (-s.discountPct).toFixed(1) + '% above'} fair` : '—'} · ${s.fv.zone} · stop / invalidation ${fmtPrice(s.stop)} · R:R ${Number.isFinite(s.rrToSupply) ? s.rrToSupply.toFixed(1) : '—'}`,
+    `Walk-forward: ${s.confidenceText}`,
+    NFA,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 // ── DOM ──────────────────────────────────────────────────────────────────────
@@ -433,7 +515,7 @@ function build(body: HTMLElement): () => void {
   body.innerHTML = `<div class="cc-win"><div class="cc-root">
 <div class="cc-bar"><input class="cc-q" placeholder="Token name, symbol or address (token or pool)…" spellcheck="false"><select class="cc-chain" title="Chain (optional)"><option value="">Any chain</option>${chainOpts}</select><button class="cc-go">Load</button><span class="cc-tok"></span></div>
 <div class="cc-res" hidden></div>
-<div class="cc-tools"><div class="cc-seg">${TIMEFRAMES.map((t) => `<button data-tf="${t.id}" class="${t.id === cfg.tf ? 'on' : ''}">${t.id}</button>`).join('')}</div><div class="cc-seg">${TOGGLES.map(([k, l, tip]) => `<button data-tg="${k}" class="${cfg.show[k] ? 'on' : ''}" title="${esc(tip)}">${l}</button>`).join('')}</div><span class="cc-sp"></span><div class="cc-acts"><button class="cc-mainbtn" data-act="main" aria-label="Open on main chart" title="Load this pool on TradeMax's main chart (Feed: DEX pool · GeckoTerminal) — candles, footprint and live swaps">📈<span class="cc-al"> Open on main chart</span><span class="cc-as"> Main chart</span></button><button data-act="selltest" aria-label="Sell test" title="Can it be bought AND sold? Simulated round trip, no real funds">🧪<span class="cc-al"> Sell test</span></button><button data-act="trade" aria-label="Trade" title="Open the Trade window (every real trade needs your wallet's approval)">💱<span class="cc-al"> Trade</span></button><button data-act="explorer" aria-label="Explorer" title="Explorer scan: verified source, owner, holders">🔎<span class="cc-al"> Explorer</span></button></div></div>
+<div class="cc-tools"><div class="cc-seg">${TIMEFRAMES.map((t) => `<button data-tf="${t.id}" class="${t.id === cfg.tf ? 'on' : ''}">${t.id}</button>`).join('')}</div><div class="cc-seg">${TOGGLES.map(([k, l, tip]) => `<button data-tg="${k}" class="${cfg.show[k] ? 'on' : ''}" title="${esc(tip)}">${l}</button>`).join('')}</div><span class="cc-sig" hidden></span><span class="cc-sp"></span><div class="cc-acts"><button class="cc-mainbtn" data-act="main" aria-label="Open on main chart" title="Load this pool on TradeMax's main chart (Feed: DEX pool · GeckoTerminal) — candles, footprint and live swaps">📈<span class="cc-al"> Open on main chart</span><span class="cc-as"> Main chart</span></button><button data-act="selltest" aria-label="Sell test" title="Can it be bought AND sold? Simulated round trip, no real funds">🧪<span class="cc-al"> Sell test</span></button><button data-act="trade" aria-label="Trade" title="Open the Trade window (every real trade needs your wallet's approval)">💱<span class="cc-al"> Trade</span></button><button data-act="explorer" aria-label="Explorer" title="Explorer scan: verified source, owner, holders">🔎<span class="cc-al"> Explorer</span></button></div></div>
 <div class="cc-stage"><canvas class="cc-cv"></canvas></div>
 <div class="cc-foot"><span class="cc-status"></span><span class="cc-nfa" title="Candles and swaps: GeckoTerminal; token data: DexScreener. Levels are estimates from the Pump model, not financial advice.">GeckoTerminal · DexScreener · not advice</span></div>
 </div></div>`;
@@ -460,6 +542,8 @@ function build(body: HTMLElement): () => void {
     status: '',
     raf: 0,
     labels: [],
+    sigKey: '',
+    valKey: '',
   };
   views.add(v);
   paintHead(v);
@@ -480,6 +564,7 @@ function build(body: HTMLElement): () => void {
       saveCfg();
       for (const x of views) {
         x.body.querySelectorAll<HTMLElement>(`[data-tg="${tg}"]`).forEach((b) => b.classList.toggle('on', cfg.show[tg]));
+        paintSig(x);
         schedule(x);
       }
       return;
@@ -787,6 +872,56 @@ function draw(v: View): void {
     }
   }
 
+  // Key levels: discount / premium shading, buyer-demand + supply bands, POC / VAH / VAL, fair value, equilibrium.
+  if (cfg.show.keys) ensureSignal(v);
+  const sig = cfg.show.keys ? v.sig : undefined;
+  const keyLines: Array<{ price: number; label: string; color: string; prio: number }> = [];
+  if (sig) {
+    const fv = sig.fv;
+    const yc = (p: number) => Math.max(main.y, Math.min(main.y + main.h, yOf(p)));
+    if (fv.swingHi > fv.swingLo) {
+      ctx.fillStyle = 'rgba(38,166,154,.035)';
+      ctx.fillRect(0, yc(fv.eq), plotW, yc(fv.swingLo) - yc(fv.eq));
+      ctx.fillStyle = 'rgba(239,83,80,.025)';
+      ctx.fillRect(0, yc(fv.swingHi), plotW, yc(fv.eq) - yc(fv.swingHi));
+    }
+    // Supply first (dimmer, behind), then buyer zones on top.
+    const zones = [...sig.levels].sort((a, b) => (a.kind === b.kind ? a.strength - b.strength : a.kind === 'supply' ? -1 : 1));
+    zones.forEach((z) => {
+      if (z.hi < lo || z.lo > hi) return;
+      const y0 = yc(z.hi);
+      const y1 = yc(z.lo);
+      ctx.fillStyle = zoneFill(z.kind, z.strength);
+      ctx.fillRect(0, y0, plotW, Math.max(1, y1 - y0));
+      const target = z === sig.nearestDemand;
+      ctx.strokeStyle = z.kind === 'demand' ? `rgba(38,166,154,${target ? 0.9 : 0.45})` : 'rgba(239,83,80,.3)';
+      ctx.lineWidth = target ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y0) + 0.5);
+      ctx.lineTo(plotW, Math.round(y0) + 0.5);
+      ctx.moveTo(0, Math.round(y1) + 0.5);
+      ctx.lineTo(plotW, Math.round(y1) + 0.5);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    });
+    if (Number.isFinite(fv.poc)) keyLines.push({ price: fv.poc, label: 'POC', color: '#ffa726', prio: 0 });
+    if (Number.isFinite(fv.vah)) keyLines.push({ price: fv.vah, label: 'VAH', color: 'rgba(255,167,38,.7)', prio: 2 });
+    if (Number.isFinite(fv.val)) keyLines.push({ price: fv.val, label: 'VAL', color: 'rgba(255,167,38,.7)', prio: 2 });
+    if (Number.isFinite(sig.fair)) keyLines.push({ price: sig.fair, label: 'Fair', color: '#ce93d8', prio: 1 });
+    if (Number.isFinite(fv.eq)) keyLines.push({ price: fv.eq, label: 'EQ 50%', color: 'rgba(200,200,200,.55)', prio: 3 });
+    for (const L of keyLines) {
+      if (L.price < lo || L.price > hi) continue;
+      const y = Math.round(yOf(L.price)) + 0.5;
+      ctx.strokeStyle = L.color;
+      ctx.setLineDash(L.label === 'POC' ? [] : L.label === 'Fair' ? [6, 3] : [2, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(plotW, y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+
   // Candles.
   const bodyW = Math.max(1, Math.min(bw * 0.7, 18));
   for (let i = i0; i <= i1; i++) {
@@ -891,6 +1026,28 @@ function draw(v: View): void {
     if (y < main.y + 6 || y > main.y + main.h - 6) continue;
     const tt = mkText(ctx, [fmtPrice(t)], plotW + 5, y, { valign: 'middle', prio: 30, clip: axisBox, color: '#8b949e', lineH: 11 });
     if (tt) texts.push(tt);
+  }
+
+  // Key-level labels: band labels at the left ("Buyers waiting 72 · accumulating"), line labels at the right, footnote.
+  if (sig) {
+    ctx.font = FONT_S;
+    let rank = 0;
+    for (const z of sig.levels) {
+      if (z.hi < lo || z.lo > hi) continue;
+      const y = (yOf(z.hi) + yOf(z.lo)) / 2;
+      const st = z.acc && z.acc.state !== 'neutral' ? ` · ${z.acc.state === 'new' ? 'untested' : z.acc.state}` : '';
+      const txt = fit(ctx, `${z.label}${st}`, Math.max(40, main.w * 0.5));
+      const t = mkText(ctx, [txt], 6, y, { valign: 'middle', prio: 12 + rank++, clip: main, bg: 'rgba(13,17,23,.72)', color: z.kind === 'demand' ? '#4db6ac' : 'rgba(239,154,154,.85)', font: FONT_S, lineH: 9, pad: 3 });
+      if (t) texts.push(t);
+    }
+    for (const L of keyLines) {
+      if (L.price < lo || L.price > hi) continue;
+      const t = mkText(ctx, [L.label], plotW - 4, yOf(L.price), { align: 'right', valign: 'middle', prio: 22 + L.prio, clip: main, bg: 'rgba(13,17,23,.72)', color: L.color, font: FONT_S, lineH: 9, pad: 2 });
+      if (t) texts.push(t);
+    }
+    const note = fit(ctx, 'Key levels: estimated supply / demand, not an order book · Not financial advice', main.w - 12);
+    const nt = mkText(ctx, [note], 6, main.y + main.h - 3, { valign: 'bottom', prio: 40, clip: main, color: 'rgba(139,148,158,.75)', font: FONT_S, lineH: 10, pad: 1 });
+    if (nt) texts.push(nt);
   }
 
   // RSI pane.
@@ -1050,6 +1207,11 @@ const CSS = `
 .cc-acts button[disabled]{opacity:.4;cursor:default}
 .cc-acts .cc-mainbtn{background:linear-gradient(135deg,rgba(66,165,245,.35),rgba(38,166,154,.3));border-color:rgba(66,165,245,.5);font-weight:600}
 .cc-sp{flex:1 1 0}
+.cc-sig{font-size:11px;font-weight:700;padding:2px 8px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0;cursor:help;border:1px solid transparent}
+.cc-sig[hidden]{display:none}
+.cc-sig-buy{background:rgba(38,166,154,.25);border-color:rgba(38,166,154,.6);color:#80cbc4}
+.cc-sig-wait{background:rgba(255,202,40,.12);border-color:rgba(255,202,40,.4);color:#ffe082}
+.cc-sig-avoid{background:rgba(239,83,80,.18);border-color:rgba(239,83,80,.5);color:#ef9a9a}
 .cc-res{display:flex;flex-direction:column;gap:2px;max-height:200px;overflow:auto;border-radius:10px;border:1px solid rgba(255,255,255,.07);background:rgba(0,0,0,.25);padding:3px;flex:none}
 .cc-res[hidden]{display:none}
 .cc-li{display:flex;gap:6px;align-items:center;background:transparent;border:0;color:inherit;text-align:left;padding:4px 6px;border-radius:6px;cursor:pointer;font:inherit;min-width:0;white-space:nowrap}
@@ -1094,4 +1256,16 @@ export function mountCoinChart(): void {
   window.addEventListener('trademax:coin-chart', onOpen);
   // Live-check hook: label boxes of every open chart's last frame (placed without overlap, inside their clip).
   (window as unknown as { __coinChartLabels?: () => Array<{ w: number; h: number; labels: Box[] }> }).__coinChartLabels = () => [...views].map((v) => ({ w: v.w, h: v.h, labels: v.labels }));
+  // Live-check hook: the entry signal of every open chart (state, headline, zones, walk-forward).
+  (window as unknown as { __coinKeyLevels?: () => unknown[] }).__coinKeyLevels = () =>
+    [...views].map((v) => ({
+      symbol: v.pair?.symbol,
+      tf: v.tf.id,
+      state: v.sig?.state,
+      headline: v.sig?.headline,
+      confidence: v.sig?.confidence,
+      reasons: v.sig?.reasons,
+      levels: v.sig?.levels.map((z) => ({ kind: z.kind, lo: z.lo, hi: z.hi, strength: z.strength, text: levelText(z) })),
+      validation: v.val && { text: v.val.text, demand: v.val.demand, baseline: v.val.baselineDemand, supply: v.val.supply, baselineSupply: v.val.baselineSupply },
+    }));
 }

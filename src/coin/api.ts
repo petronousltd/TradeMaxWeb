@@ -33,6 +33,8 @@ import {
   type TokenRef,
   type Traders,
 } from './parsers';
+import { PUBLIC_REST_HOSTS, publicFetch } from '../feeds/publicRest';
+import { cgHits, parseCgCoins, parseCgPlatforms, parseClanker, parseJupTokens, parseZoraExplore, type CgPlatforms, type SourceHit } from './sources';
 
 const SPACING: Record<string, number> = {
   'api.dexscreener.com': 220,
@@ -44,6 +46,11 @@ const SPACING: Record<string, number> = {
   'public-api.dextools.io': 1200,
   'public-api.birdeye.so': 1100,
   'streaming.bitquery.io': 1500,
+  // Discovery sources (coin/sources.ts). Jupiter's keyless tier also serves the Trade window's quotes: keep it light.
+  'lite-api.jup.ag': 400,
+  'api.coingecko.com': 2500, // public API ~10–30 calls/min
+  'api-sdk.zora.engineering': 800,
+  'www.clanker.world': 1000,
 };
 
 interface Entry {
@@ -68,7 +75,8 @@ export interface CallLog {
 /** Last outcome per host (the Settings window shows it as the live source status). */
 export const hostStatus = new Map<string, CallLog>();
 
-let fetchImpl: typeof fetch = (...a) => fetch(...a);
+const nativeFetch: typeof fetch = (...a) => fetch(...a);
+let fetchImpl: typeof fetch = nativeFetch;
 /** Test hook. */
 export function setFetch(f: typeof fetch): void {
   fetchImpl = f;
@@ -108,7 +116,9 @@ export async function getJson(url: string, ttl: number, opt: { headers?: Record<
     const t0 = Date.now();
     let status = 0;
     try {
-      const r = await fetchImpl(url, { method: opt.body ? 'POST' : 'GET', body: opt.body, headers: { Accept: 'application/json', ...(opt.body ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers ?? {}) }, credentials: 'omit', signal: AbortSignal.timeout(20_000) });
+      // Hosts without CORS headers go through the app's same-origin / desktop proxy (src/feeds/publicRest.ts).
+      const f = fetchImpl === nativeFetch && PUBLIC_REST_HOSTS[host] && !opt.body ? publicFetch : fetchImpl;
+      const r = await f(url, { method: opt.body ? 'POST' : 'GET', body: opt.body, headers: { Accept: 'application/json', ...(opt.body ? { 'Content-Type': 'application/json' } : {}), ...(opt.headers ?? {}) }, credentials: 'omit', signal: AbortSignal.timeout(20_000) });
       status = r.status;
       if (r.status === 429) {
         nextSlot.set(host, Date.now() + 15_000); // back off the whole host
@@ -195,6 +205,55 @@ export async function gtOhlcv(chainId: string, pool: string, tf: 'minute' | 'hou
   const net = chainOf(chainId).gt;
   if (!net) return [];
   return parseGtOhlcv(await getJson(`${GT}/networks/${net}/pools/${encodeURIComponent(pool)}/ohlcv/${tf}?aggregate=${aggregate}&limit=${limit}&currency=usd`, 2 * MIN));
+}
+
+// ── Extra discovery sources (coin/sources.ts) ─────────────────────────────
+
+const JUPT = 'https://lite-api.jup.ag/tokens/v2';
+const CG = 'https://api.coingecko.com/api/v3';
+export type JupList = 'recent' | 'toptrending' | 'toporganicscore' | 'toptraded';
+/** Jupiter token lists (Solana): newest tokens, or the top lists for a window. */
+export async function jupTokens(kind: JupList, interval: '5m' | '1h' | '6h' | '24h' = '1h', limit = 50): Promise<SourceHit[]> {
+  const url = kind === 'recent' ? `${JUPT}/recent` : `${JUPT}/${kind}/${interval}?limit=${limit}`;
+  return parseJupTokens(await getJson(url, kind === 'recent' ? MIN : 2 * MIN), 'Jupiter');
+}
+let cgMap: { at: number; map: CgPlatforms } | undefined;
+/** CoinGecko coin id → contracts (one ~3.8 MB call, kept 12 h in memory). */
+async function cgPlatforms(): Promise<CgPlatforms> {
+  if (cgMap && Date.now() - cgMap.at < 12 * 60 * MIN) return cgMap.map;
+  const map = parseCgPlatforms(await getJson(`${CG}/coins/list?include_platform=true`, 12 * 60 * MIN, { cacheKey: 'cg-platforms' }));
+  cgMap = { at: Date.now(), map };
+  return map;
+}
+/** CoinGecko trending coins + the busiest meme-token markets, mapped to contract addresses. */
+export async function cgDiscover(): Promise<SourceHit[]> {
+  const [tr, mk] = await Promise.allSettled([getJson(`${CG}/search/trending`, 5 * MIN), getJson(`${CG}/coins/markets?vs_currency=usd&category=meme-token&order=volume_desc&per_page=60&page=1`, 5 * MIN)]);
+  if (tr.status === 'rejected' && mk.status === 'rejected') throw tr.reason;
+  const coins = [...(tr.status === 'fulfilled' ? parseCgCoins(tr.value) : []), ...(mk.status === 'fulfilled' ? parseCgCoins(mk.value) : [])];
+  return cgHits(coins, await cgPlatforms());
+}
+/** DexScreener community takeovers (latest). */
+export async function dexCto(): Promise<TokenRef[]> {
+  return parseDexProfiles(await getJson(`${DS}/community-takeovers/latest/v1`, 5 * MIN));
+}
+/** Newest Zora coins (Base). */
+export async function zoraNew(count = 40): Promise<SourceHit[]> {
+  return parseZoraExplore(await getJson(`https://api-sdk.zora.engineering/explore?listType=NEW&count=${count}`, 2 * MIN));
+}
+/** Newest Clanker tokens (Base); www.clanker.world sends no CORS header, so this goes through the app proxy. */
+export async function clankerNew(): Promise<SourceHit[]> {
+  return parseClanker(await getJson('https://www.clanker.world/api/tokens?sort=desc&page=1', 2 * MIN));
+}
+/** GeckoTerminal pools of one launchpad dex (busiest first), e.g. ('bsc', 'four-meme'). */
+export async function gtDexPools(net: string, dex: string): Promise<TokenPair[]> {
+  return parseGtPools(await getJson(`${GT}/networks/${encodeURIComponent(net)}/dexes/${encodeURIComponent(dex)}/pools?include=base_token&sort=h24_tx_count_desc`, 3 * MIN));
+}
+const WSOL = 'So11111111111111111111111111111111111111112';
+/** SOL in USD from DexScreener's deepest wSOL pair (0 when unknown). */
+export async function solUsd(): Promise<number> {
+  const ps = await dexTokens([{ chainId: 'solana', address: WSOL }]);
+  const best = bestPairs(ps.filter((p) => p.address === WSOL && p.priceUsd > 0))[0];
+  return best?.priceUsd ?? 0;
 }
 
 /** Merge discovery refs (profiles / boosts) and GeckoTerminal pools into enriched DexScreener pairs (best pair per token). */

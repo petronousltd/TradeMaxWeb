@@ -26,7 +26,9 @@
  *
  * Usage (main.ts): mountCoin();
  */
-import { cachedScan, deepScan, forgetScan, dexProfiles, dexSearch, dexTokens, gtOhlcv, gtPools, hostStatus, resolveTokens, scanKey, type DeepScan } from '../coin/api';
+import { cachedScan, cgDiscover, clankerNew, deepScan, dexCto, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
+import { curveText, PumpPortalFeed, type SocketLike } from '../coin/pumpfun';
+import { mergeHits, noteOrigins, pumpHits, SOURCE_DEFS, sourceDef, sourceOn, type ScanMode, type SourceHit, type SourceId } from '../coin/sources';
 import { birdeyeUrl, CHAINS, chainOf, dexguruUrl, dexscreenerUrl, dextoolsUrl, explorerUrl, geckoterminalUrl, isEvmAddress, isSolanaAddress, poocoinUrl } from '../coin/chains';
 import type { Finding } from '../coin/contractScan';
 import { coinKey, dextoolsKey, loadCoinKeys, loadDextoolsKey, setCoinKey, type CoinKeyName } from '../coin/keys';
@@ -53,7 +55,8 @@ import { changedChecks, countValue, expectedProviders, flipDeltas, gaugeGeometry
 
 // ── Settings / storage ─────────────────────────────────────────────────────
 
-type Mode = 'trending' | 'new' | 'search' | 'watchlist';
+type Mode = 'trending' | 'new' | 'launchpads' | 'search' | 'watchlist';
+type LpView = 'all' | 'curve' | 'migrated';
 interface Cfg {
   mode: Mode;
   chain: string;
@@ -66,10 +69,14 @@ interface Cfg {
   dextoolsPlan: string;
   sortK: string;
   sortDir: 1 | -1;
+  /** Discovery sources switched on / off (coin/sources.ts SOURCE_DEFS; missing = the source's default). */
+  src: Partial<Record<SourceId, boolean>>;
+  /** Launchpads mode: all tokens, only those still on a bonding curve, or only migrated ones. */
+  lpView: LpView;
 }
 const KEY = 'trademax.coin.v1';
 const WKEY = 'trademax.coin.watch.v1';
-const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', sortK: 'vol', sortDir: -1 };
+const DEF: Cfg = { mode: 'trending', chain: '', q: '', minLiq: 5000, safeOnly: false, auto: false, autoSec: 90, deepN: 24, dextoolsPlan: 'trial', sortK: 'vol', sortDir: -1, src: {}, lpView: 'all' };
 const cfg: Cfg = (() => {
   try {
     return { ...DEF, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Cfg>) };
@@ -90,23 +97,40 @@ interface WItem {
   symbol: string;
   added: number;
 }
-let watch: WItem[] = (() => {
+// Other windows (Pump radar ★, Auto pipeline) write trademax.coin.watch.v1 too, so the in-memory list is re-read from
+// storage before every change and on render (cheap: parsed only when the stored text changed) — never overwritten stale.
+let watch: WItem[] = [];
+let watchRaw: string | null | undefined;
+function syncWatch(): WItem[] {
+  let raw: string | null = null;
   try {
-    const v = JSON.parse(localStorage.getItem(WKEY) ?? '[]') as WItem[];
-    return Array.isArray(v) ? v.filter((x) => x && typeof x.chainId === 'string' && typeof x.address === 'string') : [];
+    raw = localStorage.getItem(WKEY);
   } catch {
-    return [];
+    return watch;
   }
-})();
+  if (raw === watchRaw) return watch;
+  watchRaw = raw;
+  try {
+    const v = JSON.parse(raw ?? '[]') as WItem[];
+    watch = Array.isArray(v) ? v.filter((x) => x && typeof x.chainId === 'string' && typeof x.address === 'string') : [];
+  } catch {
+    watch = [];
+  }
+  return watch;
+}
+syncWatch();
 const saveWatch = () => {
   try {
-    localStorage.setItem(WKEY, JSON.stringify(watch));
+    const raw = JSON.stringify(watch);
+    localStorage.setItem(WKEY, raw);
+    watchRaw = raw;
   } catch {
     /* full */
   }
 };
-const inWatch = (chainId: string, address: string) => watch.some((w) => w.chainId === chainId && w.address.toLowerCase() === address.toLowerCase());
+const inWatch = (chainId: string, address: string) => syncWatch().some((w) => w.chainId === chainId && w.address.toLowerCase() === address.toLowerCase());
 function toggleWatch(p: TokenPair) {
+  syncWatch();
   if (inWatch(p.chainId, p.address)) watch = watch.filter((w) => !(w.chainId === p.chainId && w.address.toLowerCase() === p.address.toLowerCase()));
   else watch.push({ chainId: p.chainId, address: p.address, symbol: p.symbol, added: Date.now() });
   saveWatch();
@@ -232,14 +256,9 @@ async function runScan(): Promise<void> {
   try {
     let pairs: TokenPair[] = [];
     const ch = cfg.chain || undefined;
-    if (cfg.mode === 'trending') {
-      const [top, latest, gt] = await Promise.allSettled([dexProfiles('boosts-top'), dexProfiles('boosts-latest'), gtPools('trending', ch)]);
-      const refs = [...(top.status === 'fulfilled' ? top.value : []), ...(latest.status === 'fulfilled' ? latest.value : [])].filter((r) => matchChain(r.chainId));
-      pairs = await resolveTokens(dedupeRefs(refs).slice(0, 90), gt.status === 'fulfilled' ? gt.value.filter((p) => matchChain(p.chainId)) : []);
-    } else if (cfg.mode === 'new') {
-      const [prof, gt] = await Promise.allSettled([dexProfiles('profiles'), gtPools('new', ch)]);
-      const refs = (prof.status === 'fulfilled' ? prof.value : []).filter((r) => matchChain(r.chainId));
-      pairs = await resolveTokens(dedupeRefs(refs).slice(0, 90), gt.status === 'fulfilled' ? gt.value.filter((p) => matchChain(p.chainId)) : []);
+    syncFeed();
+    if (cfg.mode === 'trending' || cfg.mode === 'new' || cfg.mode === 'launchpads') {
+      pairs = await discover(cfg.mode, ch);
     } else if (cfg.mode === 'search') {
       if (!cfg.q.trim()) {
         status = 'Type a name, symbol or address to search.';
@@ -248,22 +267,167 @@ async function runScan(): Promise<void> {
       }
       pairs = bestPairs(await dexSearch(cfg.q)).filter((p) => matchChain(p.chainId));
     } else {
-      pairs = bestPairs(await dexTokens(watch)).filter((p) => matchChain(p.chainId));
+      pairs = bestPairs(await dexTokens(syncWatch())).filter((p) => matchChain(p.chainId));
       if (!watch.length) status = 'Watchlist is empty: star tokens (☆) to add them.';
     }
-    const minLiq = cfg.mode === 'watchlist' || cfg.mode === 'search' ? 0 : cfg.minLiq;
-    pairs = pairs.filter((p) => p.liquidityUsd >= minLiq).sort((a, b) => b.vol.h24 - a.vol.h24).slice(0, 100);
+    const lp = cfg.mode === 'launchpads';
+    // Bonding-curve tokens have no pool liquidity yet: the liquidity floor would hide every launch.
+    const minLiq = cfg.mode === 'watchlist' || cfg.mode === 'search' || lp ? 0 : cfg.minLiq;
+    pairs = pairs
+      .filter((p) => p.liquidityUsd >= minLiq)
+      .sort((a, b) => (lp ? (b.createdAt || 0) - (a.createdAt || 0) : b.vol.h24 - a.vol.h24))
+      .slice(0, lp ? 150 : 100);
     order = pairs.map((p) => upsert(p).key);
     // Deep-scan the most active tokens first (rate-limit friendly), the rest on demand.
     for (const k of order.slice(0, cfg.deepN)) enqueue(k);
     const n = order.length;
-    if (!status.startsWith('Watchlist')) status = n ? `${n} tokens · deep-scanning the top ${Math.min(n, cfg.deepN)} by volume` : 'No tokens matched (try another chain or a lower minimum liquidity).';
+    if (!status.startsWith('Watchlist') && !status.startsWith('All sources')) status = n ? `${n} tokens · deep-scanning the top ${Math.min(n, cfg.deepN)} ${lp ? 'newest' : 'by volume'}` : 'No tokens matched (try another chain or a lower minimum liquidity).';
   } catch (e) {
     status = `Scan failed: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     loading = false;
     schedule();
   }
+}
+
+// ── Discovery sources (DexScreener, GeckoTerminal, Jupiter, CoinGecko, pump.fun, Zora, Clanker, four.meme) ──
+
+/** Outcome per source of the last discovery scan, for the scanner's "Feeds" status line. */
+const srcRun = new Map<SourceId, { ok: boolean; n: number; error?: string }>();
+let srcRunMode: Mode | undefined;
+let solPx = 0;
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Every source that is switched on and serves this mode, run in parallel, then resolved through DexScreener. */
+async function discover(mode: ScanMode, ch: string | undefined): Promise<TokenPair[]> {
+  const on = (id: SourceId) => sourceOn(id, cfg.src) && sourceDef(id).modes.includes(mode);
+  const refs: TokenRef[] = [];
+  const gt: TokenPair[] = [];
+  const hits: SourceHit[] = [];
+  const origins = new Map<string, Set<string>>();
+  const addRefs = (label: string, rs: TokenRef[]) => {
+    const f = rs.filter((r) => matchChain(r.chainId));
+    refs.push(...f);
+    noteOrigins(origins, label, f);
+    return f.length;
+  };
+  const addGt = (label: string, ps: TokenPair[]) => {
+    const f = ps.filter((p) => matchChain(p.chainId));
+    gt.push(...f);
+    noteOrigins(origins, label, f);
+    return f.length;
+  };
+  const addHits = (hs: SourceHit[]) => {
+    const f = hs.filter((h) => matchChain(h.chainId));
+    hits.push(...f);
+    for (const h of f) noteOrigins(origins, h.origin, [h]);
+    return f.length;
+  };
+  const both = async <T,>(a: Promise<T[]>, b: Promise<T[]>): Promise<T[]> => {
+    const [x, y] = await Promise.allSettled([a, b]);
+    if (x.status === 'rejected' && y.status === 'rejected') throw x.reason;
+    return [...(x.status === 'fulfilled' ? x.value : []), ...(y.status === 'fulfilled' ? y.value : [])];
+  };
+  const sol = solUsd().then((p) => (p > 0 ? (solPx = p) : solPx), () => solPx);
+  const jobs: Array<[SourceId, () => Promise<number>]> = [];
+  if (on('dexscreener')) jobs.push(['dexscreener', async () => addRefs('DexScreener', mode === 'trending' ? await both(dexProfiles('boosts-top'), dexProfiles('boosts-latest')) : await dexProfiles('profiles'))]);
+  if (on('geckoterminal')) jobs.push(['geckoterminal', async () => addGt('GeckoTerminal', await gtPools(mode === 'trending' ? 'trending' : 'new', ch))]);
+  if (on('dexcto')) jobs.push(['dexcto', async () => addRefs('DexScreener CTO', await dexCto())]);
+  if (on('jupiter') && matchChain('solana'))
+    jobs.push(['jupiter', async () => addHits(mode === 'trending' ? await jupTokens('toptrending', '1h', 50) : mode === 'new' ? await jupTokens('recent') : await both(jupTokens('recent'), jupTokens('toptrending', '1h', 100).then((hs) => hs.filter((h) => h.launchpad))))]);
+  if (on('coingecko')) jobs.push(['coingecko', async () => addHits(await cgDiscover())]);
+  if (on('pumpportal') && matchChain('solana'))
+    jobs.push(['pumpportal', async () => {
+      const f = ensureFeed();
+      if (!f.status.connected && !f.launches.size) throw new Error(f.status.error ?? 'connecting…');
+      return addHits(pumpHits(f.list().slice(0, 80), await sol));
+    }]);
+  if (on('zora') && matchChain('base')) jobs.push(['zora', async () => addHits(await zoraNew())]);
+  if (on('clanker') && matchChain('base')) jobs.push(['clanker', async () => addHits(await clankerNew())]);
+  if (on('gtlaunch') && matchChain('bsc'))
+    jobs.push(['gtlaunch', async () => {
+      const ps = await gtDexPools('bsc', 'four-meme');
+      gt.push(...ps);
+      return addHits(ps.map((p) => ({ chainId: p.chainId, address: p.address, origin: 'four.meme', launchpad: 'four.meme', links: [] })));
+    }]);
+  srcRunMode = mode;
+  if (!jobs.length) {
+    srcRun.clear();
+    status = 'All sources for this mode are off (or not on the chosen chain): switch some on under ⚙ Sources.';
+    return [];
+  }
+  const res = await Promise.allSettled(jobs.map(([, run]) => run()));
+  srcRun.clear();
+  res.forEach((r, i) => srcRun.set(jobs[i][0], r.status === 'fulfilled' ? { ok: true, n: r.value } : { ok: false, n: 0, error: errText(r.reason) }));
+  const hitRefs: TokenRef[] = hits.map((h) => ({ chainId: h.chainId, address: h.address, links: [] }));
+  const pairs = await resolveTokens(dedupeRefs([...hitRefs, ...refs]).slice(0, 240), gt);
+  return mergeHits(pairs, hits, origins, await sol);
+}
+
+/** "Feeds:" line: each active source of the shown mode with its live / failed state and token count. */
+function feedDots(): string {
+  if (cfg.mode !== srcRunMode || !(cfg.mode === 'trending' || cfg.mode === 'new' || cfg.mode === 'launchpads')) return '';
+  const items = [...srcRun].map(([id, s]) => {
+    const d = sourceDef(id);
+    const live = id === 'pumpportal' && feed?.status.connected;
+    const ok = s.ok || !!live;
+    const n = live && feed ? Math.max(s.n, feed.launches.size) : s.n;
+    const tip = `${d.label}: ${ok ? `${n} tokens${live ? ' · live socket connected' : ''}` : s.error ?? 'failed'} (${d.host})`;
+    return `<span class="cn-dot ${ok ? 'ok' : 'bad'}" title="${esc(tip)}">${esc(d.label)}${live ? ' live' : ''}${ok ? ` ${n}` : ''}</span>`;
+  });
+  return items.length ? `<span class="cn-dots" data-feeds><small class="cn-mut">Feeds:</small>${items.join('')}</span>` : '';
+}
+
+// ── pump.fun live socket (PumpPortal): runs only while a scanner window shows the Launchpads mode ──
+
+let feed: PumpPortalFeed | undefined;
+let feedT = 0;
+function ensureFeed(): PumpPortalFeed {
+  feed ??= new PumpPortalFeed(
+    (u) => new WebSocket(u) as unknown as SocketLike,
+    (k) => {
+      const st = feed?.status;
+      if (st) hostStatus.set('pumpportal.fun', { host: 'pumpportal.fun', ok: st.ok || st.connected, status: st.connected ? 101 : 0, ms: 0, at: st.at || Date.now(), error: st.error });
+      if (k === 'status') schedule();
+      else liveLaunch();
+    },
+  );
+  feed.start();
+  return feed;
+}
+function syncFeed(): void {
+  const want = cfg.mode === 'launchpads' && sourceOn('pumpportal', cfg.src) && matchChain('solana') && [...views].some((v) => v.kind === 'scanner' && v.body.isConnected);
+  if (want) ensureFeed();
+  else if (feed?.active) {
+    feed.stop();
+    clearTimeout(feedT);
+    feedT = 0;
+  }
+}
+/** New launches / migrations from the socket go straight into the table (throttled; no automatic deep scan). */
+function liveLaunch(): void {
+  if (feedT) return;
+  feedT = window.setTimeout(() => {
+    feedT = 0;
+    if (!feed || cfg.mode !== 'launchpads' || loading) return;
+    const hs = pumpHits(feed.list().slice(0, 60), solPx);
+    const known = new Set(order);
+    const fresh = hs.filter((h) => !known.has(scanKey(h.chainId, h.address)));
+    for (const h of hs) {
+      const r = rows.get(scanKey(h.chainId, h.address));
+      if (!r || !h.curve?.complete || r.pair.curve?.complete) continue;
+      r.pair = { ...r.pair, curve: { ...h.curve, migratedTo: r.pair.curve?.migratedTo ?? h.curve.migratedTo } };
+      r.ver++;
+    }
+    if (fresh.length) {
+      const origins = new Map<string, Set<string>>();
+      noteOrigins(origins, 'pump.fun', fresh);
+      const keys = mergeHits([], fresh, origins, solPx).map((p) => upsert(p).key);
+      order = [...keys, ...order.filter((k) => !keys.includes(k))].slice(0, 200);
+      status = `${order.length} tokens · ${fresh.length} new pump.fun launch${fresh.length > 1 ? 'es' : ''} just now (live)`;
+    }
+    schedule();
+  }, 1500);
 }
 
 function dedupeRefs(refs: TokenRef[]): TokenRef[] {
@@ -395,6 +559,24 @@ function spark(p: TokenPair, drawDelay?: number): string {
   const draw = drawDelay !== undefined ? ` pathLength="1" class="cn-draw" style="animation-delay:${Math.round(drawDelay)}ms"` : '';
   return `<svg class="cn-spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-label="24h price path"><polyline fill="none" stroke="${col}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${pts}"${draw}/></svg>`;
 }
+const dexLabel = (p: TokenPair) => (p.dexId === 'launchpad' ? 'not on a DEX index yet' : p.dexId);
+/** Row tags: launchpad (+ curve progress or where it migrated) and the discovery sources that listed it. */
+function lpTags(p: TokenPair): string {
+  const c = p.curve;
+  const lp = p.launchpad ? `<span class="cn-lp${c?.complete ? ' mig' : ''}" title="${esc(`${p.launchpad}: ${curveText(c) || 'launchpad token'}${p.creator ? ` · creator ${p.creator}` : ''}`)}">🎉 ${esc(p.launchpad)}${c ? ` · ${c.complete ? `→ ${esc(c.migratedTo ?? 'migrated')}` : c.progress !== undefined ? `${Math.round(c.progress)}%` : 'curve'}` : ''}</span>` : '';
+  const src = (p.origins ?? []).filter((o) => o !== p.launchpad).slice(0, 2);
+  return lp + (src.length ? `<span class="cn-srct" title="${esc(`Listed by: ${(p.origins ?? []).join(', ')}`)}">${src.map(esc).join(' · ')}</span>` : '');
+}
+/** Drawer block for launchpad tokens: curve progress, migration, creator, who listed it. */
+function lpBox(p: TokenPair): string {
+  if (!p.launchpad && !p.origins?.length) return '';
+  const c = p.curve;
+  const pr = c && !c.complete && c.progress !== undefined ? Math.round(c.progress) : undefined;
+  const curve = !c ? '' : c.complete ? `<span class="cn-up">✔ Migrated${c.migratedTo ? ` → ${esc(c.migratedTo)}` : ''}</span>${c.migratedAt ? ` <small class="cn-mut">${esc(new Date(c.migratedAt).toLocaleString())}</small>` : ''}` : `<span>On bonding curve${pr !== undefined ? ` <span class="cn-curve" title="Estimated from the market cap (pump.fun standard curve)"><i style="width:${pr}%"></i></span> ${pr}% <small class="cn-mut">(estimate)</small>` : ''} · not migrated</span>`;
+  const who = p.creator ? `<span>Creator <code class="cn-addr" title="${esc(p.creator)}">${esc(short(p.creator))}</code> <button class="cn-mini" data-copy="${esc(p.creator)}" title="Copy creator address">⧉</button></span>` : '';
+  const note = p.launchpad === 'pump.fun' && c && !c.complete ? '<small class="cn-mut">Jupiter routes pump.fun bonding-curve tokens, so 💱 Trade can quote a buy before migration; selling back depends on the curve and its liquidity — run 🧪 Sell test first.</small>' : '';
+  return `<div class="cn-lpbox">${p.launchpad ? `<b>🎉 ${esc(p.launchpad)}</b>` : ''}${curve}${who}${p.origins?.length ? `<span class="cn-mut">Listed by: ${p.origins.map(esc).join(', ')}</span>` : ''}${note}</div>`;
+}
 const icon = (p: TokenPair, size = 20) =>
   safeUrl(p.imageUrl) ? `<img class="cn-ico" src="${esc(p.imageUrl)}" width="${size}" height="${size}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="cn-ico cn-ico0" style="width:${size}px;height:${size}px">${esc(p.symbol.slice(0, 1))}</span>`;
 
@@ -438,12 +620,14 @@ function schedule() {
 const MODES: Array<[Mode, string]> = [
   ['trending', '🔥 Trending'],
   ['new', '✨ New pairs'],
+  ['launchpads', '🎉 Launchpads'],
   ['search', '🔎 Search'],
   ['watchlist', '★ Watchlist'],
 ];
 const chainOptions = (sel: string, all = 'All chains') => `<option value="">${all}</option>` + CHAINS.map((c) => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
 const NOTE_TEXT = 'Screening scores, not financial advice. Meme coins are high risk. Real trades always need your wallet’s approval.';
 const NOTE = `<div class="cn-note">⚠ ${NOTE_TEXT}</div>`;
+const LP_NOTE = `<div class="cn-note cn-lpnote" hidden>⚠ <b>Launchpad tokens (pump.fun, LaunchLab, Meteora DBC, four.meme, Clanker, Zora…) are extremely high risk:</b> most go to zero within hours, many launches are bundled or sniped by the dev, and a bonding-curve token may not be sellable through every route. Run the deep scan and the 🧪 Sell test first. Jupiter routes pump.fun bonding-curve tokens, so Trade can quote them before migration; every real trade still needs your wallet’s approval.</div>`;
 /** Status line: a persistent radar + progress ring (so its transition runs) and the text. */
 const RING_C = 2 * Math.PI * 8;
 const STATUS = `<div class="cn-status"><span class="cn-radar" aria-hidden="true"><svg viewBox="0 0 20 20"><circle class="cn-rtrk" cx="10" cy="10" r="8"/><circle class="cn-rfill" cx="10" cy="10" r="8" style="stroke-dasharray:${RING_C.toFixed(2)};stroke-dashoffset:${RING_C.toFixed(2)}"/></svg><i></i></span><span class="cn-stxt"></span></div>`;
@@ -455,11 +639,22 @@ function scannerShell(v: View) {
   <select data-k="chain" title="Chain">${chainOptions(cfg.chain)}</select>
   <input data-k="q" type="search" placeholder="Name, symbol or address…" value="${esc(cfg.q)}" spellcheck="false">
   <select data-k="minLiq" title="Minimum liquidity (trending / new)">${[0, 1000, 5000, 10000, 25000, 50000, 100000, 250000].map((n) => `<option value="${n}"${n === cfg.minLiq ? ' selected' : ''}>Liq ≥ ${n ? usd(n) : '$0'}</option>`).join('')}</select>
+  <select data-k="lpView" title="Launchpad tokens: all, still on the bonding curve, or migrated"${cfg.mode === 'launchpads' ? '' : ' hidden'}>${(
+    [
+      ['all', 'All launches'],
+      ['curve', 'On curve'],
+      ['migrated', 'Migrated'],
+    ] as Array<[LpView, string]>
+  )
+    .map(([k, l]) => `<option value="${k}"${cfg.lpView === k ? ' selected' : ''}>${l}</option>`)
+    .join('')}</select>
   <label class="cn-chk"><input type="checkbox" data-k="safeOnly"${cfg.safeOnly ? ' checked' : ''}>Safe only</label>
   <label class="cn-chk" title="Refresh every ${cfg.autoSec}s while this window is open"><input type="checkbox" data-k="auto"${cfg.auto ? ' checked' : ''}>Auto</label>
+  <button class="cn-mini" data-act="sources" title="Switch discovery sources on / off (Coin settings)">⚙ Sources</button>
   <button class="cn-go" data-act="scan">Scan</button>
 </div>
 ${NOTE}
+${LP_NOTE}
 ${STATUS}
 <div class="cn-results"><div class="cn-prog" aria-hidden="true"><i></i></div><div class="cn-lists"></div>
 <div class="cn-main"><div class="cn-tablewrap"></div><div class="cn-drawer" hidden></div></div></div>
@@ -570,14 +765,17 @@ function paint(v: View) {
     const deepTarget = Math.min(order.length, Math.max(cfg.deepN, nScanned + queue.length + running));
     setStatus(
       v,
-      `${esc(status)}${order.length ? ` · ${nScanned}/${order.length} deep-scanned${queue.length || running ? ` (${queue.length + running} queued)` : ''}` : ''} ${sourceDots()}`,
+      `${esc(status)}${order.length ? ` · ${nScanned}/${order.length} deep-scanned${queue.length || running ? ` (${queue.length + running} queued)` : ''}` : ''} ${feedDots()} ${sourceDots()}`,
       order.length || loading ? { done: nScanned, total: deepTarget || 1, busy, title: loading ? 'Loading tokens…' : `${nScanned} of ${deepTarget} deep scans done` } : undefined,
     );
     v.body.querySelector('.cn-prog')?.classList.toggle('on', busy);
+    const lpOn = cfg.mode === 'launchpads';
+    v.body.querySelectorAll<HTMLElement>('.cn-lpnote,[data-k=lpView]').forEach((el) => (el.hidden = !lpOn));
     const tw = v.body.querySelector<HTMLElement>('.cn-tablewrap');
     if (tw) {
       let list = scored;
       if (cfg.safeOnly) list = list.filter((x) => x.s.safety.verdict === 'safe');
+      if (lpOn && cfg.lpView !== 'all') list = list.filter((x) => (cfg.lpView === 'migrated' ? !!x.r.pair.curve?.complete : !!x.r.pair.curve && !x.r.pair.curve.complete));
       const f = SORTS[cfg.sortK] ?? SORTS.vol;
       list = [...list].sort((a, b) => {
         const x = f(a.s);
@@ -606,7 +804,7 @@ function paint(v: View) {
               const entering = !rm && m.newAge < delay + MS.enter;
               const flash = !rm && m.priceAge < MS.flash;
               const drawing = !rm && m.newAge < delay + MS.draw;
-              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(p.dexId)}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small></span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
+              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(dexLabel(p))}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small>${lpTags(p)}</span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
             })
             .join('')}</tbody></table>`
         : loading
@@ -767,6 +965,14 @@ const HOSTS: Array<[string, string]> = [
   ['public-api.birdeye.so', 'Birdeye'],
   ['streaming.bitquery.io', 'Bitquery'],
 ];
+/** Discovery-only hosts (Settings table; the scanner shows them on its Feeds line). */
+const DISC_HOSTS: Array<[string, string]> = [
+  ['lite-api.jup.ag', 'Jupiter'],
+  ['api.coingecko.com', 'CoinGecko'],
+  ['pumpportal.fun', 'pump.fun (PumpPortal socket)'],
+  ['api-sdk.zora.engineering', 'Zora'],
+  ['www.clanker.world', 'Clanker (via app proxy)'],
+];
 function sourceDots(): string {
   return `<span class="cn-dots">${HOSTS.map(([h, n]) => {
     const s = hostStatus.get(h);
@@ -833,13 +1039,14 @@ function paintDrawer(v: View) {
   const keepScroll = scrollEl && dr.dataset.k === `${r.key}|${v.tab}` ? scrollEl.scrollTop : 0;
   dr.dataset.k = `${r.key}|${v.tab}`;
   const [vt, vc] = VERDICT[s.safety.verdict];
-  dr.innerHTML = `<div class="cn-dhead">${icon(p, 34)}<div class="cn-dtitle"><b>${esc(p.name)}</b> <span class="cn-mut">${esc(p.symbol)} / ${esc(p.quoteSymbol)}</span><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <span class="cn-mut">${esc(p.dexId)} · ${age(p)} old · </span><code class="cn-addr" title="${esc(p.address)}">${esc(short(p.address))}</code> <button class="cn-mini" data-copy="${esc(p.address)}" title="Copy address">⧉ Copy</button></div>
+  dr.innerHTML = `<div class="cn-dhead">${icon(p, 34)}<div class="cn-dtitle"><b>${esc(p.name)}</b> <span class="cn-mut">${esc(p.symbol)} / ${esc(p.quoteSymbol)}</span><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <span class="cn-mut">${esc(dexLabel(p))} · ${age(p)} old · </span><code class="cn-addr" title="${esc(p.address)}">${esc(short(p.address))}</code> <button class="cn-mini" data-copy="${esc(p.address)}" title="Copy address">⧉ Copy</button></div>
 <div class="cn-dprice">${price(p.priceUsd)}<br>${pct(p.chg.h24)} <small class="cn-mut">24h</small></div>
 <span class="cn-badge cn-big ${vc}">${r.scanning ? '<i class="cn-spin"></i>' : ''}${vt}${s.safety.verdict !== 'unknown' ? ` ${s.safety.score}` : ''}</span>
 <div class="cn-dacts"><button class="cn-mini${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}">${inWatch(p.chainId, p.address) ? '★ Watching' : '☆ Watch'}</button><button class="cn-mini" data-act="rescan" title="Run every provider again">↻ Rescan</button>${v.kind === 'scanner' ? '<button class="cn-mini" data-act="close" title="Close">✕</button>' : ''}</div></div>
 <div class="cn-xacts">${XACTS.map(([k, ic, t, tip]) => `<button class="cn-xa" data-xact="${k}" title="${esc(tip)}"><span aria-hidden="true">${ic}</span>${t}</button>`).join('')}</div>
 <div class="cn-links">${link(dextoolsUrl(p.chainId, p.pairAddress), 'DEXTools ↗')}${link(dexscreenerUrl(p.chainId, p.pairAddress), 'DexScreener ↗')}${link(geckoterminalUrl(p.chainId, p.pairAddress), 'GeckoTerminal ↗')}${link(birdeyeUrl(p.chainId, p.address), 'Birdeye ↗')}${link(dexguruUrl(p.chainId, p.address), 'DexGuru ↗')}${link(poocoinUrl(p.chainId, p.address), 'PooCoin ↗')}${link(explorerUrl(p.chainId, p.address), 'Explorer ↗')}${p.chainId === 'solana' ? link(`https://rugcheck.xyz/tokens/${encodeURIComponent(p.address)}`, 'RugCheck ↗') : ''}${chainOf(p.chainId).honeypotIs ? link(`https://honeypot.is/?address=${encodeURIComponent(p.address)}`, 'honeypot.is ↗') : ''}${chainOf(p.chainId).goplus ? link(`https://gopluslabs.io/token-security/${chainOf(p.chainId).goplus}/${encodeURIComponent(p.address)}`, 'GoPlus ↗') : ''}</div>
 ${sourcesLine(r)}
+${lpBox(p)}
 <div class="cn-dtabs">${DTABS.map(([k, t]) => `<button data-dtab="${k}" class="${v.tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
 <div class="cn-dbody">${tabHtml(v, r, s)}</div>`;
   syncLoops(dr);
@@ -858,7 +1065,7 @@ ${sourcesLine(r)}
 
 /** Which providers answered for this token (market data + deep scan), and which failed. */
 function sourcesLine(r: Row): string {
-  const ok = [r.pair.source === 'geckoterminal' ? 'GeckoTerminal' : 'DexScreener'];
+  const ok = r.pair.source === 'launchpad' ? [...(r.pair.origins ?? ['launchpad feed'])] : [r.pair.source === 'geckoterminal' ? 'GeckoTerminal' : 'DexScreener', ...(r.pair.origins ?? [])];
   if (r.candles?.length) ok.push('GeckoTerminal OHLCV');
   const sc = r.scan;
   if (sc) ok.push(...sc.answered);
@@ -1263,6 +1470,7 @@ function wire(v: View): () => void {
       if (cfg.mode === 'search') body.querySelector<HTMLInputElement>('[data-k=q]')?.focus();
       void runScan();
     } else if (d.act === 'scan') void runScan();
+    else if (d.act === 'sources') openMini('coin-settings');
     else if (d.act === 'check') {
       const q = body.querySelector<HTMLInputElement>('[data-k=checkQ]')?.value ?? '';
       const c = body.querySelector<HTMLSelectElement>('[data-k=checkChain]')?.value ?? '';
@@ -1331,6 +1539,7 @@ function wire(v: View): () => void {
     if (k === 'chain') cfg.chain = t.value;
     else if (k === 'minLiq') cfg.minLiq = Number(t.value) || 0;
     else if (k === 'safeOnly') cfg.safeOnly = t.checked;
+    else if (k === 'lpView') cfg.lpView = (['all', 'curve', 'migrated'].includes(t.value) ? t.value : 'all') as LpView;
     else if (k === 'auto') cfg.auto = t.checked;
     else if (k === 'codeFile') {
       v.codeFile = t.value;
@@ -1367,6 +1576,7 @@ function wire(v: View): () => void {
 
 let timer = 0;
 function syncTimer() {
+  syncFeed();
   const want = cfg.auto && [...views].some((v) => v.kind === 'scanner' && v.body.isConnected);
   if (want && !timer) timer = window.setInterval(() => void runScan(), Math.max(30, cfg.autoSec) * 1000);
   else if (!want && timer) {
@@ -1434,12 +1644,15 @@ ${member ? '<p class="cn-mut">Set up by the admin.</p>' : `<p class="cn-mut">Eac
 <div class="cn-row"><label>Deep-scan the top <input type="number" data-k="deepN" min="0" max="100" value="${cfg.deepN}" style="width:60px"> tokens of each scan automatically</label></div>
 <div class="cn-row"><label>Auto-refresh every <input type="number" data-k="autoSec" min="30" max="3600" value="${cfg.autoSec}" style="width:70px"> s</label></div>
 <p class="cn-mut">Security results are cached 5 min per token; requests are queued per provider under the free rate limits (DexScreener ~300/min, GeckoTerminal ~30/min, GoPlus free tier).</p>
+<h4>Discovery sources</h4>
+<p class="cn-mut">Where the scanner finds tokens. Each mode (Trending, New pairs, 🎉 Launchpads) uses the sources ticked here; the scanner's “Feeds” line shows each one live / failed.</p>
+<table class="cn-sec">${SOURCE_DEFS.map((d) => `<tr><td><label class="cn-chk"><input type="checkbox" data-src="${d.id}"${sourceOn(d.id, cfg.src) ? ' checked' : ''}>${esc(d.label)}</label></td><td class="cn-mut">${esc(d.desc)}</td><td class="cn-mut">${d.modes.map((m) => MODES.find(([k]) => k === m)?.[1] ?? m).join(', ')}</td></tr>`).join('')}</table>
 <h4>Sources (live status)</h4>
-<table class="cn-sec">${HOSTS.map(([h, n]) => {
+<table class="cn-sec">${[...HOSTS, ...DISC_HOSTS].map(([h, n]) => {
       const s = hostStatus.get(h);
       return `<tr><td>${esc(n)}</td><td>${s ? (s.ok ? `<span class="cn-up">✔ OK</span> ${s.ms} ms` : `<span class="cn-dn">✖ ${esc(s.error ?? 'error')}</span>`) : '<span class="cn-mut">not called yet</span>'}</td><td class="cn-mut">${esc(h)}</td></tr>`;
     }).join('')}</table>
-<p class="cn-mut">With a key: DEXTools (audit), Birdeye (security / overview), Bitquery (GraphQL trader counts). Keyless: DexScreener (pairs, profiles, boosts), GeckoTerminal (trending / new pools, OHLCV), GoPlus Security (EVM, Solana, Tron), honeypot.is (buy / sell simulation on Ethereum, BSC, Base), RugCheck (Solana), Sourcify (verified source). All are called directly from the app.</p>
+<p class="cn-mut">With a key: DEXTools (audit), Birdeye (security / overview), Bitquery (GraphQL trader counts). Keyless: DexScreener (pairs, profiles, boosts, community takeovers), GeckoTerminal (trending / new pools, four.meme pools, OHLCV), Jupiter (Solana token lists with launchpad + organic score), CoinGecko (trending + meme markets), pump.fun live launches (PumpPortal socket), Zora and Clanker (Base launchpads), GoPlus Security (EVM, Solana, Tron), honeypot.is (buy / sell simulation on Ethereum, BSC, Base), RugCheck (Solana), Sourcify (verified source). All are called directly from the app.</p>
 ${NOTE}</div>`;
   };
   render();
@@ -1461,6 +1674,12 @@ ${NOTE}</div>`;
   };
   const onChange = (e: Event) => {
     const t = e.target as HTMLInputElement;
+    if (t.dataset.src) {
+      cfg.src[t.dataset.src as SourceId] = t.checked;
+      saveCfg();
+      syncFeed();
+      return;
+    }
     if (t.dataset.k === 'deepN') cfg.deepN = Math.max(0, Math.min(100, Number(t.value) || 0));
     else if (t.dataset.k === 'autoSec') cfg.autoSec = Math.max(30, Math.min(3600, Number(t.value) || 90));
     else return;
@@ -1520,6 +1739,11 @@ const CSS = `
 .cn-tok{display:flex;gap:6px;align-items:center}.cn-tok small{opacity:.6}
 .cn-ico{border-radius:50%;object-fit:cover;flex:none;background:rgba(255,255,255,.08)}
 .cn-ico0{display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:10px}
+.cn-lp{margin-left:5px;font-size:10px;padding:0 5px;border-radius:6px;background:rgba(171,71,188,.18);color:#e1bee7}.cn-lp.mig{background:rgba(38,166,154,.16);color:#80cbc4}
+.cn-srct{margin-left:5px;font-size:10px;opacity:.6}
+.cn-lpbox{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin:2px 8px 4px;padding:5px 8px;border-radius:8px;background:rgba(171,71,188,.07);border:1px solid rgba(171,71,188,.2);font-size:11px}
+.cn-lpbox>small{flex-basis:100%}
+.cn-curve{display:inline-block;vertical-align:middle;width:80px;height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}.cn-curve>i{display:block;height:100%;background:linear-gradient(90deg,#ab47bc,#26a69a)}
 .cn-chain{font-size:10px;padding:0 5px;border-radius:6px;background:rgba(66,165,245,.15);color:#90caf9}
 .cn-mut{opacity:.6}.cn-up{color:#26a69a}.cn-dn{color:#ef5350}.cn-warn{color:#ffb300}
 .cn-star{background:none;border:0;color:#999;cursor:pointer;font-size:14px}.cn-star.on{color:#ffca28}
@@ -1677,11 +1901,13 @@ const CSS = `
 // hidden module button (data-cnr = "Caption|Label|window key"), so every module keeps its own behaviour; the window
 // key opens it directly if that module has not loaded yet. Duplicates are left out: the Auto-entry Settings (in its
 // window), Journal Stats (a Journal tab), New pools (an LP monitor tab) and Smart money (a Whale tracker panel).
-interface RItem { l: string; i: string; tip: string; coin?: string; via?: string }
+// `open` = a window key opened directly (windows with no satellite ribbon group of their own, e.g. Pipeline, Radar).
+interface RItem { l: string; i: string; tip: string; coin?: string; via?: string; open?: string }
 const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> = [
   { id: 'cnrFind', cap: 'Find', big: [{ l: 'Scanner', i: '🪙', coin: 'scanner', tip: 'DEX token scanner on every chain: search, safety, momentum and hold scores' }], small: [
     { l: 'Trending', i: '🔥', coin: 'trending', tip: 'Trending tokens (DexScreener boosts + GeckoTerminal trending pools)' },
     { l: 'New pairs', i: '✨', coin: 'new', tip: 'Newest token profiles and pools' },
+    { l: 'pump.fun', i: '🎉', coin: 'launchpads', tip: 'Launchpads: live pump.fun launches and migrations, plus LaunchLab, Meteora DBC, four.meme, Clanker and Zora tokens (extremely high risk)' },
     { l: 'Watchlist', i: '★', coin: 'watchlist', tip: 'Your starred tokens' },
   ] },
   { id: 'cnrSafety', cap: 'Safety', big: [{ l: 'Token check', i: '🛡', coin: 'check', tip: 'Deep anti-honeypot check: simulation, taxes, owner powers, LP, holders, verified code' }], small: [
@@ -1699,10 +1925,12 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
     { l: 'Compare', i: '⚖', via: 'Tools|Compare|coin-compare', tip: 'Compare 2–4 tokens side by side' },
     { l: 'Globe', i: '🌐', via: 'Global flow|Globe|coin-globe', tip: 'Live on-chain meme-coin swaps on a 3D globe (positions by chain, not geography)' },
     { l: 'Map', i: '🗺', via: 'Global flow|Map|coin-globe', tip: 'The same live swaps on a world map' },
+    { l: 'Radar', i: '🚨', open: 'coin-radar', tip: 'Pump radar: early pumps from live swap flow, P(≥2×) / P(≥3×) predictions with top drivers, and out-of-sample model accuracy (probabilities, not promises)' },
   ] },
   { id: 'cnrTrade', cap: 'Trade & wallet', big: [
     { l: 'Wallet', i: '👛', via: 'Trade|Wallet|coin-wallet', tip: 'Connect MetaMask / Rabby / Coinbase Wallet / Phantom (your key never enters TradeMax)' },
     { l: 'Trade', i: '💱', via: 'Trade|Trade|coin-trade', tip: 'Real swaps signed in your wallet' },
+    { l: 'Pipeline', i: '🧭', open: 'coin-pipeline', tip: 'Auto pipeline: find → safety → analysis (pump, phase & P(≥2×), entry timing) → trade → monitor. Dry run and paper by default' },
   ], small: [
     { l: 'Auto rules', i: '⚙', via: 'Trade|Auto rules|coin-trade-rules', tip: 'Arm real trading, limits, take-profit / stop / trailing / rug-guard rules' },
     { l: 'Auto entry', i: '🚀', via: 'Auto|Auto entry|coin-auto', tip: 'Verified-only early entries (you approve every real buy)' },
@@ -1723,7 +1951,7 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
   ] },
 ];
 const rbtn = (x: RItem, big: boolean) =>
-  `<button class="${big ? 'rbig' : 'cnr-s'}"${x.coin ? ` data-coin="${x.coin}"` : ` data-cnr="${x.via}"`}${x.coin === 'tour' ? ' id="cnTourBtn"' : ''} title="${x.tip}"><span>${x.i}</span>${x.l}</button>`;
+  `<button class="${big ? 'rbig' : 'cnr-s'}"${x.coin ? ` data-coin="${x.coin}"` : x.open ? ` data-coin="open" data-key="${x.open}"` : ` data-cnr="${x.via}"`}${x.coin === 'tour' ? ' id="cnTourBtn"' : ''} title="${x.tip}"><span>${x.i}</span>${x.l}</button>`;
 const RIBBON = RGROUPS.map(
   (g) => `<div class="rgroup" id="${g.id}" data-cnr-group><div class="rrow">${g.big.map((x) => rbtn(x, true)).join('')}${g.small.length ? `<div class="cnr-grid">${g.small.map((x) => rbtn(x, false)).join('')}</div>` : ''}</div><div class="rcap">${g.cap}</div></div>`,
 ).join('');
@@ -1761,6 +1989,11 @@ export function mountCoin(): void {
   };
   document.addEventListener('trademax:coin-open', onOpen);
   window.addEventListener('trademax:coin-open', onOpen);
+  document.addEventListener('trademax:coin-watch-add', () => {
+    syncWatch();
+    for (const v of views) v.drawnVer = undefined;
+    schedule();
+  });
   const pane = document.querySelector<HTMLElement>('[data-rpane="coin"]');
   if (!pane) return;
   pane.innerHTML = RIBBON;
@@ -1781,17 +2014,18 @@ export function mountCoin(): void {
   const offer = () => setTimeout(() => !pane.hidden && offerCoinTourOnce(), 700);
   document.querySelector<HTMLElement>('.rtab[data-rtab="coin"]')?.addEventListener('click', offer);
   if (!pane.hidden && document.querySelector('.rtab[data-rtab="coin"].active')) setTimeout(offer, 2500);
-  pane.addEventListener('click', (e) => {
+  const onRibbon = (e: Event) => {
     const r = (e.target as HTMLElement).closest<HTMLElement>('[data-cnr]');
     if (r) return pressOriginal(pane, r.dataset.cnr ?? '');
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-coin]');
     if (!b || b.closest('.cnr-hidden')) return;
     const k = b.dataset.coin;
     if (k === 'tour') return runTour(COIN_TOUR);
+    if (k === 'open' && b.dataset.key) return open(b.dataset.key);
     if (k === 'check') return open('coin-check');
     if (k === 'settings') return open('coin-settings');
     if (k === 'chart') return open('coin-chart');
-    if (k === 'trending' || k === 'new' || k === 'watchlist') {
+    if (k === 'trending' || k === 'new' || k === 'launchpads' || k === 'watchlist') {
       const changed = cfg.mode !== k;
       cfg.mode = k;
       saveCfg();
@@ -1801,5 +2035,10 @@ export function mountCoin(): void {
       return;
     }
     open('coin-scanner');
+  };
+  pane.addEventListener('click', onRibbon);
+  // Narrow windows: ribbon-fit moves overflowing groups into a More menu on document.body, outside this pane.
+  document.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest?.('.rfit-menu [data-cnr-group]')) onRibbon(e);
   });
 }

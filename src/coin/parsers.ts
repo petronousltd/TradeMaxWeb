@@ -38,7 +38,16 @@ export interface TokenPair {
   websites: string[];
   socials: Social[];
   boosts: number;
-  source: 'dexscreener' | 'geckoterminal';
+  /** 'launchpad' = built from a launchpad / token-list feed before DexScreener indexed the token (see coin/sources.ts). */
+  source: 'dexscreener' | 'geckoterminal' | 'launchpad';
+  /** Discovery sources that listed this token in the current scan (e.g. 'pump.fun', 'Jupiter', 'CoinGecko'). */
+  origins?: string[];
+  /** Launchpad that minted it (pump.fun, LaunchLab, Meteora DBC, four.meme, Clanker, Zora…), when a source said so. */
+  launchpad?: string;
+  /** Launchpad bonding-curve state: progress 0..100 toward migration (estimate), migratedTo when it graduated. */
+  curve?: { progress?: number; complete: boolean; migratedTo?: string; migratedAt?: number };
+  /** Creator / deployer wallet as reported by the launchpad. */
+  creator?: string;
 }
 
 export interface Holder {

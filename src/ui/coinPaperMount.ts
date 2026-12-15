@@ -39,13 +39,26 @@ const lsSet = (k: string, v: string) => {
 
 // ── State ───────────────────────────────────────────────────────────────────
 
-let wallet: Wallet = loadWallet(lsGet(WKEY));
+// Other modules write this wallet too (Auto entry, the Auto pipeline). The JSON this window last read or wrote is
+// kept so every action first picks up their changes (fresh) instead of saving a stale copy over them.
+let lastJson = lsGet(WKEY);
+let wallet: Wallet = loadWallet(lastJson);
 const bus = new EventTarget();
 const emit = (type: string, detail?: unknown) => bus.dispatchEvent(new CustomEvent(type, { detail }));
 const saveWallet = () => {
-  lsSet(WKEY, JSON.stringify(wallet));
+  lastJson = JSON.stringify(wallet);
+  lsSet(WKEY, lastJson);
   emit('wallet');
 };
+/** Reloads the wallet if another module (or tab) changed it since this window last read / wrote it. */
+const fresh = (quiet = false): void => {
+  const raw = lsGet(WKEY);
+  if (raw === lastJson) return;
+  lastJson = raw;
+  wallet = loadWallet(raw);
+  if (!quiet) emit('wallet');
+};
+if (typeof window !== 'undefined') window.addEventListener('storage', (e) => e.key === WKEY && fresh());
 
 interface Tok {
   chainId: string;
@@ -169,6 +182,7 @@ async function refreshPrices(): Promise<void> {
   const ps = Object.values(wallet.positions);
   if (!ps.length) return;
   const pairs = bestPairs(await dexTokens(ps.map((p) => ({ chainId: p.chainId, address: p.address }))));
+  fresh(true); // the await above can span another module's paper fill
   const by = new Map(pairs.map((p) => [posKey(p.chainId, p.address), p]));
   let changed = false;
   const positions = { ...wallet.positions };
@@ -257,6 +271,7 @@ function buildPaper(body: HTMLElement): () => void {
   const amount = () => Number($<HTMLInputElement>('amt').value);
 
   const renderKpis = () => {
+    fresh(true);
     const s = summary(wallet);
     const k = (label: string, v: string, tip: string, cls = '') => `<div class="cp-kpi" title="${esc(tip)}"><small>${label}</small><b class="${cls}">${v}</b></div>`;
     $('kpis').innerHTML =
@@ -354,6 +369,7 @@ function buildPaper(body: HTMLElement): () => void {
       confirmFail = true;
       return say(`Sell test FAILED for ${esc(sel.symbol)}: ${esc(r.reasons.find((x) => x.level === 'fail')?.text ?? '')}. Click Buy again to paper-buy anyway.`, 'cp-dn');
     }
+    fresh(true);
     const res = buy(wallet, { chainId: sel.chainId, address: sel.address, symbol: sel.symbol, pairAddress: sel.pairAddress }, amount(), { price: sel.priceUsd, liquidityUsd: sel.liquidityUsd }, costs(sel.chainId, sel.address, 'buy'));
     if (!res.ok) return say(esc(res.error), 'cp-dn');
     wallet = res.wallet;
@@ -389,6 +405,7 @@ function buildPaper(body: HTMLElement): () => void {
       return openSellTest(chainId, rest.join(':'));
     }
     if (b.dataset.sell) {
+      fresh(true);
       const p = wallet.positions[b.dataset.sell];
       if (!p) return;
       const res = sell(wallet, b.dataset.sell, Number(b.dataset.f), { price: p.lastPrice, liquidityUsd: p.lastLiq }, costs(p.chainId, p.address, 'sell'), Date.now(), 'Manual');
@@ -424,6 +441,7 @@ function buildPaper(body: HTMLElement): () => void {
   const onChange = (e: Event) => {
     const t = e.target as HTMLInputElement;
     if (t.dataset.rule) {
+      fresh(true);
       const p = wallet.positions[t.dataset.rule];
       if (!p) return;
       const f = t.dataset.f as keyof Rules;

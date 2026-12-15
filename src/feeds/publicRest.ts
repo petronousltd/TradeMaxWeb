@@ -24,6 +24,8 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'www.cftc.gov': 'cftc',
   // Fed funds futures quotes for the Stats rate path (v8/finance/spark), no CORS header (verified 2026-12-12).
   'query1.finance.yahoo.com': 'yahoo',
+  // Clanker token list (Coin scanner source, www.clanker.world/api/tokens) sends no CORS header (verified 2026-12-14).
+  'www.clanker.world': 'clanker',
 };
 
 import { IS_WEB } from '../web/flags';

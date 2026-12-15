@@ -18,6 +18,7 @@ export const XREST_HOSTS: Record<string, string> = {
   vest: 'api-gateway.hz.vestmarkets.com',
   cftc: 'www.cftc.gov',
   yahoo: 'query1.finance.yahoo.com',
+  clanker: 'www.clanker.world',
 };
 
 /** Upstream URL for a proxied path, or undefined (exported for tests). */
