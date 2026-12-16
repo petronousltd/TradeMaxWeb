@@ -120,6 +120,10 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
   nasdaqHistory(symbol, from, to) {
     return ipcRenderer.invoke('nasdaq-history', String(symbol), String(from), String(to));
   },
+  /** Cboe / Yahoo options chain or daily history: {source, body}. */
+  optionsFeed(source, kind, symbol, from, to) {
+    return ipcRenderer.invoke('options-feed', String(source), String(kind), String(symbol), String(from ?? ''), String(to ?? ''));
+  },
   /** GS Quant risk sidecar (Tools → Risk): metrics for daily close series (JSON text) and status. */
   gsquant: {
     risk: (payload) => ipcRenderer.invoke('gsquant-risk', payload),

@@ -1,5 +1,5 @@
 /**
- * The Option ribbon tab: US listed equity / ETF options (delayed Nasdaq quotes, src/options/chain.ts).
+ * The Option ribbon tab: US listed stock / ETF / index options (Cboe, Nasdaq, Yahoo delayed; Tradier, Polygon, Alpaca real-time with your keys — src/options/chain.ts, electron/optionsFeeds.cjs).
  * Every tool opens as a mini window (draggable, dockable, phone / tablet friendly — src/ui/miniScreens.ts):
  *  - Chain: expiry chips with DTE and expected move, calls | strike | puts with bid / ask / mid / IV / Δ / Θ /
  *    volume / OI, ITM shading, ATM line, ±1σ band; click a bid to sell or an ask to buy into the Builder.
@@ -23,7 +23,12 @@
  * Usage (main.ts): mountOptions();
  */
 import { computeGex, maxPain } from '../analysis/options';
-import { contractAt, dteOf, fetchUsChain, fetchUsHistory, ofExpiry, strikesOf, toOptionQuotes, type Bar, type UsChain, type UsContract } from '../options/chain';
+import { contractAt, dteOf, fetchUsChain, fetchUsHistory, ofExpiry, OPTIONS_SOURCES, strikesOf, toOptionQuotes, type Bar, type OptionsSource, type UsChain, type UsContract } from '../options/chain';
+import { levelLines, matchChart, optionLevels, type LevelMatch, type LevelShow, type OptionLevels } from '../options/chartLevels';
+import type { OrderflowApp } from '../app';
+import { betasToSpy, checkLimits, DEFAULT_LIMITS, dollarGreeks, historicalVar, maxQtyForRisk, portfolioMargin, scenarioMatrix, STRESS_SCENARIOS, stressPnl, type RiskBook, type RiskLimits } from '../options/risk';
+import { kellyFraction } from '../risk/core';
+import type { ChartView } from './chart';
 import { DEFAULT_FINDER, DEFAULT_RULES, FINDER_KINDS, findTrades, markPosition, putCall, unusualActivity, type Candidate, type FinderCfg, type FinderKind, type MgmtRules, type PaperPosition } from '../options/finder';
 import { american, bsm, impliedVol, probTouch, yearsBetween } from '../options/pricing';
 import { analyze, buildStrategy, describeLegs, MULT, netDebit, pnlAt, positionGreeks, TEMPLATES, template, type OptLeg } from '../options/strategies';
@@ -47,17 +52,25 @@ interface Cfg {
   /** Daily IV30 history per symbol: [YYYY-MM-DD, iv]. */
   ivHist: Record<string, Array<[string, number]>>;
   recent: string[];
+  /** Options data feed. */
+  source: OptionsSource;
+  /** Main-chart lines: auto = when the chart shows this underlying or a proxy (ES, SPY…), always = scaled onto any chart. */
+  chart: { mode: 'auto' | 'always' | 'off' } & LevelShow;
+  /** Risk desk limits and account size. */
+  limits: RiskLimits;
+  /** Spot-vol rule for historical VaR: IV points added per 1 % fall (0 = sticky strike). */
+  volRule: number;
 }
 
 const KEY = 'trademax.options.v1';
 const POS_KEY = 'trademax.options.pos.v1';
-const DIV_DEFAULTS: Record<string, number> = { SPY: 1.2, QQQ: 0.6, IWM: 1.1, DIA: 1.6, AAPL: 0.4, MSFT: 0.7, JPM: 2.1, KO: 2.9, XOM: 3.4, T: 5.8, VZ: 6.4, PFE: 6.0, TLT: 4.0, GLD: 0, SLV: 0, TSLA: 0, NVDA: 0.03, AMZN: 0, META: 0.3, GOOGL: 0.4, AMD: 0 };
+const DIV_DEFAULTS: Record<string, number> = { SPX: 1.2, XSP: 1.2, NDX: 0.6, RUT: 1.1, DJX: 1.6, OEX: 1.2, SPY: 1.2, QQQ: 0.6, IWM: 1.1, DIA: 1.6, AAPL: 0.4, MSFT: 0.7, JPM: 2.1, KO: 2.9, XOM: 3.4, T: 5.8, VZ: 6.4, PFE: 6.0, TLT: 4.0, GLD: 0, SLV: 0, TSLA: 0, NVDA: 0.03, AMZN: 0, META: 0.3, GOOGL: 0.4, AMD: 0 };
 
 function loadCfg(): Cfg {
-  const def: Cfg = { symbol: 'SPY', days: 120, ratePct: 4.0, divPct: {}, strikesAround: 18, autoSec: 0, finder: { ...DEFAULT_FINDER }, rules: { ...DEFAULT_RULES }, ivHist: {}, recent: ['SPY', 'QQQ', 'IWM', 'AAPL', 'TSLA', 'NVDA'] };
+  const def: Cfg = { symbol: 'SPY', days: 120, ratePct: 4.0, divPct: {}, strikesAround: 18, autoSec: 0, finder: { ...DEFAULT_FINDER }, rules: { ...DEFAULT_RULES }, ivHist: {}, recent: ['SPY', 'QQQ', 'IWM', 'AAPL', 'TSLA', 'NVDA'], source: 'auto', chart: { mode: 'auto', walls: true, flip: true, maxPain: true, em: true }, limits: { ...DEFAULT_LIMITS }, volRule: 0 };
   try {
     const j = JSON.parse(localStorage.getItem(KEY) || '{}') as Partial<Cfg>;
-    return { ...def, ...j, finder: { ...def.finder, ...(j.finder ?? {}) }, rules: { ...def.rules, ...(j.rules ?? {}) }, divPct: j.divPct ?? {}, ivHist: j.ivHist ?? {}, recent: Array.isArray(j.recent) && j.recent.length ? j.recent : def.recent };
+    return { ...def, ...j, finder: { ...def.finder, ...(j.finder ?? {}) }, rules: { ...def.rules, ...(j.rules ?? {}) }, divPct: j.divPct ?? {}, ivHist: j.ivHist ?? {}, recent: Array.isArray(j.recent) && j.recent.length ? j.recent : def.recent, source: OPTIONS_SOURCES.some((s) => s.id === j.source) ? j.source! : def.source, chart: { ...def.chart, ...(j.chart ?? {}) }, limits: { ...def.limits, ...(j.limits ?? {}) }, volRule: Number.isFinite(j.volRule) ? j.volRule! : 0 };
   } catch {
     return def;
   }
@@ -72,6 +85,28 @@ const saveCfg = () => {
 };
 const divOf = (sym: string) => (cfg.divPct[sym] ?? DIV_DEFAULTS[sym] ?? 0) / 100;
 const rate = () => cfg.ratePct / 100;
+
+/** Optionable US underlyings for the asset dropdown (any other ticker can still be typed). */
+const ASSETS: ReadonlyArray<[string, ReadonlyArray<[string, string]>]> = [
+  ['Index options (cash-settled, European)', [['SPX', 'S&P 500'], ['XSP', 'Mini S&P 500'], ['NDX', 'Nasdaq-100'], ['RUT', 'Russell 2000'], ['DJX', 'Dow / 100']]],
+  ['Index ETFs', [['SPY', 'S&P 500 ETF'], ['QQQ', 'Nasdaq-100 ETF'], ['IWM', 'Russell 2000 ETF'], ['DIA', 'Dow ETF'], ['EEM', 'Emerging mkts'], ['EFA', 'Developed ex-US'], ['FXI', 'China large-cap']]],
+  ['Sector ETFs', [['XLF', 'Financials'], ['XLE', 'Energy'], ['XLK', 'Technology'], ['XLV', 'Health care'], ['XLI', 'Industrials'], ['XLU', 'Utilities'], ['SMH', 'Semiconductors'], ['KRE', 'Regional banks'], ['XBI', 'Biotech'], ['ARKK', 'ARK Innovation']]],
+  ['Rates, commodities, volatility', [['TLT', '20y+ Treasuries'], ['HYG', 'High yield'], ['GLD', 'Gold'], ['SLV', 'Silver'], ['USO', 'Oil'], ['UNG', 'Nat gas'], ['UVXY', 'VIX short-term futures']]],
+  ['Mega caps', [['AAPL', 'Apple'], ['MSFT', 'Microsoft'], ['NVDA', 'Nvidia'], ['AMZN', 'Amazon'], ['GOOGL', 'Alphabet'], ['META', 'Meta'], ['TSLA', 'Tesla'], ['AVGO', 'Broadcom'], ['BRK.B', 'Berkshire B'], ['JPM', 'JPMorgan']]],
+  ['Active single stocks', [['AMD', 'AMD'], ['NFLX', 'Netflix'], ['PLTR', 'Palantir'], ['COIN', 'Coinbase'], ['MSTR', 'MicroStrategy'], ['SMCI', 'Super Micro'], ['BA', 'Boeing'], ['UBER', 'Uber'], ['BAC', 'Bank of America'], ['INTC', 'Intel'], ['MU', 'Micron'], ['DIS', 'Disney']]],
+];
+const ALL_ASSETS = new Set(ASSETS.flatMap(([, xs]) => xs.map(([s]) => s)));
+
+function assetSelect(cls: string): string {
+  const cur = cfg.symbol;
+  return `<select class="${cls}" aria-label="Underlying asset" title="Pick an optionable underlying">${ALL_ASSETS.has(cur) ? '' : `<option value="${esc(cur)}" selected>${esc(cur)}</option>`}${ASSETS.map(([g, xs]) => `<optgroup label="${esc(g)}">${xs.map(([s, n]) => `<option value="${esc(s)}"${s === cur ? ' selected' : ''}>${esc(s)} — ${esc(n)}</option>`).join('')}</optgroup>`).join('')}</select>`;
+}
+
+function sourceSelect(cls: string): string {
+  return `<select class="${cls}" aria-label="Options data feed" title="Options data feed">${OPTIONS_SOURCES.map((s) => `<option value="${s.id}" title="${esc(s.note)}"${s.id === cfg.source ? ' selected' : ''}>${esc(s.label)}</option>`).join('')}</select>`;
+}
+
+const SOURCE_NAME: Record<string, string> = { cboe: 'Cboe', nasdaq: 'Nasdaq', yahoo: 'Yahoo', tradier: 'Tradier', polygon: 'Polygon', alpaca: 'Alpaca' };
 
 let positions: PaperPosition[] = (() => {
   try {
@@ -131,8 +166,8 @@ async function load(sym = cfg.symbol): Promise<void> {
   emit();
   try {
     const [chain, bars] = await Promise.all([
-      fetchUsChain(s, { days: cfg.days, r: rate(), q: divOf(s) }),
-      fetchUsHistory(s).catch(() => [] as Bar[]),
+      fetchUsChain(s, { days: cfg.days, r: rate(), q: divOf(s), source: cfg.source }),
+      fetchUsHistory(s, { source: cfg.source }).catch(() => [] as Bar[]),
     ]);
     if (seq !== loadSeq) return;
     store.chain = chain;
@@ -144,6 +179,8 @@ async function load(sym = cfg.symbol): Promise<void> {
       store.legsSym = s;
     }
     noteIv30(s);
+    levelsCache = undefined;
+    if (chartApp) chartApp.dirty = true;
   } catch (e) {
     if (seq !== loadSeq) return;
     store.error = e instanceof Error ? e.message : String(e);
@@ -198,14 +235,14 @@ function statusLine(): string {
   const c = store.chain;
   if (store.loading) return `<span class="ox-spin"></span> Loading ${esc(cfg.symbol)} options…`;
   if (store.error) return `<span class="ox-bad">⚠ ${esc(store.error)}</span>`;
-  if (!c) return 'Enter a US stock or ETF ticker (SPY, QQQ, AAPL…) and press Load.';
+  if (!c) return 'Pick an asset (SPX, SPY, AAPL…) or type a ticker, then Load.';
   const age = Math.round((Date.now() - c.fetchedAt) / 60_000);
-  return `${esc(c.symbol)} <b>${f2(c.spot)}</b> · ${c.contracts.length.toLocaleString()} contracts · ${c.expiries.length} expiries · quotes as of ${new Date(c.asOf).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} (Nasdaq, delayed) · loaded ${age < 1 ? 'just now' : `${age} min ago`} · r ${cfg.ratePct}% · q ${(divOf(c.symbol) * 100).toFixed(2)}%`;
+  return `${esc(c.symbol)} <b>${f2(c.spot)}</b> · ${c.contracts.length.toLocaleString()} contracts · ${c.expiries.length} expiries · quotes as of ${new Date(c.asOf).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} (${esc(SOURCE_NAME[c.source ?? 'nasdaq'] ?? '')}, ${c.realtime ? '<b class="ox-rt">real-time</b>' : c.feedNote ? esc(c.feedNote.replace(/^\w+\s*/, '').replace(/[()]/g, '')) || 'delayed' : 'delayed'}) · loaded ${age < 1 ? 'just now' : `${age} min ago`} · r ${cfg.ratePct}% · q ${(divOf(c.symbol) * 100).toFixed(2)}%`;
 }
 
 /** Shared symbol bar for windows. */
 function symbolBar(extra = ''): string {
-  return `<div class="ox-bar"><input class="ox-sym" value="${esc(cfg.symbol)}" maxlength="6" spellcheck="false" aria-label="Ticker" list="ox-recent"><datalist id="ox-recent">${cfg.recent.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><button class="ox-go" data-act="load">Load</button>${extra}<span class="ox-status"></span></div>`;
+  return `<div class="ox-bar"><input class="ox-sym" value="${esc(cfg.symbol)}" maxlength="6" spellcheck="false" aria-label="Ticker" list="ox-recent"><datalist id="ox-recent">${cfg.recent.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><button class="ox-go" data-act="load">Load</button>${assetSelect('ox-asset')}${sourceSelect('ox-src')}${extra}<span class="ox-status"></span></div>`;
 }
 
 function wireSymbolBar(body: HTMLElement): void {
@@ -215,6 +252,25 @@ function wireSymbolBar(body: HTMLElement): void {
     if (e.key === 'Enter') void load(inp.value);
   });
   inp?.addEventListener('input', () => (inp.value = inp.value.toUpperCase().replace(/[^A-Z.]/g, '')));
+  body.querySelector<HTMLSelectElement>('.ox-asset')?.addEventListener('change', (e) => void load((e.target as HTMLSelectElement).value));
+  body.querySelector<HTMLSelectElement>('.ox-src')?.addEventListener('change', (e) => setSource((e.target as HTMLSelectElement).value as OptionsSource));
+}
+
+function setSource(s: OptionsSource): void {
+  if (!OPTIONS_SOURCES.some((x) => x.id === s)) return;
+  cfg.source = s;
+  saveCfg();
+  void load();
+}
+
+/** Keeps every asset / source dropdown in step with the current symbol and feed. */
+function syncPickers(root: ParentNode): void {
+  for (const sel of root.querySelectorAll<HTMLSelectElement>('.ox-asset, .ox-rasset')) {
+    if (document.activeElement === sel) continue;
+    if (![...sel.options].some((o) => o.value === cfg.symbol)) sel.insertAdjacentHTML('afterbegin', `<option value="${esc(cfg.symbol)}">${esc(cfg.symbol)}</option>`);
+    sel.value = cfg.symbol;
+  }
+  for (const sel of root.querySelectorAll<HTMLSelectElement>('.ox-src, .ox-rsrc')) if (document.activeElement !== sel) sel.value = cfg.source;
 }
 
 function refreshBar(body: HTMLElement): void {
@@ -222,6 +278,7 @@ function refreshBar(body: HTMLElement): void {
   if (st) st.innerHTML = statusLine();
   const inp = body.querySelector<HTMLInputElement>('.ox-sym');
   if (inp && document.activeElement !== inp) inp.value = cfg.symbol;
+  syncPickers(body);
 }
 
 function expiryChips(exp: string | undefined, cls = 'ox-exp'): string {
@@ -298,7 +355,7 @@ function erfApprox(x: number): number {
 
 function buildChain(body: HTMLElement): () => void {
   body.classList.add('ox-root');
-  body.innerHTML = `${symbolBar(`<label class="ox-l">Expiries <select class="ox-days"><option value="45">45 days</option><option value="120">4 months</option><option value="400">1 year</option><option value="800">All (LEAPS)</option></select></label><label class="ox-l">Strikes ±<select class="ox-around"><option>8</option><option>12</option><option>18</option><option>30</option><option value="999">All</option></select></label><label class="ox-chk"><input type="checkbox" class="ox-auto"> Auto 60s</label><button class="ox-colsbtn" title="Choose columns">Columns ▾</button>`)}
+  body.innerHTML = `${symbolBar(`<label class="ox-l">Expiries <select class="ox-days"><option value="45">45 days</option><option value="120">4 months</option><option value="400">1 year</option><option value="800">All (LEAPS)</option></select></label><label class="ox-l">Strikes ±<select class="ox-around"><option>8</option><option>12</option><option>18</option><option>30</option><option value="999">All</option></select></label><label class="ox-chk"><input type="checkbox" class="ox-auto" title="Real-time feeds refresh every 15 s, delayed feeds every 60 s"> Auto-refresh</label><button class="ox-colsbtn" title="Choose columns">Columns ▾</button>`)}
     <div class="ox-cols" hidden>${ALL_COLS.map((c) => `<label class="ox-chk"><input type="checkbox" data-col="${c.k}" ${chainCols.has(c.k) ? 'checked' : ''}> ${esc(c.t)} <small>${esc(c.title)}</small></label>`).join('')}</div>
     <div class="ox-stats"></div><div class="ox-expwrap"></div><div class="ox-tablewrap"><div class="ox-empty">Load a ticker to see its option chain.</div></div>
     <div class="ox-note">Click a <b>bid</b> to sell or an <b>ask</b> to buy that contract into the Builder. Shaded = in the money. Quotes are delayed; IVs and Greeks are computed from the mid with r and q (Settings).</div>`;
@@ -323,7 +380,8 @@ function buildChain(body: HTMLElement): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
   const arm = () => {
     if (timer) clearInterval(timer);
-    timer = cfg.autoSec > 0 ? setInterval(() => !store.loading && body.isConnected && void load(), cfg.autoSec * 1000) : undefined;
+    // Real-time feeds refresh every 15 s, delayed ones every 60 s (their quotes change no faster).
+    timer = cfg.autoSec > 0 ? setInterval(() => !store.loading && body.isConnected && (store.chain?.realtime || Date.now() - (store.chain?.fetchedAt ?? 0) >= 58_000) && void load(), 15_000) : undefined;
   };
   auto.addEventListener('change', () => {
     cfg.autoSec = auto.checked ? 60 : 0;
@@ -483,6 +541,7 @@ function buildBuilder(body: HTMLElement): () => void {
     <div class="ox-sliders"><label>Date <input type="range" class="ox-days-r" min="0" max="60" step="1"><span class="ox-days-v"></span></label><label>IV shift <input type="range" class="ox-iv-r" min="-30" max="30" step="1"><span class="ox-iv-v"></span></label></div>
     <div class="ox-chartbox"><canvas class="ox-payoff"></canvas><div class="ox-hover"></div></div>
     <div class="ox-metrics"></div>
+    <div class="ox-pretrade"></div>
     <details class="ox-scen" open><summary>Scenario grid — P&L by price and date</summary><div class="ox-grid"></div></details>
     <pre class="ox-ticket" hidden></pre>`;
   wireSymbolBar(body);
@@ -710,6 +769,23 @@ function buildBuilder(body: HTMLElement): () => void {
       tile('Vega /pt', usd(g.vega, 2)),
       tile(bcfg.model === 'realized' ? 'σ (HV20)' : bcfg.model === 'market' ? 'ATM σ (skew model)' : 'σ (legs)', pct(a.sigma)),
     ].join('');
+    // Pre-trade risk check against the desk limits (Risk desk → limits).
+    {
+      const L = cfg.limits;
+      const unit = Math.max(1, Math.min(...legs.filter((l) => l.kind !== 'stock').map((l) => Math.abs(l.qty))));
+      const lossPerUnit = Number.isFinite(a.maxLoss) ? -a.maxLoss / unit : Infinity;
+      const riskPct = Number.isFinite(a.maxLoss) && L.equity > 0 ? (100 * -a.maxLoss) / L.equity : Infinity;
+      const pm = portfolioMargin(legs, c.spot, e, c.symbol);
+      const win = Number.isFinite(a.maxProfit) && Number.isFinite(a.maxLoss) && a.maxLoss < 0 ? a.maxProfit / -a.maxLoss : 0;
+      const kelly = kellyFraction(a.pop, win, 1, 1);
+      const okRisk = riskPct <= L.maxTradeRiskPct;
+      const maxQ = maxQtyForRisk(lossPerUnit, L);
+      $('.ox-pretrade').innerHTML = `<div class="ox-check ${okRisk ? 'ok' : 'bad'}"><b>${okRisk ? '✓ Within limits' : '⚠ Over the per-trade risk limit'}</b>
+        · max loss ${Number.isFinite(riskPct) ? `${riskPct.toFixed(2)} %` : '<b>unlimited</b>'} of ${usd(L.equity)} (limit ${L.maxTradeRiskPct} %)
+        · size for the limit: <b>${Number.isFinite(lossPerUnit) ? `${maxQ} × ` : 'n/a'}</b>${Number.isFinite(lossPerUnit) ? ' this spread' : ' (undefined risk — size by margin)'}
+        · portfolio margin est. <b>${usd(pm.requirement)}</b> (worst ${pct(pm.worstMove, 0)} on FINRA ${pct(pm.range[0], 0)} / +${pct(pm.range[1], 0)}) vs Reg T ${usd(a.buyingPower)}
+        · Kelly ${win > 0 ? `${(kelly * 100).toFixed(1)} % (½-Kelly ${(kelly * 50).toFixed(1)} % of equity at risk)` : 'n/a'}${kelly === 0 && win > 0 ? ' — no edge at these odds' : ''}</div>`;
+    }
     // Scenario grid: prices ±2σ × dates (today … expiry), IV shift applied.
     const T = yearsBetween(e.now, a.firstExpiry);
     const sd = a.sigma * Math.sqrt(T);
@@ -1183,6 +1259,153 @@ function buildPlaybook(body: HTMLElement): () => void {
   return () => undefined;
 }
 
+// ── Risk desk window ────────────────────────────────────────────────────────
+
+const RD = { horizon: 86_400_000, beta: false };
+
+function buildRisk(body: HTMLElement): () => void {
+  body.classList.add('ox-root');
+  const L = cfg.limits;
+  body.innerHTML = `<div class="ox-bar"><b>Risk desk</b> · open paper positions, full revaluation<button class="ox-go" data-act="run">Refresh risk</button><span class="ox-status"></span></div>
+    <div class="ox-form ox-set">
+      <label>Account equity $ <input data-l="equity" type="number" step="1000" min="0" value="${L.equity}"></label>
+      <label title="Max loss of one trade">Max trade risk % <input data-l="maxTradeRiskPct" type="number" step="0.25" min="0" value="${L.maxTradeRiskPct}"></label>
+      <label title="|β-weighted delta notional| / equity">Max Δ notional % <input data-l="maxDeltaPct" type="number" step="5" min="0" value="${L.maxDeltaPct}"></label>
+      <label title="|vega $ per vol point| / equity">Max vega % <input data-l="maxVegaPct" type="number" step="0.05" min="0" value="${L.maxVegaPct}"></label>
+      <label>Max VaR99 % <input data-l="maxVarPct" type="number" step="0.25" min="0" value="${L.maxVarPct}"></label>
+      <label>Max BP % <input data-l="maxBpPct" type="number" step="5" min="0" value="${L.maxBpPct}"></label>
+      <label title="Historical VaR: IV points added per 1 % fall (0 = sticky strike; ≈0.5–1 for index options)">Spot-vol rule <input data-l="volRule" type="number" step="0.1" min="0" max="5" value="${cfg.volRule}"></label>
+    </div>
+    <div class="ox-rd"><div class="ox-note">Press <b>Refresh risk</b>: each underlying's chain and 2-year daily history are loaded, legs are re-marked at today's IVs and every figure is a full Black-Scholes revaluation.</div></div>`;
+  const out = body.querySelector<HTMLElement>('.ox-rd')!;
+  const st = body.querySelector<HTMLElement>('.ox-status')!;
+  body.addEventListener('change', (e) => {
+    const el = e.target as HTMLInputElement;
+    const k = el.dataset.l;
+    if (!k) return;
+    const v = Number(el.value);
+    if (!Number.isFinite(v) || v < 0) return;
+    if (k === 'volRule') cfg.volRule = Math.min(5, v);
+    else (cfg.limits as unknown as Record<string, number>)[k] = v;
+    saveCfg();
+  });
+  let busy = false;
+  const run = async () => {
+    if (busy) return;
+    const open = positions.filter((p) => !p.closed);
+    if (!open.length) {
+      out.innerHTML = '<div class="ox-note">No open paper positions. Build a trade in the Builder and press <b>Save to paper</b>.</div>';
+      return;
+    }
+    busy = true;
+    st.innerHTML = '<span class="ox-spin"></span> Loading chains and history…';
+    try {
+      const syms = [...new Set(open.map((p) => p.symbol))];
+      const now = Date.now();
+      const maxDays = Math.max(30, ...open.flatMap((p) => p.legs.map((l) => ((l.expiry ?? now) - now) / 86_400_000 + 7)));
+      const chains: Record<string, UsChain> = {};
+      const bars: Record<string, Bar[]> = {};
+      const errs: string[] = [];
+      await Promise.all(
+        syms.map(async (s) => {
+          try {
+            chains[s] = store.chain?.symbol === s && store.chain.expiries.length ? store.chain : await fetchUsChain(s, { days: Math.min(800, Math.ceil(maxDays)), r: rate(), q: divOf(s), source: cfg.source });
+          } catch (e) {
+            errs.push(`${s}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+          bars[s] = await fetchUsHistory(s, { source: cfg.source }).catch(() => [] as Bar[]);
+        }),
+      );
+      const spy = syms.includes('SPY') ? bars.SPY : await fetchUsHistory('SPY').catch(() => [] as Bar[]);
+      const spySpot = chains.SPY?.spot ?? spy[spy.length - 1]?.close;
+      const betas = spy.length ? betasToSpy(bars, spy) : {};
+      const envOf = (s: string) => ({ r: rate(), q: divOf(s), now: Math.max(now, chains[s]?.asOf ?? 0) });
+      const books: RiskBook[] = [];
+      for (const p of open) {
+        const c = chains[p.symbol];
+        if (!c) continue;
+        const legs = p.legs.map((l) => {
+          if (l.kind === 'stock' || !l.expDate || l.strike === undefined) return l;
+          const ct = contractAt(c, l.expDate, l.kind, l.strike);
+          return { ...l, iv: ct?.ivs ?? ct?.iv ?? l.iv };
+        });
+        books.push({ id: p.id, symbol: p.symbol, name: p.name, legs, spot: c.spot, beta: betas[p.symbol] ?? 1 });
+      }
+      if (!books.length) throw new Error(errs.join(' · ') || 'no chains');
+      // Per-book rows.
+      let tot = { d1: 0, g1: 0, th: 0, ve: 0, spyD: 0, bp: 0, pm: 0, pnl: 0 };
+      const rows = books.map((b) => {
+        const e = envOf(b.symbol);
+        const g = dollarGreeks(b.legs, b.spot, e, b.beta ?? 1, spySpot);
+        const a = analyze(b.legs, b.spot, e, { points: 240, curve: false });
+        const pm = portfolioMargin(b.legs, b.spot, e, b.symbol);
+        const pnl = pnlAt(b.legs, b.spot, e.now, e);
+        tot = { d1: tot.d1 + g.delta1pct, g1: tot.g1 + g.gamma1pct, th: tot.th + g.theta, ve: tot.ve + g.vega, spyD: tot.spyD + (g.spyDelta ?? 0), bp: tot.bp + a.buyingPower, pm: tot.pm + pm.requirement, pnl: tot.pnl + pnl };
+        return `<tr><td>${esc(b.name)}</td><td>${esc(b.symbol)}</td><td>${f2(b.spot)}</td><td class="${pnl >= 0 ? 'pos' : 'neg'}">${usd(pnl)}</td><td>${g.delta.toFixed(0)}</td><td>${usd(g.delta1pct)}</td><td>${usd(g.gamma1pct)}</td><td>${usd(g.theta)}</td><td>${usd(g.vega)}</td><td>${(b.beta ?? 1).toFixed(2)}</td><td>${g.spyDelta !== undefined ? g.spyDelta.toFixed(0) : '—'}</td><td>${usd(a.buyingPower)}</td><td>${usd(pm.requirement)}</td></tr>`;
+      });
+      const hv = historicalVar(books, bars, envOf, cfg.volRule);
+      const spyNotional = tot.spyD * (spySpot ?? 0);
+      const checks = checkLimits(cfg.limits, { spyDeltaUsd: spyNotional, vega: tot.ve, var99: hv.tail['99'] || 0, bp: tot.bp });
+      // Scenario matrix.
+      const moves = [-0.2, -0.1, -0.05, -0.03, -0.01, 0, 0.01, 0.03, 0.05, 0.1, 0.2];
+      const ivs = [-10, -5, 0, 5, 10, 20];
+      const mat = scenarioMatrix(books, moves, ivs, RD.horizon, envOf, RD.beta);
+      const mx = Math.max(1, ...mat.flat().map(Math.abs));
+      const cell = (v: number) => `<td style="background:${v >= 0 ? `rgba(38,166,154,${(0.1 + 0.55 * Math.min(1, v / mx)).toFixed(2)})` : `rgba(239,83,80,${(0.1 + 0.55 * Math.min(1, -v / mx)).toFixed(2)})`}">${big(v)}</td>`;
+      const stress = STRESS_SCENARIOS.map((s) => ({ s, r: stressPnl(books, s, envOf) }));
+      const worst = stress.reduce((a, x) => (x.r.total < a.r.total ? x : a), stress[0]);
+      out.innerHTML = `
+        <div class="ox-stats">${[
+          tile('Open P&L', usd(tot.pnl)),
+          tile('Δ $ / 1 %', usd(tot.d1), 'P&L from delta for a 1 % move in every underlying'),
+          tile('Γ $ / 1 %', usd(tot.g1), '½ Γ (1 % S)²: convexity P&L for a 1 % move (either way)'),
+          tile('Θ / day', usd(tot.th)),
+          tile('Vega / pt', usd(tot.ve)),
+          tile('SPY-β Δ', `${tot.spyD.toFixed(0)} sh`, 'β-weighted delta in SPY shares (β from 1-year daily returns vs SPY)'),
+          tile('VaR 95 % 1d', usd(hv.tail['95']), `Historical simulation, ${hv.days} days`),
+          tile('VaR 99 % 1d', usd(hv.tail['99'])),
+          tile('ES 97.5 % 1d', usd(hv.tail.es975), 'Expected Shortfall: mean loss in the worst 2.5 % of days (Basel FRTB measure)'),
+          tile('Reg T BP', usd(tot.bp)),
+          tile('PM est.', usd(tot.pm), 'Sum of per-position FINRA 4210(g) worst-case estimates (no cross-margin offsets)'),
+          tile('Worst stress', usd(worst.r.total), worst.s.name),
+        ].join('')}</div>
+        <h4 class="ox-h">Limits</h4>
+        <table class="ox-table ox-lim"><tbody>${checks.map((c) => `<tr class="${c.ok ? '' : 'ox-breach'}"><td>${c.ok ? '✓' : '⚠'} ${esc(c.name)}</td><td>${Number.isFinite(c.value) ? c.value.toFixed(2) : '∞'} %</td><td>limit ${c.limit} %</td></tr>`).join('')}</tbody></table>
+        <h4 class="ox-h">Positions</h4>
+        <div class="ox-tablewrap"><table class="ox-table"><thead><tr><th>Position</th><th>Und.</th><th>Spot</th><th>P&L</th><th>Δ sh</th><th>Δ$/1%</th><th>Γ$/1%</th><th>Θ/day</th><th>Vega</th><th>β</th><th>SPY Δ</th><th>Reg T</th><th>PM est.</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>
+        <h4 class="ox-h">Scenario matrix — P&L after <select class="ox-hz"><option value="0">now</option><option value="86400000">1 day</option><option value="604800000">1 week</option></select> <label class="ox-chk"><input type="checkbox" class="ox-beta"> β-scale moves (moves are SPY moves)</label></h4>
+        <div class="ox-tablewrap"><table class="ox-table ox-heat"><thead><tr><th>IV \\ Spot</th>${moves.map((m) => `<th>${m > 0 ? '+' : ''}${(m * 100).toFixed(0)}%</th>`).join('')}</tr></thead><tbody>${mat.map((row, i) => `<tr><th>${ivs[i] > 0 ? '+' : ''}${ivs[i]} pts</th>${row.map(cell).join('')}</tr>`).join('')}</tbody></table></div>
+        <h4 class="ox-h">Historical stress days (index move × β, IV + VIX change, 1 day)</h4>
+        <div class="ox-tablewrap"><table class="ox-table"><thead><tr><th>Scenario</th><th>Date</th><th>S&P</th><th>Vol</th><th>Portfolio P&L</th><th>% equity</th></tr></thead><tbody>${stress.map(({ s, r }) => `<tr title="${esc(s.note)}"><td>${esc(s.name)}</td><td>${s.date}</td><td>${pct(s.spx, 1)}</td><td>${s.volPts > 0 ? '+' : ''}${s.volPts.toFixed(1)}</td><td class="${r.total >= 0 ? 'pos' : 'neg'}">${usd(r.total)}</td><td>${cfg.limits.equity > 0 ? pct(r.total / cfg.limits.equity, 1) : '—'}</td></tr>`).join('')}</tbody></table></div>
+        <div class="ox-note">VaR / ES: ${hv.days} common trading days${hv.from ? ` (${new Date(hv.from).toISOString().slice(0, 10)} → ${new Date(hv.to!).toISOString().slice(0, 10)})` : ''}, each day's underlying returns applied to today's book, revalued one day later${cfg.volRule ? `, IV +${cfg.volRule} pt per 1 % fall` : ', sticky-strike IVs'}. Stress days use each underlying's β to SPY. Margin figures are estimates — your broker's (and OCC TIMS) numbers rule.${errs.length ? ` Skipped: ${esc(errs.join('; '))}.` : ''}</div>`;
+      const hz = out.querySelector<HTMLSelectElement>('.ox-hz')!;
+      hz.value = String(RD.horizon);
+      hz.addEventListener('change', () => {
+        RD.horizon = Number(hz.value);
+        busy = false;
+        void run();
+      });
+      const bt = out.querySelector<HTMLInputElement>('.ox-beta')!;
+      bt.checked = RD.beta;
+      bt.addEventListener('change', () => {
+        RD.beta = bt.checked;
+        busy = false;
+        void run();
+      });
+      st.textContent = `Updated ${new Date().toLocaleTimeString()} · ${books.length} positions · ${syms.length} underlyings`;
+    } catch (e) {
+      st.innerHTML = `<span class="ox-bad">⚠ ${esc(e instanceof Error ? e.message : String(e))}</span>`;
+    } finally {
+      busy = false;
+    }
+  };
+  body.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('[data-act="run"]')) void run();
+  });
+  void run();
+  return () => undefined;
+}
+
 // ── Settings window ──────────────────────────────────────────────────────────
 
 function buildSettings(body: HTMLElement): () => void {
@@ -1198,11 +1421,100 @@ function buildSettings(body: HTMLElement): () => void {
       <button class="ox-go" data-act="apply">Apply &amp; reload</button>
       <button data-act="clearhist">Clear stored IV history</button>
     </div>
-    <div class="ox-note">The rate and dividend yield feed every IV, Greek and probability (the chain is re-solved on reload). Data: Nasdaq delayed quotes for US stocks / ETFs with listed options, all exchanges' composite. Index options (SPX, NDX, RUT) are not on this source — use SPY, QQQ, IWM. ${Object.keys(cfg.ivHist).length ? `Stored IV history: ${Object.entries(cfg.ivHist).map(([k, v]) => `${esc(k)} ${v.length}d`).join(', ')}.` : ''}</div>`;
+    <h4 class="ox-h">Data feeds</h4>
+    <div class="ox-form ox-set"><label>Feed ${sourceSelect('ox-src')}</label></div>
+    <table class="ox-feeds"><thead><tr><th>Feed</th><th>Coverage</th><th>Speed</th><th>Key</th></tr></thead><tbody>
+      <tr><td>Cboe</td><td>Stocks, ETFs, SPX / NDX / RUT / XSP</td><td>15-min delayed</td><td>none</td></tr>
+      <tr><td>Nasdaq</td><td>Stocks, ETFs</td><td>delayed</td><td>none</td></tr>
+      <tr><td>Yahoo</td><td>Stocks, ETFs, indices</td><td>delayed</td><td>none</td></tr>
+      <tr><td>Tradier</td><td>Stocks, ETFs, indices</td><td>real-time (brokerage account)</td><td class="ox-k" data-v="tradier">…</td></tr>
+      <tr><td>Polygon / Massive</td><td>Stocks, ETFs, indices</td><td>real-time on Options Advanced</td><td class="ox-k" data-v="polygon">…</td></tr>
+      <tr><td>Alpaca</td><td>Stocks, ETFs</td><td>real-time OPRA (Algo Trader Plus), else indicative</td><td class="ox-k" data-v="alpaca">…</td></tr>
+    </tbody></table>
+    <div class="ox-form ox-set ox-keys">
+      <label>Tradier token <input data-key="tradier.token" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Tradier account <select data-key="tradier.environment"><option value="live">Live / brokerage (real-time)</option><option value="sandbox">Sandbox (delayed)</option></select></label>
+      <label>Polygon API key <input data-key="polygon.apiKey" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Alpaca key ID <input data-key="alpaca.keyId" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Alpaca secret <input data-key="alpaca.secretKey" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <button class="ox-go" data-act="savekeys">Save keys</button>
+      <button data-act="clearkeys">Remove option-feed keys</button>
+      <span class="ox-keymsg"></span>
+    </div>
+    <div class="ox-note">Real-time US option quotes are licensed by OPRA, so every real-time feed needs your own account with that vendor; the free feeds are delayed. Keys are stored encrypted by the desktop app / your TradeMax server (the same store as Tools → Connections; Alpaca shares the broker entry there) and are only used from that process — this page never reads them back.</div>
+    <h4 class="ox-h">Main chart</h4>
+    <div class="ox-form ox-set">
+      <label>Option levels on the chart <select data-c="mode"><option value="auto">When the chart shows this underlying or a proxy (ES→SPX, SPY↔SPX…)</option><option value="always">Always (scaled to the chart price)</option><option value="off">Off</option></select></label>
+      <label class="ox-chk"><input type="checkbox" data-c="walls"> Call / put walls</label>
+      <label class="ox-chk"><input type="checkbox" data-c="flip"> Gamma flip</label>
+      <label class="ox-chk"><input type="checkbox" data-c="maxPain"> Max pain</label>
+      <label class="ox-chk"><input type="checkbox" data-c="em"> ±1σ expected move</label>
+    </div>
+    <div class="ox-note ox-chartnote">${esc(chartStatus())}</div>
+    <div class="ox-note">The rate and dividend yield feed every IV, Greek and probability (the chain is re-solved on reload). ${Object.keys(cfg.ivHist).length ? `Stored IV history: ${Object.entries(cfg.ivHist).map(([k, v]) => `${esc(k)} ${v.length}d`).join(', ')}.` : ''}</div>`;
   };
+  type Vend = { getConfig(): Promise<Record<string, Record<string, unknown> | undefined>>; saveConfig(v: string, p: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> };
+  const vend = () => (globalThis as unknown as { trademaxDesktop?: { vendor?: Vend } }).trademaxDesktop?.vendor;
+  const showKeys = async () => {
+    const v = vend();
+    const msg = body.querySelector<HTMLElement>('.ox-keymsg');
+    if (!v) {
+      for (const td of body.querySelectorAll<HTMLElement>('.ox-k')) td.textContent = 'desktop app / server only';
+      if (msg) msg.textContent = 'Keyed feeds run in the desktop app or the TradeMax web server.';
+      return;
+    }
+    try {
+      const c = await v.getConfig();
+      const has: Record<string, boolean> = { tradier: !!c.tradier?.hasToken, polygon: !!c.polygon?.hasApiKey, alpaca: !!(c.alpaca?.hasKeyId && c.alpaca?.hasSecretKey) };
+      for (const td of body.querySelectorAll<HTMLElement>('.ox-k')) td.innerHTML = has[td.dataset.v!] ? '<span class="ox-ok">set ✓</span>' : 'not set';
+      const env = body.querySelector<HTMLSelectElement>('[data-key="tradier.environment"]');
+      const e = c.tradier?.environment;
+      if (env && (e === 'sandbox' || e === 'live')) env.value = e;
+    } catch {
+      /* older build without these vendors */
+    }
+  };
+  body.addEventListener('change', (e) => {
+    const el = e.target as HTMLInputElement | HTMLSelectElement;
+    if (el.classList.contains('ox-src')) setSource(el.value as OptionsSource);
+    const ck = el.dataset.c as keyof Cfg['chart'] | undefined;
+    if (ck) {
+      if (ck === 'mode') cfg.chart.mode = el.value as Cfg['chart']['mode'];
+      else cfg.chart[ck] = (el as HTMLInputElement).checked;
+      saveCfg();
+      if (chartApp) chartApp.dirty = true;
+      const n = body.querySelector('.ox-chartnote');
+      if (n) n.textContent = chartStatus();
+    }
+  });
   body.addEventListener('click', (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     const v = (k: string) => Number(body.querySelector<HTMLInputElement>(`[data-k="${k}"]`)!.value);
+    if (act === 'savekeys' || act === 'clearkeys') {
+      const vv = vend();
+      const msg = body.querySelector<HTMLElement>('.ox-keymsg')!;
+      if (!vv) return;
+      const patch: Record<string, Record<string, unknown>> = { tradier: {}, polygon: {}, alpaca: {} };
+      for (const el of body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
+        const [vendor, field] = el.dataset.key!.split('.');
+        if (act === 'clearkeys') {
+          if (el instanceof HTMLInputElement) patch[vendor][field] = null;
+        } else if (el instanceof HTMLSelectElement) patch[vendor][field] = el.value;
+        else if (el.value.trim()) patch[vendor][field] = el.value.trim();
+      }
+      void (async () => {
+        const errs: string[] = [];
+        for (const [vendor, p] of Object.entries(patch)) {
+          if (!Object.keys(p).length) continue;
+          const r = await vv.saveConfig(vendor, p).catch((err: unknown) => ({ ok: false, error: String(err) }));
+          if (!r.ok) errs.push(`${vendor}: ${r.error ?? 'failed'}`);
+        }
+        for (const el of body.querySelectorAll<HTMLInputElement>('input[data-key]')) el.value = '';
+        msg.textContent = errs.length ? errs.join('; ') : act === 'clearkeys' ? 'Keys removed.' : 'Saved.';
+        await showKeys();
+      })();
+      return;
+    }
     if (act === 'apply') {
       const sym = store.chain?.symbol ?? cfg.symbol;
       if (Number.isFinite(v('rate'))) cfg.ratePct = Math.max(-1, Math.min(20, v('rate')));
@@ -1217,20 +1529,64 @@ function buildSettings(body: HTMLElement): () => void {
       draw();
     }
   });
-  draw();
-  return on(() => undefined);
+  const drawAll = () => {
+    draw();
+    const m = body.querySelector<HTMLSelectElement>('[data-c="mode"]');
+    if (m) m.value = cfg.chart.mode;
+    for (const k of ['walls', 'flip', 'maxPain', 'em'] as const) {
+      const c = body.querySelector<HTMLInputElement>(`[data-c="${k}"]`);
+      if (c) c.checked = cfg.chart[k];
+    }
+    void showKeys();
+  };
+  drawAll();
+  return on(() => {
+    syncPickers(body);
+    const n = body.querySelector('.ox-chartnote');
+    if (n) n.textContent = chartStatus();
+  });
+}
+
+// ── Main chart levels ───────────────────────────────────────────────────────
+
+let chartApp: OrderflowApp | undefined;
+let levelsCache: { at: number; levels: OptionLevels } | undefined;
+
+function currentLevels(): OptionLevels | undefined {
+  const c = store.chain;
+  if (!c) return undefined;
+  if (!levelsCache || levelsCache.at !== c.fetchedAt) levelsCache = { at: c.fetchedAt, levels: optionLevels(c) };
+  return levelsCache.levels;
+}
+
+function chartMatch(): LevelMatch {
+  const c = store.chain;
+  if (!c || !chartApp || cfg.chart.mode === 'off') return { mode: 'none' };
+  return matchChart(chartApp.feed?.symbol, c, chartApp.lastTrade?.price, cfg.chart.mode === 'always');
+}
+
+function chartStatus(): string {
+  const c = store.chain;
+  if (cfg.chart.mode === 'off') return 'Option levels are off on the main chart.';
+  if (!c) return 'Load a chain: its walls, gamma flip, max pain and expected move then appear on the main chart.';
+  if (!chartApp) return 'Main chart not available in this window.';
+  const m = chartMatch();
+  const sym = chartApp.feed?.symbol ?? 'no feed';
+  if (m.mode === 'exact') return `Drawing ${c.symbol} levels on the main chart (${sym}).`;
+  if (m.mode === 'proxy') return `Drawing ${c.symbol} levels on ${sym}, scaled ×${m.scale.toFixed(4)} by the live price ratio.`;
+  return `The main chart shows ${sym}, not ${c.symbol} or a proxy — levels hidden. Open ${c.symbol} on the chart or choose "Always".`;
 }
 
 // ── Ribbon / mount ───────────────────────────────────────────────────────────
 
 const RGROUPS: Array<{ cap: string; items: Array<[string, string, string, string]> }> = [
   { cap: 'Market', items: [['opt-chain', '⛓', 'Chain', 'Option chain with Greeks, IV and expected move']] },
-  { cap: 'Trade', items: [['opt-builder', '🧩', 'Builder', 'Strategy builder: payoff, POP, EV, Greeks, scenarios'], ['opt-finder', '🎯', 'Finder', 'Scan for high-probability credit trades'], ['opt-positions', '📒', 'Positions', 'Paper positions with management alerts']] },
+  { cap: 'Trade', items: [['opt-builder', '🧩', 'Builder', 'Strategy builder: payoff, POP, EV, Greeks, scenarios'], ['opt-finder', '🎯', 'Finder', 'Scan for high-probability credit trades'], ['opt-positions', '📒', 'Positions', 'Paper positions with management alerts'], ['opt-risk', '🛡', 'Risk desk', 'Portfolio Greeks, VaR / ES, stress tests, scenario matrix, portfolio margin, limits']] },
   { cap: 'Analytics', items: [['opt-vol', '〰', 'Volatility', 'IV rank, term structure, skew, cone, expected moves'], ['opt-flow', '🧲', 'Flow & GEX', 'Dealer gamma, walls, max pain, unusual activity'], ['opt-calc', '🧮', 'Calculator', 'European / American pricing, all Greeks, IV solver']] },
   { cap: 'Learn', items: [['opt-guide', '📘', 'Playbook', 'Rules professionals use, which strategy when'], ['opt-settings', '⚙', 'Settings', 'Rate, dividends, management rules']] },
 ];
 
-const RIBBON = `${RGROUPS.map((g) => `<div class="rgroup"><div class="rrow">${g.items.map(([k, ico, label, title]) => `<button class="rbig" data-opt="${k}" title="${esc(title)}"><span>${ico}</span>${esc(label)}</button>`).join('')}</div><div class="rcap">${esc(g.cap)}</div></div>`).join('')}<div class="rgroup"><div class="rrow ox-rsym"><input class="ox-rsymin" value="${esc(cfg.symbol)}" maxlength="6" aria-label="Ticker" spellcheck="false"><button class="rbig primary" data-opt="load"><span>⟳</span>Load</button></div><div class="rcap">Ticker</div></div>`;
+const RIBBON = `${RGROUPS.map((g) => `<div class="rgroup"><div class="rrow">${g.items.map(([k, ico, label, title]) => `<button class="rbig" data-opt="${k}" title="${esc(title)}"><span>${ico}</span>${esc(label)}</button>`).join('')}</div><div class="rcap">${esc(g.cap)}</div></div>`).join('')}<div class="rgroup"><div class="rrow ox-rsym"><div class="ox-rcol">${assetSelect('ox-rasset')}<input class="ox-rsymin" value="${esc(cfg.symbol)}" maxlength="6" aria-label="Ticker" spellcheck="false" placeholder="Ticker"></div><div class="ox-rcol">${sourceSelect('ox-rsrc')}<button class="ox-go" data-opt="load">⟳ Load</button></div></div><div class="rcap">Asset &amp; data feed</div></div>`;
 
 const CSS = `
 .ox-root{display:flex;flex-direction:column;gap:6px;padding:8px;font-size:12px;color:var(--text);min-width:0;overflow:auto}
@@ -1326,6 +1682,21 @@ const CSS = `
 @keyframes oxspin{to{transform:rotate(360deg)}}
 .ox-rsym{align-items:center;gap:4px}
 .ox-rsymin{width:70px;text-transform:uppercase;font-weight:700}
+.ox-rcol{display:flex;flex-direction:column;gap:3px}
+.ox-rasset,.ox-rsrc{max-width:190px;font-size:11px}
+.ox-asset,.ox-src{max-width:200px;font-size:11px}
+.ox-rt{color:#26a69a}
+.ox-h{margin:8px 0 2px;font-size:12px}
+.ox-feeds{border-collapse:collapse;font-size:11px}
+.ox-feeds td,.ox-feeds th{border-bottom:1px solid var(--border);padding:2px 6px;text-align:left}
+.ox-ok{color:#26a69a}
+.ox-check{border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:11px;line-height:1.5}
+.ox-check.ok{border-color:rgba(38,166,154,.6)}
+.ox-check.bad{border-color:rgba(239,83,80,.8);background:rgba(239,83,80,.08)}
+.ox-breach td{color:#ef5350;font-weight:600}
+.ox-lim td{padding:2px 8px}
+.ox-rd{display:flex;flex-direction:column;gap:6px}
+.ox-keymsg{color:var(--muted);font-size:11px}
 @media (max-width:760px){
   .ox-two{grid-template-columns:1fr}
   .ox-chartbox{height:210px}
@@ -1336,17 +1707,27 @@ const CSS = `
 }
 @media (prefers-reduced-motion:reduce){.ox-spin{animation:none}}`;
 
-export function mountOptions(): void {
+export function mountOptions(ctx?: { app: OrderflowApp; chart: ChartView }): void {
+  if (ctx) {
+    chartApp = ctx.app;
+    const prev = ctx.chart.extraLines;
+    ctx.chart.extraLines = () => {
+      const base = prev?.() ?? [];
+      const l = currentLevels();
+      return l ? [...base, ...levelLines(l, chartMatch(), cfg.chart)] : base;
+    };
+  }
   const st = document.createElement('style');
   st.textContent = CSS;
   document.head.append(st);
   const reg = (key: string, title: string, build: (b: HTMLElement) => () => void) => document.dispatchEvent(new CustomEvent('trademax:mini-register', { detail: { key, title, build } }));
-  reg('opt-chain', '⛓ Option chain — US stocks & ETFs (delayed)', buildChain);
+  reg('opt-chain', '⛓ Option chain — US stocks, ETFs & indices', buildChain);
   reg('opt-builder', '🧩 Strategy builder — payoff, POP, EV, Greeks', buildBuilder);
   reg('opt-finder', '🎯 Trade finder — high-probability credit trades', buildFinder);
   reg('opt-vol', '〰 Volatility — IV rank, term structure, skew, cone', buildVol);
   reg('opt-flow', '🧲 Flow & GEX — dealer gamma, walls, max pain, unusual activity', buildFlow);
   reg('opt-positions', '📒 Paper option positions', buildPositions);
+  reg('opt-risk', '🛡 Option risk desk — Greeks, VaR / ES, stress, margin, limits', buildRisk);
   reg('opt-calc', '🧮 Option calculator — European / American, Greeks, IV', buildCalc);
   reg('opt-guide', '📘 Options playbook', buildPlaybook);
   reg('opt-settings', '⚙ Option settings', buildSettings);
@@ -1363,7 +1744,13 @@ export function mountOptions(): void {
   });
   on(() => {
     if (rin && document.activeElement !== rin) rin.value = cfg.symbol;
+    syncPickers(pane);
   });
+  pane.querySelector<HTMLSelectElement>('.ox-rasset')?.addEventListener('change', (e) => {
+    void load((e.target as HTMLSelectElement).value);
+    openMini('opt-chain');
+  });
+  pane.querySelector<HTMLSelectElement>('.ox-rsrc')?.addEventListener('change', (e) => setSource((e.target as HTMLSelectElement).value as OptionsSource));
   pane.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-opt]');
     if (!b) return;

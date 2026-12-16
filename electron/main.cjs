@@ -826,6 +826,7 @@ app.whenReady().then(() => {
   // Option tab: Nasdaq listed-options chain and daily history (electron/openbb.cjs; fixed host, validated input).
   ipcMain.handle('nasdaq-options', (_e, s, from, to) => require('./openbb.cjs').nasdaqOptionChain(s, from, to));
   ipcMain.handle('nasdaq-history', (_e, s, from, to) => require('./openbb.cjs').nasdaqHistory(s, from, to));
+  ipcMain.handle('options-feed', (_e, src, kind, s, from, to) => require('./optionsFeeds.cjs').optionsFeed(src, kind, s, from, to, fetch, (v) => vendorNet && vendorNet.credentials(v)));
   // OpenBB sidecar (stock / ETF options chains): started on first use, stopped on quit.
   {
     const { registerOpenbb, findLauncher } = require('./openbb.cjs');

@@ -1965,6 +1965,7 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
     { l: 'Auto entry', i: '🚀', via: 'Auto|Auto entry|coin-auto', tip: 'Verified-only early entries (you approve every real buy)' },
     { l: 'Hot wallet', i: '🔥', via: 'Trade|Hot wallet|coin-hot-wallet', tip: 'Optional unattended auto-sign with a throwaway wallet (high risk, off by default)' },
     { l: 'Paper wallet', i: '🧾', via: 'Paper|Paper wallet|coin-paper', tip: 'Practise with virtual money' },
+    { l: 'Risk desk', i: '🛡', open: 'coin-risk', tip: 'Portfolio risk of your paper positions: 24 h VaR / ES, component VaR, correlation, liquidity-adjusted VaR, stress tests, vol-target sizing and limits' },
   ] },
   { id: 'cnrTrack', cap: 'Track', big: [{ l: 'Journal', i: '📒', via: 'Journal|Journal|coin-journal', tip: 'Every coin trade recorded automatically, live P/L and stats' }], small: [
     { l: 'Whale tracker', i: '🐋', via: 'Whales|Whale tracker|coin-whales', tip: 'Big wallets, their coins and moves 24/7, plus smart money' },

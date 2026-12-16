@@ -1085,6 +1085,8 @@ mountOfModels({ app, chart });
 lazyMounts.push(import('./ui/ofModelsScanMount').then((m) => m.mountOfModelsScan({ app })));
 import { mountDolModel } from './ui/dolModelMount';
 mountDolModel({ app, chart });
+// Indicators & Strategies → Gold XAG·DXY: gold from silver and the dollar index (intermarket composite + SMT).
+lazyMounts.push(import('./ui/goldIntermarketMount').then((m) => m.mountGoldIntermarket({ app, chart })));
 import { mountSzsModel } from './ui/szsModelMount';
 mountSzsModel({ app, chart });
 import { mountClcModel } from './ui/clcModelMount';
@@ -1162,13 +1164,15 @@ lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()
 lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
 lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
 // Option tab: US listed options (chain, builder, finder, volatility, GEX, paper positions).
-lazyMounts.push(import('./ui/optionsMount').then((m) => m.mountOptions()));
+lazyMounts.push(import('./ui/optionsMount').then((m) => m.mountOptions({ app, chart })));
 lazyMounts.push(import('./ui/coinGlobeMount').then((m) => m.mountCoinGlobe()));
 // Coin → Chart: candlestick window for any token (EMA / VWAP / RSI, live swaps, entry + exit plan, open on the main chart).
 lazyMounts.push(import('./ui/coinChartMount').then((m) => m.mountCoinChart()));
 // Coin → Pipeline: auto pipeline (find → safety → analysis → trade → monitor); Coin → Radar: early pumps, P(≥2×) predictions, model accuracy.
 lazyMounts.push(import('./ui/coinPipelineMount').then((m) => m.mountCoinPipeline()));
 lazyMounts.push(import('./ui/coinRadarMount').then((m) => m.mountCoinRadar()));
+// Coin → Risk desk: VaR / ES, component VaR, liquidity-adjusted VaR, stress and limits on the paper wallet.
+lazyMounts.push(import('./ui/coinRiskMount').then((m) => m.mountCoinRisk()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

@@ -184,6 +184,7 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
   };
 
   box.addEventListener('mousedown', (e) => e.stopPropagation());
+  box.addEventListener('pointerdown', (e) => e.stopPropagation());
   box.addEventListener('change', (e) => {
     const el = e.target as HTMLSelectElement;
     const f = el.dataset.f as 'chain' | 'source' | 'sort' | undefined;
@@ -244,10 +245,13 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
-    return x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+    // A finger is less precise than a cursor: widen the tap target on touch / pen.
+    const pad = (e as PointerEvent).pointerType && (e as PointerEvent).pointerType !== 'mouse' ? 10 : 0;
+    return x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad;
   };
-  // Capture phase: runs before the chart's pan and the drawing tools.
-  const onDown = (e: MouseEvent) => {
+  // Capture phase: runs before the chart's pan and the drawing tools. Pointer events, so a tap works on phones and
+  // tablets too (the chart's touch handling suppresses the compatibility mouse events there).
+  const onDown = (e: PointerEvent) => {
     if (e.target !== canvas || e.button !== 0) {
       if (!box.hidden && !box.contains(e.target as Node)) close();
       return;
@@ -278,12 +282,12 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     }, 1500);
   };
   window.addEventListener('trademax:coin-universe', onUniverse);
-  window.addEventListener('mousedown', onDown, true);
+  window.addEventListener('pointerdown', onDown, true);
   canvas.addEventListener('mousemove', onMove);
 
   return {
     destroy() {
-      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('trademax:coin-universe', onUniverse);
       canvas.removeEventListener('mousemove', onMove);
       box.remove();

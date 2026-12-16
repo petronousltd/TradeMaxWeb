@@ -76,6 +76,17 @@ const SCHEMA = {
     fields: { dataset: 'GLBX.MDP3', depth: 'mbp-10', liveHost: '', livePort: 13000, histBase: 'https://hist.databento.com', histBars: 600, histTradeMinutes: 30 },
     secrets: ['apiKey'],
   },
+  // Real-time US options for the Option tab (electron/optionsFeeds.cjs; REST only, keys used in the main process):
+  // Tradier (api.tradier.com — real-time with a brokerage account; sandbox.tradier.com is delayed) and Polygon / Massive
+  // (api.polygon.io — real-time on the Options Advanced plan). Alpaca reuses the broker entry (keyId / secretKey).
+  tradier: {
+    fields: { environment: 'live' },
+    secrets: ['token'],
+  },
+  polygon: {
+    fields: {},
+    secrets: ['apiKey'],
+  },
 };
 /**
  * Institutional FX venues over FIX market-data sessions (src/feeds/venue: LMAX FIX 4.4, Cboe FX BookFeed FIX 4.2).
@@ -112,6 +123,7 @@ function validField(vendor, name, v) {
       return false;
     }
   }
+  if (vendor === 'tradier' && name === 'environment') return v === 'live' || v === 'sandbox';
   if (vendor === 'databento') {
     switch (name) {
       case 'dataset':
@@ -246,6 +258,7 @@ function validSecret(vendor, name, v) {
   if (FIX_VENUES.includes(vendor) && (/[\u0000-\u001f\u007f]/.test(v) || /[^ -ÿ]/.test(v))) return false; // FIX: no SOH / control chars, latin-1
   if (vendor === 'exante' && name === 'appId' && v.includes(':')) return false; // Basic auth user part
   if (vendor === 'databento' && !/^[A-Za-z0-9_\-]{8,128}$/.test(v)) return false; // db-… keys; also Basic auth user part
+  if ((vendor === 'tradier' || vendor === 'polygon') && !/^[A-Za-z0-9_\-.]{8,256}$/.test(v)) return false; // header / query token
   return true;
 }
 
@@ -866,7 +879,17 @@ function createVendorNet(opts) {
     });
   }
 
-  return { view, save, open, write, close, closeAll, request, brokerRequest, connectionCount: () => conns.size };
+  /**
+   * Main-process use only (never exposed over IPC): a vendor's plain fields and a secret reader, for modules that call
+   * the vendor themselves (electron/optionsFeeds.cjs). Secrets stay in this process.
+   */
+  function credentials(vendor) {
+    if (!SCHEMA[vendor]) return undefined;
+    const e = entry(vendor);
+    return { fields: { ...e.fields }, has: (n) => !!e.secrets[n], secret: (n) => secret(vendor, n) };
+  }
+
+  return { view, save, open, write, close, closeAll, request, brokerRequest, credentials, connectionCount: () => conns.size };
 }
 
 module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES, RAW_SOCKET_VENDORS, isPrivateHost };

@@ -104,13 +104,14 @@
     flex: 1;
     min-height: 0;
   }
-  .chartWrap { position: absolute; inset: 0 0 var(--sheet-peek) 0; }
+  /* The drawing-tools dock publishes its strip as --dt-pad-*: an absolute chart ignores the layout padding. */
+  .chartWrap { position: absolute; inset: var(--dt-pad-top, 0px) var(--dt-pad-right, 0px) calc(var(--sheet-peek) + var(--dt-pad-bottom, 0px)) var(--dt-pad-left, 0px); }
   .chartWrap[data-layout='2h'], .chartWrap[data-layout='4'], .chartWrap[data-layout='3'] { grid-template: repeat(2, 1fr) / 1fr; }
   .chartWrap[data-layout='3'] .cell.main { grid-row: auto; }
   .chartWrap[data-layout='4'] .cell:nth-child(n + 3) { display: none; }
   .chartWrap[data-layout='6'], .chartWrap[data-layout='8'], .chartWrap[data-layout='9'] { grid-template: repeat(2, 1fr) / 1fr; }
   .chartWrap[data-layout='6'] .cell:nth-child(n + 3), .chartWrap[data-layout='8'] .cell:nth-child(n + 3), .chartWrap[data-layout='9'] .cell:nth-child(n + 3) { display: none; }
-  .layout.noside .chartWrap { bottom: 0; }
+  .layout.noside .chartWrap { bottom: var(--dt-pad-bottom, 0px); }
   .cell canvas { touch-action: none; }
 
   /* ── Sidebar → bottom sheet ───────────────────────────────────────── */

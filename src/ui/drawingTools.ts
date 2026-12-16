@@ -1722,6 +1722,8 @@ export class DrawingTools {
       layout.style.paddingRight = side === 'right' ? `${Math.ceil(size)}px` : '';
       layout.style.paddingTop = side === 'top' ? `${Math.ceil(size)}px` : '';
       layout.style.paddingBottom = side === 'bottom' ? `${Math.ceil(size)}px` : '';
+      // Same strip as CSS variables, for layouts that position the chart absolutely (mobile.css ignores padding there).
+      for (const s of ['left', 'right', 'top', 'bottom'] as const) layout.style.setProperty(`--dt-pad-${s}`, side === s ? `${Math.ceil(size)}px` : '0px');
       dispatchEvent(new Event('resize')); // the chart re-measures its canvas
     };
     const body = dock.querySelector<HTMLElement>('.dt-dock-body')!;
