@@ -223,9 +223,10 @@ const CATEGORIES: Category[] = [
 const GROUPS = ['Indicators', 'Analysis', 'Trading models', 'Options levels', 'Risk & strategies'];
 
 const CSS = `
-.rcat-menu{column-width:250px;column-gap:18px;max-width:min(980px,94vw)}
-.rcat-menu > h5,.rcat-menu > .dq-legend{column-span:all}
-.rcat-sec{break-inside:avoid;margin:0 0 10px;padding:0 0 6px;border-bottom:1px solid var(--border)}
+/* Wrapping grid, scrolling down: sections never run off the right edge (CSS columns with a capped height did). */
+.rcat-menu{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));column-gap:18px;align-items:start;width:min(980px,94vw);max-width:94vw;overflow-x:hidden;overflow-y:auto}
+.rcat-menu > h5,.rcat-menu > .dq-legend{grid-column:1/-1}
+.rcat-sec{min-width:0;margin:0 0 10px;padding:0 0 6px;border-bottom:1px solid var(--border)}
 .rcat-sec > h6{margin:0 0 5px;font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
 .rcat-sub{margin:4px 0 2px;font-size:10px;color:var(--accent);opacity:.85}
 .rcat-items{display:flex;flex-direction:column;gap:4px}
