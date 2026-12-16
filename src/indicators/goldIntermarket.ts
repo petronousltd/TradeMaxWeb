@@ -53,7 +53,7 @@ export interface GiParams {
    * 'blend' = the weighted composite (tuned on daily bars). 'confirm' = gold leads: a gold breakout is taken only when
    * the dollar (and optionally silver) confirm it on the same bar — the intraday model.
    */
-  mode: 'blend' | 'confirm';
+  mode: 'blend' | 'confirm' | 'overnight';
   /** Confirm: gold closes beyond the high / low of the previous brkLen bars. */
   brkLen: number;
   /** Confirm: return look-back (bars) for the DXY / silver confirmation z-scores. */
@@ -70,6 +70,25 @@ export interface GiParams {
   earlyExit: boolean;
   /** Move the stop to the entry once the close is 1R in favour. */
   breakEven: boolean;
+  /** Confirm: new entries only from this UTC hour (inclusive) … */
+  sessFrom: number;
+  /** … to this UTC hour (exclusive); equal = all day. 7 → 21 = London + New York. */
+  sessTo: number;
+  /**
+   * Confirm: trade only with the higher-timeframe bias, measured on the previous completed UTC day.
+   * 'trend' = daily EMA 10 / 30 of gold; 'blend' = the daily-tuned blend composite (needs ~60 days of bars).
+   */
+  htfBias: 'off' | 'trend' | 'blend';
+  /** Overnight: enter at the open of the first bar of this New York hour (13 = right after the COMEX day session) … */
+  onEntryH: number;
+  /** … and exit at the open of the first bar of this New York hour on the next day (8 = COMEX open). */
+  onExitH: number;
+  /** Overnight: long only while gold's close is above its close this many daily bars earlier (126 ≈ 6 months). 0 = every night. */
+  onTrendDays: number;
+  /** Overnight: when the trend is down, go short overnight instead of standing aside. */
+  onShortDown: boolean;
+  /** Overnight: place a protective stop at stopAtr × ATR (otherwise stopAtr × ATR is only the R unit). */
+  onStop: boolean;
 }
 
 /** The untuned first version (kept as a preset). */
@@ -100,6 +119,14 @@ export const GI_ORIGINAL: GiParams = {
   confSilver: false,
   earlyExit: true,
   breakEven: false,
+  sessFrom: 0,
+  sessTo: 0,
+  htfBias: 'off',
+  onEntryH: 13,
+  onExitH: 8,
+  onTrendDays: 126,
+  onShortDown: false,
+  onStop: false,
 };
 
 export interface GiPreset {
@@ -120,17 +147,33 @@ export interface GiPreset {
 export const GI_PRESETS: readonly GiPreset[] = [
   {
     id: '1h-confirm',
-    label: '1h — gold breakout, DXY confirms (held up out-of-sample)',
+    label: '1h — gold breakout, DXY confirms, daily trend (limit orders)',
     tfMin: 60,
-    p: { mode: 'confirm', brkLen: 10, confK: 8, confWin: 200, confZ: 1, confDxy: true, confSilver: false, earlyExit: true, breakEven: false, stopAtr: 1, rr: 3, maxHold: 48 },
+    p: { mode: 'confirm', brkLen: 10, confK: 8, confWin: 200, confZ: 1, confDxy: true, confSilver: false, earlyExit: true, breakEven: false, stopAtr: 3, rr: 2, maxHold: 48, sessFrom: 0, sessTo: 0, htfBias: 'trend', costPct: 0.06 },
     evidence:
-      'Hyperliquid xyz:GOLD, xyz:SILVER and DXY rebuilt from xyz:EUR / JPY / GBP, 1h, May → Dec 2026, this engine, 0.012 % cost. In-sample (first 70 %): 90 trades, PF 1.13, +8.3R. Out-of-sample (last ~2 months, unseen): 38 trades, 42 % win, PF 1.76, +17.2R, max DD 7.3R. The same breakouts with no DXY filter: PF 1.15 out-of-sample; the breakouts the filter turned down: PF 0.94 (they lost). In the search, 27 of the 30 best in-sample settings stayed profitable out-of-sample vs 16 of 30 without the filter. On 15m the same rules: 28 trades out-of-sample, PF 1.85, +14.9R (unfiltered PF 0.87). Break-even stop: smaller drawdown, slightly lower out-of-sample R. Small samples — the in-sample edge was thin.',
+      'Hyperliquid xyz:GOLD / xyz:SILVER, DXY rebuilt from xyz:EUR, JPY, GBP; 1h, May → Dec 2026; at the real HIP-3 fee for limit orders (0.03 % a side, 0.06 % round trip). Searched 96 settings per filter on the first 70 %: in-sample 29 trades, PF 1.61, +7.6R; out-of-sample (Oct → Dec 2026, unseen) 13 trades, 46 % win, PF 1.43, +2.4R, max DD 2.8R. All 15 best in-sample settings stayed profitable out-of-sample (median +0.44R a trade). With market orders (0.18 % round trip) the same setting made PF 1.17 out-of-sample. Very few trades: treat as a filter, not a proven system.',
+  },
+  {
+    id: '15m-confirm',
+    label: '15m — gold breakout, DXY confirms, London + NY (limit orders)',
+    tfMin: 15,
+    p: { mode: 'confirm', brkLen: 10, confK: 8, confWin: 200, confZ: 1.5, confDxy: true, confSilver: false, earlyExit: true, breakEven: false, stopAtr: 1, rr: 3, maxHold: 48, sessFrom: 7, sessTo: 21, htfBias: 'off', costPct: 0.06 },
+    evidence:
+      'Hyperliquid xyz:GOLD, 15m, Oct → Dec 2026 (52 days), limit-order fees 0.06 % round trip, entries 07:00–21:00 UTC only. In-sample 33 trades, PF 1.45, +11.5R; out-of-sample (Nov 30 → Dec 16, unseen) 23 trades, 43 % win, PF 1.74, +11.7R, max DD 4.8R; all 15 best in-sample settings profitable out-of-sample (median +0.32R). With market orders (0.18 %) it LOSES: only 5 of 15 settings stayed profitable — on 15m the fee is too large against a 1-ATR stop.',
+  },
+  {
+    id: 'overnight',
+    label: 'Overnight + 6-month trend (published effect, any intraday chart)',
+    tfMin: 60,
+    p: { mode: 'overnight', onEntryH: 13, onExitH: 8, onTrendDays: 126, onShortDown: false, onStop: false, stopAtr: 3, costPct: 0.06 },
+    evidence:
+      'The gold "overnight effect" (Blose, Gondhalekar & Kort 2018, Journal of Economics and Finance): gold has tended to rise between the COMEX close and the next open and to fall during the US day session. This engine on Weltrade XAUUSD hourly, Mar 2024 → Dec 2026, Mon–Thu nights 13:00 → 08:00 New York: every night before costs 567 nights, Sharpe 1.89, t 2.8, while the day session lost money. With the 6-month trend filter and 0.06 % a round trip: 462 nights, +48 % compounded, Sharpe 1.35, max drawdown 10.6 %, t = 1.8 — just short of statistical significance (2). The effect weakened in the second half of the sample, and on Hyperliquid May → Dec 2026 (gold −19.5 %) overnight longs lost 2.6 % before costs. The best-evidenced gold rule found, not a proven one.',
   },
   {
     id: 'daily',
     label: 'Daily — tuned (held up out-of-sample)',
     tfMin: 1440,
-    p: { mode: 'blend', entry: 0.45, stopAtr: 1, rr: 3, momLen: 10, useSmt: true, wDollar: 0.2, maxHold: 60 },
+    p: { mode: 'blend', entry: 0.45, stopAtr: 1, rr: 3, momLen: 10, useSmt: true, wDollar: 0.2, maxHold: 60, costPct: 0.012 },
     evidence:
       'Daily 2016–2026. In-sample (to Dec 2023): 73 trades, PF 1.80, +33.2R. Out-of-sample (Dec 2023 → Dec 2026): 31 trades, 55 % win, PF 3.01, +27.7R, max DD 3.0R. All 50 best in-sample sets were profitable out-of-sample (median +0.75R per trade).',
   },
@@ -138,7 +181,7 @@ export const GI_PRESETS: readonly GiPreset[] = [
     id: '4h',
     label: '4h — tuned (weak out-of-sample)',
     tfMin: 240,
-    p: { mode: 'blend', entry: 0.55, stopAtr: 1, rr: 3, momLen: 40, useSmt: false, wDollar: 0.2, maxHold: 60 },
+    p: { mode: 'blend', entry: 0.55, stopAtr: 1, rr: 3, momLen: 40, useSmt: false, wDollar: 0.2, maxHold: 60, costPct: 0.012 },
     evidence:
       '4h 2024–2026. In-sample: 35 trades, PF 2.86, +33.8R. Out-of-sample (May → Dec 2026): only 18 trades, 33 % win, PF 1.41, +5.2R. 29 of the 50 best in-sample sets were profitable out-of-sample: the edge shrinks a lot and the sample is small.',
   },
@@ -153,12 +196,14 @@ export const GI_PRESETS: readonly GiPreset[] = [
 
 /** On 1h and below no tuned set held up out-of-sample. */
 export const GI_INTRADAY_NOTE =
-  'Intraday, use the "1h — gold breakout, DXY confirms" preset. The blend did not hold up on 1h (best in-sample set PF 1.79 → 0.94 out-of-sample). DXY and silver move in the same bar as gold (no lead on 15m / 1h: next-bar correlation ≈ 0), so they confirm a gold move rather than predict it. On 15m the DXY filter helped less (21 of the 30 best in-sample sets profitable out-of-sample, median +0.06R; only 52 days of history).';
+  'Intraday, use a confirm preset (1h or 15m) and LIMIT orders: on Hyperliquid xyz: markets a market order pays 0.09 % a side (0.18 % round trip), which on a 15m stop is about half a risk unit per trade and erased every 15m edge in testing. Set "Cost per round trip" to what you really pay. The blend did not hold up on 1h (best in-sample set PF 1.79 → 0.94 out-of-sample). DXY and silver move in the same bar as gold (no lead on 15m / 1h: next-bar correlation ≈ 0), so they confirm a gold move rather than predict it. On 15m the DXY filter helped less (21 of the 30 best in-sample sets profitable out-of-sample, median +0.06R; only 52 days of history).';
 
 /** Defaults = the daily walk-forward pick. */
 export const GI_DEFAULTS: GiParams = { ...GI_ORIGINAL, ...GI_PRESETS.find((x) => x.id === 'daily')!.p };
 /** The intraday preset (gold breakout confirmed by DXY). */
 export const GI_INTRADAY: GiParams = { ...GI_ORIGINAL, ...GI_PRESETS.find((x) => x.id === '1h-confirm')!.p };
+export const GI_OVERNIGHT: GiParams = { ...GI_ORIGINAL, ...GI_PRESETS.find((x) => x.id === 'overnight')!.p };
+export const GI_INTRADAY_15M: GiParams = { ...GI_ORIGINAL, ...GI_PRESETS.find((x) => x.id === '15m-confirm')!.p };
 
 export interface GiPoint {
   composite: number;
@@ -226,6 +271,8 @@ export interface GiAdvanced {
   gaveBack: number;
   earlyExits: number;
   earlyExitAvgR: number;
+  /** Average round-trip cost per trade in R (cost % × entry ÷ risk). */
+  avgCostR: number;
   longs: GiStats;
   shorts: GiStats;
   /** Over the last corrLen bars: correlation and beta of gold's returns on DXY's / silver's. */
@@ -244,6 +291,8 @@ export interface GiResult {
   /** Confirm mode: the breakouts the filter turned down, traded anyway — what the filter saved you from. */
   rejected?: { trades: GiTrade[]; stats: GiStats };
   adv: GiAdvanced;
+  /** Overnight mode: per-night % returns after cost (Sharpe annualised × √252) and the bias for the next session. */
+  nightly?: { n: number; meanPct: number; totalPct: number; sharpe: number; t: number; maxDdPct: number; trendNow: -1 | 0 | 1 };
   /** Share of gold bars with both peers aligned. */
   coverage: number;
 }
@@ -482,12 +531,12 @@ function confirms(pt: GiPoint, d: 1 | -1, p: GiParams): boolean {
 }
 
 /** Confirm rules: gold breakout, filtered by DXY / silver ('take' = confirmed, 'reject' = turned down, 'all' = no filter). */
-function confirmRules(pts: ReadonlyArray<GiPoint | undefined>, p: GiParams, which: 'take' | 'reject' | 'all'): Rules {
+function confirmRules(pts: ReadonlyArray<GiPoint | undefined>, p: GiParams, which: 'take' | 'reject' | 'all', gate: (i: number, d: 1 | -1) => boolean = () => true): Rules {
   const tag = [p.confDxy && 'DXY', p.confSilver && 'silver'].filter(Boolean).join(' + ') || 'no filter';
   return {
     entry: (i) => {
       const pt = pts[i];
-      if (!pt || !pt.brk) return undefined;
+      if (!pt || !pt.brk || !gate(i, pt.brk)) return undefined;
       const ok = confirms(pt, pt.brk, p);
       if (which === 'take' && !ok) return undefined;
       if (which === 'reject' && ok) return undefined;
@@ -551,7 +600,7 @@ function relAt(x: ReadonlyArray<number | undefined>, y: ReadonlyArray<number | u
   return { corr: vx > 0 && vy > 0 ? cv / Math.sqrt(vx * vy) : NaN, beta: vy > 0 ? cv / vy : NaN };
 }
 
-function advanced(trades: readonly GiTrade[], gc: ReadonlyArray<number | undefined>, dc: ReadonlyArray<number | undefined>, sc: ReadonlyArray<number | undefined>, n: number): GiAdvanced {
+function advanced(trades: readonly GiTrade[], gc: ReadonlyArray<number | undefined>, dc: ReadonlyArray<number | undefined>, sc: ReadonlyArray<number | undefined>, n: number, costPct: number): GiAdvanced {
   const cl = trades.filter((t) => t.outcome !== 'open');
   const st = stats(cl);
   const mean = (a: number[]) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : NaN);
@@ -571,6 +620,7 @@ function advanced(trades: readonly GiTrade[], gc: ReadonlyArray<number | undefin
     gaveBack: r1.length ? r1.filter((t) => t.r <= 0).length / r1.length : NaN,
     earlyExits: early.length,
     earlyExitAvgR: mean(early.map((t) => t.r)),
+    avgCostR: mean(cl.map((t) => ((costPct / 100) * t.entry) / (t.risk ?? Math.abs(t.entry - t.stop)))),
     longs: stats(cl.filter((t) => t.dir === 1)),
     shorts: stats(cl.filter((t) => t.dir === -1)),
     corrDxy: rd.corr,
@@ -580,7 +630,128 @@ function advanced(trades: readonly GiTrade[], gc: ReadonlyArray<number | undefin
   };
 }
 
-export function runGoldIntermarket(gold: readonly GBar[], silver: readonly GBar[], dxy: readonly GBar[], p: GiParams = GI_DEFAULTS): GiResult {
+const DAY = 86_400_000;
+/** Intraday bars → UTC daily bars. */
+function toDaily(b: readonly GBar[]): GBar[] {
+  const out: GBar[] = [];
+  for (const x of b) {
+    const d = Math.floor(x.t / DAY) * DAY;
+    const last = out[out.length - 1];
+    if (last && last.t === d) (last.h = Math.max(last.h, x.h)), (last.l = Math.min(last.l, x.l)), (last.c = x.c);
+    else out.push({ t: d, o: x.o, h: x.h, l: x.l, c: x.c });
+  }
+  return out;
+}
+
+/** Higher-timeframe bias per gold bar, from the previous completed UTC day only (0 = none / not enough days). */
+export function dailyBias(gold: readonly GBar[], silver: readonly GBar[], dxy: readonly GBar[], kind: 'trend' | 'blend'): Array<-1 | 0 | 1> {
+  const gd = toDaily(gold);
+  const byDay = new Map<number, -1 | 0 | 1>();
+  if (kind === 'trend') {
+    const c = gd.map((b) => b.c);
+    const f = ema(c, 10);
+    const s = ema(c, 30);
+    gd.forEach((b, k) => byDay.set(b.t, k >= 30 ? (f[k] > s[k] ? 1 : f[k] < s[k] ? -1 : 0) : 0));
+  } else {
+    const r = runGoldIntermarket(gd, toDaily(silver), toDaily(dxy), GI_DEFAULTS);
+    gd.forEach((b, k) => {
+      const c = r.points[k]?.composite;
+      byDay.set(b.t, c === undefined ? 0 : c > 0.1 ? 1 : c < -0.1 ? -1 : 0);
+    });
+  }
+  // A bar on day D uses day D − 1 (fully closed before D starts).
+  return gold.map((b) => byDay.get(Math.floor(b.t / DAY) * DAY - DAY) ?? 0);
+}
+
+const NY_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', weekday: 'short' });
+const nyMemo = new Map<number, { date: string; hour: number; dow: number }>();
+/** New York calendar date, hour and weekday (0 = Sun) of a UTC timestamp, DST-aware. */
+export function nyTime(t: number): { date: string; hour: number; dow: number } {
+  const k = Math.floor(t / 3_600_000);
+  let v = nyMemo.get(k);
+  if (!v) {
+    const parts = Object.fromEntries(NY_FMT.formatToParts(new Date(k * 3_600_000)).map((p) => [p.type, p.value]));
+    v = { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) % 24, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday) };
+    if (nyMemo.size > 200_000) nyMemo.clear();
+    nyMemo.set(k, v);
+  }
+  return v;
+}
+
+/** Trend sign on daily bars completed before time t: close vs close `days` bars earlier (0 = not enough days). */
+function trendBefore(daily: readonly GBar[], t: number, days: number): -1 | 0 | 1 {
+  let k = -1;
+  for (let lo = 0, hi = daily.length - 1; lo <= hi; ) {
+    const m = (lo + hi) >> 1;
+    if (daily[m].t + DAY <= t) (k = m), (lo = m + 1);
+    else hi = m - 1;
+  }
+  if (k < days) return 0;
+  return daily[k].c > daily[k - days].c ? 1 : daily[k].c < daily[k - days].c ? -1 : 0;
+}
+
+/**
+ * Overnight model: enter at the first bar of New York hour onEntryH, exit at the first bar of hour onExitH on a later
+ * day; no entries on Fridays (no weekend holds). which: 'take' = with the trend filter, 'all' = every night,
+ * 'reject' = only the nights the filter skipped.
+ */
+function overnightTrades(g: readonly GBar[], at: readonly number[], daily: readonly GBar[], p: GiParams, which: 'take' | 'all' | 'reject'): GiTrade[] {
+  const out: GiTrade[] = [];
+  for (let i = 0; i + 1 < g.length; i++) {
+    const a = nyTime(g[i + 1].t);
+    const b = nyTime(g[i].t);
+    if (a.hour !== p.onEntryH || (b.hour === p.onEntryH && b.date === a.date) || a.dow === 5 || a.dow === 6 || a.dow === 0) continue;
+    if (!(at[i] > 0)) continue;
+    const tr = p.onTrendDays > 0 ? trendBefore(daily, g[i + 1].t, p.onTrendDays) : 1;
+    const ok = p.onTrendDays <= 0 || tr === 1 || (p.onShortDown && tr === -1);
+    if (which === 'take' && !ok) continue;
+    if (which === 'reject' && (ok || tr === 0)) continue;
+    const dir: 1 | -1 = which === 'take' && tr === -1 && p.onShortDown ? -1 : 1;
+    const entry = g[i + 1].o;
+    const sd = p.stopAtr * at[i];
+    const tr0: GiTrade = { dir, i, entryI: i + 1, entry, stop: entry - dir * sd, target: NaN, r: 0, outcome: 'open', why: `overnight ${dir === 1 ? 'long' : 'short'}${p.onTrendDays > 0 ? ` · ${p.onTrendDays}-day trend ${tr === 1 ? 'up' : tr === -1 ? 'down' : 'n/a'}` : ''}`, risk: sd, mfeR: 0, maeR: 0 };
+    out.push(tr0);
+    let j = i + 2;
+    for (; j < g.length; j++) {
+      const n = nyTime(g[j].t);
+      const pv = nyTime(g[j - 1].t);
+      if (n.hour === p.onExitH && n.date !== a.date && !(pv.hour === p.onExitH && pv.date === n.date)) {
+        tr0.exitI = j;
+        tr0.exit = g[j].o;
+        tr0.outcome = 'time';
+        break;
+      }
+      const bar = g[j - 1];
+      tr0.mfeR = Math.max(tr0.mfeR!, (dir * ((dir === 1 ? bar.h : bar.l) - entry)) / sd);
+      tr0.maeR = Math.min(tr0.maeR!, (dir * ((dir === 1 ? bar.l : bar.h) - entry)) / sd);
+      if (p.onStop && (dir === 1 ? bar.l <= tr0.stop : bar.h >= tr0.stop)) {
+        tr0.exitI = j - 1;
+        tr0.exit = dir === 1 ? Math.min(tr0.stop, bar.o) : Math.max(tr0.stop, bar.o);
+        tr0.outcome = 'loss';
+        break;
+      }
+    }
+    const cost = ((p.costPct / 100) * entry) / sd;
+    if (tr0.exit !== undefined) tr0.r = (dir * (tr0.exit - entry)) / sd - cost;
+    else tr0.r = (dir * (g[g.length - 1].c - entry)) / sd;
+    i = (tr0.exitI ?? g.length) - 1;
+  }
+  return out;
+}
+
+function nightlyStats(trades: readonly GiTrade[], costPct: number, trendNow: -1 | 0 | 1): NonNullable<GiResult['nightly']> {
+  const r = trades.filter((t) => t.outcome !== 'open' && t.exit !== undefined).map((t) => t.dir * Math.log(t.exit! / t.entry) - costPct / 100);
+  const n = r.length;
+  const m = n ? r.reduce((s, v) => s + v, 0) / n : NaN;
+  const sd = n > 1 ? Math.sqrt(r.reduce((s, v) => s + (v - m) ** 2, 0) / (n - 1)) : NaN;
+  let eq = 0;
+  let pk = 0;
+  let dd = 0;
+  for (const v of r) (eq += v), (pk = Math.max(pk, eq)), (dd = Math.max(dd, pk - eq));
+  return { n, meanPct: m * 100, totalPct: (Math.exp(eq) - 1) * 100, sharpe: sd > 0 ? (m / sd) * Math.sqrt(252) : NaN, t: sd > 0 ? m / (sd / Math.sqrt(n)) : NaN, maxDdPct: (1 - Math.exp(-dd)) * 100, trendNow };
+}
+
+export function runGoldIntermarket(gold: readonly GBar[], silver: readonly GBar[], dxy: readonly GBar[], p: GiParams = GI_DEFAULTS, goldDaily?: readonly GBar[]): GiResult {
   const s = alignPeer(gold, silver, p.maxFill);
   const d = alignPeer(gold, dxy, p.maxFill);
   const gc = gold.map((b) => b.c);
@@ -651,17 +822,42 @@ export function runGoldIntermarket(gold: readonly GBar[], silver: readonly GBar[
     pt.conf = Number.isFinite(dxyZ) || Number.isFinite(silverZ) ? (confirms(pt, 1, p) && (p.confDxy || p.confSilver) ? 1 : confirms(pt, -1, p) && (p.confDxy || p.confSilver) ? -1 : 0) : 0;
     points.push(pt);
   }
+  if (p.mode === 'overnight') {
+    const daily = goldDaily && goldDaily.length > p.onTrendDays ? goldDaily : toDaily(gold);
+    const tk = overnightTrades(gold, at, daily, p, 'take');
+    const all = overnightTrades(gold, at, daily, p, 'all');
+    const rj = overnightTrades(gold, at, daily, p, 'reject');
+    const now = gold.length ? (p.onTrendDays > 0 ? trendBefore(daily, gold[gold.length - 1].t + DAY, p.onTrendDays) : 1) : 0;
+    return {
+      points,
+      trades: tk,
+      stats: stats(tk),
+      baseline: { trades: all, stats: stats(all) },
+      rejected: p.onTrendDays > 0 ? { trades: rj, stats: stats(rj) } : undefined,
+      adv: advanced(tk, gc, dc, sc, p.corrLen, p.costPct),
+      nightly: nightlyStats(tk, p.costPct, now),
+      coverage: gold.length ? covered / gold.length : 0,
+    };
+  }
   const confirm = p.mode === 'confirm';
-  const trades = simulate(gold, at, p, confirm ? confirmRules(points, p, 'take') : blendRules(points, p, p.useSmt));
-  const bt = simulate(gold, at, p, confirm ? confirmRules(points, p, 'all') : blendRules(basePts, p, false));
-  const rj = confirm ? simulate(gold, at, p, confirmRules(points, p, 'reject')) : undefined;
+  // Session and higher-timeframe gates apply to all three confirm runs, so their gap is still what DXY / silver add.
+  const bias = confirm && p.htfBias !== 'off' ? dailyBias(gold, silver, dxy, p.htfBias) : undefined;
+  const sess = p.sessFrom !== p.sessTo;
+  const inSess = (i: number) => {
+    const h = new Date(gold[i].t).getUTCHours();
+    return p.sessFrom < p.sessTo ? h >= p.sessFrom && h < p.sessTo : h >= p.sessFrom || h < p.sessTo;
+  };
+  const gate = (i: number, d: 1 | -1) => (!sess || inSess(i)) && (!bias || bias[i] === d);
+  const trades = simulate(gold, at, p, confirm ? confirmRules(points, p, 'take', gate) : blendRules(points, p, p.useSmt));
+  const bt = simulate(gold, at, p, confirm ? confirmRules(points, p, 'all', gate) : blendRules(basePts, p, false));
+  const rj = confirm ? simulate(gold, at, p, confirmRules(points, p, 'reject', gate)) : undefined;
   return {
     points,
     trades,
     stats: stats(trades),
     baseline: { trades: bt, stats: stats(bt) },
     rejected: rj && { trades: rj, stats: stats(rj) },
-    adv: advanced(trades, gc, dc, sc, p.corrLen),
+    adv: advanced(trades, gc, dc, sc, p.corrLen, p.costPct),
     coverage: gold.length ? covered / gold.length : 0,
   };
 }

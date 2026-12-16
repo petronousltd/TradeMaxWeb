@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_COIN_LIMITS, coinRisk, exitCostOf, type RiskToken } from '../src/coin/riskDesk';
-import { alignPeer, dxyComponentsFor, dxyFor, DXY_CONST, GI_DEFAULTS, GI_INTRADAY, GI_ORIGINAL, GI_PRESETS, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar } from '../src/indicators/goldIntermarket';
+import { alignPeer, dailyBias, dxyComponentsFor, dxyFor, DXY_CONST, GI_DEFAULTS, GI_INTRADAY, GI_ORIGINAL, GI_OVERNIGHT, GI_PRESETS, nyTime, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar } from '../src/indicators/goldIntermarket';
 import { checkLimits, DEFAULT_LIMITS, dollarGreeks, historicalVar, maxQtyForRisk, pmRange, portfolioMargin, revalue, STRESS_SCENARIOS, stressPnl, type RiskBook } from '../src/options/risk';
 import type { OptLeg } from '../src/options/strategies';
 import { alignedReturns, beta, componentVar, cornishFisherVar, ewmaCovariance, historicalTail, kellyFraction, maxLossUnits, moments, normInv, parametricTail, quantileSorted, volTargetNotional } from '../src/risk/core';
@@ -375,5 +375,62 @@ describe('gold intermarket', () => {
     expect(a.corrSilver).toBeGreaterThan(0);
     expect(a.avgMfeR).toBeGreaterThan(0);
     expect(a.avgMaeR).toBeLessThan(0);
+  });
+
+  it('session window and daily bias gate entries, using the previous day only', () => {
+    const { gold, silver, dxy } = market(3000);
+    const p = { ...GI_INTRADAY, htfBias: 'off' as const, sessFrom: 7, sessTo: 21 };
+    const r = runGoldIntermarket(gold, silver, dxy, p);
+    expect(r.trades.length).toBeGreaterThan(0);
+    for (const t of [...r.trades, ...r.baseline.trades, ...r.rejected!.trades]) {
+      const h = new Date(gold[t.i].t).getUTCHours();
+      expect(h >= 7 && h < 21).toBe(true);
+    }
+    const bias = dailyBias(gold, silver, dxy, 'trend');
+    const cut = dailyBias(gold.slice(0, 2000), silver, dxy, 'trend');
+    // A bar's bias only uses completed earlier days: cutting the future (and the rest of today) changes nothing.
+    for (let i = 0; i < 2000; i += 13) expect(cut[i]).toBe(bias[i]);
+    const rb = runGoldIntermarket(gold, silver, dxy, { ...GI_INTRADAY, htfBias: 'trend', sessFrom: 0, sessTo: 0 });
+    for (const t of rb.trades) expect(bias[t.i]).toBe(t.dir);
+    expect(rb.adv.avgCostR).toBeGreaterThan(0);
+  });
+
+  it('overnight model: 13:00 → 08:00 New York, Mon–Thu, trend from completed days only', () => {
+    expect(nyTime(Date.UTC(2026, 6, 1, 17)).hour).toBe(13); // July: EDT = UTC−4
+    expect(nyTime(Date.UTC(2026, 11, 1, 18)).hour).toBe(13); // December: EST = UTC−5
+    // 1h gold bars over ~400 days with an upward drift (trend up after 126 days).
+    const H0 = Date.UTC(2025, 0, 1);
+    const n = 400 * 24;
+    const z = normals(n, 53);
+    let px = 2000;
+    const gold: GBar[] = [];
+    for (let i = 0; i < n; i++) {
+      const o = px;
+      px *= Math.exp(0.00005 + 0.002 * z[i]);
+      gold.push({ t: H0 + i * 3_600_000, o, h: Math.max(o, px) * 1.0005, l: Math.min(o, px) * 0.9995, c: px });
+    }
+    const r = runGoldIntermarket(gold, [], [], GI_OVERNIGHT);
+    expect(r.trades.length).toBeGreaterThan(50);
+    expect(r.nightly!.n).toBe(r.trades.filter((x) => x.outcome !== 'open').length);
+    for (const tr of r.trades) {
+      const a = nyTime(gold[tr.entryI].t);
+      expect(a.hour).toBe(13);
+      expect([1, 2, 3, 4]).toContain(a.dow);
+      expect(tr.entry).toBe(gold[tr.entryI].o);
+      if (tr.exitI !== undefined) {
+        const e = nyTime(gold[tr.exitI].t);
+        expect(e.hour).toBe(8);
+        expect(e.date > a.date).toBe(true);
+        expect(tr.exit).toBe(gold[tr.exitI].o);
+      }
+    }
+    // Every-night baseline ⊇ traded nights, and skipped nights are disjoint from traded ones.
+    expect(r.baseline.trades.length).toBeGreaterThanOrEqual(r.trades.length);
+    const took = new Set(r.trades.map((x) => x.entryI));
+    for (const x of r.rejected!.trades) expect(took.has(x.entryI)).toBe(false);
+    // No look-ahead: dropping the future does not change earlier trades.
+    const cut = runGoldIntermarket(gold.slice(0, 300 * 24), [], [], GI_OVERNIGHT);
+    const early = r.trades.filter((x) => (x.exitI ?? Infinity) < 300 * 24 - 1);
+    expect(cut.trades.slice(0, early.length).map((x) => [x.entryI, x.exitI])).toEqual(early.map((x) => [x.entryI, x.exitI]));
   });
 });

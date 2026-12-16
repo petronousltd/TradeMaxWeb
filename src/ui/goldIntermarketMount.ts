@@ -10,7 +10,7 @@ import type { OrderflowApp } from '../app';
 import { PriceGrid, type FootprintBar } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { autoRowSize, createFeed, normalizeSymbol } from '../feeds/registry';
-import { dxyComponentsFor, dxyFor, GI_DEFAULTS, GI_INTRADAY, GI_INTRADAY_NOTE, GI_PRESETS, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar, type GiParams, type GiResult, type GiStats, type GiTrade } from '../indicators/goldIntermarket';
+import { dxyComponentsFor, dxyFor, GI_DEFAULTS, GI_INTRADAY, GI_INTRADAY_15M, GI_INTRADAY_NOTE, GI_PRESETS, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar, type GiParams, type GiResult, type GiStats, type GiTrade } from '../indicators/goldIntermarket';
 import { perfStats } from '../indicators/perfStats';
 import { signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
@@ -32,12 +32,14 @@ interface Ui {
 }
 const DEF: Ui = { on: false, p: { ...GI_DEFAULTS }, silverSym: '', dxySym: '', alerts: true, showPanel: true, showTrades: true, showSmt: true };
 
-/** intraday: a chart below 4h — settings saved before the confirm model existed (no 'mode') start on the intraday preset. */
-function load(intraday = false): Ui {
+/** tfMs: chart timeframe — settings saved before the confirm model existed (no 'mode') start on the matching intraday preset. */
+function load(tfMs = 0): Ui {
+  const intraday = tfMs > 0 && tfMs < 4 * 3_600_000;
+  const pre = tfMs > 0 && tfMs < 3_600_000 ? GI_INTRADAY_15M : GI_INTRADAY;
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Ui>;
-    const old = !raw.p || !('mode' in raw.p);
-    const s: Ui = { ...DEF, ...raw, p: old && intraday ? { ...GI_INTRADAY } : { ...GI_DEFAULTS, ...(raw.p ?? {}) } };
+    const old = !raw.p || !('htfBias' in raw.p);
+    const s: Ui = { ...DEF, ...raw, p: old && intraday ? { ...pre } : { ...GI_DEFAULTS, ...(raw.p ?? {}) } };
     if (typeof s.silverSym !== 'string') s.silverSym = '';
     if (typeof s.dxySym !== 'string') s.dxySym = '';
     return s;
@@ -60,6 +62,8 @@ interface Peer {
   dxySym?: string;
   /** Component pairs used when DXY is synthetic. */
   dxyParts?: string[];
+  /** Daily gold bars from the chart feed (overnight model's trend filter). */
+  daily?: GBar[];
   inflight: boolean;
   lastTry: number;
   error?: string;
@@ -68,7 +72,7 @@ interface Peer {
 
 export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;
-  const S = load(app.cfg.timeframeMs < 4 * 3_600_000);
+  const S = load(app.cfg.timeframeMs);
   const save = () => {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
@@ -115,6 +119,9 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
       const n = Math.min(5000, count + 10);
       void (async () => {
         try {
+          // Daily gold for the overnight trend filter (the chart's own symbol, ~400 days).
+          const dg = await fetchSym(kind, sym, 86_400_000, 400, ac.signal);
+          if (dg.length > 50) cur.daily = dg;
           // Enough history to be useful: most of the chart's bars (the strategy needs ≥ 120 aligned bars to warm up).
           const need = Math.max(120, Math.min(400, Math.floor(n * 0.6)));
           const WT = 'weltrade';
@@ -177,11 +184,12 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
     const closed = all.length - 1;
     const lastClosed = all[closed - 1].start;
     const pr = peers(closed, lastClosed);
-    if (!pr.silver.length || !pr.dxy.length) return undefined;
-    const key = `${JSON.stringify(S.p)}|${app.feed?.symbol}|${closed}|${all[0].start}|${lastClosed}|${all[closed - 1].close}|${pr.silver.length}|${pr.dxy.length}|${pr.silver[pr.silver.length - 1].t}`;
+    const on = S.p.mode === 'overnight';
+    if (!on && (!pr.silver.length || !pr.dxy.length)) return undefined;
+    const key = `${JSON.stringify(S.p)}|${app.feed?.symbol}|${closed}|${all[0].start}|${lastClosed}|${all[closed - 1].close}|${pr.silver.length}|${pr.dxy.length}|${pr.silver[pr.silver.length - 1]?.t}|${pr.daily?.length}`;
     if (cache?.key === key) return cache;
     const first = !cache;
-    const res = runGoldIntermarket(all.slice(0, closed).map(toG), pr.silver, pr.dxy, S.p);
+    const res = runGoldIntermarket(all.slice(0, closed).map(toG), pr.silver, pr.dxy, S.p, pr.daily);
     cache = { key, bars: all, res, closed };
     fireAlerts(res.trades, all, closed, first);
     queueMicrotask(render);
@@ -210,8 +218,8 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
       visible: () => S.on,
       empty: 'No closed trade on this history',
       extra: [
-        [S.p.mode === 'confirm' ? 'NO-FILTER BREAKOUTS' : 'GOLD-ONLY BASELINE', `${c.res.baseline.stats.n} tr · ${fmtR(c.res.baseline.stats.netR)}`],
-        ...(c.res.rejected ? ([['FILTERED OUT', `${c.res.rejected.stats.n} tr · ${fmtR(c.res.rejected.stats.netR)}`]] as Array<[string, string]>) : []),
+        [S.p.mode === 'overnight' ? 'EVERY NIGHT' : S.p.mode === 'confirm' ? 'NO-FILTER BREAKOUTS' : 'GOLD-ONLY BASELINE', `${c.res.baseline.stats.n} tr · ${fmtR(c.res.baseline.stats.netR)}`],
+        ...(c.res.rejected ? ([[S.p.mode === 'overnight' ? 'SKIPPED NIGHTS' : 'FILTERED OUT', `${c.res.rejected.stats.n} tr · ${fmtR(c.res.rejected.stats.netR)}`]] as Array<[string, string]>) : []),
       ],
     });
   };
@@ -301,7 +309,23 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
         g.fillStyle = p.smt === 1 ? UP : DN;
         g.fillText('SMT', x - 9, y);
       });
-    if (S.showPanel) {
+    if (S.showPanel && S.p.mode === 'overnight' && res.nightly) {
+      const nt = res.nightly;
+      const x = 8;
+      const y = (tr.priceTop ?? 0) + 22;
+      const open = res.trades.find((q) => q.outcome === 'open');
+      const lines = [
+        `GOLD OVERNIGHT  ${open ? (open.dir === 1 ? 'IN LONG' : 'IN SHORT') : nt.trendNow === 1 ? 'LONG TONIGHT' : nt.trendNow === -1 ? (S.p.onShortDown ? 'SHORT TONIGHT' : 'STAND ASIDE') : 'NO TREND DATA'}`,
+        `${String(S.p.onEntryH).padStart(2, '0')}:00 → ${String(S.p.onExitH).padStart(2, '0')}:00 New York · ${S.p.onTrendDays}-day trend ${nt.trendNow === 1 ? 'up' : nt.trendNow === -1 ? 'down' : '—'}`,
+        `${nt.n} nights · ${Number.isFinite(nt.meanPct) ? nt.meanPct.toFixed(3) : '—'} %/night · Sharpe ${Number.isFinite(nt.sharpe) ? nt.sharpe.toFixed(2) : '—'} · t ${Number.isFinite(nt.t) ? nt.t.toFixed(1) : '—'}`,
+      ];
+      g.fillStyle = 'rgba(20,23,31,.82)';
+      g.fillRect(x, y, 270, 14 + lines.length * 14);
+      lines.forEach((l, k) => {
+        g.fillStyle = k ? '#b2b5be' : GOLD;
+        g.fillText(l, x + 6, y + 14 + k * 14);
+      });
+    } else if (S.showPanel) {
       const p = [...res.points].reverse().find(Boolean);
       if (p) {
         const cm = S.p.mode === 'confirm';
@@ -373,6 +397,7 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
       ['Avg best excursion (MFE)', `${num(a.avgMfeR)}R`, 'how far trades went your way on average'],
       ['Avg worst excursion (MAE)', `${num(a.avgMaeR)}R`, 'how far against before the exit'],
       ['Reached +1R, then lost', `${a.reached1R ? pct(a.gaveBack) : '—'} of ${a.reached1R}`, 'high = consider the break-even stop'],
+      ['Fee per trade', `${num(a.avgCostR)}R`, `${S.p.costPct} % round trip ÷ the stop distance — above ~0.2R the fee eats most intraday edges`],
       ['Early exits (DXY / silver turned)', `${a.earlyExits} · avg ${fmtR(a.earlyExitAvgR)}`, 'trades closed before the stop when the confirmation flipped'],
       ['Longs', side(a.longs), ''],
       ['Shorts', side(a.shorts), ''],
@@ -401,14 +426,21 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
 <div class="gim-row"><label><input type="checkbox" data-gim="on" ${S.on ? 'checked' : ''}> Show on the chart</label>${chk('alerts', 'Alerts')}</div>
 ${isGoldSymbol(sym) ? '' : `<div class="gim-warn">The chart shows ${esc(sym || 'no symbol')}: open a gold chart (XAUUSD, frxXAUUSD, XAU_USD, GC, GLD, xyz:GOLD …).</div>`}
 ${
-  S.p.mode === 'confirm'
-    ? `<div class="gim-note"><b>Gold leads, DXY and silver confirm.</b> A trade starts when gold closes beyond its ${S.p.brkLen}-bar high (long) or low (short) and, on that same bar, ${[S.p.confDxy && `the <b>dollar</b> is moving the other way (DXY ${S.p.confK}-bar return beyond ${S.p.confZ} σ)`, S.p.confSilver && `<b>silver</b> is moving with gold (beyond ${S.p.confZ} σ)`].filter(Boolean).join(' and ') || 'no filter is applied'}. Breakouts without that confirmation are skipped. Stop ${S.p.stopAtr} × ATR, target 1:${S.p.rr}${S.p.earlyExit ? ', <b>early exit</b> at the next open when the dollar turns against the trade and silver diverges' : ''}${S.p.breakEven ? ', stop to break-even at +1R' : ''}, at most ${S.p.maxHold} bars.</div>`
+  S.p.mode === 'overnight'
+    ? `<div class="gim-note"><b>Overnight gold.</b> Long from the first bar of ${S.p.onEntryH}:00 New York (after the COMEX day session) to the first bar of ${S.p.onExitH}:00 the next morning, Monday → Thursday nights only (no weekend holds)${S.p.onTrendDays > 0 ? `, and only while gold's daily close is above its close ${S.p.onTrendDays} days earlier${S.p.onShortDown ? ' (short overnight when below)' : ''}` : ''}. No target${S.p.onStop ? `; protective stop ${S.p.stopAtr} × ATR` : `; ${S.p.stopAtr} × ATR is only the R unit (no stop, as tested)`}. Silver and DXY are not used. Works on any intraday chart (1h or lower).</div>`
     : ''
 }
-<div class="gim-note"${S.p.mode === 'confirm' ? ' style="display:none"' : ''}>Gold traded from its drivers: a <b>weaker dollar</b> (DXY momentum, counted only while gold and DXY are actually moving inversely), <b>silver</b> momentum (the higher-beta metal often turns first), a <b>falling gold/silver ratio</b> (broad metals bid) and gold's own trend. Entries when the composite crosses ±${S.p.entry} with the trend, or on an <b>SMT</b> — gold sweeps a ${S.p.smtLook}-bar low / high that silver and DXY do not confirm. Stop ${S.p.stopAtr} × ATR, target 1:${S.p.rr}, exit early on a composite flip.</div>
+${
+  S.p.mode === 'confirm'
+    ? `<div class="gim-note"><b>Gold leads, DXY and silver confirm.</b> A trade starts when gold closes beyond its ${S.p.brkLen}-bar high (long) or low (short) and, on that same bar, ${[S.p.confDxy && `the <b>dollar</b> is moving the other way (DXY ${S.p.confK}-bar return beyond ${S.p.confZ} σ)`, S.p.confSilver && `<b>silver</b> is moving with gold (beyond ${S.p.confZ} σ)`].filter(Boolean).join(' and ') || 'no filter is applied'}. Breakouts without that confirmation are skipped${S.p.sessFrom !== S.p.sessTo ? `, and so are entries outside ${S.p.sessFrom}:00–${S.p.sessTo}:00 UTC` : ''}${S.p.htfBias !== 'off' ? `, and against the previous day's ${S.p.htfBias === 'trend' ? 'gold trend' : 'blend model'}` : ''}. Stop ${S.p.stopAtr} × ATR, target 1:${S.p.rr}${S.p.earlyExit ? ', <b>early exit</b> at the next open when the dollar turns against the trade and silver diverges' : ''}${S.p.breakEven ? ', stop to break-even at +1R' : ''}, at most ${S.p.maxHold} bars.</div>`
+    : ''
+}
+<div class="gim-note"${S.p.mode !== 'blend' ? ' style="display:none"' : ''}>Gold traded from its drivers: a <b>weaker dollar</b> (DXY momentum, counted only while gold and DXY are actually moving inversely), <b>silver</b> momentum (the higher-beta metal often turns first), a <b>falling gold/silver ratio</b> (broad metals bid) and gold's own trend. Entries when the composite crosses ±${S.p.entry} with the trend, or on an <b>SMT</b> — gold sweeps a ${S.p.smtLook}-bar low / high that silver and DXY do not confirm. Stop ${S.p.stopAtr} × ATR, target 1:${S.p.rr}, exit early on a composite flip.</div>
 <div class="gim-note">${esc(st)}</div>
 ${
-  p && S.p.mode === 'confirm'
+  S.p.mode === 'overnight' && res?.nightly
+    ? `<div class="gim-h">NOW</div><table class="gim-t"><tr><td>${S.p.onTrendDays}-day gold trend</td><td class="${res.nightly.trendNow === 1 ? 'gim-up' : res.nightly.trendNow === -1 ? 'gim-dn' : ''}">${res.nightly.trendNow === 1 ? 'up' : res.nightly.trendNow === -1 ? 'down' : 'not enough daily history'}</td></tr><tr><td><b>Next session</b></td><td>${res.trades.some((q) => q.outcome === 'open') ? 'in a trade — exit at ' + S.p.onExitH + ':00 New York' : res.nightly.trendNow === 1 ? `LONG at ${S.p.onEntryH}:00 New York (Mon–Thu)` : res.nightly.trendNow === -1 && S.p.onShortDown ? `SHORT at ${S.p.onEntryH}:00 New York` : 'stand aside'}</td></tr></table>`
+    : p && S.p.mode === 'confirm'
     ? `<div class="gim-h">NOW · last closed bar</div><table class="gim-t"><tr><th>Check</th><th>Value</th><th>State</th></tr>
 <tr><td>Gold ${S.p.brkLen}-bar breakout</td><td>${p.brk === 1 ? 'above high' : p.brk === -1 ? 'below low' : 'inside range'}</td><td class="${p.brk === 1 ? 'gim-up' : p.brk === -1 ? 'gim-dn' : ''}">${p.brk ? (p.brk === 1 ? '▲' : '▼') : '—'}</td></tr>
 <tr><td>DXY ${S.p.confK}-bar move (z)</td><td>${Number.isFinite(p.dxyZ) ? p.dxyZ.toFixed(2) : '—'}</td><td class="${p.dxyZ < -S.p.confZ ? 'gim-up' : p.dxyZ > S.p.confZ ? 'gim-dn' : ''}">${p.dxyZ < -S.p.confZ ? 'falling → gold longs' : p.dxyZ > S.p.confZ ? 'rising → gold shorts' : 'no signal'}${S.p.confDxy ? '' : ' (not used)'}</td></tr>
@@ -432,11 +464,13 @@ ${
   res
     ? `<div class="gim-h">RESULTS · loaded history (${c!.closed} bars, ${(res.coverage * 100).toFixed(0)} % with silver + DXY, ${S.p.costPct} % cost per round trip)</div>
 <table class="gim-t"><tr><th>Rules</th><th>Trades</th><th>Win</th><th>PF</th><th>Avg R</th><th>Net</th><th>Max DD</th></tr>${
-  S.p.mode === 'confirm'
+  S.p.mode === 'overnight'
+    ? `${statRow(S.p.onTrendDays > 0 ? 'Overnight, trend filter (traded)' : 'Overnight, every night', res.stats)}${S.p.onTrendDays > 0 ? statRow('Every night, no filter', res.baseline.stats) : ''}${res.rejected ? statRow('Skipped nights (trend down)', res.rejected.stats) : ''}`
+    : S.p.mode === 'confirm'
     ? `${statRow('Confirmed breakouts (traded)', res.stats)}${statRow('All breakouts, no filter', res.baseline.stats)}${res.rejected ? statRow('Filtered out (not traded)', res.rejected.stats) : ''}`
     : `${statRow('Gold XAG·DXY (intermarket)', res.stats)}${statRow('Gold-only baseline (trend alone)', res.baseline.stats)}`
 }</table>
-<div class="gim-note">${res.stats.n < 30 ? 'Fewer than 30 trades: too few to judge — load more history or use a lower timeframe. ' : ''}${S.p.mode === 'confirm' ? 'The filter is earning its keep when the "Filtered out" row loses money while the confirmed row makes it: those are the breakouts DXY / silver told you to skip.' : 'The baseline uses the same entries, stops and exits with the trend factor only: the gap between the two rows is what silver and DXY add on this market and timeframe.'}</div>
+<div class="gim-note">${res.stats.n < 30 ? 'Fewer than 30 trades: too few to judge — load more history or use a lower timeframe. ' : ''}${S.p.mode === 'overnight' && res.nightly ? `Per night after cost: ${res.nightly.n} nights, mean ${num(res.nightly.meanPct, 3)} %, total ${num(res.nightly.totalPct, 1)} %, Sharpe ${num(res.nightly.sharpe)} (× √252), t-stat ${num(res.nightly.t, 1)} (${Math.abs(res.nightly.t) >= 2 ? 'statistically significant' : 'below 2: not statistically significant'}), max drawdown ${num(res.nightly.maxDdPct, 1)} %. R uses ${S.p.stopAtr} × ATR as the unit.` : S.p.mode === 'confirm' ? 'The filter is earning its keep when the "Filtered out" row loses money while the confirmed row makes it: those are the breakouts DXY / silver told you to skip.' : 'The baseline uses the same entries, stops and exits with the trend factor only: the gap between the two rows is what silver and DXY add on this market and timeframe.'}</div>
 ${advHtml(res)}
 ${recent ? `<table class="gim-t"><tr><th>Entry</th><th>Side</th><th>Price</th><th>Stop</th><th>Target</th><th>Result</th><th>Why</th></tr>${recent}</table>` : ''}`
     : `<div class="gim-note">${S.on ? 'Waiting for gold history (≥ 120 bars) and the silver / DXY candles.' : 'Tick “Show on the chart” to run it on the current chart.'}</div>`
@@ -451,11 +485,18 @@ ${(() => {
 })()}
 ${app.cfg.timeframeMs < 4 * 3_600_000 ? `<div class="gim-warn">${esc(GI_INTRADAY_NOTE)}</div>` : ''}
 <div class="gim-h">RULES</div>
-<label class="gim-row"><span>Model</span><select data-gim="p.mode"><option value="confirm"${S.p.mode === 'confirm' ? ' selected' : ''}>Gold breakout, DXY / silver confirm (intraday)</option><option value="blend"${S.p.mode === 'blend' ? ' selected' : ''}>Weighted blend of all four (daily)</option></select></label>
+<label class="gim-row"><span>Model</span><select data-gim="p.mode"><option value="confirm"${S.p.mode === 'confirm' ? ' selected' : ''}>Gold breakout, DXY / silver confirm (intraday)</option><option value="blend"${S.p.mode === 'blend' ? ' selected' : ''}>Weighted blend of all four (daily)</option><option value="overnight"${S.p.mode === 'overnight' ? ' selected' : ''}>Overnight + trend (published gold effect)</option></select></label>
+${
+  S.p.mode === 'overnight'
+    ? `<div class="gim-grid">${pnum('onEntryH', 'Enter at (New York hour)', '1')}${pnum('onExitH', 'Exit at (New York hour)', '1')}${pnum('onTrendDays', 'Trend look-back (days, 0 = off)', '1')}${pnum('stopAtr', 'R unit / stop × ATR', '0.5')}${pnum('costPct', 'Cost per round trip %', '0.01')}</div>
+<div class="gim-row gim-chips"><label><input type="checkbox" data-gim="p.onShortDown" ${S.p.onShortDown ? 'checked' : ''}> Short overnight when the trend is down</label><label><input type="checkbox" data-gim="p.onStop" ${S.p.onStop ? 'checked' : ''}> Protective stop</label></div>`
+    : ''
+}
 ${
   S.p.mode === 'confirm'
     ? `<div class="gim-grid">${pnum('brkLen', 'Breakout look-back (bars)', '1')}${pnum('confK', 'Confirmation move (bars)', '1')}${pnum('confZ', 'Confirmation strength (σ)', '0.1')}${pnum('confWin', 'z-score window (bars)', '10')}</div>
-<div class="gim-row gim-chips"><label><input type="checkbox" data-gim="p.confDxy" ${S.p.confDxy ? 'checked' : ''}> DXY must confirm</label><label><input type="checkbox" data-gim="p.confSilver" ${S.p.confSilver ? 'checked' : ''}> Silver must confirm</label><label><input type="checkbox" data-gim="p.earlyExit" ${S.p.earlyExit ? 'checked' : ''}> Early exit</label><label><input type="checkbox" data-gim="p.breakEven" ${S.p.breakEven ? 'checked' : ''}> Break-even at +1R</label></div>`
+<div class="gim-row gim-chips"><label><input type="checkbox" data-gim="p.confDxy" ${S.p.confDxy ? 'checked' : ''}> DXY must confirm</label><label><input type="checkbox" data-gim="p.confSilver" ${S.p.confSilver ? 'checked' : ''}> Silver must confirm</label><label><input type="checkbox" data-gim="p.earlyExit" ${S.p.earlyExit ? 'checked' : ''}> Early exit</label><label><input type="checkbox" data-gim="p.breakEven" ${S.p.breakEven ? 'checked' : ''}> Break-even at +1R</label></div>
+<div class="gim-grid">${pnum('sessFrom', 'Entries from (UTC hour)', '1', 'Equal from / to = all day. 7 → 21 = London + New York')}${pnum('sessTo', 'Entries until (UTC hour)', '1')}<label class="gim-row" title="Previous completed UTC day only"><span>Daily bias</span><select data-gim="p.htfBias"><option value="off"${S.p.htfBias === 'off' ? ' selected' : ''}>off</option><option value="trend"${S.p.htfBias === 'trend' ? ' selected' : ''}>gold daily trend (EMA 10 / 30)</option><option value="blend"${S.p.htfBias === 'blend' ? ' selected' : ''}>daily blend model (needs ~60 days)</option></select></label></div>`
     : ''
 }
 <div class="gim-grid">${pnum('entry', 'Entry threshold (0–1)', '0.05')}${pnum('stopAtr', 'Stop × ATR', '0.1')}${pnum('rr', 'Target R:R', '0.25')}${pnum('maxHold', 'Max bars in trade', '1')}${pnum('emaFast', 'EMA fast', '1')}${pnum('emaSlow', 'EMA slow', '1')}${pnum('momLen', 'Momentum look-back', '1')}${pnum('corrLen', 'Correlation window', '1')}${pnum('smtLook', 'SMT look-back', '1')}${pnum('atrLen', 'ATR length', '1')}${pnum('costPct', 'Cost per round trip %', '0.001')}${pnum('maxFill', 'Carry peer bars (max)', '1', 'A missing silver / DXY bar is carried forward at most this many bars')}</div>
@@ -478,11 +519,12 @@ ${perfPanelSettingsHtml('gold-im')}
       const pk = k.slice(2) as keyof GiParams;
       const O = S.p as unknown as Record<string, unknown>;
       if (el.type === 'checkbox') O[pk] = el.checked;
-      else if (pk === 'mode') O[pk] = el.value === 'blend' ? 'blend' : 'confirm';
+      else if (pk === 'mode') O[pk] = el.value === 'blend' || el.value === 'overnight' ? el.value : 'confirm';
+      else if (pk === 'htfBias') O[pk] = el.value === 'trend' || el.value === 'blend' ? el.value : 'off';
       else {
         const v = Number(el.value);
         if (!Number.isFinite(v) || v < 0) return;
-        O[pk] = ['emaFast', 'emaSlow', 'momLen', 'corrLen', 'smtLook', 'atrLen', 'maxHold', 'maxFill', 'brkLen', 'confK', 'confWin'].includes(pk) ? Math.max(1, Math.round(v)) : v;
+        O[pk] = ['emaFast', 'emaSlow', 'momLen', 'corrLen', 'smtLook', 'atrLen', 'maxHold', 'maxFill', 'brkLen', 'confK', 'confWin', 'sessFrom', 'sessTo', 'onEntryH', 'onExitH', 'onTrendDays'].includes(pk) ? Math.max(1, Math.round(v)) : v;
       }
     } else if (k === 'silverSym' || k === 'dxySym') S[k] = el.value.trim();
     else if (el.type === 'checkbox') (S as unknown as Record<string, unknown>)[k] = el.checked;
