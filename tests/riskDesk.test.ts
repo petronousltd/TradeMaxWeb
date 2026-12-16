@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_COIN_LIMITS, coinRisk, exitCostOf, type RiskToken } from '../src/coin/riskDesk';
-import { alignPeer, dxyComponentsFor, DXY_CONST, GI_DEFAULTS, GI_ORIGINAL, GI_PRESETS, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar } from '../src/indicators/goldIntermarket';
+import { alignPeer, dxyComponentsFor, dxyFor, DXY_CONST, GI_DEFAULTS, GI_INTRADAY, GI_ORIGINAL, GI_PRESETS, isGoldSymbol, runGoldIntermarket, silverFor, syntheticDxy, type GBar } from '../src/indicators/goldIntermarket';
 import { checkLimits, DEFAULT_LIMITS, dollarGreeks, historicalVar, maxQtyForRisk, pmRange, portfolioMargin, revalue, STRESS_SCENARIOS, stressPnl, type RiskBook } from '../src/options/risk';
 import type { OptLeg } from '../src/options/strategies';
 import { alignedReturns, beta, componentVar, cornishFisherVar, ewmaCovariance, historicalTail, kellyFraction, maxLossUnits, moments, normInv, parametricTail, quantileSorted, volTargetNotional } from '../src/risk/core';
@@ -254,6 +254,12 @@ describe('gold intermarket', () => {
     expect(silverFor('GLD')).toEqual(['SLV']);
     expect(dxyComponentsFor('frxXAUUSD').EURUSD).toBe('frxEURUSD');
     expect(dxyComponentsFor('XAU_USD').USDJPY).toBe('USD_JPY');
+    // Weltrade (account suffix kept) and Hyperliquid (delisted xyz:DXY → its FX markets).
+    expect(silverFor('XAUUSD_r')).toEqual(['XAGUSD_r']);
+    expect(dxyFor('XAUUSD_r')).toEqual(['DXYUSD_r']);
+    expect(dxyFor('XAUUSD.c')).toEqual(['DXYUSD.c']);
+    expect(dxyComponentsFor('XAUUSD_r').USDSEK).toBe('USDSEK_r');
+    expect(dxyComponentsFor('xyz:GOLD')).toEqual({ EURUSD: 'xyz:EUR', USDJPY: 'xyz:JPY', GBPUSD: 'xyz:GBP' });
     expect(isGoldSymbol('frxXAUUSD')).toBe(true);
     expect(isGoldSymbol('EURUSD')).toBe(false);
   });
@@ -305,7 +311,9 @@ describe('gold intermarket', () => {
   });
 
   it('defaults are the daily preset and every preset runs', () => {
-    expect(GI_DEFAULTS).toEqual({ ...GI_ORIGINAL, ...GI_PRESETS[0].p });
+    expect(GI_DEFAULTS).toEqual({ ...GI_ORIGINAL, ...GI_PRESETS.find((x) => x.id === 'daily')!.p });
+    expect(GI_DEFAULTS.mode).toBe('blend');
+    expect(GI_INTRADAY.mode).toBe('confirm');
     const { gold, silver, dxy } = market(800);
     for (const pr of GI_PRESETS) expect(runGoldIntermarket(gold, silver, dxy, { ...GI_DEFAULTS, ...pr.p }).points.length).toBe(800);
   });
@@ -319,5 +327,53 @@ describe('gold intermarket', () => {
       const both = t.dir === 1 ? b.l <= t.stop && b.h >= t.target : b.h >= t.stop && b.l <= t.target;
       if (both) expect(t.outcome).toBe('loss');
     }
+  });
+
+  it('confirm mode: only DXY-confirmed gold breakouts, split into taken / rejected, no look-ahead', () => {
+    const { gold, silver, dxy } = market(1500);
+    const p = { ...GI_INTRADAY };
+    const r = runGoldIntermarket(gold, silver, dxy, p);
+    expect(r.trades.length).toBeGreaterThan(5);
+    expect(r.rejected).toBeDefined();
+    // Every trade starts on a gold breakout the dollar confirmed; every rejected one on a breakout it did not.
+    for (const t of r.trades) {
+      const pt = r.points[t.i]!;
+      expect(pt.brk).toBe(t.dir);
+      expect(-t.dir * pt.dxyZ).toBeGreaterThan(p.confZ);
+      expect(t.entry).toBe(gold[t.i + 1].o);
+    }
+    for (const t of r.rejected!.trades) expect(-t.dir * r.points[t.i]!.dxyZ > p.confZ).toBe(false);
+    // The unfiltered run takes at least as many breakouts as either side alone.
+    expect(r.baseline.trades.length).toBeGreaterThanOrEqual(r.trades.length);
+    // z-scores use past bars only.
+    const cut = runGoldIntermarket(gold.slice(0, 900), silver, dxy, p);
+    for (let i = 400; i < 899; i += 41) {
+      expect(cut.points[i]?.dxyZ).toBeCloseTo(r.points[i]!.dxyZ, 12);
+      expect(cut.points[i]?.brk).toBe(r.points[i]!.brk);
+    }
+    // Excursions are recorded and bounded by the outcome.
+    for (const t of r.trades.filter((x) => x.outcome === 'loss' && !x.be)) expect(t.maeR!).toBeLessThanOrEqual(-0.99);
+    for (const t of r.trades.filter((x) => x.outcome === 'win')) expect(t.mfeR!).toBeGreaterThanOrEqual(p.rr - 1e-9);
+    // Early exits close at the next open after DXY turned against the trade and silver diverged.
+    for (const t of r.trades.filter((x) => x.outcome === 'flip')) {
+      const pt = r.points[t.exitI! - 1]!;
+      expect(t.dir * pt.dxyZ).toBeGreaterThan(1);
+      expect(t.exit).toBe(gold[t.exitI!].o);
+    }
+  });
+
+  it('break-even keeps R in the first risk and advanced stats add up', () => {
+    const { gold, silver, dxy } = market(1500);
+    const r = runGoldIntermarket(gold, silver, dxy, { ...GI_INTRADAY, breakEven: true, confDxy: false });
+    const be = r.trades.filter((t) => t.be && t.outcome === 'loss');
+    for (const t of be) expect(Math.abs(t.r)).toBeLessThan(0.2); // stopped at entry: ≈ 0R minus cost, not a full −1R
+    const a = r.adv;
+    const closed = r.trades.filter((t) => t.outcome !== 'open');
+    expect(a.longs.n + a.shorts.n).toBe(closed.length);
+    expect(a.sqn).toBeCloseTo((r.stats.avgR / a.sdR) * Math.sqrt(closed.length), 9);
+    expect(a.corrDxy).toBeLessThan(0);
+    expect(a.corrSilver).toBeGreaterThan(0);
+    expect(a.avgMfeR).toBeGreaterThan(0);
+    expect(a.avgMaeR).toBeLessThan(0);
   });
 });
