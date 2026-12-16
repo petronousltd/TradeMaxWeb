@@ -1,5 +1,5 @@
 import { AggregateFeed } from './aggregate';
-import { AlpacaIexFeed } from './alpaca';
+import { AlpacaIexFeed, alpacaClass, alpacaSymbol } from './alpaca';
 import { OANDA_DEFAULT_SYMBOL, OandaFeed, oandaInstrument, oandaRowSize } from './oanda';
 import { desktopBrokerTransport } from '../exec/brokers/attach';
 import { BinanceFuturesFeed } from './binance';
@@ -93,6 +93,8 @@ export function normalizeSymbol(kind: string, raw: string): string {
   if (kind === 'deriv') return normalizeDerivSymbol(s);
   if (kind === 'weltrade') return normalizeWeltradeSymbol(s);
   if (kind === 'oanda') return oandaInstrument(s);
+  // Alpaca: stocks as typed, crypto as BASE/QUOTE (BTCUSD → BTC/USD), option contracts as OCC.
+  if (kind === 'alpaca') return alpacaSymbol(s);
   if (kind === 'bitstamp') return normalizeBitstampPair(s);
   if (kind === 'bitfinex') return normalizeBitfinexPair(s);
   // Vest: Vest's own short names work too (NQ, ES, GC, QQQ, BTC, EUR).
@@ -142,6 +144,9 @@ function fallbackCryptoRow(symbol: string): number {
 }
 
 /** Automatic footprint row size for an instrument. */
+/** Rough footprint row per Alpaca coin until a price is known (one row ≈ 0.005–0.01 % of price). */
+const ALPACA_CRYPTO_ROW: Record<string, number> = { BTC: 5, ETH: 0.5, BCH: 0.1, AAVE: 0.1, MKR: 0.5, YFI: 5, SOL: 0.05, LTC: 0.05, LINK: 0.01, AVAX: 0.01, UNI: 0.005, DOT: 0.005, XRP: 0.0005, DOGE: 0.0001, SHIB: 1e-8, PEPE: 1e-9, USDT: 0.0001, USDC: 0.0001 };
+
 export function autoRowSize(kind: string, symbol: string): number {
   if (kind === 'deriv') return derivRowSize(symbol, cachedSymbol('deriv', symbol)?.pip);
   if (kind === 'weltrade') return weltradeRowSize(symbol);
@@ -193,8 +198,9 @@ export function autoRowSize(kind: string, symbol: string): number {
     if (/^OANDA:.*JPY/i.test(symbol)) return 0.01;
     if (/^OANDA:XAU/i.test(symbol)) return 0.1;
     if (/^OANDA:/i.test(symbol)) return 0.0001;
+    if (kind === 'alpaca' && alpacaClass(symbol) === 'crypto') return ALPACA_CRYPTO_ROW[symbol.split('/')[0].toUpperCase()] ?? 0.001;
     if (/BTC/i.test(symbol)) return 5;
-    return 0.01; // US stocks / ETFs: one cent
+    return 0.01; // US stocks / ETFs / option contracts: one cent
   }
   if (kind === 'bitstamp' && /^(eur|gbp|usd)(usd|eur|gbp)$/i.test(symbol)) return 0.0001;
   // CCXT KRW / JPY markets: prices ~1400× / 150× the USD price until the symbol list brings the real one.

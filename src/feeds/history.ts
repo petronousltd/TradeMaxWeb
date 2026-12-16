@@ -12,7 +12,7 @@ import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, bitmexToBase, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { publicFetch } from './publicRest';
 import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
-import { AlpacaIexFeed } from './alpaca';
+import { AlpacaIexFeed, alpacaClass, alpacaSymbol } from './alpaca';
 import { FinnhubFeed } from './finnhub';
 import { feedKey } from './keyStore';
 import { dexPoolCandles, DexPoolFeed, DEXPOOL_INTERVALS } from './dexPool';
@@ -188,6 +188,24 @@ const ALPACA_TF: Record<number, string> = { [M]: '1Min', [5 * M]: '5Min', [15 * 
  * https://docs.alpaca.markets/reference/stockbars
  */
 export async function alpacaBars(symbol: string, ms: number, n: number, key: string, secret: string, signal: AbortSignal, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<Candle[]> {
+  const sym = alpacaSymbol(symbol);
+  const cls = alpacaClass(sym);
+  type RawBar = { t: string; o: number; h: number; l: number; c: number; v: number; n?: number };
+  const toCandles = (bars: RawBar[] | undefined) => (bars ?? []).map((b) => ({ t: Date.parse(b.t), o: num(b.o), h: num(b.h), l: num(b.l), c: num(b.c), v: num(b.v), trades: b.n })).reverse();
+  // Crypto trades 24/7 and its market data needs no key; option contracts trade sparsely (a wider window).
+  if (cls !== 'stock') {
+    if (cls === 'option' && (!key || !secret)) throw new Error('Alpaca key + secret needed for option history');
+    const span = cls === 'crypto' ? n * ms * 1.3 + 2 * H : Math.max(n * ms * (24 / 6.5) * 3, 10 * D);
+    const q = new URLSearchParams({ symbols: sym, timeframe: code(ALPACA_TF, ms), start: new Date(now - span).toISOString(), limit: String(Math.min(10_000, n)), sort: 'desc' });
+    const path = cls === 'crypto' ? 'v1beta3/crypto/us/bars' : 'v1beta1/options/bars';
+    const body = await getJson<{ bars?: Record<string, RawBar[]> }>(
+      `https://data.alpaca.markets/${path}?${q}`,
+      signal,
+      key && secret ? { headers: { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret } } : {},
+      fetchFn,
+    );
+    return toCandles(body.bars?.[sym]);
+  }
   if (!key || !secret) throw new Error('Alpaca key + secret needed for history');
   const span = ms >= D ? n * ms * 1.6 : Math.max(n * ms * (24 / 6.5) * 1.6, 5 * D);
   const q = new URLSearchParams({ timeframe: code(ALPACA_TF, ms), start: new Date(now - span).toISOString(), limit: String(Math.min(10_000, n)), feed: 'iex', sort: 'desc', adjustment: 'raw' });

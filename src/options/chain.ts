@@ -52,10 +52,10 @@ export interface UsContract {
   greeks?: FullGreeks;
 }
 
-export type OptionsSource = 'auto' | 'cboe' | 'nasdaq' | 'yahoo' | 'tradier' | 'polygon' | 'alpaca';
+export type OptionsSource = 'auto' | 'cboe' | 'nasdaq' | 'yahoo' | 'tradier' | 'polygon' | 'alpaca' | 'schwab' | 'tastytrade';
 export type FeedSource = Exclude<OptionsSource, 'auto'>;
 /** Feeds that need the user's own key (stored in the main process) and can be real-time. */
-export const KEYED_SOURCES: ReadonlySet<FeedSource> = new Set(['tradier', 'polygon', 'alpaca']);
+export const KEYED_SOURCES: ReadonlySet<FeedSource> = new Set(['tradier', 'polygon', 'alpaca', 'schwab', 'tastytrade']);
 export const OPTIONS_SOURCES: ReadonlyArray<{ id: OptionsSource; label: string; note: string }> = [
   { id: 'auto', label: 'Auto (Cboe → Nasdaq → Yahoo)', note: 'First feed that answers' },
   { id: 'cboe', label: 'Cboe delayed', note: 'Stocks, ETFs and SPX / NDX / RUT / XSP index options; 15-min delayed' },
@@ -63,6 +63,8 @@ export const OPTIONS_SOURCES: ReadonlyArray<{ id: OptionsSource; label: string; 
   { id: 'yahoo', label: 'Yahoo Finance', note: 'Stocks, ETFs and indices; delayed, one call per expiry' },
   { id: 'tradier', label: 'Tradier — real-time (your token)', note: 'Real-time with a Tradier brokerage account (free to open); sandbox token = delayed. Stocks, ETFs, SPX/NDX/RUT' },
   { id: 'polygon', label: 'Polygon / Massive — real-time (your key)', note: 'Real-time on the Options Advanced plan, 15-min delayed on Starter. Stocks, ETFs, indices' },
+  { id: 'schwab', label: 'Schwab — real-time (your Schwab account)', note: 'Free Trader API for Schwab clients: real-time chains. App key + secret from developer.schwab.com, one browser sign-in every 7 days. Stocks, ETFs, SPX/NDX/RUT' },
+  { id: 'tastytrade', label: 'tastytrade — real-time (your account)', note: 'Free open API for tastytrade account holders: real-time quotes. OAuth client secret + personal refresh token. Stocks, ETFs, indices; history from Cboe' },
   { id: 'alpaca', label: 'Alpaca — OPRA real-time (your keys)', note: 'Real-time OPRA with the Algo Trader Plus data plan, else the free indicative feed. Stocks and ETFs only' },
 ];
 

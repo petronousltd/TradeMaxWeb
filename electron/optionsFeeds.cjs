@@ -20,6 +20,11 @@
  *  Alpaca   data.alpaca.markets /v1beta1/options/snapshots/<SYM>?feed=opra (OPRA subscription; falls back to the free
  *           "indicative" feed), /v2/stocks/<SYM>/snapshot + /bars (IEX); open interest from the trading API
  *           /v2/options/contracts. No index options on Alpaca.
+ *  Schwab   api.schwabapi.com /marketdata/v1/chains (one call, every expiry in the window), /pricehistory — OAuth: app
+ *           key + secret, one browser authorisation (redirect URL pasted in Settings) → 7-day refresh token. Real-time
+ *           for Schwab clients. Indices as $SPX.
+ *  tastytrade api.tastyworks.com /option-chains/<SYM>/nested + /market-data/by-type (100 symbols per call) — OAuth
+ *           client secret + personal refresh token. Real-time for account holders; history from Cboe.
  *
  * Each call returns { source, body } with JSON text; parsing is in src/options/chain.ts.
  */
@@ -332,9 +337,160 @@ async function alpacaFeed(kind, sym, fromDate, toDate, f, creds) {
   };
 }
 
+// ── OAuth brokers: Schwab and tastytrade ────────────────────────────────────
+// Access tokens are short-lived (Schwab 30 min, tastytrade 15 min): cached in memory per refresh token, never stored.
+const tokenCache = new Map();
+const cacheKey = (vendor, s) => vendor + ':' + require('crypto').createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
+
+async function postToken(url, f, headers, body, label) {
+  let r;
+  try {
+    r = await f(url, { method: 'POST', headers: { Accept: 'application/json', 'User-Agent': 'TradeMax', ...headers }, body, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+  } catch {
+    throw new Error(`${label}: network error`);
+  }
+  const t = await r.text();
+  let j;
+  try {
+    j = JSON.parse(t);
+  } catch {
+    j = undefined;
+  }
+  if (!r.ok || !j || typeof j.access_token !== 'string') {
+    const why = j && (j.error_description || j.error || (j.error && j.error.message));
+    const e = new Error(`${label}: sign-in refused (HTTP ${r.status}${why ? ` — ${String(why).slice(0, 120)}` : ''})`);
+    e.code = r.status;
+    throw e;
+  }
+  return j;
+}
+
+/** The `code` of a pasted Schwab redirect URL (https://127.0.0.1/?code=…%40&session=…), or the bare code. */
+function schwabCode(pasted) {
+  const s = String(pasted || '').trim();
+  try {
+    const u = new URL(s);
+    const c = u.searchParams.get('code');
+    if (c) return c;
+  } catch {
+    /* not a URL */
+  }
+  return s.includes('code=') ? decodeURIComponent(s.split('code=')[1].split('&')[0]) : s;
+}
+
+// Schwab Trader API (developer.schwab.com): app key + secret; the user authorises once in their own browser and pastes
+// the redirect URL back (Option → Settings); the code is exchanged here for a 7-day refresh token, stored encrypted.
+const SCHWAB = 'https://api.schwabapi.com';
+async function schwabAccess(c, f) {
+  if (!c.has('appKey') || !c.has('appSecret')) throw new Error('Schwab: add your app key and secret in Option → Settings → Data feeds');
+  const basic = 'Basic ' + Buffer.from(`${c.secret('appKey')}:${c.secret('appSecret')}`).toString('base64');
+  const form = { Authorization: basic, 'Content-Type': 'application/x-www-form-urlencoded' };
+  if (c.has('authUrl')) {
+    const code = schwabCode(c.secret('authUrl'));
+    const redirect = String(c.fields.callback || 'https://127.0.0.1');
+    const j = await postToken(`${SCHWAB}/v1/oauth/token`, f, form, new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect }).toString(), 'Schwab authorisation');
+    if (typeof j.refresh_token !== 'string') throw new Error('Schwab authorisation: no refresh token returned');
+    if (c.update) await c.update({ refreshToken: j.refresh_token, authUrl: null, authorizedAt: Date.now() });
+    tokenCache.set(cacheKey('schwab', j.refresh_token), { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 1800) * 1000 - 60_000 });
+    return j.access_token;
+  }
+  if (!c.has('refreshToken')) throw new Error('Schwab: authorise TradeMax once in Option → Settings → Data feeds (paste the redirect URL)');
+  const refresh = c.secret('refreshToken');
+  const k = cacheKey('schwab', refresh);
+  const hit = tokenCache.get(k);
+  if (hit && hit.exp > Date.now()) return hit.token;
+  let j;
+  try {
+    j = await postToken(`${SCHWAB}/v1/oauth/token`, f, form, new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refresh }).toString(), 'Schwab');
+  } catch (e) {
+    if (e && (e.code === 400 || e.code === 401)) throw new Error('Schwab: sign-in expired (refresh tokens last 7 days) — authorise again in Option → Settings → Data feeds');
+    throw e;
+  }
+  if (typeof j.refresh_token === 'string' && j.refresh_token !== refresh && c.update) await c.update({ refreshToken: j.refresh_token });
+  tokenCache.set(k, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 1800) * 1000 - 60_000 });
+  return j.access_token;
+}
+
+async function schwabFeed(kind, sym, fromDate, toDate, f, creds) {
+  const c = needKey(creds, 'schwab', 'appKey', 'Schwab');
+  const H = { Authorization: `Bearer ${await schwabAccess(c, f)}` };
+  const s = encodeURIComponent(INDEXES.has(sym) ? `$${sym}` : sym);
+  if (kind === 'history') {
+    const j = await getJson(`${SCHWAB}/marketdata/v1/pricehistory?symbol=${s}&periodType=year&period=2&frequencyType=daily&frequency=1`, f, H, 'Schwab history');
+    return { source: 'schwab', body: histBody(arr(j?.candles).map((b) => ({ date: dayOf(numOr(b.datetime) ?? 0), open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }))) };
+  }
+  const j = await getJson(`${SCHWAB}/marketdata/v1/chains?symbol=${s}&contractType=ALL&strategy=SINGLE&range=ALL&includeUnderlyingQuote=true&fromDate=${fromDate}&toDate=${toDate}`, f, H, 'Schwab chain', 48 * 1024 * 1024);
+  const rows = [];
+  for (const m of [j?.callExpDateMap, j?.putExpDateMap])
+    for (const byStrike of Object.values(m || {}))
+      for (const list of Object.values(byStrike || {}))
+        for (const o of arr(list)) {
+          const occ = String(o?.symbol ?? '').replace(/\s+/g, '');
+          if (occ) rows.push({ occ, bid: numOr(o.bid), ask: numOr(o.ask), last: pos(o.last), volume: numOr(o.totalVolume) ?? 0, oi: numOr(o.openInterest) ?? 0 });
+        }
+  if (!rows.length) throw new Error(`Schwab has no listed options for ${sym}`);
+  const u = j?.underlying || {};
+  const spot = pos(u.last) ?? pos(u.mark) ?? pos(j?.underlyingPrice) ?? pos(u.close);
+  const delayed = !!(j?.isDelayed || u.delayed);
+  return { source: 'schwab', body: JSON.stringify({ spot, asOf: numOr(u.quoteTime) ?? Date.now(), realtime: !delayed, note: delayed ? 'Schwab (delayed)' : 'Schwab (real-time)', rows }) };
+}
+
+// tastytrade open API (developer.tastytrade.com): OAuth client secret + personal-grant refresh token (no password).
+const TASTY = 'https://api.tastyworks.com';
+async function tastyAccess(c, f) {
+  if (!c.has('clientSecret') || !c.has('refreshToken')) throw new Error('tastytrade: add your OAuth client secret and refresh token in Option → Settings → Data feeds');
+  const refresh = c.secret('refreshToken');
+  const k = cacheKey('tastytrade', refresh);
+  const hit = tokenCache.get(k);
+  if (hit && hit.exp > Date.now()) return hit.token;
+  const j = await postToken(`${TASTY}/oauth/token`, f, { 'Content-Type': 'application/json' }, JSON.stringify({ grant_type: 'refresh_token', refresh_token: refresh, client_secret: c.secret('clientSecret') }), 'tastytrade');
+  tokenCache.set(k, { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 900) * 1000 - 60_000 });
+  return j.access_token;
+}
+
+async function tastyFeed(kind, sym, fromDate, toDate, f, creds) {
+  const c = needKey(creds, 'tastytrade', 'refreshToken', 'tastytrade');
+  // tastytrade serves daily candles only over its DXLink stream: history comes from the free Cboe file.
+  if (kind === 'history') return { source: 'tastytrade', body: (await cboeHistory(sym, f)).body };
+  const H = { Authorization: `Bearer ${await tastyAccess(c, f)}`, 'User-Agent': 'TradeMax/1.0' };
+  const isIdx = INDEXES.has(sym);
+  const qu = await getJson(`${TASTY}/market-data/by-type?${isIdx ? 'index' : 'equity'}=${encodeURIComponent(sym)}`, f, H, 'tastytrade quote');
+  const q = arr(qu?.data?.items)[0] || {};
+  const spot = pos(q.last) ?? pos(q.mark) ?? pos(q.mid) ?? pos(q['prev-close']);
+  if (!spot) throw new Error(`tastytrade has no quote for ${sym}`);
+  const ch = await getJson(`${TASTY}/option-chains/${encodeURIComponent(sym)}/nested`, f, H, 'tastytrade chain');
+  const syms = [];
+  for (const it of arr(ch?.data?.items))
+    for (const e of arr(it?.expirations)) {
+      const d = String(e?.['expiration-date'] ?? '');
+      if (!DATE_RE.test(d) || d < fromDate || d > toDate) continue;
+      for (const k of arr(e?.strikes)) {
+        const K = numOr(k?.['strike-price']);
+        if (!(K > spot * 0.6 && K < spot * 1.6)) continue;
+        for (const x of [k.call, k.put]) if (typeof x === 'string' && x) syms.push(x);
+      }
+    }
+  if (!syms.length) throw new Error(`tastytrade has no listed options for ${sym} in this window`);
+  const list = syms.slice(0, 6000);
+  const rows = [];
+  for (let i = 0; i < list.length; i += 400) {
+    const batches = [];
+    for (let b = i; b < Math.min(list.length, i + 400); b += 100)
+      batches.push(getJson(`${TASTY}/market-data/by-type?${list.slice(b, b + 100).map((s) => `equity-option=${encodeURIComponent(s)}`).join('&')}`, f, H, 'tastytrade quotes'));
+    for (const p of await Promise.all(batches))
+      for (const o of arr(p?.data?.items)) {
+        const occ = String(o?.symbol ?? '').replace(/\s+/g, '');
+        if (occ) rows.push({ occ, bid: numOr(o.bid), ask: numOr(o.ask), last: pos(o.last), volume: numOr(o.volume) ?? 0, oi: numOr(o['open-interest']) ?? 0 });
+      }
+  }
+  if (!rows.length) throw new Error('tastytrade returned no option quotes');
+  const t = Date.parse(String(q['updated-at'] ?? ''));
+  return { source: 'tastytrade', body: JSON.stringify({ spot, asOf: Number.isFinite(t) ? t : Date.now(), realtime: true, note: 'tastytrade (real-time for account holders)', rows }) };
+}
+
 // ── Dispatch ────────────────────────────────────────────────────────────────
 
-const SOURCES = ['cboe', 'yahoo', 'tradier', 'polygon', 'alpaca'];
+const SOURCES = ['cboe', 'yahoo', 'tradier', 'polygon', 'alpaca', 'schwab', 'tastytrade'];
 
 /**
  * kind 'chain' | 'history'. `creds(vendor)` = vendorNet.credentials (main process only) for the keyed feeds.
@@ -349,7 +505,9 @@ async function optionsFeed(source, kind, symbol, fromDate, toDate, f = fetch, cr
   if (!DATE_RE.test(String(fromDate)) || !DATE_RE.test(String(toDate))) throw new Error('bad dates');
   if (src === 'tradier') return tradierFeed(kind, sym, fromDate, toDate, f, creds);
   if (src === 'polygon') return polygonFeed(kind, sym, fromDate, toDate, f, creds);
+  if (src === 'schwab') return schwabFeed(kind, sym, fromDate, toDate, f, creds);
+  if (src === 'tastytrade') return tastyFeed(kind, sym, fromDate, toDate, f, creds);
   return alpacaFeed(kind, sym, fromDate, toDate, f, creds);
 }
 
-module.exports = { optionsFeed, cboeOptionChain, cboeHistory, yahooOptionChain, yahooHistory, INDEXES, cleanSymbol, SOURCES };
+module.exports = { schwabCode, optionsFeed, cboeOptionChain, cboeHistory, yahooOptionChain, yahooHistory, INDEXES, cleanSymbol, SOURCES };

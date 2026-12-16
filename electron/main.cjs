@@ -62,6 +62,8 @@ function externalAllowed(url) {
     typeof url === 'string' &&
     (/^https:\/\/(www\.)?tradingview\.com\/chart\/\?symbol=[A-Za-z0-9%._!:\-]{1,80}$/.test(url) ||
       /^https:\/\/(www\.)?(ninjatrader\.com|metatrader5\.com|atas\.net|finnhub\.io|alpaca\.markets|deriv\.com|oanda\.com|lmax\.com|cboe\.com|cmegroup\.com|mempool\.space|icons8\.com|github\.com\/petronousltd)(\/[A-Za-z0-9\-._~%\/?=&#]{0,200})?$/.test(url) ||
+      // Schwab Trader API sign-in (Option → Settings → Data feeds): the user approves TradeMax in their own browser.
+      /^https:\/\/api\.schwabapi\.com\/v1\/oauth\/authorize\?client_id=[A-Za-z0-9%._\-]{1,100}&redirect_uri=[A-Za-z0-9%._\-]{1,300}$/.test(url) ||
       // Prop firms' own rule pages and sources (Report → Optimizer → Prop firms): their domains only, https.
       (url.length <= 400 && require('./propRules.cjs').allowed(url)))
   );

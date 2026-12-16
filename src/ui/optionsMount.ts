@@ -17,13 +17,15 @@
  *  - Calculator: European (BSM) vs American (Barone-Adesi-Whaley) value, every Greek, IV solver.
  *  - Playbook: the rules professional premium sellers / buyers use, with honest caveats.
  *  - Settings: risk-free rate, dividend yields, expiry window, management rules.
+ *  - PDF library: the strategies, rules and models of eleven option books grouped by book, with payoff / Greek /
+ *    3-D surface charts, scenario tables, worked-example checks and per-book tools (src/ui/optionsPdfMount.ts).
  * Analysis and paper trading only: nothing here sends orders. Not financial advice.
  * Storage: `trademax.options.v1` (settings, IV history), `trademax.options.pos.v1` (paper positions).
  *
  * Usage (main.ts): mountOptions();
  */
 import { computeGex, maxPain } from '../analysis/options';
-import { contractAt, dteOf, fetchUsChain, fetchUsHistory, ofExpiry, OPTIONS_SOURCES, strikesOf, toOptionQuotes, type Bar, type OptionsSource, type UsChain, type UsContract } from '../options/chain';
+import { contractAt, dteOf, fetchUsChain, INDEX_SYMBOLS, fetchUsHistory, ofExpiry, OPTIONS_SOURCES, strikesOf, toOptionQuotes, type Bar, type OptionsSource, type UsChain, type UsContract } from '../options/chain';
 import { levelLines, matchChart, optionLevels, type LevelMatch, type LevelShow, type OptionLevels } from '../options/chartLevels';
 import type { OrderflowApp } from '../app';
 import { betasToSpy, checkLimits, DEFAULT_LIMITS, dollarGreeks, historicalVar, maxQtyForRisk, portfolioMargin, scenarioMatrix, STRESS_SCENARIOS, stressPnl, type RiskBook, type RiskLimits } from '../options/risk';
@@ -34,6 +36,8 @@ import { american, bsm, impliedVol, probTouch, yearsBetween } from '../options/p
 import { analyze, buildStrategy, describeLegs, MULT, netDebit, pnlAt, positionGreeks, TEMPLATES, template, type OptLeg } from '../options/strategies';
 import { expiryVols, hvClose, hvCone, hvParkinson, hvSeries, ivAtDays, ivInterpolator, ivRank, smile, termShape, type ExpiryVol } from '../options/vol';
 import { barChart, lineChart } from './optionsCharts';
+import { buildPdfLab } from './optionsPdfMount';
+import { mapToChain } from '../options/pdfScanner';
 
 // ── Settings / storage ───────────────────────────────────────────────────────
 
@@ -106,7 +110,7 @@ function sourceSelect(cls: string): string {
   return `<select class="${cls}" aria-label="Options data feed" title="Options data feed">${OPTIONS_SOURCES.map((s) => `<option value="${s.id}" title="${esc(s.note)}"${s.id === cfg.source ? ' selected' : ''}>${esc(s.label)}</option>`).join('')}</select>`;
 }
 
-const SOURCE_NAME: Record<string, string> = { cboe: 'Cboe', nasdaq: 'Nasdaq', yahoo: 'Yahoo', tradier: 'Tradier', polygon: 'Polygon', alpaca: 'Alpaca' };
+const SOURCE_NAME: Record<string, string> = { cboe: 'Cboe', nasdaq: 'Nasdaq', yahoo: 'Yahoo', tradier: 'Tradier', polygon: 'Polygon', alpaca: 'Alpaca', schwab: 'Schwab', tastytrade: 'tastytrade' };
 
 let positions: PaperPosition[] = (() => {
   try {
@@ -407,6 +411,11 @@ function buildChain(body: HTMLElement): () => void {
     emit();
   });
   body.querySelector('.ox-tablewrap')!.addEventListener('click', (e) => {
+    const ch = (e.target as HTMLElement).closest<HTMLElement>('[data-chart]');
+    if (ch?.dataset.chart) {
+      chartContract(ch.dataset.chart);
+      return;
+    }
     const td = (e.target as HTMLElement).closest<HTMLElement>('td[data-occ]');
     if (!td || !store.chain) return;
     const c = store.chain.contracts.find((x) => x.occ === td.dataset.occ);
@@ -458,7 +467,9 @@ function buildChain(body: HTMLElement): () => void {
     const show = ks.slice(Math.max(0, atmI - n), atmI + n + 1);
     const cols = ALL_COLS.filter((x) => chainCols.has(x.k));
     const em = v?.emStraddle ?? 0;
-    const head = `<tr class="ox-side"><th colspan="${cols.length}">CALLS</th><th></th><th colspan="${cols.length}">PUTS</th></tr><tr>${cols.map((x) => `<th title="${esc(x.title)}">${esc(x.t)}</th>`).join('')}<th>Strike</th>${[...cols].reverse().map((x) => `<th title="${esc(x.title)}">${esc(x.t)}</th>`).join('')}</tr>`;
+    const chHead = '<th class="ox-ch" title="Chart one contract on the main chart (Alpaca feed, your free key)">📈</th>';
+    const head = `<tr class="ox-side"><th colspan="${cols.length + 1}">CALLS</th><th></th><th colspan="${cols.length + 1}">PUTS</th></tr><tr>${chHead}${cols.map((x) => `<th title="${esc(x.title)}">${esc(x.t)}</th>`).join('')}<th>Strike</th>${[...cols].reverse().map((x) => `<th title="${esc(x.title)}">${esc(x.t)}</th>`).join('')}${chHead}</tr>`;
+    const chCell = (x: UsContract | undefined) => (x && !INDEX_SYMBOLS.has(c.symbol) ? `<td class="ox-ch" data-chart="${esc(x.occ)}" title="Chart ${esc(x.occ)} on the main chart (Alpaca)">📈</td>` : '<td class="ox-ch"></td>');
     let atmDone = false;
     const rows = show
       .map((k) => {
@@ -470,7 +481,7 @@ function buildChain(body: HTMLElement): () => void {
         };
         const line = !atmDone && k >= c.spot ? ((atmDone = true), ' ox-atm') : '';
         const inEm = em > 0 && Math.abs(k - c.spot) <= em ? ' ox-em' : '';
-        return `<tr class="${line}${inEm}">${cols.map((x) => td(cc, x.k, k < c.spot)).join('')}<td class="ox-k">${kfmt(k)}</td>${[...cols].reverse().map((x) => td(pp, x.k, k > c.spot)).join('')}</tr>`;
+        return `<tr class="${line}${inEm}">${chCell(cc)}${cols.map((x) => td(cc, x.k, k < c.spot)).join('')}<td class="ox-k">${kfmt(k)}</td>${[...cols].reverse().map((x) => td(pp, x.k, k > c.spot)).join('')}${chCell(pp)}</tr>`;
       })
       .join('');
     wrap.innerHTML = `<table class="ox-table ox-chain"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
@@ -484,6 +495,30 @@ function buildChain(body: HTMLElement): () => void {
     off();
     if (timer) clearInterval(timer);
   };
+}
+
+/**
+ * One option contract on the main chart: the Alpaca feed takes OCC symbols (src/feeds/alpaca.ts — snapshots every
+ * 3 s + option bars). Same switch as a scanner's "view": feed + symbol selects, then restart the chart.
+ */
+function chartContract(occ: string): void {
+  const set = (id: string, v: string) => {
+    const e = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    if (!e) return false;
+    if (e instanceof HTMLSelectElement && !Array.from(e.options).some((o) => o.value === v)) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = v;
+      e.appendChild(o);
+    }
+    e.value = v;
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  };
+  if (!set('feed', 'alpaca') || !set('symbol', occ)) return;
+  const stop = document.getElementById('stop') as HTMLButtonElement | null;
+  if (stop && !stop.disabled) stop.click();
+  document.getElementById('start')?.click();
 }
 
 const tile = (k: string, v: string, title = '') => `<div class="ox-tile"${title ? ` title="${esc(title)}"` : ''}><small>${esc(k)}</small><b>${v}</b></div>`;
@@ -1429,6 +1464,8 @@ function buildSettings(body: HTMLElement): () => void {
       <tr><td>Yahoo</td><td>Stocks, ETFs, indices</td><td>delayed</td><td>none</td></tr>
       <tr><td>Tradier</td><td>Stocks, ETFs, indices</td><td>real-time (brokerage account)</td><td class="ox-k" data-v="tradier">…</td></tr>
       <tr><td>Polygon / Massive</td><td>Stocks, ETFs, indices</td><td>real-time on Options Advanced</td><td class="ox-k" data-v="polygon">…</td></tr>
+      <tr><td>Schwab</td><td>Stocks, ETFs, indices</td><td>real-time (Schwab client, free)</td><td class="ox-k" data-v="schwab">…</td></tr>
+      <tr><td>tastytrade</td><td>Stocks, ETFs, indices</td><td>real-time (account holder, free)</td><td class="ox-k" data-v="tastytrade">…</td></tr>
       <tr><td>Alpaca</td><td>Stocks, ETFs</td><td>real-time OPRA (Algo Trader Plus), else indicative</td><td class="ox-k" data-v="alpaca">…</td></tr>
     </tbody></table>
     <div class="ox-form ox-set ox-keys">
@@ -1437,10 +1474,18 @@ function buildSettings(body: HTMLElement): () => void {
       <label>Polygon API key <input data-key="polygon.apiKey" type="password" autocomplete="off" placeholder="paste to set"></label>
       <label>Alpaca key ID <input data-key="alpaca.keyId" type="password" autocomplete="off" placeholder="paste to set"></label>
       <label>Alpaca secret <input data-key="alpaca.secretKey" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Schwab app key <input data-key="schwab.appKey" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Schwab app secret <input data-key="schwab.appSecret" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>Schwab callback URL <input data-key="schwab.callback" data-plain="1" autocomplete="off" placeholder="https://127.0.0.1" style="width:170px"></label>
+      <button data-act="schwabauth" title="Opens Schwab's sign-in in your browser (uses the app key typed above)">Sign in to Schwab…</button>
+      <label>Schwab redirect URL <input data-key="schwab.authUrl" type="password" autocomplete="off" placeholder="paste https://127.0.0.1/?code=… after signing in"></label>
+      <label>tastytrade client secret <input data-key="tastytrade.clientSecret" type="password" autocomplete="off" placeholder="paste to set"></label>
+      <label>tastytrade refresh token <input data-key="tastytrade.refreshToken" type="password" autocomplete="off" placeholder="paste to set"></label>
       <button class="ox-go" data-act="savekeys">Save keys</button>
       <button data-act="clearkeys">Remove option-feed keys</button>
       <span class="ox-keymsg"></span>
     </div>
+    <div class="ox-note"><b>Schwab:</b> create an app at developer.schwab.com (Market Data product, callback e.g. https://127.0.0.1), paste its key and secret, press <b>Sign in to Schwab…</b>, log in and approve in your browser, then copy the address the browser lands on (it starts with your callback and contains <code>code=</code>) into <b>Schwab redirect URL</b> and save — the next Schwab load finishes the sign-in. Schwab ends the sign-in after 7 days; repeat the browser step then. <b>tastytrade:</b> at my.tastytrade.com → API, create an OAuth application, copy its client secret and generate a personal grant (refresh token).</div>
     <div class="ox-note">Real-time US option quotes are licensed by OPRA, so every real-time feed needs your own account with that vendor; the free feeds are delayed. Keys are stored encrypted by the desktop app / your TradeMax server (the same store as Tools → Connections; Alpaca shares the broker entry there) and are only used from that process — this page never reads them back.</div>
     <h4 class="ox-h">Main chart</h4>
     <div class="ox-form ox-set">
@@ -1465,8 +1510,17 @@ function buildSettings(body: HTMLElement): () => void {
     }
     try {
       const c = await v.getConfig();
-      const has: Record<string, boolean> = { tradier: !!c.tradier?.hasToken, polygon: !!c.polygon?.hasApiKey, alpaca: !!(c.alpaca?.hasKeyId && c.alpaca?.hasSecretKey) };
+      const has: Record<string, boolean> = { tradier: !!c.tradier?.hasToken, polygon: !!c.polygon?.hasApiKey, alpaca: !!(c.alpaca?.hasKeyId && c.alpaca?.hasSecretKey), schwab: !!(c.schwab?.hasAppKey && c.schwab?.hasAppSecret && (c.schwab?.hasRefreshToken || c.schwab?.hasAuthUrl)), tastytrade: !!(c.tastytrade?.hasClientSecret && c.tastytrade?.hasRefreshToken) };
       for (const td of body.querySelectorAll<HTMLElement>('.ox-k')) td.innerHTML = has[td.dataset.v!] ? '<span class="ox-ok">set ✓</span>' : 'not set';
+      const sw = c.schwab;
+      const swTd = body.querySelector<HTMLElement>('.ox-k[data-v="schwab"]');
+      if (swTd && sw?.hasAppKey && sw?.hasAppSecret) {
+        const at = Number(sw.authorizedAt) || 0;
+        const left = at ? 7 - (Date.now() - at) / 86_400_000 : 0;
+        swTd.innerHTML = sw.hasAuthUrl && !sw.hasRefreshToken ? 'keys set — load a ticker to finish sign-in' : sw.hasRefreshToken && at ? (left > 0 ? `<span class="ox-ok">signed in ✓</span> (${left.toFixed(1)} days left)` : '<span class="ox-bad">sign-in expired — repeat the browser step</span>') : 'keys set — sign in';
+      }
+      const cb = body.querySelector<HTMLInputElement>('[data-key="schwab.callback"]');
+      if (cb && typeof sw?.callback === 'string' && !cb.value) cb.value = sw.callback;
       const env = body.querySelector<HTMLSelectElement>('[data-key="tradier.environment"]');
       const e = c.tradier?.environment;
       if (env && (e === 'sandbox' || e === 'live')) env.value = e;
@@ -1490,15 +1544,27 @@ function buildSettings(body: HTMLElement): () => void {
   body.addEventListener('click', (e) => {
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     const v = (k: string) => Number(body.querySelector<HTMLInputElement>(`[data-k="${k}"]`)!.value);
+    if (act === 'schwabauth') {
+      const key = body.querySelector<HTMLInputElement>('[data-key="schwab.appKey"]')!.value.trim();
+      const cb = body.querySelector<HTMLInputElement>('[data-key="schwab.callback"]')!.value.trim() || 'https://127.0.0.1';
+      const msg = body.querySelector<HTMLElement>('.ox-keymsg')!;
+      if (!key) {
+        msg.textContent = 'Type your Schwab app key above first (it is the client_id of the sign-in link).';
+        return;
+      }
+      window.open(`https://api.schwabapi.com/v1/oauth/authorize?client_id=${encodeURIComponent(key)}&redirect_uri=${encodeURIComponent(cb)}`, '_blank', 'noopener');
+      msg.textContent = 'After approving, copy the address your browser lands on into "Schwab redirect URL" and press Save keys.';
+      return;
+    }
     if (act === 'savekeys' || act === 'clearkeys') {
       const vv = vend();
       const msg = body.querySelector<HTMLElement>('.ox-keymsg')!;
       if (!vv) return;
-      const patch: Record<string, Record<string, unknown>> = { tradier: {}, polygon: {}, alpaca: {} };
+      const patch: Record<string, Record<string, unknown>> = { tradier: {}, polygon: {}, alpaca: {}, schwab: {}, tastytrade: {} };
       for (const el of body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]')) {
         const [vendor, field] = el.dataset.key!.split('.');
         if (act === 'clearkeys') {
-          if (el instanceof HTMLInputElement) patch[vendor][field] = null;
+          if (el instanceof HTMLInputElement && !el.dataset.plain) patch[vendor][field] = null;
         } else if (el instanceof HTMLSelectElement) patch[vendor][field] = el.value;
         else if (el.value.trim()) patch[vendor][field] = el.value.trim();
       }
@@ -1509,7 +1575,7 @@ function buildSettings(body: HTMLElement): () => void {
           const r = await vv.saveConfig(vendor, p).catch((err: unknown) => ({ ok: false, error: String(err) }));
           if (!r.ok) errs.push(`${vendor}: ${r.error ?? 'failed'}`);
         }
-        for (const el of body.querySelectorAll<HTMLInputElement>('input[data-key]')) el.value = '';
+        for (const el of body.querySelectorAll<HTMLInputElement>('input[data-key]')) if (!el.dataset.plain) el.value = '';
         msg.textContent = errs.length ? errs.join('; ') : act === 'clearkeys' ? 'Keys removed.' : 'Saved.';
         await showKeys();
       })();
@@ -1583,6 +1649,7 @@ const RGROUPS: Array<{ cap: string; items: Array<[string, string, string, string
   { cap: 'Market', items: [['opt-chain', '⛓', 'Chain', 'Option chain with Greeks, IV and expected move']] },
   { cap: 'Trade', items: [['opt-builder', '🧩', 'Builder', 'Strategy builder: payoff, POP, EV, Greeks, scenarios'], ['opt-finder', '🎯', 'Finder', 'Scan for high-probability credit trades'], ['opt-positions', '📒', 'Positions', 'Paper positions with management alerts'], ['opt-risk', '🛡', 'Risk desk', 'Portfolio Greeks, VaR / ES, stress tests, scenario matrix, portfolio margin, limits']] },
   { cap: 'Analytics', items: [['opt-vol', '〰', 'Volatility', 'IV rank, term structure, skew, cone, expected moves'], ['opt-flow', '🧲', 'Flow & GEX', 'Dealer gamma, walls, max pain, unusual activity'], ['opt-calc', '🧮', 'Calculator', 'European / American pricing, all Greeks, IV solver']] },
+  { cap: 'Strategy library', items: [['opt-pdf', '📚', 'Strategies', 'Strategies from 11 option books: legs, rules, payoff, Greeks, 3-D surfaces, worked examples, GARCH, RBF, Johnson ratios']] },
   { cap: 'Learn', items: [['opt-guide', '📘', 'Playbook', 'Rules professionals use, which strategy when'], ['opt-settings', '⚙', 'Settings', 'Rate, dividends, management rules']] },
 ];
 
@@ -1619,6 +1686,9 @@ const CSS = `
 .ox-chain td.ox-k{text-align:center;font-weight:700;background:rgba(255,255,255,.04);color:var(--accent)}
 .ox-chain tr.ox-atm td{border-top:2px solid var(--accent)}
 .ox-q{cursor:pointer}
+.ox-ch{width:18px;padding:0 2px!important;text-align:center;font-size:11px;opacity:.55}
+td.ox-ch[data-chart]{cursor:pointer}
+td.ox-ch[data-chart]:hover{opacity:1;background:rgba(255,193,7,.18)!important}
 .ox-q.ox-bid:hover{background:rgba(239,83,80,.3)!important}
 .ox-q.ox-ask:hover{background:rgba(38,166,154,.3)!important}
 .ox-flash{outline:2px solid var(--accent)}
@@ -1707,6 +1777,35 @@ const CSS = `
 }
 @media (prefers-reduced-motion:reduce){.ox-spin{animation:none}}`;
 
+/** Map model legs (any strike / expiry) onto the loaded chain and open them in the Builder (src/options/pdfScanner.ts mapToChain). */
+function sendPdfLegs(legs: OptLeg[], modelSpot: number): string | undefined {
+  const c = store.chain;
+  if (!c) return 'Load a ticker in the Option tab first — the legs are mapped onto its listed strikes and expiries.';
+  const m = mapToChain(legs, c, modelSpot, Date.now());
+  if (!m.legs) return m.error;
+  store.legs = m.legs;
+  store.legsSym = c.symbol;
+  emit();
+  openMini('opt-builder');
+  return undefined;
+}
+const pdfCtx = {
+  chain: () => store.chain,
+  bars: () => store.bars,
+  env,
+  ivHistory: (sym: string) => (cfg.ivHist[sym] ?? []).map((x) => x[1]),
+  sendToBuilder: sendPdfLegs,
+  fetchSymbol: async (sym: string) => {
+    const s = sym.trim().toUpperCase();
+    const [chain, bars] = await Promise.all([fetchUsChain(s, { days: Math.max(cfg.days, 200), r: rate(), q: divOf(s), source: cfg.source }), fetchUsHistory(s, { source: cfg.source }).catch(() => [] as Bar[])]);
+    return { chain, bars, ivHist: (cfg.ivHist[s] ?? []).map((x) => x[1]) };
+  },
+  onChange: (f: () => void) => {
+    const off = on(f);
+    return () => void off();
+  },
+};
+
 export function mountOptions(ctx?: { app: OrderflowApp; chart: ChartView }): void {
   if (ctx) {
     chartApp = ctx.app;
@@ -1731,6 +1830,7 @@ export function mountOptions(ctx?: { app: OrderflowApp; chart: ChartView }): voi
   reg('opt-calc', '🧮 Option calculator — European / American, Greeks, IV', buildCalc);
   reg('opt-guide', '📘 Options playbook', buildPlaybook);
   reg('opt-settings', '⚙ Option settings', buildSettings);
+  reg('opt-pdf', '📚 Strategy library — strategies, scanner, trade plans, charts, 3-D surfaces, models', (b) => buildPdfLab(b, pdfCtx));
   const pane = document.querySelector<HTMLElement>('[data-rpane="option"]');
   if (!pane) return;
   pane.innerHTML = RIBBON;

@@ -5,8 +5,9 @@ import { quoteRule, TickRule } from '../src/feeds/sideRules';
 import { DerivFeed, derivRowSize, normalizeDerivSymbol, parseDerivError, parseDerivHistory, parseDerivTick } from '../src/feeds/deriv';
 import { BitstampFeed, normalizeBitstampPair, parseBitstampTrade } from '../src/feeds/bitstamp';
 import { FinnhubFeed, parseFinnhub } from '../src/feeds/finnhub';
-import { AlpacaIexFeed, parseAlpaca, parseRfc3339Ms, QuoteSideClassifier } from '../src/feeds/alpaca';
-import { clearSymbolCache, fallbackSymbols, fetchSymbols, parseBitstamp, parseDerivActiveSymbols } from '../src/feeds/symbols';
+import { AlpacaBook, AlpacaIexFeed, alpacaClass, alpacaSymbol, parseAlpaca, parseRfc3339Ms, QuoteSideClassifier } from '../src/feeds/alpaca';
+import { alpacaBars } from '../src/feeds/history';
+import { alpacaAssets, clearSymbolCache, fallbackSymbols, fetchSymbols, parseBitstamp, parseDerivActiveSymbols } from '../src/feeds/symbols';
 import { aggressorStats, catalogEntry, checkFeed, FEED_CATALOG, probeHost } from '../src/feeds/health';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, normalizeSymbol } from '../src/feeds/registry';
 import { FeedStatus } from '../src/feeds/feed';
@@ -322,6 +323,161 @@ describe('Alpaca IEX', () => {
     f.start();
     expect(FakeWS.all).toHaveLength(0);
     expect(out.statuses[0][0]).toBe('error');
+  });
+});
+
+// ── Alpaca crypto + option contracts ────────────────────────────────────────
+describe('Alpaca crypto and options', () => {
+  type FakeRes = { status?: number; json: unknown };
+  const fakeFetch = (route: (url: string) => FakeRes) => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const f = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, headers: (init?.headers ?? {}) as Record<string, string> });
+      const r = route(url);
+      const status = r.status ?? 200;
+      return { ok: status < 300, status, json: async () => r.json } as Response;
+    }) as typeof fetch;
+    return { f, calls };
+  };
+
+  it('symbols: BTCUSD / btc-usd → BTC/USD, OCC kept, stocks untouched; asset class by shape', () => {
+    expect(alpacaSymbol('btcusd')).toBe('BTC/USD');
+    expect(alpacaSymbol('eth-usdt')).toBe('ETH/USDT');
+    expect(alpacaSymbol('sol/usd')).toBe('SOL/USD');
+    expect(alpacaSymbol('O:GLD270115C00340000')).toBe('GLD270115C00340000');
+    expect(alpacaSymbol('brk.b')).toBe('BRK.B');
+    expect(alpacaSymbol('MSUSD')).toBe('MSUSD'); // not a known coin, no separator → left as a ticker
+    expect(alpacaClass('BTC/USD')).toBe('crypto');
+    expect(alpacaClass('GLD270115C00340000')).toBe('option');
+    expect(alpacaClass('GLD')).toBe('stock');
+    expect(normalizeSymbol('alpaca', 'ethusd')).toBe('ETH/USD');
+    expect(autoRowSize('alpaca', 'ETH/USD')).toBe(0.5);
+    expect(autoRowSize('alpaca', 'GLD270115C00340000')).toBe(0.01);
+  });
+
+  it('order book: snapshot then changes, size 0 removes a level, sorted best first', () => {
+    const b = new AlpacaBook();
+    b.apply([[100, 1], [99, 2]], [[101, 1], [102, 3]], true);
+    b.apply([[100, 0], [99.5, 4]], [[101, 2]], false);
+    expect(b.top()).toEqual({ bids: [[99.5, 4], [99, 2]], asks: [[101, 2], [102, 3]] });
+    b.apply([[50, 1]], [[60, 1]], true);
+    expect(b.top()).toEqual({ bids: [[50, 1]], asks: [[60, 1]] });
+  });
+
+  it('crypto stream with keys: crypto URL, orderbooks subscribed, exchange taker side, full book (quotes do not overwrite it)', () => {
+    useFakeWs();
+    const f = new AlpacaIexFeed('btcusd', 'KEY', 'SECRET');
+    expect(f.symbol).toBe('BTC/USD');
+    const out = collect(f);
+    f.start();
+    const ws = lastWs();
+    expect(ws.url).toBe('wss://stream.data.alpaca.markets/v1beta3/crypto/us');
+    ws.open();
+    ws.recv(recorded.alpaca.connected);
+    ws.recv([{ T: 'success', msg: 'authenticated' }]);
+    expect(JSON.parse(ws.sent[1])).toEqual({ action: 'subscribe', trades: ['BTC/USD'], quotes: ['BTC/USD'], orderbooks: ['BTC/USD'] });
+    ws.recv([{ T: 'subscription' }]);
+    expect(out.statuses.at(-1)?.[0]).toBe('live');
+    const t = '2026-12-16T10:00:00.5Z';
+    ws.recv([
+      { T: 'o', S: 'BTC/USD', t, b: [{ p: 100, s: 1 }, { p: 99, s: 2 }], a: [{ p: 101, s: 1 }], r: true },
+      { T: 'q', S: 'BTC/USD', t, bp: 100, bs: 1, ap: 101, as: 1 },
+      { T: 'o', S: 'BTC/USD', t, b: [{ p: 99, s: 0 }], a: [] },
+      { T: 't', S: 'BTC/USD', t, p: 100, s: 0.5, i: 1, tks: 'S' },
+      { T: 't', S: 'BTC/USD', t, p: 100, s: 0.2, i: 2, tks: 'B' },
+    ]);
+    expect(out.books).toHaveLength(2);
+    expect(out.books[1]).toEqual({ ts: Date.parse(t), bids: [[100, 1]], asks: [[101, 1]] });
+    expect(out.trades.map((x) => x.side)).toEqual(['sell', 'buy']); // taker flag wins over the quote rule (100 = bid)
+    f.stop();
+  });
+
+  it('crypto without keys: REST polling, no socket; first print only marks, later prints are emitted with taker side', async () => {
+    useFakeWs();
+    let n = 0;
+    const { f, calls } = fakeFetch((u) =>
+      /latest\/trades/.test(u)
+        ? { json: { trades: { 'BTC/USD': { i: ++n, p: 100 + n, s: 0.1, t: `2026-12-16T10:00:0${n}Z`, tks: 'B' } } } }
+        : { json: { orderbooks: { 'BTC/USD': { t: '2026-12-16T10:00:00Z', b: [{ p: 100, s: 1 }], a: [{ p: 102, s: 2 }] } } } },
+    );
+    const feed = new AlpacaIexFeed('BTC/USD', '', '', 5, undefined, f);
+    const out = collect(feed);
+    await feed.pollOnce();
+    await feed.pollOnce();
+    expect(FakeWS.all).toHaveLength(0);
+    expect(calls.every((c) => c.url.startsWith('https://data.alpaca.markets/v1beta3/crypto/us/latest/') && !c.headers['APCA-API-KEY-ID'])).toBe(true);
+    expect(out.books[0]).toEqual({ ts: Date.UTC(2026, 11, 16, 10), bids: [[100, 1]], asks: [[102, 2]] });
+    expect(out.trades).toEqual([{ ts: Date.UTC(2026, 11, 16, 10, 0, 2), price: 102, size: 0.1, side: 'buy' }]);
+    expect(out.statuses.some(([s]) => s === 'live')).toBe(true);
+  });
+
+  it('option contract: keys required; OPRA 403 → indicative; quote book; quote-rule side on a new print', async () => {
+    const none = new AlpacaIexFeed('GLD270115C00340000', '', '');
+    const o0 = collect(none);
+    none.start();
+    expect(o0.statuses[0][0]).toBe('error');
+    let price = 5.1;
+    const { f, calls } = fakeFetch((u) =>
+      /feed=opra/.test(u)
+        ? { status: 403, json: {} }
+        : { json: { snapshots: { GLD270115C00340000: { latestTrade: { p: price, s: 2, t: `2026-12-16T15:0${Math.round(price * 10) % 10}:00Z` }, latestQuote: { bp: 5, bs: 10, ap: 5.2, as: 12, t: '2026-12-16T15:00:00Z' } } } } },
+    );
+    const feed = new AlpacaIexFeed('GLD270115C00340000', 'KEY', 'SECRET', 0.01, undefined, f);
+    const out = collect(feed);
+    await feed.pollOnce();
+    price = 5.2;
+    await feed.pollOnce();
+    expect(calls[0].url).toMatch(/\/v1beta1\/options\/snapshots\?symbols=GLD270115C00340000&feed=opra/);
+    expect(calls.slice(1).every((c) => /feed=indicative/.test(c.url))).toBe(true);
+    expect(calls.every((c) => c.headers['APCA-API-KEY-ID'] === 'KEY')).toBe(true);
+    expect(out.books[0].bids).toEqual([[5, 10]]);
+    expect(out.trades).toHaveLength(1);
+    expect(out.trades[0]).toMatchObject({ price: 5.2, size: 2, side: 'buy' }); // at the ask
+    expect(out.statuses.find(([s]) => s === 'live')?.[1]).toMatch(/indicative/);
+  });
+
+  it('option contract that does not exist → error, polling stops', async () => {
+    const { f } = fakeFetch(() => ({ json: { snapshots: {} } }));
+    const feed = new AlpacaIexFeed('GLD200117C00100000', 'K', 'S', 0.01, undefined, f);
+    const out = collect(feed);
+    await feed.pollOnce();
+    expect(out.statuses.at(-1)?.[0]).toBe('error');
+  });
+
+  it('history: crypto bars need no key, option bars need keys; both read bars[symbol]', async () => {
+    const NOW = Date.UTC(2026, 11, 16, 12);
+    const bars = { bars: { 'BTC/USD': [{ t: '2026-12-16T11:59:00Z', o: 2, h: 3, l: 1, c: 2.5, v: 9 }, { t: '2026-12-16T11:58:00Z', o: 1, h: 2, l: 1, c: 2, v: 4 }] } };
+    const { f, calls } = fakeFetch(() => ({ json: bars }));
+    const out = await alpacaBars('btcusd', 60_000, 2, '', '', new AbortController().signal, f, NOW);
+    expect(calls[0].url).toMatch(/^https:\/\/data\.alpaca\.markets\/v1beta3\/crypto\/us\/bars\?symbols=BTC%2FUSD&timeframe=1Min/);
+    expect(out.map((b) => b.c)).toEqual([2, 2.5]); // oldest → newest
+    await expect(alpacaBars('GLD270115C00340000', 60_000, 2, '', '', new AbortController().signal, f, NOW)).rejects.toThrow(/option history/);
+    const o = fakeFetch(() => ({ json: { bars: { GLD270115C00340000: [{ t: '2026-12-15T20:00:00Z', o: 5, h: 5.5, l: 4.9, c: 5.2, v: 30 }] } } }));
+    const ob = await alpacaBars('GLD270115C00340000', 60_000, 2, 'K', 'S', new AbortController().signal, o.f, NOW);
+    expect(o.calls[0].url).toMatch(/\/v1beta1\/options\/bars\?symbols=GLD270115C00340000&/);
+    expect(ob[0].c).toBe(5.2);
+  });
+
+  it('asset list: curated without keys; with live keys falls back from paper, adds crypto, drops OTC, popular first', async () => {
+    const noKeys = await alpacaAssets(fakeFetch(() => ({ json: [] })).f, '', '');
+    expect(noKeys.map((s) => s.symbol)).toEqual(expect.arrayContaining(['SPY', 'SLV', 'PLTR', 'BTC/USD', 'ETH/USD']));
+    const { f, calls } = fakeFetch((u) =>
+      u.startsWith('https://paper-api')
+        ? { status: 401, json: {} }
+        : /asset_class=crypto/.test(u)
+          ? { json: [{ symbol: 'BTC/USD', name: 'Bitcoin', tradable: true }, { symbol: 'XYZ/USD', name: 'XYZ', tradable: true }] }
+          : { json: [{ symbol: 'ZZZ', name: 'Zed Inc', exchange: 'NASDAQ', tradable: true }, { symbol: 'PINK', name: 'Pink Co', exchange: 'OTC', tradable: true }, { symbol: 'SPY', name: 'SPDR S&P 500 ETF Trust', exchange: 'ARCA', tradable: true }] },
+    );
+    const list = await alpacaAssets(f, 'K', 'S');
+    const syms = list.map((s) => s.symbol);
+    expect(calls.some((c) => c.url.startsWith('https://api.alpaca.markets/v2/assets'))).toBe(true);
+    expect(syms[0]).toBe('SPY');
+    expect(list[0].name).toBe('SPDR S&P 500 ETF Trust');
+    expect(syms).toContain('ZZZ');
+    expect(syms).toContain('XYZ/USD');
+    expect(syms).not.toContain('PINK');
+    expect(syms.filter((s) => s === 'BTC/USD')).toHaveLength(1);
+    expect(syms.indexOf('ZZZ')).toBeGreaterThan(syms.indexOf('XYZ/USD'));
   });
 });
 

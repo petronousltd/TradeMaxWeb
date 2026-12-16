@@ -87,6 +87,18 @@ const SCHEMA = {
     fields: {},
     secrets: ['apiKey'],
   },
+  // Schwab Trader API (api.schwabapi.com): app key + secret from developer.schwab.com; authUrl = the redirect URL the
+  // user pastes after authorising in their own browser (exchanged once for refreshToken, then cleared). Refresh tokens
+  // last 7 days. callback must match the app's registered callback URL.
+  schwab: {
+    fields: { callback: 'https://127.0.0.1', authorizedAt: 0 },
+    secrets: ['appKey', 'appSecret', 'refreshToken', 'authUrl'],
+  },
+  // tastytrade open API (api.tastyworks.com): OAuth client secret + personal-grant refresh token (no password stored).
+  tastytrade: {
+    fields: {},
+    secrets: ['clientSecret', 'refreshToken'],
+  },
 };
 /**
  * Institutional FX venues over FIX market-data sessions (src/feeds/venue: LMAX FIX 4.4, Cboe FX BookFeed FIX 4.2).
@@ -124,6 +136,15 @@ function validField(vendor, name, v) {
     }
   }
   if (vendor === 'tradier' && name === 'environment') return v === 'live' || v === 'sandbox';
+  if (vendor === 'schwab' && name === 'callback') {
+    try {
+      const u = new URL(v);
+      return (u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname))) && !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  }
+  if (vendor === 'schwab' && name === 'authorizedAt') return Number.isFinite(v) && v >= 0;
   if (vendor === 'databento') {
     switch (name) {
       case 'dataset':
@@ -259,6 +280,7 @@ function validSecret(vendor, name, v) {
   if (vendor === 'exante' && name === 'appId' && v.includes(':')) return false; // Basic auth user part
   if (vendor === 'databento' && !/^[A-Za-z0-9_\-]{8,128}$/.test(v)) return false; // db-… keys; also Basic auth user part
   if ((vendor === 'tradier' || vendor === 'polygon') && !/^[A-Za-z0-9_\-.]{8,256}$/.test(v)) return false; // header / query token
+  if (vendor === 'schwab' && (name === 'appKey' || name === 'appSecret') && v.includes(':')) return false; // Basic auth parts
   return true;
 }
 
@@ -886,7 +908,8 @@ function createVendorNet(opts) {
   function credentials(vendor) {
     if (!SCHEMA[vendor]) return undefined;
     const e = entry(vendor);
-    return { fields: { ...e.fields }, has: (n) => !!e.secrets[n], secret: (n) => secret(vendor, n) };
+    // update(): lets a feed store what an OAuth exchange returned (e.g. Schwab's refresh token) — same rules as save().
+    return { fields: { ...e.fields }, has: (n) => !!e.secrets[n], secret: (n) => secret(vendor, n), update: async (patch) => save(vendor, patch) };
   }
 
   return { view, save, open, write, close, closeAll, request, brokerRequest, credentials, connectionCount: () => conns.size };

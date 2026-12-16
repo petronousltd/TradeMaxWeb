@@ -11,6 +11,7 @@ import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from '.
 import { BREAKOUT_MARKETS } from './breakout';
 import { dexPoolPickerSymbols } from './dexPool';
 import { parseWeltradeSymbols, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
+import { feedKey } from './keyStore';
 
 /**
  * Live instrument lists per venue for the symbol picker. Each venue's public REST "tickers" endpoint gives
@@ -280,10 +281,59 @@ export const FINNHUB_POPULAR: SymbolInfo[] = [
   ...['BTCUSDT', 'ETHUSDT'].map((p) => ({ symbol: `BINANCE:${p}`, base: p, quote: 'USDT', market: 'crypto' })),
 ];
 
-/** Alpaca IEX: US stocks and ETFs. */
-export const ALPACA_POPULAR: SymbolInfo[] = ['SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'NFLX', 'IWM', 'DIA', 'GLD', 'TLT'].map(
-  (s) => ({ symbol: s, base: s, quote: 'USD', market: 'stocks' }),
-);
+/** Alpaca: US stocks and ETFs (IEX) — the most traded first; with your keys the picker loads every active asset. */
+const ALPACA_STOCKS = [
+  'SPY', 'QQQ', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'NFLX', 'IWM', 'DIA', 'GLD', 'TLT',
+  'SLV', 'USO', 'UNG', 'GDX', 'XLE', 'XLF', 'XLK', 'XLV', 'XLI', 'XLY', 'XLP', 'XLU', 'SMH', 'SOXX', 'ARKK', 'TQQQ', 'SQQQ', 'SOXL', 'SOXS', 'UVXY', 'VXX', 'HYG', 'LQD', 'IEF', 'SHY', 'EEM', 'EFA', 'FXI', 'EWZ', 'IBIT', 'ETHA',
+  'AVGO', 'TSM', 'ORCL', 'CRM', 'ADBE', 'INTC', 'QCOM', 'MU', 'ARM', 'PLTR', 'SNOW', 'SHOP', 'UBER', 'ABNB', 'COIN', 'MSTR', 'HOOD', 'SOFI', 'PYPL', 'SQ', 'RBLX', 'NIO', 'BABA', 'PDD', 'JD',
+  'JPM', 'BAC', 'GS', 'MS', 'WFC', 'C', 'V', 'MA', 'BRK.B', 'XOM', 'CVX', 'OXY', 'BA', 'CAT', 'DE', 'GE', 'LMT', 'WMT', 'COST', 'TGT', 'HD', 'NKE', 'MCD', 'SBUX', 'KO', 'PEP', 'DIS', 'JNJ', 'PFE', 'MRK', 'LLY', 'NVO', 'UNH', 'ABBV',
+];
+/** Alpaca's crypto exchange (24/7; history and REST quotes need no key). */
+const ALPACA_CRYPTO = ['BTC/USD', 'ETH/USD', 'SOL/USD', 'DOGE/USD', 'XRP/USD', 'LTC/USD', 'LINK/USD', 'AVAX/USD', 'BCH/USD', 'UNI/USD', 'AAVE/USD', 'DOT/USD', 'SHIB/USD', 'PEPE/USD', 'TRUMP/USD', 'BTC/USDT', 'ETH/USDT', 'BTC/USDC', 'ETH/USDC', 'ETH/BTC'];
+export const ALPACA_POPULAR: SymbolInfo[] = [
+  ...ALPACA_STOCKS.map((s) => ({ symbol: s, base: s, quote: 'USD', market: 'stocks' })),
+  ...ALPACA_CRYPTO.map((s) => ({ symbol: s, base: s.split('/')[0], quote: s.split('/')[1], market: 'crypto', name: `${s.split('/')[0]} · Alpaca crypto (24/7)` })),
+];
+
+/**
+ * Every active, tradable Alpaca asset (/v2/assets, us_equity + crypto) with the user's keys — paper keys on
+ * paper-api, live keys on api.alpaca.markets (the API sends CORS headers). OTC names are left out (no IEX data).
+ * The curated list comes first so the picker opens on the familiar names. Option contracts are typed (OCC symbol)
+ * or opened from the Option tab.
+ */
+export async function alpacaAssets(fetchFn: FetchLike, key = feedKey('alpacaKey'), secret = feedKey('alpacaSecret')): Promise<SymbolInfo[]> {
+  if (!key || !secret) return ALPACA_POPULAR.slice();
+  const H = { headers: { 'APCA-API-KEY-ID': key, 'APCA-API-SECRET-KEY': secret } };
+  const get = async (host: string, cls: string) => {
+    const r = await fetchFn(`https://${host}/v2/assets?status=active&asset_class=${cls}`, H);
+    if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
+    return (await r.json()) as Json[];
+  };
+  let host = 'paper-api.alpaca.markets';
+  let eq: Json[];
+  try {
+    eq = await get(host, 'us_equity');
+  } catch (e) {
+    if ((e as { status?: number }).status !== 401 && (e as { status?: number }).status !== 403) throw e;
+    host = 'api.alpaca.markets'; // live-account keys
+    eq = await get(host, 'us_equity');
+  }
+  const cr = await get(host, 'crypto').catch(() => [] as Json[]);
+  const seen = new Set<string>();
+  const out: SymbolInfo[] = [];
+  const add = (x: SymbolInfo) => {
+    if (seen.has(x.symbol)) return;
+    seen.add(x.symbol);
+    out.push(x);
+  };
+  const names = new Map<string, string>();
+  for (const a of eq) if (typeof a.symbol === 'string' && typeof a.name === 'string') names.set(a.symbol, a.name);
+  for (const p of ALPACA_POPULAR) add(p.market === 'stocks' && names.has(p.symbol) ? { ...p, name: names.get(p.symbol) } : p);
+  for (const a of cr) if (a.tradable !== false && typeof a.symbol === 'string' && a.symbol.includes('/')) add({ symbol: a.symbol, base: a.symbol.split('/')[0], quote: a.symbol.split('/')[1], name: typeof a.name === 'string' ? a.name : undefined, market: 'crypto' });
+  const rest = eq.filter((a) => a.tradable !== false && typeof a.symbol === 'string' && a.exchange !== 'OTC').sort((a, b) => String(a.symbol).localeCompare(String(b.symbol)));
+  for (const a of rest) add({ symbol: String(a.symbol), base: String(a.symbol), quote: 'USD', name: typeof a.name === 'string' ? a.name : undefined, market: 'stocks' });
+  return out;
+}
 
 const DERIV_POPULAR = ['R_100', 'R_75', 'R_50', 'R_25', 'R_10', '1HZ100V', '1HZ75V', '1HZ50V', 'BOOM1000', 'CRASH1000', 'BOOM500', 'CRASH500', 'JD10', 'stpRNG', 'frxEURUSD', 'frxGBPUSD', 'frxUSDJPY', 'frxAUDUSD', 'frxXAUUSD', 'OTC_NDX', 'OTC_SPC', 'OTC_DJI', 'OTC_GDAXI', 'cryBTCUSD', 'cryETHUSD'];
 
@@ -571,8 +621,10 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         symbols = parseBitstamp(pairs, Array.isArray(tickers) ? tickers : []);
         break;
       }
-      case 'finnhub':
       case 'alpaca':
+        symbols = await alpacaAssets(fetchFn).catch(() => fallbackSymbols(kind));
+        break;
+      case 'finnhub':
       case 'tradingview':
       case 'apex':
         // No free symbol-search endpoint (or keyed): curated static list; any ticker can be typed.

@@ -185,6 +185,103 @@ describe('optionsFeeds.cjs — main-process feeds', () => {
     expect(k.note).toMatch(/indicative/);
     await expect(feeds.optionsFeed('alpaca', 'chain', 'SPX', '2026-12-15', '2027-02-01', b.f, c)).rejects.toThrow(/no index options/);
   });
+
+  it('Schwab / tastytrade without keys ask for them and call nothing', async () => {
+    const { f, calls } = fakeFetch([]);
+    await expect(feeds.optionsFeed('schwab', 'chain', 'SPY', '2026-12-15', '2027-02-01', f, creds({}))).rejects.toThrow(/Schwab: add your/);
+    await expect(feeds.optionsFeed('tastytrade', 'chain', 'SPY', '2026-12-15', '2027-02-01', f, creds({}))).rejects.toThrow(/tastytrade: add your/);
+    const half = creds({ schwab: { secrets: { appKey: 'APPKEY12', appSecret: 'SECRET12' } } });
+    await expect(feeds.optionsFeed('schwab', 'chain', 'SPY', '2026-12-15', '2027-02-01', f, half)).rejects.toThrow(/authorise TradeMax once/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('Schwab: pasted redirect URL → code exchange (Basic auth), refresh token stored, $SPX chain re-packed', async () => {
+    const posts: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    const gets: Array<{ url: string; headers: Record<string, string> }> = [];
+    const f = (async (url: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      let json: unknown;
+      if (init?.method === 'POST') {
+        posts.push({ url, headers, body: String(init.body) });
+        json = { access_token: 'acc_1', refresh_token: 'ref_1', expires_in: 1800 };
+      } else {
+        gets.push({ url, headers });
+        json = {
+          underlying: { last: 6893.46, quoteTime: NOW, delayed: false },
+          isDelayed: false,
+          callExpDateMap: { '2027-01-15:30': { '7000.0': [{ symbol: 'SPXW  270115C07000000', bid: 50, ask: 51, last: 50.5, totalVolume: 3, openInterest: 7 }] } },
+          putExpDateMap: { '2027-01-15:30': { '6500.0': [{ symbol: 'SPXW  270115P06500000', bid: 60, ask: 61, totalVolume: 1, openInterest: 9 }] } },
+        };
+      }
+      const text = JSON.stringify(json);
+      return { ok: true, status: 200, text: async () => text } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const stored: Record<string, unknown>[] = [];
+    const secrets: Record<string, string> = { appKey: 'APPKEY12', appSecret: 'SECRET12', authUrl: 'https://127.0.0.1/?code=C0DE%40xyz&session=s1' };
+    const c = () => ({
+      fields: { callback: 'https://127.0.0.1' },
+      has: (n: string) => !!secrets[n],
+      secret: (n: string) => secrets[n] ?? '',
+      update: async (p: Record<string, unknown>) => {
+        stored.push(p);
+        for (const [k, v] of Object.entries(p)) if (typeof v === 'string') secrets[k] = v; else if (v === null) delete secrets[k];
+        return { ok: true };
+      },
+    });
+    const j = JSON.parse((await feeds.optionsFeed('schwab', 'chain', 'SPX', '2026-12-15', '2027-02-01', f, c)).body);
+    expect(posts[0].url).toBe('https://api.schwabapi.com/v1/oauth/token');
+    expect(posts[0].headers.Authorization).toBe('Basic ' + Buffer.from('APPKEY12:SECRET12').toString('base64'));
+    const form = new URLSearchParams(posts[0].body);
+    expect(form.get('grant_type')).toBe('authorization_code');
+    expect(form.get('code')).toBe('C0DE@xyz');
+    expect(form.get('redirect_uri')).toBe('https://127.0.0.1');
+    expect(stored[0]).toMatchObject({ refreshToken: 'ref_1', authUrl: null });
+    expect(gets[0].url).toMatch(/^https:\/\/api\.schwabapi\.com\/marketdata\/v1\/chains\?symbol=%24SPX&/);
+    expect(gets[0].headers.Authorization).toBe('Bearer acc_1');
+    expect(j.rows.map((r: { occ: string }) => r.occ).sort()).toEqual(['SPXW270115C07000000', 'SPXW270115P06500000']);
+    expect(j.spot).toBe(6893.46);
+    expect(j.realtime).toBe(true);
+    // A second load reuses the cached access token: no new sign-in.
+    await feeds.optionsFeed('schwab', 'chain', 'SPX', '2026-12-15', '2027-02-01', f, c);
+    expect(posts).toHaveLength(1);
+    expect(parseKeyedChain('SPX', 'schwab', JSON.stringify(j), NOW).contracts).toHaveLength(2);
+  });
+
+  it('tastytrade: refresh-token grant, strikes near spot in the window, quotes batched 100 per call', async () => {
+    const calls: Array<{ url: string; method: string; body?: string; headers: Record<string, string> }> = [];
+    const strikes = Array.from({ length: 80 }, (_, i) => ({ 'strike-price': String(600 + i * 2), call: `SPY   270115C00${600 + i * 2}000`, put: `SPY   270115P00${600 + i * 2}000` }));
+    const f = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? 'GET', body: init?.body as string | undefined, headers: (init?.headers ?? {}) as Record<string, string> });
+      let json: unknown;
+      if (init?.method === 'POST') json = { access_token: 'tt_acc', expires_in: 900 };
+      else if (/option-chains/.test(url)) json = { data: { items: [{ expirations: [{ 'expiration-date': '2027-01-15', strikes }, { 'expiration-date': '2028-01-21', strikes }] }] } };
+      else if (/equity=SPY/.test(url)) json = { data: { items: [{ symbol: 'SPY', last: '687.1', 'updated-at': '2026-12-15T20:59:59Z' }] } };
+      else {
+        const syms = new URL(url).searchParams.getAll('equity-option');
+        json = { data: { items: syms.map((s) => ({ symbol: s, bid: '1.0', ask: '1.2', last: '1.1', volume: 2, 'open-interest': 30 })) } };
+      }
+      const text = JSON.stringify(json);
+      return { ok: true, status: 200, text: async () => text } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const c = creds({ tastytrade: { secrets: { clientSecret: 'CS_12345678', refreshToken: 'RT_12345678' } } });
+    const j = JSON.parse((await feeds.optionsFeed('tastytrade', 'chain', 'SPY', '2026-12-15', '2027-02-01', f, c)).body);
+    const post = calls.find((x) => x.method === 'POST')!;
+    expect(post.url).toBe('https://api.tastyworks.com/oauth/token');
+    expect(JSON.parse(post.body!)).toEqual({ grant_type: 'refresh_token', refresh_token: 'RT_12345678', client_secret: 'CS_12345678' });
+    expect(calls.every((x) => x.url.startsWith('https://api.tastyworks.com/'))).toBe(true);
+    expect(calls.filter((x) => x.method === 'GET').every((x) => x.headers.Authorization === 'Bearer tt_acc')).toBe(true);
+    expect(j.spot).toBe(687.1);
+    expect(j.rows).toHaveLength(160); // 80 strikes × call/put, 2027-01-15 only (2028 is outside the window)
+    expect(j.rows[0]).toEqual({ occ: 'SPY270115C00600000', bid: 1, ask: 1.2, last: 1.1, volume: 2, oi: 30 });
+    expect(calls.filter((x) => /equity-option=/.test(x.url))).toHaveLength(2);
+    expect(parseKeyedChain('SPY', 'tastytrade', JSON.stringify(j), NOW).contracts.length).toBe(160);
+  });
+
+  it('schwabCode pulls the code out of a pasted redirect URL or takes a bare code', () => {
+    const fx = feeds as unknown as { schwabCode(s: string): string };
+    expect(fx.schwabCode('https://127.0.0.1/?code=AbC%40def&session=x')).toBe('AbC@def');
+    expect(fx.schwabCode('  AbC@def ')).toBe('AbC@def');
+  });
 });
 
 describe('Option levels on the main chart', () => {
