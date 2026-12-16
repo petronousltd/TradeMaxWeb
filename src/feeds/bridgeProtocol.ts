@@ -611,6 +611,8 @@ export class BridgeLink {
   lastDataAt = 0;
   /** Last error/disconnect detail. */
   detail = '';
+  /** Web version: this broker link trades the signed-in user's OWN account (server/userBroker.ts), not shared keys. */
+  ownAccount = false;
   readonly accounts = new Map<string, AccountInfo>();
   private readonly helloCbs: Array<(h: BridgeHello, prev?: BridgeHello) => void> = [];
   private readonly histCbs: Array<(h: BridgeHistory) => void> = [];

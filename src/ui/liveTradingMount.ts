@@ -4,6 +4,8 @@ import { LiveLimits, PropGuard } from '../exec/liveRisk';
 import { brokerPointValue } from '../exec/pointValue';
 import { AUTO_SOURCES, LiveMode, PROP_WARNING } from '../exec/routing';
 import { DETECTORS } from '../setups/registry';
+import { IS_WEB } from '../web/flags';
+import { mountAlpacaAccount } from './alpacaAccountMount';
 import type { PropRules, PropTracker } from '../setups/money';
 
 /**
@@ -161,6 +163,8 @@ export function mountLiveTrading(ctx: { app: OrderflowApp }): { destroy(): void 
   // ── Panel ────────────────────────────────────────────────────────────────
   const panel = el('div', { id: 'liveTrading', class: 'ltPanel' });
   trade.insertBefore(panel, trade.firstChild);
+  // Web version: the signed-in user's own Alpaca account (paper / real-money keys, positions, manual ticket).
+  const own = IS_WEB ? mountAlpacaAccount(app, panel) : undefined;
   const modeLine = el('div');
   const modeSel = el('select', {}, el('option', { value: 'paper', text: 'PAPER (default)' }), el('option', { value: 'live-manual', text: 'LIVE MANUAL' }), el('option', { value: 'live-auto', text: 'LIVE AUTO' }));
   const acctSel = el('select');
@@ -391,6 +395,7 @@ export function mountLiveTrading(ctx: { app: OrderflowApp }): { destroy(): void 
 
   return {
     destroy() {
+      own?.destroy();
       clearInterval(timer);
       window.removeEventListener('keydown', onKey);
       mo?.disconnect();

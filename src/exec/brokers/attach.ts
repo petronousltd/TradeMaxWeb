@@ -14,7 +14,7 @@ export function attachBroker(
   feed: MarketFeed,
   kind: BrokerKind,
   transport: BrokerTransport,
-  o: { onStatus?: (level: 'info' | 'warn' | 'error', text: string) => void; now?: () => number } = {},
+  o: { onStatus?: (level: 'info' | 'warn' | 'error', text: string) => void; now?: () => number; ownAccount?: boolean } = {},
 ): BrokerAdapter | undefined {
   const existing = isBridgeFeed(feed) ? feed.bridge : undefined;
   if (existing && existing.kind !== 'vendor') return undefined;
@@ -43,6 +43,7 @@ export function attachBroker(
     link = new BridgeLink('broker', sender);
     Object.defineProperty(feed, 'bridge', { value: link, configurable: true, enumerable: false });
   }
+  link.ownAccount = !!o.ownAccount;
   let last: number | undefined;
   // Market data reaches a broker link through the feed, not the link: keep the link's data clock current so the
   // LIVE AUTO staleness watchdog (routing.ts tick) sees a live market.
@@ -74,6 +75,32 @@ export function attachBroker(
     stop();
   };
   return adapter;
+}
+
+interface UserBrokerApi {
+  settings(broker: string): Promise<Record<string, string | number | boolean | undefined>>;
+  request(broker: string, req: BrokerRequest): Promise<{ status: number; body: string }>;
+}
+
+/** The web version's per-user broker calls (electron/preload.cjs → server/userBroker.ts); undefined elsewhere. */
+export function userBrokerApi(): (UserBrokerApi & { save(broker: string, patch: Record<string, unknown>): Promise<Record<string, unknown>> }) | undefined {
+  const api = desktopVendorApi() as { userBroker?: UserBrokerApi & { save(broker: string, patch: Record<string, unknown>): Promise<Record<string, unknown>> } } | undefined;
+  return api?.userBroker;
+}
+
+/**
+ * Web version: the signed-in user's OWN broker account (keys saved in Trade → Your Alpaca account, kept on the server
+ * per user, paper and real money apart). REST only: the Alpaca adapter polls fills and opens no stream.
+ */
+export function userBrokerTransport(api = userBrokerApi()): BrokerTransport | undefined {
+  if (!api) return undefined;
+  return {
+    request: (broker, req) => api.request(broker, req).catch((e: unknown) => ({ status: 0, body: String((e as Error)?.message ?? e) })),
+    open: () => {
+      throw new Error('streams are not available for your own broker account in the web version');
+    },
+    settings: (broker) => api.settings(broker),
+  };
 }
 
 /** Broker transport over the desktop main process (vendorNet broker modules). Undefined in a plain browser. */

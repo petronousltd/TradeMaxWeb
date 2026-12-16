@@ -14,11 +14,12 @@ export const RIGHTS = {
   ai: 'AI tools (Kumo AI)',
   premiumFeeds: 'Keyed data feeds (Finnhub, Alpaca, data vendors)',
   reports: 'PDF reports',
+  trading: 'Trade with their own Alpaca account (paper / real money)',
 } as const;
 export type Right = keyof typeof RIGHTS;
 export type Rights = Record<Right, boolean>;
 export const RIGHT_KEYS = Object.keys(RIGHTS) as Right[];
-export const ALL_RIGHTS: Rights = { alerts: true, notify: true, ai: true, premiumFeeds: true, reports: true };
+export const ALL_RIGHTS: Rights = { alerts: true, notify: true, ai: true, premiumFeeds: true, reports: true, trading: true };
 
 /** Which desktop channels each right covers (a user without the right gets a refusal). */
 export const RIGHT_CHANNELS: Record<Right, string[]> = {
@@ -27,6 +28,7 @@ export const RIGHT_CHANNELS: Record<Right, string[]> = {
   ai: ['ai-kumo', 'ai-forecast', 'ai-models'],
   premiumFeeds: ['secret-get', 'vendor-open', 'vendor-request', 'vendor-broker-request', 'vendor-write'],
   reports: ['report-pdf'],
+  trading: ['user-broker-save', 'user-broker-request'],
 };
 
 export type Role = 'admin' | 'member';

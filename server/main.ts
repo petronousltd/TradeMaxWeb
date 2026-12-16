@@ -20,6 +20,7 @@ import { cookie, COOKIE, createAuth, parseCookies, type TokenInfo } from './auth
 import { createIpcMain, createSafeStorage, loadSecretKey, setDataDir, setSafeStorage } from './electronShim';
 import { desktopLoginPage, json, readBody, safeNext, sameOrigin, SECURITY_HEADERS, serveStatic } from './http';
 import { WebSso, type SsoCore, type SsoUser } from './sso';
+import { createUserBrokerStore } from './userBroker';
 import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, OwnState, readWorkspaceInfo, userKey, workspaceAccess, type AccessConfig, type WorkspaceState } from './workspaces';
 import type { IpcMainShim } from './electronShim';
 import { ALL_RIGHTS, RIGHTS, refusedByRights, UserRegistry, type Rights } from './userRegistry';
@@ -322,7 +323,8 @@ function enforceUsers(): void {
 }
 function wipeWorkspace(id: string): boolean {
   const key = (() => {
-    if (fs.existsSync(path.join(USERS_DIR, userKey(id), 'workspace.json'))) return userKey(id);
+    // Also a folder with only admin-set broker keys (the user never created a workspace).
+    if (fs.existsSync(path.join(USERS_DIR, userKey(id)))) return userKey(id);
     try {
       return fs.readdirSync(USERS_DIR).find((d) => readWorkspaceInfo(path.join(USERS_DIR, d))?.username.toLowerCase() === id);
     } catch {
@@ -343,6 +345,24 @@ function wipeWorkspace(id: string): boolean {
 async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: string, url: URL, t: TokenInfo | undefined): Promise<void> {
   if (!adminToken(t)) return json(res, 403, { error: 'Only an admin of this TradeMax server can manage users.' });
   const me = (userOf(t)?.username ?? '').toLowerCase();
+  // A user's own Alpaca trading keys (paper / real money), set up for them by the admin. Secrets are write-only:
+  // the reply shows which slots are set (key id hint), never a secret. Same checks as the user's own panel.
+  const mb = /^\/api\/admin\/users\/([^/]+)\/broker$/.exec(p);
+  if (mb) {
+    const uid = decodeURIComponent(mb[1]).toLowerCase();
+    if (!userRows().some((u) => u.id === uid)) return json(res, 404, { error: 'unknown user' });
+    const primaryId = ACCESS.admins[0] ?? readOwner();
+    const store = createUserBrokerStore({ safe, userData: path.join(uid === primaryId ? DATA_DIR : path.join(USERS_DIR, userKey(uid)), 'userData') });
+    if (req.method === 'GET') return json(res, 200, { user: uid, account: store.view() });
+    if (req.method !== 'PUT') return json(res, 405, { error: 'GET or PUT' });
+    if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
+    try {
+      const account = store.save(JSON.parse(await readBody(req, 8192)), `admin ${me || 'admin'} for ${uid}`);
+      return json(res, 200, { ok: true, user: uid, account });
+    } catch (e) {
+      return json(res, 400, { error: String((e as Error)?.message ?? e) });
+    }
+  }
   const m = /^\/api\/admin\/users(?:\/([^/]+))?$/.exec(p);
   if (!m) return json(res, 404, { error: 'not found' });
   if (req.method === 'GET' && !m[1]) return json(res, 200, { users: userRows(), rights: RIGHTS, settings: { allowed: ACCESS.allowed, admins: ACCESS.admins }, me });

@@ -187,6 +187,12 @@ contextBridge.exposeInMainWorld('trademaxDesktop', {
     request: (vendor, p) => ipcRenderer.invoke('vendor-request', String(vendor), String(p)),
     /** Direct broker-API request (signed / authenticated in the main process; secrets never come back). */
     brokerRequest: (broker, req) => ipcRenderer.invoke('vendor-broker-request', String(broker), req && typeof req === 'object' ? JSON.parse(JSON.stringify(req)) : {}),
+    // Web version only: the signed-in user's OWN broker account (server/userBroker.ts), separate paper / live keys.
+    userBroker: {
+      settings: (broker) => ipcRenderer.invoke('user-broker-settings', String(broker)),
+      save: (broker, patch) => ipcRenderer.invoke('user-broker-save', String(broker), patch && typeof patch === 'object' ? JSON.parse(JSON.stringify(patch)) : {}),
+      request: (broker, req) => ipcRenderer.invoke('user-broker-request', String(broker), req && typeof req === 'object' ? JSON.parse(JSON.stringify(req)) : {}),
+    },
     getConfig: () => ipcRenderer.invoke('vendor-config-get'),
     saveConfig: (vendor, patch) => ipcRenderer.invoke('vendor-config-save', String(vendor), patch && typeof patch === 'object' ? { ...patch } : {}),
     onData(cb) {

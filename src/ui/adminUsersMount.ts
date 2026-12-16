@@ -4,7 +4,14 @@
  * accounts that lose access and enforces rights on its side).
  */
 
-type RightKey = 'alerts' | 'notify' | 'ai' | 'premiumFeeds' | 'reports';
+type RightKey = 'alerts' | 'notify' | 'ai' | 'premiumFeeds' | 'reports' | 'trading';
+/** A user's own Alpaca trading account as the server shows it (server/userBroker.ts): never a secret. */
+interface BrokerView {
+  environment: 'paper' | 'live';
+  liveEnabled: boolean;
+  paper: { set: boolean; hint?: string };
+  live: { set: boolean; hint?: string };
+}
 interface Row {
   id: string;
   listed: boolean;
@@ -31,6 +38,7 @@ const RIGHT_ICON: Record<RightKey, [string, string]> = {
   ai: ['✨', 'AI'],
   premiumFeeds: ['🔑', 'Feeds'],
   reports: ['📄', 'Reports'],
+  trading: ['📈', 'Trading'],
 };
 const RIGHT_KEYS = Object.keys(RIGHT_ICON) as RightKey[];
 
@@ -78,6 +86,12 @@ const CSS = `
 .au-r button:disabled{cursor:not-allowed}
 .au-empty{padding:18px;text-align:center;color:var(--muted)}
 .au-help{font-size:11px;color:var(--muted);line-height:1.5}
+.au-bk{border:1px solid rgba(245,179,1,.35);border-radius:10px;padding:10px;margin:8px 0;background:rgba(245,179,1,.04)}
+.au-bk h5{margin:0 0 6px;font-size:12px}
+.au-bk .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:5px 0}
+.au-bk input[type=text],.au-bk input[type=password]{min-width:170px;flex:1}
+.au-bk .live{color:#ff6b6b;font-weight:700}.au-bk .paper{color:#3ee0a8;font-weight:700}
+.au-bk small{color:var(--muted)}
 `;
 
 export function mountAdminUsers(): void {
@@ -98,6 +112,47 @@ export function mountAdminUsers(): void {
   let query = '';
   let msg: { text: string; kind: '' | 'ok' | 'bad' } = { text: '', kind: '' };
   const bodies = new Set<HTMLElement>();
+  /** The user whose Alpaca keys are being set up (the 30 s refresh pauses while this is open). */
+  let bk: { id: string; view?: BrokerView; busy?: boolean } | undefined;
+  const bkCall = async (id: string, body?: unknown): Promise<BrokerView> => {
+    const r = await fetch(`./api/admin/users/${encodeURIComponent(id)}/broker`, {
+      method: body === undefined ? 'GET' : 'PUT',
+      credentials: 'same-origin',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-TradeMax': '1' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const j = (await r.json().catch(() => ({}))) as { account?: BrokerView; error?: string };
+    if (!r.ok || !j.account) throw new Error(j.error || `HTTP ${r.status}`);
+    return j.account;
+  };
+  const bkDo = async (body: unknown | undefined, done: string) => {
+    if (!bk) return;
+    const id = bk.id;
+    try {
+      const v = await bkCall(id, body);
+      if (bk?.id === id) bk.view = v;
+      msg = { text: done ? `${id}: ${done}` : '', kind: done ? 'ok' : '' };
+    } catch (e) {
+      msg = { text: `${id}: ${(e as Error).message}`, kind: 'bad' };
+    }
+    render();
+  };
+  const slotHtml = (env: 'paper' | 'live', v: BrokerView) => {
+    const s = v[env];
+    const name = env === 'paper' ? '<span class="paper">PAPER</span> (fake money, key id starts with PK)' : '<span class="live">REAL MONEY</span> (live account, key id starts with AK)';
+    return `<div class="row"><b>${name}</b> <small>${s.set ? `saved ${esc(s.hint ?? '')}` : 'not set'}</small></div>
+<div class="row"><input type="text" data-bk="${env}-id" placeholder="API key id" autocomplete="off" spellcheck="false"><input type="password" data-bk="${env}-secret" placeholder="Secret key" autocomplete="new-password"><button data-a="bk-save" data-env="${env}">Save ${env === 'paper' ? 'paper' : 'real-money'} keys</button>${s.set ? `<button data-a="bk-clear" data-env="${env}">Remove</button>` : ''}</div>`;
+  };
+  const brokerHtml = (): string => {
+    if (!bk) return '';
+    const v = bk.view;
+    if (!v) return `<div class="au-bk tm-busy">Loading ${esc(bk.id)}'s Alpaca account…</div>`;
+    return `<div class="au-bk"><h5>🔑 Alpaca trading keys for ${esc(bk.id)} <button data-a="bk-close" style="float:right">Close</button></h5>
+<small>Only this user's pages can trade with these keys (never shared). Secrets are encrypted on the server and cannot be read back here. The user can also change them in Trade → Your Alpaca account.</small>
+${slotHtml('paper', v)}${slotHtml('live', v)}
+<div class="row">Active account: <select data-bk="active"><option value="paper"${v.environment === 'paper' ? ' selected' : ''}>Paper</option><option value="live"${v.environment === 'live' ? ' selected' : ''}${v.live.set && v.liveEnabled ? '' : ' disabled'}>Real money</option></select>
+<label><input type="checkbox" data-bk="liveEnabled"${v.liveEnabled ? ' checked' : ''}${v.live.set ? '' : ' disabled'}> Allow real-money orders</label> <small>${v.environment === 'live' ? '<span class="live">REAL MONEY is active</span>' : '<span class="paper">paper is active</span>'}</small></div></div>`;
+  };
 
   const call = async (method: string, path: string, body?: unknown): Promise<ListReply & { error?: string; note?: string }> => {
     const r = await fetch(`./api/admin/users${path}`, {
@@ -146,7 +201,7 @@ export function mountAdminUsers(): void {
 <td><label class="au-sw" title="${u.enabled ? 'Can sign in' : 'Blocked'}"><input type="checkbox" data-k="enabled"${u.enabled ? ' checked' : ''}${locked ? ' disabled' : ''}><i></i></label></td>
 <td><div class="au-r">${rights}</div></td>
 <td>${ago(u.lastSeen)}</td>
-<td><button data-a="note" title="Edit note">✎</button> <button data-a="remove"${locked ? ' disabled' : ''} title="Remove this user">Remove</button></td></tr>`;
+<td><button data-a="broker" title="Set up this user's own Alpaca trading keys (paper / real money)">🔑 Alpaca</button> <button data-a="note" title="Edit note">✎</button> <button data-a="remove"${locked ? ' disabled' : ''} title="Remove this user">Remove</button></td></tr>`;
   };
 
   const render = () => {
@@ -161,6 +216,7 @@ export function mountAdminUsers(): void {
 <div class="au-top"><h4>Users<small>${n} total · ${data?.users.filter((u) => u.online).length ?? 0} online</small></h4><input type="search" data-k="q" placeholder="Search" value="${esc(query)}"><button data-a="refresh" title="Reload">⟳</button></div>
 <form class="au-add" data-a="add"><input name="id" placeholder="Keycloak username or e-mail" autocomplete="off" spellcheck="false"><select name="role"><option value="member">Member</option><option value="admin">Admin</option></select><button class="primary" type="submit">Add user</button></form>
 <div class="au-msg ${msg.kind}" role="status">${esc(msg.text)}</div>
+${brokerHtml()}
 ${
   !data
     ? '<div class="au-empty tm-busy">Loading users…</div>'
@@ -184,11 +240,32 @@ ${
     const a = t.closest<HTMLElement>('[data-a],[data-right]');
     if (!a || a.tagName === 'FORM') return;
     if (a.dataset.a === 'refresh') return void load();
+    if (a.dataset.a === 'bk-close') {
+      bk = undefined;
+      return void render();
+    }
+    if ((a.dataset.a === 'bk-save' || a.dataset.a === 'bk-clear') && bk) {
+      const env = a.dataset.env === 'live' ? 'live' : 'paper';
+      if (a.dataset.a === 'bk-clear') {
+        if (!confirm(`Remove ${bk.id}'s ${env === 'live' ? 'REAL-MONEY' : 'paper'} Alpaca keys?`)) return;
+        return void bkDo({ [env]: null }, `${env} keys removed.`);
+      }
+      const box = a.closest('.au-bk');
+      const keyId = box?.querySelector<HTMLInputElement>(`[data-bk="${env}-id"]`)?.value.trim() ?? '';
+      const secretKey = box?.querySelector<HTMLInputElement>(`[data-bk="${env}-secret"]`)?.value.trim() ?? '';
+      if (!keyId || !secretKey) return void ((msg = { text: 'Enter both the API key id and the secret key.', kind: 'bad' }), render());
+      return void bkDo({ [env]: { keyId, secretKey } }, `${env === 'live' ? 'real-money' : 'paper'} keys saved.`);
+    }
     const u = rowOf(a);
     if (!u) return;
     if (a.dataset.right) {
       const k = a.dataset.right as RightKey;
       return void change('PUT', `/${encodeURIComponent(u.id)}`, { rights: { [k]: !u.rights[k] } }, `${u.id}: ${RIGHT_ICON[k][1]} ${u.rights[k] ? 'blocked' : 'allowed'}.`);
+    }
+    if (a.dataset.a === 'broker') {
+      bk = { id: u.id };
+      render();
+      return void bkDo(undefined, '');
     }
     if (a.dataset.a === 'note') {
       return void askText(`Note for ${u.id}`, u.note, { okLabel: 'Save', placeholder: 'Visible to admins only' }).then((note) => {
@@ -204,6 +281,14 @@ ${
   const onChange = (e: Event) => {
     const t = e.target as HTMLInputElement | HTMLSelectElement;
     if (t.dataset.k === 'q') return;
+    if (bk && t.dataset.bk === 'active') return void bkDo({ active: t.value }, `active account is now ${t.value === 'live' ? 'REAL MONEY' : 'paper'}.`);
+    if (bk && t.dataset.bk === 'liveEnabled') {
+      const on = (t as HTMLInputElement).checked;
+      if (!on) return void bkDo({ liveEnabled: false, active: 'paper' }, 'real-money orders turned off (back to paper).');
+      const typed = prompt(`Allow REAL-MONEY Alpaca orders for ${bk.id}?\n\nOrders on the live account move real money. Type REAL MONEY to confirm.`);
+      if (typed !== 'REAL MONEY') return void ((t as HTMLInputElement).checked = false);
+      return void bkDo({ liveEnabled: true, confirm: 'REAL MONEY' }, 'real-money orders allowed (still off until the active account is Real money and LIVE is armed).');
+    }
     const u = rowOf(t);
     if (!u) return;
     if (t.dataset.k === 'role') void change('PUT', `/${encodeURIComponent(u.id)}`, { role: t.value }, `${u.id} is now ${t.value === 'admin' ? 'an admin' : 'a member'}.`);
@@ -247,7 +332,7 @@ ${
           body.addEventListener('submit', onSubmit);
           render();
           void load();
-          const timer = setInterval(() => void load(), 30_000);
+          const timer = setInterval(() => !bk && void load(), 30_000);
           return () => {
             clearInterval(timer);
             bodies.delete(body);

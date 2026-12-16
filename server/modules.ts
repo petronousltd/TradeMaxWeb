@@ -12,6 +12,7 @@ import { installDohLookup } from './doh';
 import * as shim from './electronShim';
 import type { IpcMainShim, SafeStorageShim } from './electronShim';
 import type { WebSender } from './ipcRouter';
+import { registerUserBroker } from './userBroker';
 
 /** Points `require('electron')` (from any module) at the shim. Idempotent. */
 export function installElectronShim(): void {
@@ -201,6 +202,8 @@ export function registerPersonalModules(d: PersonalDeps): { stop(): void } {
   const { ipc, userData } = d;
   fs.mkdirSync(userData, { recursive: true });
   req('./userStore.cjs').registerUserStore(ipc, userData);
+  // This user's OWN Alpaca trading account (paper and real-money keys kept apart): orders never use the admin's keys.
+  registerUserBroker({ ipc, safe: d.safe, userData, buildRequest: req('./brokers/alpaca.cjs').buildRequest });
 
   // Continuous recorder: <data>/documents/TradeMax/recordings (the desktop app uses Documents\TradeMax\recordings).
   // One recording per page: a second page's rec-open / rec-append never touches another page's file.

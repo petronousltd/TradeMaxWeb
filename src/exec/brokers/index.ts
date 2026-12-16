@@ -4,7 +4,8 @@
  * credentials are saved (see attachBrokerIfConfigured).
  */
 import type { MarketFeed } from '../../feeds/feed';
-import { attachBroker, desktopBrokerTransport } from './attach';
+import { attachBroker, desktopBrokerTransport, userBrokerTransport } from './attach';
+import { IS_WEB } from '../../web/flags';
 import type { BrokerKind, BrokerTransport } from './types';
 import { DERIV_BROKER } from './deriv';
 import { BINANCE_USDM_BROKER } from './binance';
@@ -31,14 +32,19 @@ export function hasCredentials(settings: Record<string, unknown>): boolean {
 export async function attachBrokerIfConfigured(
   feed: MarketFeed,
   feedKind: string,
-  o: { transport?: BrokerTransport; onStatus?: (level: 'info' | 'warn' | 'error', text: string) => void } = {},
+  o: { transport?: BrokerTransport; onStatus?: (level: 'info' | 'warn' | 'error', text: string) => void; web?: boolean } = {},
 ): Promise<string | undefined> {
   const kind = brokerForFeed(feedKind);
-  const transport = o.transport ?? desktopBrokerTransport();
+  // Web version: orders only ever use the signed-in user's OWN account (Alpaca), never the server's shared data keys.
+  const web = o.web ?? IS_WEB;
+  const own = web && kind?.broker === 'alpaca';
+  if (web && !own && !o.transport) return undefined;
+  const transport = o.transport ?? (own ? userBrokerTransport() : desktopBrokerTransport());
   if (!kind || !transport) return undefined;
-  const settings = await transport.settings(kind.broker).catch(() => ({}));
+  const settings: Record<string, unknown> = await transport.settings(kind.broker).catch(() => ({}));
   if (!hasCredentials(settings)) return undefined;
-  return attachBroker(feed, kind, transport, { onStatus: o.onStatus }) ? kind.label : undefined;
+  const label = own ? `${kind.label} (your ${settings.environment === 'live' ? 'REAL-MONEY' : 'paper'} account)` : kind.label;
+  return attachBroker(feed, kind, transport, { onStatus: o.onStatus, ownAccount: own }) ? label : undefined;
 }
 
 export type { BrokerAdapter, BrokerKind, BrokerTransport } from './types';
