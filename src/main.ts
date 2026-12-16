@@ -6,6 +6,7 @@ import './ui/winScope';
 import { mountIndicatorSettings } from './ui/indicatorSettings';
 import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
+import { alpacaRthOnly, setAlpacaRthOnly } from './feeds/alpaca';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
 import { ensureWeltradeSpecs, weltradeSpec } from './feeds/weltrade';
 import { dexPoolName, primeDexPoolPrice } from './feeds/dexPool';
@@ -115,6 +116,21 @@ function isAroundTheClock(kind: string): boolean {
 // API keys for the free keyed feeds: typed by the user, sent only to the vendor's own endpoint by the feed adapter,
 // never logged. Desktop app: stored encrypted with the OS keychain (src/feeds/keyStore.ts → electron/secretVault.cjs);
 // old plain-text localStorage copies are migrated once and wiped.
+// Alpaca stocks: regular hours only (09:30–16:00 New York). A running Alpaca chart restarts to apply it.
+{
+  const rth = document.getElementById('alpacaRth') as HTMLInputElement | null;
+  if (rth) {
+    rth.checked = alpacaRthOnly();
+    rth.addEventListener('change', () => {
+      setAlpacaRthOnly(rth.checked);
+      const stop = document.getElementById('stop') as HTMLButtonElement | null;
+      if ((document.getElementById('feed') as HTMLSelectElement | null)?.value === 'alpaca' && stop && !stop.disabled) {
+        stop.click();
+        document.getElementById('start')?.click();
+      }
+    });
+  }
+}
 function readKeys(): FeedKeys {
   const v = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value.trim() ?? '';
   return { finnhubKey: v('finnhubKey'), alpacaKey: v('alpacaKey'), alpacaSecret: v('alpacaSecret') };

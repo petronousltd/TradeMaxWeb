@@ -134,7 +134,7 @@
             </optgroup>
             <optgroup label="Stocks (free key)">
               <option value="finnhub">Finnhub — US stocks / forex (free API key)</option>
-              <option value="alpaca">Alpaca IEX — US stocks (free key + secret)</option>
+              <option value="alpaca">Alpaca — US stocks (IEX), crypto 24/7, option contracts (free key)</option>
               <option value="oanda">OANDA — forex / CFDs (your v20 token, Tools → Connections)</option>
             </optgroup>
             <optgroup label="TradingView (symbol → free source; webhooks in Tools)">
@@ -181,7 +181,7 @@
         </label>
         <label id="fileWrap" hidden>File <input id="file" type="file" accept=".csv,.txt" /></label>
         <label id="finnhubKeyWrap" hidden title="Finnhub API key. Stored locally, sent only to Finnhub.">Finnhub key <input id="finnhubKey" type="password" autocomplete="off" spellcheck="false" size="14" placeholder="API key" /></label>
-        <label id="alpacaKeyWrap" hidden title="Alpaca paper keys. Stored locally, sent only to Alpaca.">Alpaca <input id="alpacaKey" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="key ID" /> <input id="alpacaSecret" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="secret" /></label>
+        <span id="alpacaKeyWrap" hidden title="Alpaca paper keys. Stored locally, sent only to Alpaca.">Alpaca <input id="alpacaKey" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="key ID" /> <input id="alpacaSecret" type="password" autocomplete="off" spellcheck="false" size="12" placeholder="secret" /> <label title="US stocks / ETFs: show only 09:30–16:00 New York (hides the thin pre-market and after-hours IEX bars). Crypto and options are not affected."><input id="alpacaRth" type="checkbox" /> Regular hours only</label></span>
         </div><div class="rcap">Data feed</div></div>
         <div class="rgroup"><div class="rrow">
         <label>TF

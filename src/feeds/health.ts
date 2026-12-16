@@ -100,7 +100,7 @@ export const FEED_CATALOG: FeedCatalogEntry[] = [
   },
   { kind: 'finnhub', label: 'Finnhub — US stocks / forex (free key)', group: 'stocks', needsKey: 'finnhub', depth: false, notes: 'Trades with volume; side = tick rule (estimate). No depth.', hosts: ['ws.finnhub.io'], checkable: true },
   { kind: 'oanda', label: 'OANDA — forex / CFDs (your v20 token)', group: 'stocks', depth: true, notes: 'v20 pricing polled every second (quotes → estimated prints, side = quote rule) + M1 candle history; trading through the same token. Desktop app.', hosts: [], checkable: false },
-  { kind: 'alpaca', label: 'Alpaca IEX — US stocks (free key)', group: 'stocks', needsKey: 'alpaca', depth: true, notes: 'IEX trades + quotes; side = quote rule; top-of-book only. IEX ≈ 2–3% of US volume.', hosts: ['stream.data.alpaca.markets'], checkable: true },
+  { kind: 'alpaca', label: 'Alpaca — US stocks (IEX), crypto, options (free key)', group: 'stocks', needsKey: 'alpaca', depth: true, notes: 'Stocks: IEX trades + quotes, side = quote rule, top of book, IEX ≈ 2–3% of US volume. Crypto (BTC/USD…): exchange taker side + full book (no key: 2 s REST). Options (OCC symbol): 3 s snapshots.', hosts: ['stream.data.alpaca.markets'], checkable: true },
   {
     kind: 'tradingview',
     label: 'TradingView symbol (→ free Hyperliquid market)',

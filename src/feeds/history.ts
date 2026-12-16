@@ -12,7 +12,7 @@ import { TradingViewPresetFeed } from './tradingview';
 import { BitfinexFeed, bitmexToBase, BitmexFeed, PhemexFeed, WhitebitFeed } from './moreCrypto';
 import { publicFetch } from './publicRest';
 import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
-import { AlpacaIexFeed, alpacaClass, alpacaSymbol } from './alpaca';
+import { AlpacaIexFeed, alpacaClass, alpacaSymbol, isUsRth } from './alpaca';
 import { FinnhubFeed } from './finnhub';
 import { feedKey } from './keyStore';
 import { dexPoolCandles, DexPoolFeed, DEXPOOL_INTERVALS } from './dexPool';
@@ -576,7 +576,9 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     return {
       intervals: Object.keys(ALPACA_TF).map(Number),
       max: 10_000,
-      fetch: (ms, n, s) => alpacaBars(feed.symbol, ms, n, k.key, k.secret, s),
+      // Regular hours only: ask for ~2.5× the bars (IEX bars run 04:00–20:00 ET, 16 h vs 6.5 h) and keep 09:30–16:00.
+      fetch: async (ms, n, s) =>
+        feed.rthOnly && ms < D ? (await alpacaBars(feed.symbol, ms, Math.min(10_000, Math.ceil(n * 2.5)), k.key, k.secret, s)).filter((b) => isUsRth(b.t)).slice(-n) : alpacaBars(feed.symbol, ms, n, k.key, k.secret, s),
     };
   }
   if (feed instanceof FinnhubFeed) {

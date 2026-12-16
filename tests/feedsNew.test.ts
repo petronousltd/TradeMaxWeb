@@ -5,7 +5,7 @@ import { quoteRule, TickRule } from '../src/feeds/sideRules';
 import { DerivFeed, derivRowSize, normalizeDerivSymbol, parseDerivError, parseDerivHistory, parseDerivTick } from '../src/feeds/deriv';
 import { BitstampFeed, normalizeBitstampPair, parseBitstampTrade } from '../src/feeds/bitstamp';
 import { FinnhubFeed, parseFinnhub } from '../src/feeds/finnhub';
-import { AlpacaBook, AlpacaIexFeed, alpacaClass, alpacaSymbol, parseAlpaca, parseRfc3339Ms, QuoteSideClassifier } from '../src/feeds/alpaca';
+import { ALPACA_RTH_KEY, AlpacaBook, AlpacaIexFeed, alpacaClass, alpacaSymbol, isUsRth, parseAlpaca, parseRfc3339Ms, QuoteSideClassifier } from '../src/feeds/alpaca';
 import { alpacaBars } from '../src/feeds/history';
 import { alpacaAssets, clearSymbolCache, fallbackSymbols, fetchSymbols, parseBitstamp, parseDerivActiveSymbols } from '../src/feeds/symbols';
 import { aggressorStats, catalogEntry, checkFeed, FEED_CATALOG, probeHost } from '../src/feeds/health';
@@ -456,6 +456,41 @@ describe('Alpaca crypto and options', () => {
     const ob = await alpacaBars('GLD270115C00340000', 60_000, 2, 'K', 'S', new AbortController().signal, o.f, NOW);
     expect(o.calls[0].url).toMatch(/\/v1beta1\/options\/bars\?symbols=GLD270115C00340000&/);
     expect(ob[0].c).toBe(5.2);
+  });
+
+  it('regular hours: 09:30–16:00 New York on weekdays, across daylight-saving changes', () => {
+    expect(isUsRth(Date.UTC(2026, 11, 16, 14, 30))).toBe(true); // Wed 09:30 EST
+    expect(isUsRth(Date.UTC(2026, 11, 16, 14, 29))).toBe(false); // 09:29
+    expect(isUsRth(Date.UTC(2026, 11, 16, 20, 59))).toBe(true); // 15:59
+    expect(isUsRth(Date.UTC(2026, 11, 16, 21, 0))).toBe(false); // 16:00 close
+    expect(isUsRth(Date.UTC(2026, 6, 15, 13, 30))).toBe(true); // Wed 09:30 EDT (summer)
+    expect(isUsRth(Date.UTC(2026, 6, 15, 20, 0))).toBe(false); // 16:00 EDT
+    expect(isUsRth(Date.UTC(2026, 11, 19, 15, 0))).toBe(false); // Saturday
+  });
+
+  it('regular hours only: the stock stream drops pre-market prints; crypto ignores the setting', () => {
+    useFakeWs();
+    const mem = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => mem.set(k, v), removeItem: (k: string) => mem.delete(k) });
+    localStorage.setItem(ALPACA_RTH_KEY, '1');
+    try {
+      const f = new AlpacaIexFeed('GLD', 'K', 'S');
+      expect(f.rthOnly).toBe(true);
+      expect(new AlpacaIexFeed('BTC/USD', 'K', 'S').rthOnly).toBe(false);
+      const out = collect(f);
+      f.start();
+      const ws = lastWs();
+      ws.open();
+      ws.recv([
+        { T: 't', S: 'GLD', p: 340, s: 10, t: '2026-12-16T13:00:00Z' }, // 08:00 ET — pre-market
+        { T: 't', S: 'GLD', p: 341, s: 10, t: '2026-12-16T15:00:00Z' }, // 10:00 ET
+      ]);
+      expect(out.trades.map((t) => t.price)).toEqual([341]);
+      f.stop();
+    } finally {
+      localStorage.removeItem(ALPACA_RTH_KEY);
+    }
+    expect(new AlpacaIexFeed('GLD', 'K', 'S').rthOnly).toBe(false);
   });
 
   it('asset list: curated without keys; with live keys falls back from paper, adds crypto, drops OTC, popular first', async () => {

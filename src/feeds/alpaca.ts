@@ -136,6 +136,40 @@ export class AlpacaBook {
   }
 }
 
+// ── Regular trading hours (US stocks) ──────────────────────────────────────
+export const ALPACA_RTH_KEY = 'trademax.alpaca.rthOnly';
+/** "Regular hours only" for Alpaca stocks / ETFs (saved on this computer). */
+export function alpacaRthOnly(): boolean {
+  try {
+    return localStorage.getItem(ALPACA_RTH_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+export function setAlpacaRthOnly(on: boolean): void {
+  try {
+    localStorage.setItem(ALPACA_RTH_KEY, on ? '1' : '0');
+  } catch {
+    /* storage off: the toggle lasts for this session only */
+  }
+}
+let nyFmt: Intl.DateTimeFormat | undefined;
+/** True Monday–Friday 09:30 ≤ New York time < 16:00 (DST-aware; exchange holidays have no prints anyway). */
+export function isUsRth(ms: number): boolean {
+  nyFmt ??= new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let wd = '';
+  let h = 0;
+  let m = 0;
+  for (const p of nyFmt.formatToParts(ms)) {
+    if (p.type === 'weekday') wd = p.value;
+    else if (p.type === 'hour') h = Number(p.value);
+    else if (p.type === 'minute') m = Number(p.value);
+  }
+  if (wd === 'Sat' || wd === 'Sun') return false;
+  const mins = h * 60 + m;
+  return mins >= 9 * 60 + 30 && mins < 16 * 60;
+}
+
 const DATA = 'https://data.alpaca.markets';
 const STOCK_WS = 'wss://stream.data.alpaca.markets/v2/iex';
 const CRYPTO_WS = 'wss://stream.data.alpaca.markets/v1beta3/crypto/us';
@@ -145,6 +179,8 @@ export class AlpacaIexFeed extends FeedBase {
   readonly hasDepth = true; // stocks / options: top of book; crypto: full book
   readonly symbol: string;
   readonly assetClass: AlpacaClass;
+  /** Stocks only: drop pre-market / after-hours prints (and bars, in history.ts). */
+  readonly rthOnly: boolean;
   private readonly socket?: ReconnectingSocket;
   private readonly sides = new QuoteSideClassifier();
   private readonly book = new AlpacaBook();
@@ -166,6 +202,7 @@ export class AlpacaIexFeed extends FeedBase {
     super();
     this.symbol = alpacaSymbol(symbol);
     this.assetClass = alpacaClass(this.symbol);
+    this.rthOnly = this.assetClass === 'stock' && alpacaRthOnly();
     this.name = this.assetClass === 'crypto' ? 'Alpaca crypto' : this.assetClass === 'option' ? 'Alpaca options' : 'Alpaca IEX (free key)';
     const hasKeys = !!this.key.trim() && !!this.secret.trim();
     if (this.assetClass === 'stock' || (this.assetClass === 'crypto' && hasKeys)) {
@@ -296,7 +333,7 @@ export class AlpacaIexFeed extends FeedBase {
             this.send(crypto ? { action: 'subscribe', trades: [this.symbol], quotes: [this.symbol], orderbooks: [this.symbol] } : { action: 'subscribe', trades: [this.symbol], quotes: [this.symbol] });
           break;
         case 'subscription':
-          this.emitStatus('live', crypto ? 'Alpaca crypto: every trade (exchange taker side) + full order book' : 'IEX trades + top-of-book quotes · quote-rule side (estimate)');
+          this.emitStatus('live', crypto ? 'Alpaca crypto: every trade (exchange taker side) + full order book' : `IEX trades + top-of-book quotes · quote-rule side (estimate)${this.rthOnly ? ' · regular hours only' : ''}`);
           break;
         case 'error':
           // 401/402 auth, 406 connection limit (free plan allows one), 409 insufficient subscription:
@@ -316,6 +353,7 @@ export class AlpacaIexFeed extends FeedBase {
           break;
         case 'trade':
           if (e.symbol !== this.symbol || !(e.size > 0) || !Number.isFinite(e.price)) break;
+          if (this.rthOnly && !isUsRth(e.ts)) break;
           this.emitTrade({ ts: e.ts, price: e.price, size: e.size, side: e.taker ?? this.sides.classify(e.price) });
           break;
       }
