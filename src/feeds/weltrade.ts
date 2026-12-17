@@ -342,13 +342,18 @@ interface CacheRun {
   bars: WeltradeBar[];
   /** When the newest end was last refreshed (ms). */
   at: number;
+  /** The venue returned nothing before this time: no older history exists (not asked again). */
+  floor?: number;
 }
 const cache = new Map<string, CacheRun>();
 const ckey = (symbol: string, ms: number) => `${symbol}|${ms}`;
 /** Tests: clear the cache. */
 export function resetWeltradeCache(): void {
   cache.clear();
+  olderInflight.clear();
 }
+/** Older-page requests in flight, by symbol × timeframe × `to`: parallel pages asking for the same page share one. */
+const olderInflight = new Map<string, Promise<WeltradeBar[]>>();
 /** Merge bars into a run (sorted, one bar per time; a newer copy of a bar replaces the older one). */
 export function mergeBars(a: readonly WeltradeBar[], b: readonly WeltradeBar[]): WeltradeBar[] {
   const m = new Map<number, WeltradeBar>();
@@ -384,8 +389,24 @@ export async function weltradeOlder(symbol: string, ms: number, n: number, befor
   if (have.length >= n) return have.slice(-n);
   // Ask from the oldest cached candle when the request starts inside the run (keeps the run contiguous).
   const to = run && run.bars.length && before >= run.bars[0].t && before <= run.bars[run.bars.length - 1].t + ms ? run.bars[0].t : before;
-  const got = await fetchHist(symbol, ms, to, n, signal);
-  if (run && to === run.bars[0]?.t) run.bars = mergeBars(got, run.bars);
+  // Known end of the venue's history: nothing older to fetch.
+  if (run?.floor !== undefined && to <= run.floor) return have.slice(-n);
+  // The chart pages several windows back at once; inside the cached run they all become this same request.
+  const fk = `${k}|${to}`;
+  let p = olderInflight.get(fk);
+  if (!p) {
+    p = fetchHist(symbol, ms, to, n, signal).finally(() => olderInflight.delete(fk));
+    olderInflight.set(fk, p);
+  }
+  const got = await p;
+  const cur = cache.get(k);
+  if (cur && to === cur.bars[0]?.t) {
+    // Empty only means "no history" when the window spans more than a weekend / holiday (~4 days).
+    if (!got.some((b) => b.t < to)) {
+      if (n * ms >= 4 * 86_400_000) cur.floor = to;
+    }
+    else cur.bars = mergeBars(got, cur.bars);
+  }
   return mergeBars(got, have)
     .filter((b) => b.t < before)
     .slice(-n);

@@ -61,4 +61,31 @@ describe('Weltrade history cache', () => {
     await weltradeOlder('X', M5, 200, firstT, undefined, a.fn as never);
     expect(a.calls).toHaveLength(2);
   });
+
+  it('parallel pages asking for the same older page share one request', async () => {
+    const now = 5000 * M5;
+    const a = api(now);
+    await weltradeLatest('P', M5, 500, undefined, a.fn as never, now);
+    const firstT = now - 499 * M5;
+    // Pages whose tops sit inside the cached run all become the request "older than the oldest cached candle".
+    await Promise.all([weltradeOlder('P', M5, 2000, firstT + 10 * M5, undefined, a.fn as never), weltradeOlder('P', M5, 2000, firstT + 20 * M5, undefined, a.fn as never)]);
+    expect(a.calls).toHaveLength(2);
+  });
+
+  it('an empty page marks the end of the history: not requested again', async () => {
+    const now = 3000 * M5;
+    // History starts at 2501 × M5 (the first load already holds all of it).
+    const calls: number[] = [];
+    const fn = async (_s: string, ms: number, to: number, limit: number) => {
+      calls.push(to);
+      const out: WeltradeBar[] = [];
+      for (let t = Math.floor(Math.min(to - 1, now) / ms) * ms; t >= Math.max(2501 * M5, to - limit * ms); t -= ms) out.unshift(bar(t, t / ms));
+      return out;
+    };
+    await weltradeLatest('E', M5, 500, undefined, fn as never, now);
+    const firstT = 2501 * M5;
+    expect(await weltradeOlder('E', M5, 2000, firstT, undefined, fn as never)).toHaveLength(0);
+    expect(await weltradeOlder('E', M5, 2000, firstT, undefined, fn as never)).toHaveLength(0);
+    expect(calls).toHaveLength(2);
+  });
 });

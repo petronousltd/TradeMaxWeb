@@ -61,6 +61,9 @@ export function setChartEmpty(canvas: HTMLCanvasElement, kind: EmptyKind, detail
   if (!el) {
     el = document.createElement('div');
     el.className = 'ces';
+    // Its own pulsing dot is the loading cue: the app-wide busy ring (loadingFx) would become a grid item before the
+    // card and push it below the centre, and add a second spinner.
+    el.dataset.busyFx = 'off';
     const host = canvas.parentElement;
     if (!host) return;
     if (getComputedStyle(host).position === 'static') host.style.position = 'relative';

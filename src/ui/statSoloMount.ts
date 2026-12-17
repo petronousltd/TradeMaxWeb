@@ -10,6 +10,10 @@
 import type { OrderflowApp } from '../app';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { fetchHistoryBars, hasHistory } from '../feeds/history';
+import type { ExpBar } from '../indicators/expansion';
+import { alignOf, htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
+import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
 import { SOLO_DEFAULTS, analyzeSolo, type SoloBar, type SoloParams, type SoloResult, type SoloStats } from '../indicators/statSolo';
 
 const KEY = 'trademax.statSolo.v1';
@@ -20,14 +24,20 @@ const GOLD = '#f5b301';
 interface Ui {
   p: Partial<SoloParams>;
   onChart: boolean;
+  /** 1D / 4H / 1H swing levels on the chart. */
+  htfLevels: boolean;
+  /** Hide live setups against the higher-timeframe bias. */
+  htfOnly: boolean;
+  /** View: 'mtf' = with the top-down MTF context, 'classic' = the original single-asset statistics only. */
+  view: 'mtf' | 'classic';
 }
 
 function load(): Ui {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Ui> | null;
-    return { p: v?.p && typeof v.p === 'object' ? v.p : {}, onChart: v?.onChart === true };
+    return { p: v?.p && typeof v.p === 'object' ? v.p : {}, onChart: v?.onChart === true, htfLevels: v?.htfLevels === true, htfOnly: v?.htfOnly === true, view: v?.view === 'classic' ? 'classic' : 'mtf' };
   } catch {
-    return { p: {}, onChart: false };
+    return { p: {}, onChart: false, htfLevels: false, htfOnly: false, view: 'mtf' };
   }
 }
 
@@ -61,6 +71,27 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   let approx = false;
   let hasBook = false;
   let note = '';
+  let htf: HtfContext | undefined;
+  let split: Record<Align, AlignStats> | undefined;
+  let biasTfs: string[] = [];
+  /** Daily candles from the venue (the chart's own bars rarely cover 30+ days): refreshed every 30 min. */
+  let d1: { key: string; at: number; bars: ExpBar[]; busy: boolean } = { key: '', at: 0, bars: [], busy: false };
+  const loadDaily = () => {
+    const feed = app.feed;
+    const grid = app.grid;
+    if (!feed || !grid || !hasHistory(feed) || d1.busy) return;
+    const key = `${feed.feedKind}|${feed.symbol}`;
+    if (key === d1.key && Date.now() - d1.at < 30 * 60_000) return;
+    d1 = { key, at: Date.now(), bars: key === d1.key ? d1.bars : [], busy: true };
+    void fetchHistoryBars(feed, 86_400_000, grid, 150)
+      .then((h) => {
+        if (app.feed !== feed) return;
+        d1.bars = h.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
+        compute(true);
+      })
+      .catch(() => undefined)
+      .finally(() => (d1.busy = false));
+  };
 
   const dp = () => {
     const x = res?.last.price ?? 1;
@@ -99,6 +130,19 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     const book = bookLevels();
     hasBook = !!book;
     res = bars.length ? analyzeSolo(bars, S.p, book) : undefined;
+    // Top-down context of the same market: its own bars resampled to 4H / 1H / 15m / 5m, plus venue daily candles.
+    if (S.view === 'mtf') loadDaily();
+    if (res && S.view === 'mtf') {
+      const exp: ExpBar[] = bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }));
+      const extra = d1.key === `${app.feed?.feedKind}|${app.feed?.symbol}` && d1.bars.length ? { '1D': d1.bars } : {};
+      htf = htfReads(exp, tf, extra);
+      const b = htfBiasAt(exp, tf, extra);
+      biasTfs = b.tfs;
+      split = splitByBias(
+        res.trades.map((t) => ({ t: t.t + tf, side: t.side, net: t.netBps })),
+        b.at,
+      );
+    } else htf = split = undefined;
     note = !app.feed ? 'Start a feed on the chart first: Stat Solo reads the chart’s own market.' : !res ? `Needs at least ${Math.max(60, P().N + 10)} closed bars on the chart (has ${bars.length}). Load more history or wait.` : '';
     render();
     if (S.onChart) app.dirty = true;
@@ -115,6 +159,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     const tfL = tf >= 3_600_000 ? `${tf / 3_600_000}h` : tf >= 60_000 ? `${tf / 60_000}m` : `${Math.round(tf / 1000)}s`;
     let h = `<div class="ss-win"><div class="ss-row"><b>${esc(sym)}</b> · ${tfL} · ${bars.length >= 5000 ? "last " : ""}${bars.length.toLocaleString()} closed bars · ${esc(app.feed?.name ?? 'no feed')}
       <label title="Draw fair price, fade zone, stop pools, absorption, past signals and the live setup on the main chart"><input type="checkbox" data-k="onChart"${S.onChart ? ' checked' : ''}> Draw on chart</label>
+      <select data-k="view" title="Classic = the original single-asset statistics. + Top-down MTF = also the 1D → 5m read, the bias split of the record and the 1D / 4H / 1H swing levels."><option value="mtf"${S.view === 'mtf' ? ' selected' : ''}>View: + Top-down MTF</option><option value="classic"${S.view === 'classic' ? ' selected' : ''}>View: Classic</option></select>
       <button data-act="refresh" title="Recompute now">↻</button></div>`;
     if (note || !res) return `${h}<div class="ss-note">${esc(note || 'Loading…')}</div></div>`;
     const r = res;
@@ -132,7 +177,10 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     const open = r.pools.filter((q) => q.sweptAt === undefined);
     const above = open.filter((q) => q.price > lp).sort((a, b) => a.price - b.price);
     const below = open.filter((q) => q.price < lp).sort((a, b) => b.price - a.price);
-    if (r.signal) {
+    const against = !!(r.signal && htf && alignOf(htf.td.bias, r.signal.side) === 'against');
+    if (r.signal && against && S.htfOnly)
+      h += `<div class="ss-plan"><div class="ss-pt">${r.signal.side > 0 ? 'BUY' : 'SELL'} ${r.signal.kind} skipped: against the ${htf!.td.bias} higher-timeframe bias</div><div class="ss-mut">Untick “Only setups with the bias” to see it.</div></div>`;
+    else if (r.signal) {
       const s = r.signal;
       const long = s.side > 0;
       const rr = Math.abs(s.target1 - s.entry) / Math.max(1e-12, Math.abs(s.entry - s.stop));
@@ -148,6 +196,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
         <div class="ss-mut">A trap fires when a pool is swept and the bar closes back inside it; a fade fires when z crosses ±${p.entryZ} outside a trend.</div></div>`;
     }
 
+    if (htf) h += htfCardHtml({ ctx: htf, split, biasTfs, side: r.signal?.side, unit: 'bp', fmt: px, levelsKey: 'htfLevels', levelsOn: S.htfLevels, onlyKey: 'htfOnly', onlyOn: S.htfOnly, title: '1D → 5m' });
     // Levels.
     const rows: Array<[string, number | undefined, string]> = [
       ['Fair price (Kalman)', r.last.fair, 'Where price returns to after a stretch'],
@@ -161,6 +210,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     for (const q of above.slice(0, 3)) rows.push([`Buy-side pool ×${q.touches}`, q.price, 'Stops above equal highs: price is drawn to it, then often reverses']);
     for (const q of below.slice(0, 3)) rows.push([`Sell-side pool ×${q.touches}`, q.price, 'Stops below equal lows']);
     for (const a of r.absorption.slice(-4).reverse()) rows.push([`Absorption · ${a.defender} defended`, a.price, `${new Date(a.t).toLocaleString()} · heavy volume, small range`]);
+    for (const l of htf?.levels ?? []) rows.push([`${l.tf} swing ${l.kind}`, l.price, 'Higher-timeframe swing: liquidity rests beyond it; a target or invalidation']);
     for (const w of r.walls.slice(0, 4)) rows.push([`Book wall · ${w.side} ×${w.mult.toFixed(1)}`, w.price, 'Live resting size vs the book median']);
     h += `<table class="ss-t"><thead><tr><th>Level</th><th>Price</th><th>Distance</th><th class="ss-wide">What it is</th></tr></thead><tbody>${rows
       .filter(([, v]) => v !== undefined && Number.isFinite(v))
@@ -197,6 +247,20 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     const el = e.target as HTMLInputElement;
     const k = el.dataset.k;
     if (!k) return;
+    if (k === 'view') {
+      S.view = (el as unknown as HTMLSelectElement).value === 'classic' ? 'classic' : 'mtf';
+      save();
+      app.dirty = true;
+      compute(true);
+      return;
+    }
+    if (k === 'htfLevels' || k === 'htfOnly') {
+      S[k] = el.checked;
+      save();
+      app.dirty = true;
+      render();
+      return;
+    }
     if (k === 'onChart') {
       S.onChart = el.checked;
       save();
@@ -220,7 +284,8 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   };
 
   const st = document.createElement('style');
-  st.textContent = `.ss-win{font-size:12px;display:flex;flex-direction:column;gap:6px;padding:2px}
+  st.textContent = `${HTF_CSS}
+.ss-win{font-size:12px;display:flex;flex-direction:column;gap:6px;padding:2px}
 .ss-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .ss-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:4px}
 .ss-k{background:rgba(255,255,255,.04);border-radius:5px;padding:4px 7px}.ss-kl{font-size:10px;color:var(--muted,#8a93a6)}.ss-kv{font-weight:600}
@@ -260,7 +325,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   document.addEventListener('trademax:stat-solo-open', open);
   // Bar closes, symbol and feed changes: checked every 2 s while the window or the chart drawing is on.
   setInterval(() => {
-    if (bodies.size || S.onChart) compute();
+    if (bodies.size || S.onChart || (S.view === 'mtf' && S.htfLevels)) compute();
   }, 2000);
 
   // Ribbon button on the Indicators tab (present anywhere counts: the ribbon fit may move it into ⋯ More).
@@ -422,6 +487,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   const prevO = chart.overlay;
   chart.overlay = (g, tr) => {
     prevO?.(g, tr);
+    if (S.view === 'mtf' && S.htfLevels && htf && res) drawHtfLevels(g, tr, htf.levels, (v) => px(v));
     if (S.onChart && res && !tr.priceBased) drawOnChart(g, tr, res);
   };
   registerChartLayer('stat-solo', {

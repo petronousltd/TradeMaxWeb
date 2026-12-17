@@ -16,6 +16,9 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { weltradePausedUntil, weltradeQueued } from '../feeds/weltrade';
 import { autoRowSize, createFeed, normalizeSymbol } from '../feeds/registry';
 import { prep } from './optionsCharts';
+import type { ExpBar } from '../indicators/expansion';
+import { htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
+import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
 import { orbit, surfaceChart } from './surface3d';
 import {
   RALLY_DEFAULTS,
@@ -104,6 +107,10 @@ interface Ui {
   /** Rally catcher (few entries, at the start of a move) or pair reversion (every big one-bar gap). */
   mode: 'rally' | 'revert';
   rally: RallyParams;
+  /** Target leg's 1D / 4H / 1H swing levels on the chart (when the chart shows the target leg). */
+  htfLevels: boolean;
+  /** View: 'mtf' = with the target leg's top-down MTF context, 'classic' = the original Stat Arb only. */
+  view: 'mtf' | 'classic';
 }
 const DEF: Ui = {
   ctx: 'indicators',
@@ -118,6 +125,8 @@ const DEF: Ui = {
   alerts: true,
   mode: 'rally',
   rally: { ...RALLY_DEFAULTS },
+  htfLevels: false,
+  view: 'mtf',
 };
 function load(): Ui {
   try {
@@ -310,6 +319,44 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
   let error = '';
   let ac: AbortController | undefined;
   let lastAlerted = 0;
+  /** Top-down context of the target leg (its bars resampled + venue daily candles) and the record split by its bias. */
+  let htf: HtfContext | undefined;
+  let htfSplit: Record<Align, AlignStats> | undefined;
+  let htfTfs: string[] = [];
+  let d1: { key: string; at: number; bars: ExpBar[]; busy: boolean } = { key: '', at: 0, bars: [], busy: false };
+  const htfUpdate = (d: Loaded, r: Result) => {
+    const kind = kindOf(d.source);
+    const sym = d.syms[0];
+    const key = `${kind}|${sym}`;
+    if (!d1.busy && (d1.key !== key || Date.now() - d1.at > 30 * 60_000)) {
+      d1 = { key, at: Date.now(), bars: d1.key === key ? d1.bars : [], busy: true };
+      void fetchSym(kind, sym, 86_400_000, 150, new AbortController().signal)
+        .then((x) => {
+          d1.bars = x.bars.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: 0 }));
+          if (data === d && x.bars.length) compute();
+        })
+        .catch(() => undefined)
+        .finally(() => (d1.busy = false));
+    }
+    const exp: ExpBar[] = d.y.map((b) => ({ t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: 0 }));
+    const extra = d1.key === key && d1.bars.length ? { '1D': d1.bars } : {};
+    htf = htfReads(exp, S.tf, extra);
+    const b = htfBiasAt(exp, S.tf, extra);
+    htfTfs = b.tfs;
+    const tr =
+      S.mode === 'rally'
+        ? r.ral.filter((e) => e.kind !== 'trap' && e.pnlBp !== undefined).map((e) => ({ t: e.t + S.tf, side: e.side, net: e.pnlBp! }))
+        : r.trades.map((t) => ({ t: t.t + S.tf, side: t.side, net: t.net }));
+    htfSplit = splitByBias(tr, b.at);
+  };
+  /** The chart shows the target leg (so its levels can be drawn there). */
+  const chartIsTarget = (d: Loaded) => {
+    const clean = (x: string) => x.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cs = clean(app.feed?.symbol ?? '');
+    const t = clean(d.syms[0]);
+    const nm = clean(d.names[0]);
+    return !!cs && (cs === t || cs.startsWith(t) || t.startsWith(cs) || (nm.length >= 2 && cs.includes(nm)));
+  };
 
   /** " · 12 s · …" for the loading line: Weltrade paces history ~2 s per request and pauses minutes on a rate limit. */
   const busyDetail = () => {
@@ -552,6 +599,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       hours: byHour(trades),
       p,
     };
+    if (S.view === 'mtf') htfUpdate(d, res);
+    else htf = htfSplit = undefined;
     alertNew(d, res);
     app.dirty = true;
     render();
@@ -637,7 +686,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       ${sel('bars', S.bars, [[1500, '1,500 bars'], [3000, '3,000 bars'], [5000, '5,000 bars']])}
       <button data-act="reload">↻ Load</button>
       <button data-act="solo" title="Stat Solo: the same statistics on the chart's own market, no second leg (fair price, stretch, regime, stop pools, absorption, traps).">◎ Single asset</button>
-      ${sel('mode', S.mode, [['rally', 'Mode: Rally catcher (few, early)'], ['revert', 'Mode: Pair reversion (every gap)']])}</div>`;
+      ${sel('mode', S.mode, [['rally', 'Mode: Rally catcher (few, early)'], ['revert', 'Mode: Pair reversion (every gap)']])}
+      ${sel('view', S.view, [['mtf', 'View: + Top-down MTF'], ['classic', 'View: Classic']])}</div>`;
     if (S.pair === CUSTOM_ID) h += `<div class="sa-row">Feed <input type="text" data-k="ckind" value="${esc(S.custom.kind)}" style="width:90px"> Symbols (target first) <input type="text" data-k="csyms" value="${esc(S.custom.syms)}" style="width:220px"></div>`;
     if (pair.note) h += `<div class="sa-note">${esc(pair.note)}</div>`;
     h += `<details class="sa-set"><summary>Model and costs</summary><div class="sa-grid">
@@ -697,6 +747,12 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     h += `<div class="sa-charts"><canvas data-cv="gap" height="150"></canvas><canvas data-cv="hist" height="150"></canvas><canvas data-cv="cloud" height="150"></canvas><canvas data-cv="eq" height="150"></canvas></div>`;
     h += `<div class="sa-h">3-D</div><div class="sa-3d"><canvas data-cv="c3"></canvas>${surf ? '<canvas data-cv="s3"></canvas>' : '<div class="sa-note">P&amp;L surface: computing…</div>'}</div>`;
     if (S.mode !== 'rally') h += planCard(d, r);
+    if (htf && S.view === 'mtf') {
+      const liveSide = last?.signal || (S.mode === 'rally' ? r.ral.find((e) => e.kind !== 'trap' && e.t === last?.t)?.side : undefined) || undefined;
+      const tfName = S.tf >= 3_600_000 ? '1H' : S.tf >= 900_000 ? '15m' : '5m';
+      h += htfCardHtml({ ctx: htf, split: htfSplit, biasTfs: htfTfs, side: liveSide, unit: S.mode === 'rally' ? 'bp' : 'USD', fmt: (v) => (v === undefined || !Number.isFinite(v) ? '—' : v.toPrecision(6)), levelsKey: 'htfLevels', levelsOn: S.htfLevels, title: d.names[0] + ' · 1D → ' + tfName });
+      if (S.htfLevels && !chartIsTarget(d)) h += '<div class="sa-note">Swing levels are drawn when the chart shows ' + esc(d.names[0]) + '.</div>';
+    }
     // Research panel.
     const c = r.coint;
     h += `<div class="sa-h">PAIR DIAGNOSTICS</div><div class="sa-kpis">
@@ -1191,6 +1247,16 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     } else if (k === 'ckind') S.custom.kind = String(v).trim();
     else if (k === 'csyms') S.custom.syms = String(v);
     else if (k === 'alerts') S.alerts = Boolean(v);
+    else if (k === 'view') {
+      S.view = v === 'classic' ? 'classic' : 'mtf';
+      app.dirty = true;
+    } else if (k === 'htfLevels') {
+      S.htfLevels = Boolean(v);
+      app.dirty = true;
+      save();
+      render();
+      return;
+    }
     else if (k === 'mode') {
       S.mode = v === 'revert' ? 'revert' : 'rally';
       app.dirty = true;
@@ -1290,7 +1356,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
 .sa-plan-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 12px}
 .sa-plan-c{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:11px}
 .sa-on{border-color:${UP}!important;color:${UP}}
-.sa-up{color:${UP}}.sa-dn{color:${DN}}.sa-mut{color:var(--muted,#8a93a6)}`;
+.sa-up{color:${UP}}.sa-dn{color:${DN}}.sa-mut{color:var(--muted,#8a93a6)}
+${HTF_CSS}`;
     document.head.append(st);
   }
 
@@ -1353,6 +1420,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const prevO = chart.overlay;
     chart.overlay = (g, tr) => {
       prevO?.(g, tr);
+      if (S.view === 'mtf' && S.htfLevels && htf && data && chartIsTarget(data)) drawHtfLevels(g, tr, htf.levels, (v) => v.toPrecision(6));
       if (S.onChart && !tr.priceBased) drawOnChart(g, tr);
     };
     registerChartLayer('stat-arb', {
