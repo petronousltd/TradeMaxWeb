@@ -1077,3 +1077,191 @@ export function robustness(trades: readonly SaTrade[], trials = 1, seed = 1): Sa
     months: mv.length,
   };
 }
+
+// ── Rally catcher: few entries, at the start of a move (the pair's leader says it is coming) ────────────────
+//
+// Reversion mode takes every big one-bar gap. Rally mode instead looks at the last `look` bars together:
+//   move = Σ target return, lead = Σ fair return (what the hedge legs say the target should have done).
+// Each side is measured against its own normal range (P(pct) of its earlier |look-bar| sums), because the leader-
+// implied move is usually much smaller in bp than the target's own (gold moves more than DXY explains):
+//   EARLY    the leader made a big move and the target has done under `lagShare` of a big move its own way (or went
+//            the other way): enter with the leader before the target's rally starts.
+//   BREAKOUT the target made a big move and the leader agrees (same way, ≥ `confirmShare` of a big leader move).
+//   TRAP     the target made a big move and the leader does not back it (under ¼ of a big leader move, or the other
+//            way): a rally the pair does not back. No entry; flagged so you do not chase it.
+//   FAILED   an entered rally that hit its stop within `trapBars` bars, or before it ran half a big move: a trap,
+//            after the fact.
+// One rally at a time and a cooldown after each, so a move gives one entry, not one per bar. Walk-forward: the
+// percentile uses only earlier bars; entries fill at the next bar's open.
+
+export interface RallyParams {
+  /** Bars summed for a move. */
+  look: number;
+  /** Big-move percentile of the window's |look-bar move|. */
+  pct: number;
+  /** Window of earlier look-bar moves for the percentile. */
+  window: number;
+  /** EARLY: the target has moved under this share of a big target move (its own way). */
+  lagShare: number;
+  /** BREAKOUT: the leader moved at least this share of a big leader move, the same way. */
+  confirmShare: number;
+  /** Exit when price gives back this share of the best run (after it ran ≥ one big move). */
+  giveBack: number;
+  /** Exit after this many bars at most. */
+  maxHold: number;
+  /** A stop inside this many bars (or before running half a big move) marks the rally FAILED (a trap). */
+  trapBars: number;
+  /** Bars to wait after an exit or a trap before the next event. */
+  cooldown: number;
+}
+
+export const RALLY_DEFAULTS: RallyParams = { look: 6, pct: 0.95, window: 400, lagShare: 0.35, confirmShare: 0.5, giveBack: 0.5, maxHold: 48, trapBars: 3, cooldown: 6 };
+
+export interface RallyEvent {
+  kind: 'early' | 'breakout' | 'trap';
+  /** Bar index (aligned bars) and time of the signal bar; entries fill at the next open. */
+  i: number;
+  t: number;
+  side: 1 | -1;
+  /** bp over the look bars: the target's move, the leader-implied move, and each one's big-move threshold. */
+  move: number;
+  lead: number;
+  thr: number;
+  thrLead: number;
+  entry?: number;
+  stop?: number;
+  exitI?: number;
+  exitT?: number;
+  exit?: number;
+  why?: 'giveBack' | 'stop' | 'max' | 'open';
+  /** Result in bp of the target (after `costBp` round trip), when entered and closed. */
+  pnlBp?: number;
+  failed?: boolean;
+}
+
+export function rallies(y: readonly SBar[], pts: readonly SaPoint[], rp: RallyParams = RALLY_DEFAULTS, costBp = 0): RallyEvent[] {
+  const out: RallyEvent[] = [];
+  const K = Math.max(1, Math.floor(rp.look));
+  const hist: number[] = [];
+  const histL: number[] = [];
+  let busyUntil = -1;
+  for (let j = K - 1; j < pts.length; j++) {
+    // A look-bar block must be contiguous bars (no session gap inside).
+    const first = pts[j - K + 1];
+    const cur = pts[j];
+    const contiguous = cur.i - first.i === K - 1;
+    let move = 0;
+    let lead = 0;
+    for (let k = j - K + 1; k <= j; k++) {
+      move += pts[k].ry;
+      lead += pts[k].fair;
+    }
+    const ready = hist.length >= Math.min(rp.window, 60);
+    const w = ready ? hist.slice(-rp.window).sort((a, b) => a - b) : undefined;
+    const wl = ready ? histL.slice(-rp.window).sort((a, b) => a - b) : undefined;
+    if (contiguous) {
+      hist.push(Math.abs(move));
+      histL.push(Math.abs(lead));
+    }
+    if (!w || !wl || !contiguous || cur.i <= busyUntil || cur.i + 1 >= y.length) continue;
+    const thr = percentileLinear(w, rp.pct);
+    const thrLead = percentileLinear(wl, rp.pct);
+    if (!(thr > 0) || !(thrLead > 0)) continue;
+    // In units of a big move: 1 = as big as the P(pct) move.
+    const m = move / thr;
+    const l = lead / thrLead;
+    let kind: RallyEvent['kind'] | undefined;
+    let side: 1 | -1 = 1;
+    if (Math.abs(l) >= 1 && (m * l <= 0 || Math.abs(m) < rp.lagShare)) {
+      kind = 'early';
+      side = l > 0 ? 1 : -1;
+    } else if (Math.abs(m) >= 1) {
+      if (m * l > 0 && Math.abs(l) >= rp.confirmShare) kind = 'breakout';
+      else if (m * l <= 0 || Math.abs(l) < 0.25) kind = 'trap';
+      side = m > 0 ? 1 : -1;
+    }
+    if (!kind) continue;
+    const ev: RallyEvent = { kind, i: cur.i, t: cur.t, side, move, lead, thr, thrLead };
+    out.push(ev);
+    if (kind === 'trap') {
+      // Wait until the spike has left the look-bar window, so one spike is one trap.
+      busyUntil = cur.i + K + rp.cooldown;
+      continue;
+    }
+    // Enter at the next open; stop beyond the look-bar block's extreme against the trade, kept between ¾ and 2 big
+    // moves from the entry (a flat block would put it inside one bar's noise, a wild one too far away).
+    const e = cur.i + 1;
+    const entry = y[e].o;
+    let ext = side > 0 ? Infinity : -Infinity;
+    for (let k = first.i; k <= cur.i; k++) ext = side > 0 ? Math.min(ext, y[k].l) : Math.max(ext, y[k].h);
+    const dist = Math.min(2 * thr, Math.max(0.75 * thr, side * bp(entry, ext)));
+    const stop = entry * Math.exp((-side * dist) / 1e4);
+    ev.entry = entry;
+    ev.stop = stop;
+    let best = 0;
+    let k = e;
+    let why: RallyEvent['why'] = 'open';
+    let exit = y[y.length - 1].c;
+    for (; k < y.length; k++) {
+      const b = y[k];
+      if (side > 0 ? b.l <= stop : b.h >= stop) {
+        why = 'stop';
+        exit = side > 0 ? Math.min(stop, b.o) : Math.max(stop, b.o);
+        break;
+      }
+      const run = side * bp(side > 0 ? b.h : b.l, entry);
+      best = Math.max(best, run);
+      const nowRun = side * bp(b.c, entry);
+      if (best >= thr && nowRun <= best * (1 - rp.giveBack)) {
+        why = 'giveBack';
+        exit = b.c;
+        break;
+      }
+      if (k - e + 1 >= rp.maxHold) {
+        why = 'max';
+        exit = b.c;
+        break;
+      }
+    }
+    if (why === 'open') {
+      ev.why = 'open';
+      busyUntil = y.length;
+      continue;
+    }
+    const xi = Math.min(k, y.length - 1);
+    ev.exitI = xi;
+    ev.exitT = y[xi].t;
+    ev.exit = exit;
+    ev.why = why;
+    ev.pnlBp = side * bp(exit, entry) - costBp;
+    ev.failed = why === 'stop' && (xi - e < rp.trapBars || best < 0.5 * thr);
+    busyUntil = xi + rp.cooldown;
+  }
+  return out;
+}
+
+export interface RallyStats {
+  n: number;
+  win: number;
+  avgBp: number;
+  netBp: number;
+  traps: number;
+  failed: number;
+  early: number;
+  breakout: number;
+}
+
+export function rallyStats(ev: readonly RallyEvent[]): RallyStats {
+  const done = ev.filter((e) => e.pnlBp !== undefined);
+  const net = done.reduce((a, e) => a + e.pnlBp!, 0);
+  return {
+    n: done.length,
+    win: done.length ? done.filter((e) => e.pnlBp! > 0).length / done.length : NaN,
+    avgBp: done.length ? net / done.length : NaN,
+    netBp: net,
+    traps: ev.filter((e) => e.kind === 'trap').length,
+    failed: done.filter((e) => e.failed).length,
+    early: ev.filter((e) => e.kind === 'early').length,
+    breakout: ev.filter((e) => e.kind === 'breakout').length,
+  };
+}

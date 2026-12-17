@@ -13,10 +13,12 @@ import { registerChartLayer } from './chartLayers';
 import { PriceGrid, type FootprintBar } from '../core/types';
 import { futuresRoot } from '../feeds/futuresSpecs';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
+import { weltradePausedUntil, weltradeQueued } from '../feeds/weltrade';
 import { autoRowSize, createFeed, normalizeSymbol } from '../feeds/registry';
 import { prep } from './optionsCharts';
 import { orbit, surfaceChart } from './surface3d';
 import {
+  RALLY_DEFAULTS,
   SA_DEFAULTS,
   SA_PAIRS,
   alignSeries,
@@ -26,11 +28,17 @@ import {
   engleGranger,
   entryAlert,
   halfLife,
+  percentileLinear,
+  rallies,
+  rallyStats,
   robustness,
   saStats,
   statArbPine,
   swapRoot,
   varianceRatio,
+  type RallyEvent,
+  type RallyParams,
+  type RallyStats,
   type SBar,
   type SaPair,
   type SaParams,
@@ -93,6 +101,9 @@ interface Ui {
   /** Draw entries, exits and traps on the main chart. */
   onChart: boolean;
   alerts: boolean;
+  /** Rally catcher (few entries, at the start of a move) or pair reversion (every big one-bar gap). */
+  mode: 'rally' | 'revert';
+  rally: RallyParams;
 }
 const DEF: Ui = {
   ctx: 'indicators',
@@ -105,13 +116,15 @@ const DEF: Ui = {
   paperSince: 0,
   onChart: false,
   alerts: true,
+  mode: 'rally',
+  rally: { ...RALLY_DEFAULTS },
 };
 function load(): Ui {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Ui>;
-    return { ...DEF, ...raw, p: { ...DEF.p, ...(raw.p ?? {}) }, custom: { ...DEF.custom, ...(raw.custom ?? {}) } };
+    return { ...DEF, ...raw, p: { ...DEF.p, ...(raw.p ?? {}) }, custom: { ...DEF.custom, ...(raw.custom ?? {}) }, rally: { ...DEF.rally, ...(raw.rally ?? {}) } };
   } catch {
-    return { ...DEF, p: { ...DEF.p } };
+    return { ...DEF, p: { ...DEF.p }, rally: { ...DEF.rally } };
   }
 }
 
@@ -150,6 +163,10 @@ interface Result {
   vr: ReturnType<typeof varianceRatio>;
   hours: ReturnType<typeof byHour>;
   p: SaParams;
+  /** Rally catcher events and stats on the same points; costBp = the target leg's round-trip cost. */
+  ral: RallyEvent[];
+  rst: RallyStats;
+  costBp: number;
 }
 interface Variant {
   label: string;
@@ -283,10 +300,37 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
   const redraw3d: Array<() => void> = [];
   const camS = { yaw: -0.65, pitch: 0.55 };
   let busy = '';
+  /** When the current load started and which venue it waits on (the status line shows elapsed time and queue state). */
+  let busySince = 0;
+  let busyKind = '';
+  /** Loader progress: requests (legs) done of the planned total. */
+  let busyStep = 0;
+  let busyTotal = 1;
+  let busyTimer: ReturnType<typeof setInterval> | undefined;
   let error = '';
   let ac: AbortController | undefined;
   let lastAlerted = 0;
 
+  /** " · 12 s · …" for the loading line: Weltrade paces history ~2 s per request and pauses minutes on a rate limit. */
+  const busyDetail = () => {
+    const sec = Math.round((Date.now() - busySince) / 1000);
+    let t = sec >= 3 ? ` · ${sec} s` : '';
+    if (busyKind === 'weltrade') {
+      const wait = Math.ceil((weltradePausedUntil() - Date.now()) / 1000);
+      const q = weltradeQueued();
+      if (wait > 0) t += ` · Weltrade rate limit: resumes in ${wait >= 60 ? `${Math.floor(wait / 60)} min ${wait % 60} s` : `${wait} s`} (automatic)`;
+      else if (q > 0) t += ` · ${q} Weltrade request${q > 1 ? 's' : ''} queued (~2 s each, shared with the chart and scanners)`;
+    }
+    return t;
+  };
+  /** The animated loader: text, progress (the current leg counts half done) and amber while rate-limited. */
+  const paintBusy = (el: HTMLElement) => {
+    const t = el.querySelector<HTMLElement>('.sa-load-t');
+    if (t) t.textContent = `${busy}${busyDetail()}`;
+    const bar = el.querySelector<HTMLElement>('.sa-load-bar > i');
+    if (bar) bar.style.width = `${Math.round(Math.min(0.97, (busyStep + 0.5) / Math.max(1, busyTotal)) * 100)}%`;
+    el.classList.toggle('sa-load-wait', busyKind === 'weltrade' && weltradePausedUntil() > Date.now());
+  };
   const pairList = () => pairsFor(S.ctx);
   const customPair = (): SaPair => {
     const syms = S.custom.syms
@@ -324,7 +368,25 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const order = S.src >= 0 && pair.sources[S.src] ? [pair.sources[S.src]] : pair.sources;
     const need = S.p.N + 60;
     busy = 'Loading…';
+    busySince = Date.now();
+    busyKind = '';
+    busyStep = 0;
+    busyTotal = 1;
     error = '';
+    // Refresh only the status line every second while loading (elapsed time, Weltrade queue / rate-limit pause):
+    // a full render would reset an open select or a half-typed setting.
+    if (busyTimer) clearInterval(busyTimer);
+    busyTimer = setInterval(() => {
+      if (!busy || ac !== a) {
+        clearInterval(busyTimer);
+        busyTimer = undefined;
+        return;
+      }
+      for (const b of bodies) {
+        const el = b.querySelector<HTMLElement>('[data-sa-busy]');
+        if (el) paintBusy(el);
+      }
+    }, 1000);
     render();
     void (async () => {
       const tried: string[] = [];
@@ -336,11 +398,15 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
             tried.push(`${src.label}: the chart is not on a futures feed`);
             continue;
           }
-          busy = `Loading ${src.label}…`;
-          render();
+          busyKind = kind;
+          busyStep = 0;
+          busyTotal = syms.length * (S.tf > 60_000 ? 2 : 1);
           const legs: Array<{ bars: SBar[]; approx: boolean; vol: boolean } | undefined> = [];
-          for (const s of syms) {
+          for (const [li, s] of syms.entries()) {
             if (a.signal.aborted) return;
+            busy = `Loading ${src.label} · ${pair.names[li] ?? s} (${li + 1}/${syms.length})…`;
+            busyStep = li;
+            render();
             const r = await fetchSym(kind, s, S.tf, S.bars, a.signal);
             legs.push(r.bars.length >= need ? r : undefined);
           }
@@ -366,8 +432,12 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
             render();
             const n = Math.min(5000, Math.ceil((S.bars * S.tf) / 60_000));
             const subs: SBar[][] = [];
-            for (const i of keep) {
+            for (const [k, i] of keep.entries()) {
               if (a.signal.aborted) return;
+              busy = `Loading 1-minute bars for the lead-lag path · ${pair.names[i] ?? syms[i]} (${k + 1}/${keep.length})…`;
+              busyTotal = syms.length + keep.length;
+              busyStep = syms.length + k;
+              render();
               subs.push((await fetchSym(kind, syms[i], 60_000, n, a.signal)).bars);
             }
             if (subs.every((x) => x.length > 30)) {
@@ -461,7 +531,14 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const cumGap = pts.map((q) => (cum += q.gap));
     variants = undefined;
     surf = undefined;
+    // Rally mode trades the target leg alone (directional), so only its round-trip cost counts.
+    const pxY = d.y[d.y.length - 1].c;
+    const costBp = p.commission > 0 ? ((2 * p.commission + p.slipTicks * p.tickY * p.multY) / (pxY * p.multY)) * 1e4 : 2 * p.costBps;
+    const ral = rallies(d.y, pts, S.rally, costBp);
     res = {
+      ral,
+      rst: rallyStats(ral),
+      costBp,
       pts,
       trades,
       st: saStats(trades),
@@ -558,7 +635,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       ${sel('src', S.src, [[-1, 'Source: auto'], ...pair.sources.map((s, i) => [i, s.label] as [number, string])])}
       ${sel('tf', S.tf, [[60_000, '1m'], [300_000, '5m'], [900_000, '15m'], [3_600_000, '1h']])}
       ${sel('bars', S.bars, [[1500, '1,500 bars'], [3000, '3,000 bars'], [5000, '5,000 bars']])}
-      <button data-act="reload">↻ Load</button></div>`;
+      <button data-act="reload">↻ Load</button>
+      ${sel('mode', S.mode, [['rally', 'Mode: Rally catcher (few, early)'], ['revert', 'Mode: Pair reversion (every gap)']])}</div>`;
     if (S.pair === CUSTOM_ID) h += `<div class="sa-row">Feed <input type="text" data-k="ckind" value="${esc(S.custom.kind)}" style="width:90px"> Symbols (target first) <input type="text" data-k="csyms" value="${esc(S.custom.syms)}" style="width:220px"></div>`;
     if (pair.note) h += `<div class="sa-note">${esc(pair.note)}</div>`;
     h += `<details class="sa-set"><summary>Model and costs</summary><div class="sa-grid">
@@ -586,12 +664,13 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       ${chk('hedgeTradable', p.hedgeTradable, 'Trade the hedge leg')}
       ${chk('alerts', S.alerts, 'Alerts')}
     </div></details>`;
-    if (busy) h += `<div class="sa-note">⏳ ${esc(busy)}</div>`;
+    if (busy) h += `<div class="sa-load" data-sa-busy data-busy-fx="off"><span class="sa-spin"><i></i><i></i><i></i><i></i><i></i></span><div class="sa-load-m"><div class="sa-load-t"></div><div class="sa-load-bar"><i></i></div></div></div>`;
     if (error) h += `<div class="sa-warn">⚠ ${esc(error)}</div>`;
     if (!data || !res) return h + (busy || error ? '' : '<div class="sa-note">Press Load.</div>') + '</div>';
     const d = data;
     const r = res;
     const last = r.pts[r.pts.length - 1];
+    if (S.mode === 'rally') h += rallyCard(d, r);
     h += `<div class="sa-note">${esc(d.source.label)}: ${d.syms.map((s, i) => `${esc(d.names[i])} = ${esc(s)}`).join(' · ')} · ${d.y.length} bars${d.missing.length ? ` · <span class="sa-warn">missing ${esc(d.missing.join(', '))}</span>` : ''}${d.source.note ? ` · ${esc(d.source.note)}` : ''} · costs ${r.p.commission > 0 ? `$${r.p.commission}/side/contract + ${r.p.slipTicks} tick/leg` : `${r.p.costBps} bp/side/leg`} · Q filter + error check ${d.deltaKind === 'none' ? '<span class="sa-warn">off: no volume on this feed</span>' : d.deltaKind === 'estimated' ? '<span class="sa-warn">off: bar delta here is estimated from candles, not real trades</span>' : 'on: proxy from real trade delta (no order book in bars)'}</div>`;
     if (last) {
       const o = orders(d, r, last);
@@ -616,7 +695,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     }
     h += `<div class="sa-charts"><canvas data-cv="gap" height="150"></canvas><canvas data-cv="hist" height="150"></canvas><canvas data-cv="cloud" height="150"></canvas><canvas data-cv="eq" height="150"></canvas></div>`;
     h += `<div class="sa-h">3-D</div><div class="sa-3d"><canvas data-cv="c3"></canvas>${surf ? '<canvas data-cv="s3"></canvas>' : '<div class="sa-note">P&amp;L surface: computing…</div>'}</div>`;
-    h += planCard(d, r);
+    if (S.mode !== 'rally') h += planCard(d, r);
     // Research panel.
     const c = r.coint;
     h += `<div class="sa-h">PAIR DIAGNOSTICS</div><div class="sa-kpis">
@@ -666,6 +745,161 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     return ok.sort((a, b) => b.st.net - a.st.net)[0];
   };
 
+  /** The leader's and the target's move over the last `look` bars, and the big-move bar (same rule as `rallies`). */
+  const rallyMeter = (r: Result) => {
+    const K = Math.max(1, Math.floor(S.rally.look));
+    const pts = r.pts;
+    const sums: number[] = [];
+    for (let j = K - 1; j < pts.length; j++) if (pts[j].i - pts[j - K + 1].i === K - 1) sums.push(Math.abs(pts.slice(j - K + 1, j + 1).reduce((a, q) => a + q.fair, 0)));
+    const w = sums.slice(-S.rally.window - 1, -1).sort((a, b) => a - b);
+    const tail = pts.slice(-K);
+    return { lead: tail.reduce((a, q) => a + q.fair, 0), move: tail.reduce((a, q) => a + q.ry, 0), thr: w.length ? percentileLinear(w, S.rally.pct) : NaN, K };
+  };
+
+  /** Rally catcher card: state now, plain-English steps, the measured record, settings and the latest events. */
+  const rallyCard = (d: Loaded, r: Result): string => {
+    const y = esc(d.names[0]);
+    const x = esc(d.names.slice(1).join(' + '));
+    const rp = S.rally;
+    const st = r.rst;
+    const ev = r.ral;
+    const lastBar = d.y[d.y.length - 1];
+    const px = lastBar.c;
+    const notional = r.p.notionalUsd > 0 ? r.p.notionalUsd : r.p.yQty * r.p.multY * px;
+    const usdOf = (bpv: number) => usd((bpv / 1e4) * notional);
+    const dec = px >= 1000 ? 2 : px >= 10 ? 3 : 5;
+    const pxs = (v: number | undefined) => (v === undefined ? '—' : v.toFixed(dec));
+    const tm = (t: number) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const word = (side: number) => (side > 0 ? 'BUY' : 'SELL');
+    const m = rallyMeter(r);
+    const open = ev.length && ev[ev.length - 1].why === 'open' ? ev[ev.length - 1] : undefined;
+    const lastEv = ev[ev.length - 1];
+    const trapNow = lastEv && lastEv.kind === 'trap' && lastBar.t - lastEv.t <= (m.K + rp.cooldown) * S.tf ? lastEv : undefined;
+    let badge: string;
+    let cls: string;
+    let steps: string[];
+    if (open) {
+      const best = Math.max(0, ...d.y.slice(open.i + 1).map((b) => open.side * (1e4 * Math.log((open.side > 0 ? b.h : b.l) / open.entry!))));
+      const nowBp = open.side * 1e4 * Math.log(px / open.entry!);
+      badge = `IN A RALLY — ${word(open.side)} ${y}`;
+      cls = 'sa-plan-go';
+      steps = [
+        `<b>You are in a ${open.side > 0 ? 'rally up' : 'move down'}.</b> ${open.kind === 'early' ? `${x} moved first and ${y} followed` : `${y} broke out with ${x} backing it`}: ${word(open.side)} ${y} was taken at ${pxs(open.entry)} (bar after ${tm(open.t)}). It is ${nowBp >= 0 ? '+' : '−'}${f(Math.abs(nowBp), 1)} bp now (${usdOf(nowBp)}).`,
+        `Keep the stop at <b>${pxs(open.stop)}</b>. If price touches it, close the trade.`,
+        `Take profit when it gives back half its best run${best >= m.thr ? ` (best so far +${f(best, 1)} bp)` : ''}, or after ${rp.maxHold} bars at most.`,
+        'Do not add to it or open another one: one rally, one trade.',
+      ];
+    } else if (trapNow) {
+      badge = `TRAP — ${y} ${trapNow.side > 0 ? 'up' : 'down'} without ${x}`;
+      cls = 'sa-plan-no';
+      steps = [
+        `<b>Do not chase this move.</b> ${y} just moved ${f(Math.abs(trapNow.move), 1)} bp ${trapNow.side > 0 ? 'up' : 'down'}, but ${x} does not back it (it implies ${trapNow.lead >= 0 ? '+' : '−'}${f(Math.abs(trapNow.lead), 1)} bp). Moves like this often reverse.`,
+        `Wait. The next real rally starts when ${x} moves first; the window marks it <b>RALLY EARLY</b>.`,
+      ];
+    } else {
+      const pctOf = Number.isFinite(m.thr) && m.thr > 0 ? Math.min(100, (100 * Math.abs(m.lead)) / m.thr) : 0;
+      badge = 'WAIT — no rally yet';
+      cls = 'sa-plan-wait';
+      steps = [
+        `<b>No trade now.</b> Wait for ${x} to make a big move: one that implies ${f(m.thr, 1)} bp for ${y} over ${m.K} bars (it is ${m.lead >= 0 ? '+' : '−'}${f(Math.abs(m.lead), 1)} bp now, ${pctOf.toFixed(0)} % of the way).`,
+        `When it does and ${y} has not moved yet, the window shows <b>RALLY EARLY</b>: ${y} should ${m.lead >= 0 ? 'rise' : 'fall'} next. ${m.lead >= 0 ? 'BUY' : 'SELL'} ${y} at the next bar's open, before its move starts.`,
+        `Put the stop just beyond the last ${m.K} bars' ${m.lead >= 0 ? 'low' : 'high'}. Take profit when it gives back half its best run.`,
+        `If ${y} jumps on its own while ${x} stays still or goes the other way, the window marks <b>TRAP</b>: do not buy or sell it.`,
+      ];
+    }
+    const verdict =
+      st.n < 15
+        ? `Only ${st.n} rallies on these ${d.y.length.toLocaleString()} bars: too few to trust. Load more bars or a lower timeframe.`
+        : st.netBp > 0
+          ? `Measured: ${st.n} rallies, ${pc(st.win)} won, avg ${f(st.avgBp, 1)} bp after costs. Paper trade it first.`
+          : `Measured: this lost money here (${st.n} rallies, avg ${f(st.avgBp, 1)} bp after costs). Do not trade it on this timeframe; try another one.`;
+    const rows = ev
+      .slice(-8)
+      .reverse()
+      .map((e) => {
+        const kind = e.kind === 'trap' ? '<span class="sa-warn">⚠ TRAP</span>' : e.failed ? `${e.kind === 'early' ? 'Early' : 'Breakout'} <span class="sa-warn">· failed</span>` : e.kind === 'early' ? 'Rally early' : 'Breakout';
+        const res2 = e.pnlBp === undefined ? (e.kind === 'trap' ? 'no trade' : 'open') : `<span class="${e.pnlBp >= 0 ? 'sa-up' : 'sa-dn'}">${e.pnlBp >= 0 ? '+' : '−'}${f(Math.abs(e.pnlBp), 1)} bp · ${usdOf(e.pnlBp)}</span>`;
+        return `<tr><td>${esc(tm(e.t))}</td><td>${kind}</td><td class="${e.side > 0 ? 'sa-up' : 'sa-dn'}">${e.kind === 'trap' ? (e.side > 0 ? 'up' : 'down') : word(e.side)}</td><td>${f(e.move, 1)}</td><td>${f(e.lead, 1)}</td><td>${res2}</td></tr>`;
+      })
+      .join('');
+    const sel = (name: string, cur: number, opts: Array<[number, string]>) => `<select data-k="${name}">${opts.map(([v, l]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    const num2 = (k: keyof RallyParams, v: number, step: string, w = 52) => `<input type="number" data-k="r_${k}" value="${v}" step="${step}" min="0" style="width:${w}px">`;
+    return `<div class="sa-plan ${cls}">
+      <div class="sa-plan-h"><span>RALLY CATCHER · ${y} led by ${x} · ${S.tf >= 3_600_000 ? `${S.tf / 3_600_000}h` : `${S.tf / 60_000}m`}</span><b>${esc(badge)}</b></div>
+      <div class="sa-todo"><div class="sa-kl">What to do, in plain English</div><ol>${steps.map((t) => `<li>${t}</li>`).join('')}</ol></div>
+      <div class="sa-kpis">
+        ${kpi('Rallies traded', String(st.n))}${kpi('Won', pc(st.win))}${kpi('Avg / rally', `${f(st.avgBp, 1)} bp`, st.avgBp >= 0 ? 'sa-up' : 'sa-dn')}${kpi('Net', `${usdOf(st.netBp)}`, st.netBp >= 0 ? 'sa-up' : 'sa-dn')}
+        ${kpi('Caught early', String(st.early))}${kpi('Breakouts', String(st.breakout))}${kpi('Traps flagged', String(st.traps))}${kpi('Failed rallies', String(st.failed))}
+      </div>
+      <div class="sa-note">${esc(verdict)} One trade per rally (${st.n} on ${d.y.length.toLocaleString()} bars, against ${r.st.n} in reversion mode). ${y} only${r.p.hedgeTradable ? `; ${x} is the signal, not a second trade` : ''}. Costs ${f(r.costBp, 1)} bp a round trip.</div>
+      <div class="sa-grid" style="margin-top:4px">
+        <span title="Bars summed for a move">Move over ${num2('look', rp.look, '1', 44)} bars</span>
+        <span title="A big move is larger than this share of earlier moves">Big move ${sel('r_pct', rp.pct, [[0.9, 'P90'], [0.95, 'P95'], [0.975, 'P97.5'], [0.99, 'P99']])}</span>
+        <span title="Take profit after giving back this share of the best run">Give back ${num2('giveBack', rp.giveBack, '0.05')}</span>
+        <span>Max hold ${num2('maxHold', rp.maxHold, '1')} bars</span>
+        <span title="Bars to wait after a trade or a trap">Cooldown ${num2('cooldown', rp.cooldown, '1', 44)}</span>
+      </div>
+      <table class="sa-t" style="margin-top:4px"><tr><th>Signal bar</th><th>Type</th><th>Side</th><th>${y} move bp</th><th>${x} implies bp</th><th>Result</th></tr>${rows || '<tr><td colspan="6">No rallies yet on this data.</td></tr>'}</table>
+      <div class="sa-note">Rule-based readout of past bars, not financial advice.</div>
+    </div>`;
+  };
+
+  /** The plan as numbered plain-English steps (HTML; every value escaped or formatted here). */
+  const planSteps = (a: {
+    d: Loaded;
+    r: Result;
+    action: string;
+    last: SaPoint;
+    o: ReturnType<typeof orders>;
+    futures: boolean;
+    better: boolean;
+    stopText: string;
+    dayLossText: string;
+    why: string[];
+  }): string[] => {
+    const { d, r, action, last, o, futures } = a;
+    const y = esc(d.names[0]);
+    const x = esc(d.names.slice(1).join(' + '));
+    const tf = S.tf >= 3_600_000 ? `${S.tf / 3_600_000}-hour` : `${S.tf / 60_000}-minute`;
+    const gapNow = f(Math.abs(last.gap));
+    const need = f(last.thr);
+    const exit = r.p.exit === 'time' ? `after ${r.p.holdBars} ${tf} bar${r.p.holdBars > 1 ? 's' : ''}` : `once ${pc(r.p.closeShare)} of the gap has closed (or after ${r.p.maxHold} bars at most)`;
+    const legs = r.p.hedgeTradable ? `<b>${esc(o.text)}</b> — both orders together, so one leg hedges the other` : `<b>${esc(o.text.split(' / ')[0])}</b> only (${x} is not tradable here, so this is a one-way trade with more risk)`;
+    const how = `${y} normally moves with ${x}. The plan trades when ${y} drifts too far from where ${x} says it should be (the “gap”), betting it snaps back.`;
+    if (action === 'STAND ASIDE')
+      return [
+        `<b>Do not trade this pair now.</b> On the last ${d.y.length.toLocaleString()} bars it lost money after costs.`,
+        a.why.length ? `Main reason: ${esc(a.why[0])}.` : 'The gap did not reliably close.',
+        'Try another timeframe or pair from the menus above, then press ↻ Load and read this plan again.',
+      ];
+    if (action === 'RE-TEST WITH THE BEST SETTING')
+      return [
+        '<b>Do not trade yet.</b> The current settings lose money, but another setting did better in the test.',
+        a.better ? 'Press <b>Apply best settings</b> at the bottom of this card.' : 'Open “Model and costs” and try the setting listed as best.',
+        'Read the plan again. Only move on if it then says PAPER TRADE FIRST or TRADE.',
+      ];
+    if (action === 'PAPER TRADE FIRST')
+      return [
+        how,
+        '<b>Do not use real money yet.</b> The test made money, but not by enough to rule out luck.',
+        'Scroll down to PAPER PAIR TRADING and press <b>▶ Start paper</b>. It follows every live signal for you; no orders are sent.',
+        last.signal ? `A signal is live now: on paper that is ${legs}.` : `Nothing to do until the gap reaches ${need} bp (it is ${gapNow} bp now). Leave the window open; Alerts tell you when it fires.`,
+        'Come back after about 30 paper trades. Only consider real money if paper is in profit and this plan says TRADE.',
+      ];
+    // TRADE — small size
+    return [
+      how,
+      last.signal
+        ? `<b>A signal is live now.</b> At the open of the next ${tf} bar: ${legs}.`
+        : `<b>Wait.</b> No trade until the gap reaches ${need} bp (it is ${gapNow} bp now). Keep this window open; Alerts tell you when it fires. Then: ${legs}.`,
+      `Keep it small: ${futures ? `${r.p.yQty} ${y} contract${r.p.yQty > 1 ? 's' : ''}` : `about ${usd(r.p.notionalUsd)} on ${y}`}, the size this test used.`,
+      `Close <b>both</b> legs ${exit}.`,
+      `Get out early if the gap keeps widening: stop at ${esc(a.stopText)}.`,
+      `Stop trading for the day after a loss of ${esc(a.dayLossText)}.`,
+      'Never hold one leg without the other: if one order does not fill, close the one that did.',
+    ];
+  };
+
   /** The trade plan the findings support (a rule-based readout of the measured results, not advice). */
   const planCard = (d: Loaded, r: Result): string => {
     const last = r.pts[r.pts.length - 1];
@@ -702,8 +936,10 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     if (d.missing.length) why.push(`${d.missing.join(', ')} not on this source — the model runs without it`);
     if (d.deltaKind !== 'exact') why.push('depth filter off (no real trade delta on this feed)');
     const better = best && best.label !== 'As set' && best.st.net > s.net ? best : undefined;
+    const todo = planSteps({ d, r, action, last, o, futures, better: !!better, stopText: stop, dayLossText: dayLoss, why });
     return `<div class="sa-plan ${cls}">
       <div class="sa-plan-h"><span>TRADE PLAN · ${esc(d.names[0])} ~ ${esc(d.names.slice(1).join(' + '))}</span><b>${action}</b></div>
+      <div class="sa-todo"><div class="sa-kl">What to do, in plain English</div><ol>${todo.map((t) => `<li>${t}</li>`).join('')}</ol></div>
       <div class="sa-plan-g">
         <div><div class="sa-kl">Now</div>${last.signal ? `<b class="${last.signal > 0 ? 'sa-up' : 'sa-dn'}">${esc(o.text)}</b> at the next open` : `Wait: |gap| ${f(Math.abs(last.gap))} bp, needs ${f(last.thr)} bp. If it fires: ${esc(o.text)}`}</div>
         <div><div class="sa-kl">Entry</div>|gap| ≥ P${(r.p.pct * 100).toFixed(0)}${r.p.useQ ? ', gap × Q > 0' : ''}${r.p.useErr ? ', err₁ < err₀' : ''}${r.p.useLead ? ', hedge leg first' : ''} · ${r.p.entry === 'nextOpen' ? 'next bar open' : 'signal close'}</div>
@@ -912,6 +1148,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       b.innerHTML = html();
       if (open) b.querySelector<HTMLDetailsElement>('details.sa-set')?.setAttribute('open', '');
       b.scrollTop = sc;
+      const bl = b.querySelector<HTMLElement>('[data-sa-busy]');
+      if (bl) paintBusy(bl);
       drawCharts(b);
       tick();
     }
@@ -952,7 +1190,14 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     } else if (k === 'ckind') S.custom.kind = String(v).trim();
     else if (k === 'csyms') S.custom.syms = String(v);
     else if (k === 'alerts') S.alerts = Boolean(v);
-    else {
+    else if (k === 'mode') {
+      S.mode = v === 'revert' ? 'revert' : 'rally';
+      app.dirty = true;
+    } else if (k.startsWith('r_')) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) (S.rally as unknown as Record<string, number>)[k.slice(2)] = n;
+      app.dirty = true;
+    } else {
       const p = S.p as unknown as Record<string, unknown>;
       p[k] = typeof v === 'boolean' ? v : k === 'betaModel' || k === 'entry' || k === 'exit' ? v : Number(v);
       if (k === 'N') reloadNeeded = true;
@@ -1014,7 +1259,21 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
 .sa-3d{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px}
 .sa-3d canvas{width:100%;height:280px;background:rgba(255,255,255,.02);border-radius:4px}
 .sa-h{font-weight:700;margin-top:4px;font-size:11px;letter-spacing:.04em;color:var(--muted,#8a93a6)}
-.sa-note{color:var(--muted,#8a93a6);font-size:11px;line-height:1.35}.sa-warn{color:#f5c542;font-size:11px}
+.sa-note{color:var(--muted,#8a93a6);font-size:11px;line-height:1.35}
+.sa-load{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:4px 0;border-radius:6px;background:linear-gradient(90deg,rgba(255,170,40,.07),rgba(38,166,154,.06));border:1px solid rgba(255,255,255,.06)}
+.sa-spin{display:flex;align-items:flex-end;gap:3px;height:22px;flex:none}
+.sa-spin i{width:4px;border-radius:1px;background:#26a69a;animation:sa-cdl 1.1s ease-in-out infinite}
+.sa-spin i:nth-child(2n){background:#ef5350}
+.sa-spin i:nth-child(1){animation-delay:0s}.sa-spin i:nth-child(2){animation-delay:.12s}.sa-spin i:nth-child(3){animation-delay:.24s}.sa-spin i:nth-child(4){animation-delay:.36s}.sa-spin i:nth-child(5){animation-delay:.48s}
+@keyframes sa-cdl{0%,100%{height:5px;opacity:.5}50%{height:22px;opacity:1}}
+.sa-load-m{flex:1;min-width:0}
+.sa-load-t{color:var(--muted,#8a93a6);font-size:11px;line-height:1.35;margin-bottom:5px}
+.sa-load-bar{position:relative;height:5px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden}
+.sa-load-bar>i{position:absolute;left:0;top:0;bottom:0;width:5%;border-radius:3px;background:linear-gradient(90deg,#ff8a00,#ffc94a);transition:width .6s ease}
+.sa-load-bar::after{content:'';position:absolute;top:0;bottom:0;width:30%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);animation:sa-shim 1.4s linear infinite}
+@keyframes sa-shim{from{left:-30%}to{left:100%}}
+.sa-load-wait .sa-load-bar>i{background:#f5c542}.sa-load-wait .sa-load-t{color:#f5c542}.sa-load-wait .sa-spin i{animation-duration:2.6s}
+@media (prefers-reduced-motion:reduce){.sa-spin i,.sa-load-bar::after{animation:none}.sa-spin i{height:12px}}.sa-warn{color:#f5c542;font-size:11px}
 .sa-t{border-collapse:collapse;width:100%;font-size:11px;display:block;overflow-x:auto}
 .sa-t th,.sa-t td{padding:2px 6px;text-align:right;border-bottom:1px solid rgba(255,255,255,.06);white-space:nowrap}
 .sa-t th:first-child,.sa-t td:first-child{text-align:left}
@@ -1023,6 +1282,9 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
 .sa-plan-h{display:flex;justify-content:space-between;gap:8px;font-size:11px;letter-spacing:.04em;color:var(--muted,#8a93a6)}
 .sa-plan-h b{font-size:13px;color:var(--text,#e0e3eb)}
 .sa-plan-go .sa-plan-h b{color:${UP}}.sa-plan-no .sa-plan-h b{color:${DN}}.sa-plan-wait .sa-plan-h b{color:#f5c542}
+.sa-todo{margin:4px 0 8px;padding:6px 10px;border-radius:5px;background:rgba(255,255,255,.035);border-left:3px solid #f5b301}
+.sa-todo ol{margin:3px 0 0;padding-left:18px;font-size:12px;line-height:1.5}
+.sa-todo li{margin:2px 0}
 .sa-plan-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 12px}
 .sa-plan-c{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:11px}
 .sa-on{border-color:${UP}!important;color:${UP}}
@@ -1102,6 +1364,89 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       },
     });
   }
+  /** Rally mode on the main chart: one mark per rally (EARLY / BREAKOUT), its exit, and traps. Nothing else. */
+  const drawRallyMarks = (g: CanvasRenderingContext2D, tr: ChartTransform, d: Loaded, r: Result, yOfBar: (ts: number, above: boolean) => number | undefined, half: number) => {
+    const tf = S.tf;
+    const top = tr.priceTop ?? 0;
+    const y = d.names[0];
+    const x = d.names.slice(1).join('+');
+    const lastT = d.y[d.y.length - 1].t;
+    for (const e of r.ral) {
+      const long = e.side > 0;
+      const ts = e.kind === 'trap' ? e.t : e.t + tf;
+      const x0 = tr.tsToX(ts);
+      const x1 = tr.tsToX((e.exitT ?? lastT) + tf / 2);
+      if (x1 < 0 || x0 > tr.plotRight) continue;
+      if (e.kind === 'trap') {
+        // Above a fake rally up, below a fake drop.
+        const yy = yOfBar(e.t, long);
+        if (yy === undefined) continue;
+        tag(g, x0 - 40, long ? yy - 8 : yy + 8, `⚠ TRAP · ${y} ${long ? 'up' : 'down'} without ${x}`, 'rgba(245,197,66,.92)', '#1a1310');
+        continue;
+      }
+      const col = long ? UP : DN;
+      const y0 = yOfBar(ts, !long);
+      if (y0 === undefined) continue;
+      g.fillStyle = col;
+      g.beginPath();
+      const w = half + 3;
+      if (long) {
+        g.moveTo(x0, y0);
+        g.lineTo(x0 - w, y0 + 13);
+        g.lineTo(x0 + w, y0 + 13);
+      } else {
+        g.moveTo(x0, y0);
+        g.lineTo(x0 - w, y0 - 13);
+        g.lineTo(x0 + w, y0 - 13);
+      }
+      g.fill();
+      const label = `${e.kind === 'early' ? 'RALLY EARLY' : 'BREAKOUT'} · ${long ? 'BUY' : 'SELL'} ${y}`;
+      const ly = long ? y0 + 22 : y0 - 22;
+      const lw = tag(g, x0 - 30, ly, label, long ? 'rgba(38,166,154,.92)' : 'rgba(239,83,80,.92)', '#fff');
+      if (e.failed) tag(g, x0 - 30 + lw + 4, ly, '⚠ FAILED — trap', 'rgba(245,197,66,.92)', '#1a1310');
+      // Stop line while the rally runs, then the exit.
+      if (e.stop !== undefined) {
+        const ys = tr.pToY(e.stop);
+        g.strokeStyle = 'rgba(239,83,80,.6)';
+        g.setLineDash([2, 3]);
+        g.beginPath();
+        g.moveTo(x0, ys);
+        g.lineTo(x1, ys);
+        g.stroke();
+        g.setLineDash([]);
+      }
+      const y1 = e.exit !== undefined ? tr.pToY(e.exit) : y0;
+      const good = (e.pnlBp ?? 0) >= 0;
+      g.strokeStyle = e.why === 'open' ? col : good ? UP : DN;
+      g.setLineDash([4, 3]);
+      g.beginPath();
+      g.moveTo(x0, tr.pToY(e.entry ?? 0));
+      g.lineTo(x1, e.why === 'open' ? tr.pToY(d.y[d.y.length - 1].c) : y1);
+      g.stroke();
+      g.setLineDash([]);
+      if (e.why === 'open') {
+        const pulse = 0.55 + 0.45 * Math.sin(Date.now() / 250);
+        g.globalAlpha = pulse;
+        tag(g, Math.min(tr.plotRight - 90, x1), tr.pToY(d.y[d.y.length - 1].c) - 12, `IN RALLY · stop ${e.stop?.toPrecision(6)}`, col, '#fff');
+        g.globalAlpha = 1;
+        app.dirty = true;
+      } else {
+        g.beginPath();
+        g.arc(x1, y1, 4, 0, 7);
+        g.stroke();
+        g.font = '10px sans-serif';
+        g.fillStyle = good ? UP : DN;
+        g.fillText(`${good ? '+' : '−'}${Math.abs(e.pnlBp ?? 0).toFixed(1)} bp`, x1 + 7, y1 + 3);
+      }
+    }
+    g.font = '10px sans-serif';
+    const txt = `Rally catcher ${y}~${x} (${d.source.label}) · ▲▼ one entry per rally · ⚠ trap = move ${x} does not back · ○ exit`;
+    const tw = g.measureText(txt).width + 12;
+    g.fillStyle = 'rgba(20,23,31,.85)';
+    g.fillRect(6, top + 26, tw, 17);
+    g.fillStyle = '#b2b5be';
+    g.fillText(txt, 12, top + 38);
+  };
   /** The chart bar holding time ts (binary search on bar starts). */
   const barAt = (ts: number) => {
     const bars = app.fp?.bars ?? [];
@@ -1147,6 +1492,11 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const pair = `${d.names[0]}~${d.names[1]}`;
     g.save();
     g.lineWidth = 1;
+    if (S.mode === 'rally') {
+      drawRallyMarks(g, tr, d, r, yOfBar, half);
+      g.restore();
+      return;
+    }
     for (const t of r.trades) {
       const entryTs = r.p.entry === 'nextOpen' ? t.t + tf : t.t;
       const exitTs = t.exitT;

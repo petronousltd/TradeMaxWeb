@@ -251,6 +251,8 @@ export function onWeltradeWait(cb: (untilMs: number) => void): () => void {
   return () => waitCbs.delete(cb);
 }
 export const weltradePausedUntil = (): number => pausedUntil;
+/** History requests waiting in the paced queue (the one being sent not counted). */
+export const weltradeQueued = (): number => jobs.length;
 /** Tests: reset the queue state. */
 export function resetWeltradeQueue(): void {
   jobs.length = 0;
