@@ -937,7 +937,7 @@ export function mountNews(ctx: { app: OrderflowApp; chart: ChartView }): void {
   }
   if (pane) {
     pane.innerHTML = `<div class="rgroup"><div class="rrow"><button class="rbig" id="nwDashBtn" title="Open the news impact desk"><span>📰</span>Dashboard</button><button class="rbig" id="nwZonesBtn" title="Show release lines, caution windows and reactions on the chart"><span>🗞</span>On chart</button><button class="rbig" id="nwRefBtn" title="Reload the calendar and re-measure"><span>↻</span>Refresh</button></div><div class="rcap">News</div></div>
-      <div class="rgroup"><div class="rcol"><label class="rp-in">Impact ≥ <select id="nwImp">${(['Low', 'Medium', 'High'] as Impact[]).map((i) => `<option ${U.minImpact === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label></div><div class="rcap">Filter</div></div>`;
+      <div class="rgroup"><div class="rcol"><label class="rp-in" title="Show only releases of this impact or higher">Impact ≥ <select id="nwImp">${(['Low', 'Medium', 'High'] as Impact[]).map((i) => `<option ${U.minImpact === i ? 'selected' : ''}>${i}</option>`).join('')}</select></label></div><div class="rcap">Filter</div></div>`;
     pane.querySelector('#nwDashBtn')?.addEventListener('click', openView);
     pane.querySelector('#nwZonesBtn')?.addEventListener('click', () => setOn(!U.on));
     pane.querySelector('#nwRefBtn')?.addEventListener('click', () => void refresh(true));

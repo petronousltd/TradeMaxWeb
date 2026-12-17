@@ -25,6 +25,14 @@ export interface TourStep {
   cap?: string;
   /** Runs before the control is looked up (e.g. opens the mini window that holds it). */
   before?: () => void;
+  /** The control itself (generated tab tours hold the live element instead of a selector). */
+  el?: () => HTMLElement | null;
+  /** A short list shown under the text: [name, what it does]. */
+  list?: [string, string][];
+  /** Kind badge beside the title (Button, Dropdown, Switch …). */
+  kind?: string;
+  /** Section number: steps of one ribbon group share it, so "Skip section" can jump past them. */
+  group?: number;
 }
 export interface Tour {
   id: string;
@@ -35,6 +43,8 @@ export interface Tour {
 export interface TourOptions {
   /** Shows a "More tours" button on the last step. */
   onMore?: () => void;
+  /** Shows a "Next tab" button on the last step. */
+  onNext?: { label: string; run: () => void };
 }
 
 /** The quick tour of the whole app. */
@@ -56,6 +66,7 @@ export const APP_TOUR: Tour = {
     { sel: '.rpane[data-rpane="toolsR"]', tab: 'toolsR', title: 'Tools tab', text: 'Notifications, network checks, risk and other utilities.' },
     { sel: '#vendorConnections', title: 'Tools → Connections', text: 'Add your own data vendors and broker accounts here, then choose them in Home → Connect.' },
     { sel: ['.domPanel .mini-popbtn', '.mini-popbtn', '.mini-hpop'], title: 'Mini windows', text: '⧉ opens a panel in its own mini window. Drag any popup by its header to move it.' },
+    { sel: '#tabTourBtn', title: 'A tour for every tab', text: 'Open any ribbon tab and press 🧭 Tour this tab: it walks through every group, button and field there.' },
     { sel: '.rtab[data-rtab="help"]', title: 'Help', text: 'Shortcuts, lessons and docs. Replay this tour any time from Home → App tour.' },
     { title: 'You’re set', text: 'That’s the tour. Connect a feed and start exploring.' },
   ],
@@ -215,7 +226,7 @@ const sels = (s: TourStep) => (s.sel === undefined ? [] : Array.isArray(s.sel) ?
 /** True when a ribbon caption matches a step's `cap` (case-insensitive prefix, so "Trade · armed" matches "Trade"). */
 export const capMatches = (caption: string | null | undefined, cap: string) => (caption ?? '').trim().toLowerCase().startsWith(cap.trim().toLowerCase());
 /** Steps that point at a control (anything but a centred card). */
-const targeted = (s: TourStep) => s.sel !== undefined || s.cap !== undefined;
+const targeted = (s: TourStep) => s.sel !== undefined || s.cap !== undefined || s.el !== undefined;
 const visible = (el: Element | null | undefined): el is HTMLElement => {
   if (!el) return false;
   const r = el.getBoundingClientRect();
@@ -223,6 +234,10 @@ const visible = (el: Element | null | undefined): el is HTMLElement => {
 };
 /** First matching element (visible one preferred) of the step's selectors. */
 function find(s: TourStep): HTMLElement | null {
+  if (s.el) {
+    const e = s.el();
+    return e?.isConnected ? e : null;
+  }
   let any: HTMLElement | null = null;
   for (const q of sels(s)) {
     let els: HTMLElement[] = [];
@@ -433,6 +448,13 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
     card.style.top = `${Math.round(y)}px`;
   };
 
+  /** First step of the next section (-1 when the current step has none or it is the last section). */
+  const nextSection = () => {
+    const g = steps[k]?.group;
+    if (g === undefined) return -1;
+    for (let j = k + 1; j < steps.length; j++) if (steps[j].group !== g) return j;
+    return -1;
+  };
   const render = () => {
     const s = steps[k];
     const last = k === steps.length - 1;
@@ -442,9 +464,11 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
     const check = last && !targeted(s) ? '<svg class="tt-check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l7 7 15-16"/></svg>' : '';
     card.innerHTML =
       `${check}<div class="tt-top"><span class="tt-kicker">${esc(tour.title)}</span><span class="tt-count">${k + 1} / ${steps.length}</span></div>` +
-      `<h4>${esc(s.title)}</h4><p>${esc(s.text)}</p>${s.tryIt && visible(target) ? '<p class="tt-try">Try it: click the highlighted control.</p>' : ''}` +
+      `<h4>${esc(s.title)}${s.kind ? `<span class="tt-kind">${esc(s.kind)}</span>` : ''}</h4><p>${esc(s.text)}</p>` +
+      (s.list?.length ? `<ul class="tt-list">${s.list.map(([n, d]) => `<li><b>${esc(n)}</b>${d ? ` — ${esc(d)}` : ''}</li>`).join('')}</ul>` : '') +
+      `${s.tryIt && visible(target) ? '<p class="tt-try">Try it: click the highlighted control.</p>' : ''}` +
       `<div class="tt-bar"><i style="width:${barW}%"></i></div>${dots}` +
-      `<div class="tt-btns">${last ? '' : '<button data-t="skip" class="tt-ghost">Skip</button>'}<span></span>${opts.onMore && last ? '<button data-t="more">More tours</button>' : ''}${k ? '<button data-t="back">Back</button>' : ''}<button data-t="next" class="tt-go">${last ? 'Done' : 'Next'}</button></div>`;
+      `<div class="tt-btns">${last ? '' : '<button data-t="skip" class="tt-ghost">End</button>'}${nextSection() > 0 ? '<button data-t="skipg" class="tt-ghost" title="Jump to the next group">Skip section ⏭</button>' : ''}<span></span>${opts.onMore && last ? '<button data-t="more">More tours</button>' : ''}${opts.onNext && last ? `<button data-t="nexttab">${esc(opts.onNext.label)}</button>` : ''}${k ? '<button data-t="back">Back</button>' : ''}<button data-t="next" class="tt-go">${last ? 'Done' : 'Next'}</button></div>`;
     card.classList.remove('tt-in');
     void card.offsetWidth;
     card.classList.add('tt-in');
@@ -602,6 +626,13 @@ export function runTour(tour: Tour, onEnd?: (finished: boolean) => void, opts: T
     if (a === 'next') go(1);
     else if (a === 'back') go(-1);
     else if (a === 'skip') end(false);
+    else if (a === 'skipg') {
+      const j = nextSection();
+      if (j > 0) jump(j);
+    } else if (a === 'nexttab') {
+      end(true);
+      opts.onNext?.run();
+    }
     else if (a === 'more') {
       end(true);
       opts.onMore?.();
@@ -719,6 +750,13 @@ const STYLE = `
 .tt-card h4{margin:2px 0 4px;font-size:16px;font-weight:700;letter-spacing:-.01em;color:var(--text,#e8eaf0)}
 .tt-card p{margin:0 0 10px;color:color-mix(in srgb,var(--text,#e8eaf0) 82%,var(--muted,#8f97a8))}
 .tt-card .tt-try{color:var(--accent,#f5b301);font-weight:600}
+.tt-kind{margin-left:8px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;letter-spacing:.04em;vertical-align:2px;color:var(--accent,#f5b301);background:color-mix(in srgb,var(--accent,#f5b301) 14%,transparent);border:1px solid color-mix(in srgb,var(--accent,#f5b301) 35%,transparent)}
+.tt-list{margin:-4px 0 10px;padding:0 0 0 16px;max-height:190px;overflow:auto;font-size:12px;color:color-mix(in srgb,var(--text,#e8eaf0) 78%,var(--muted,#8f97a8))}
+.tt-list li{margin:2px 0}.tt-list b{color:var(--text,#e8eaf0);font-weight:600}
+.tt-card:has(.tt-list){width:380px}
+#tabTourBtn{margin-left:auto;margin-right:6px;font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;white-space:nowrap;color:var(--accent,#f5b301);background:color-mix(in srgb,var(--accent,#f5b301) 10%,transparent);border:1px solid color-mix(in srgb,var(--accent,#f5b301) 40%,transparent)}
+#tabTourBtn:hover{background:color-mix(in srgb,var(--accent,#f5b301) 20%,transparent)}
+@media (max-width:900px){#tabTourBtn .ttb-l{display:none}#tabTourBtn{padding:3px 7px}}
 .tt-bar{height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:2px 0 8px}
 .tt-bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,color-mix(in srgb,var(--accent,#f5b301) 55%,#fff0),var(--accent,#f5b301));box-shadow:0 0 10px color-mix(in srgb,var(--accent,#f5b301) 60%,transparent);transition:width .5s cubic-bezier(.65,0,.35,1)}
 .tt-dots{display:flex;gap:5px;flex-wrap:wrap;margin:0 0 10px}
@@ -754,3 +792,236 @@ const STYLE = `
 
 /** Kept for callers that embed tour styles; the tour now injects its own <style id="tour-style">. */
 export const TOUR_CSS = '';
+
+// ── Tab tours: one per ribbon tab, generated from the live ribbon so every group, button, dropdown and field is in it ──
+
+/** What each ribbon tab is for (the first card of its tour). */
+export const TAB_INFO: Record<string, { title: string; intro: string; tip?: string }> = {
+  file: { title: 'File', intro: 'Save and restore your whole setup: workspaces (feed, symbol, timeframe, indicators, panels), workspace files to move between devices, and exports.', tip: 'Save a workspace before big changes; Load brings it back in one click.' },
+  home: { title: 'Home', intro: 'Where every session starts: connect a market feed, reopen recent ones, auto-connect, and open the journal, browser, webcam, studio and panels.', tip: 'Connect first: every other tab follows the active feed.' },
+  chartR: { title: 'Chart', intro: 'How the chart looks and moves: chart type, navigation and zoom, chart settings and snapshots.' },
+  indicators: { title: 'Indicators & Strategies', intro: 'Every indicator and strategy: order-flow indicators, analysis tools, trading models, options levels, risk tools and pairs (Stat Arb). Each opens its own window and can draw on the chart.', tip: 'Results shown are measured after costs on real data; past results do not promise future ones.' },
+  drawing: { title: 'Drawing', intro: 'Drawing tools for the chart (lines, zones, Fibonacci, text, Gann). Shift snaps to 45°, Esc cancels, right-click a drawing for its menu.' },
+  tradeR: { title: 'Trade', intro: 'Orders and positions: paper orders with an ATM bracket (stop and targets), where orders are sent, verified strategies, winning setups, the trade manager and the journal.', tip: 'Paper is the default. Practise there before sending anything to a real account.' },
+  simTrades: { title: 'Sim trades', intro: 'Paper scalping: pick the market, set a $ stop and $ target, and the size is worked out for you. B / S enter, Esc flattens. Paper only.' },
+  toolsR: { title: 'Tools', intro: 'Utilities: research desks, network checks, notifications, the web browser, streaming tools and GS Quant.' },
+  view: { title: 'View', intro: 'Arrange the screen: window options, chart layouts (Ctrl+1…4), mini screens you can drag out, and chart clarity.' },
+  report: { title: 'Report', intro: 'Backtest strategies across many markets and dates with a real account model: data, strategy, exits, period and account, then Run, Optimize and Export.', tip: 'Costs are part of every result. A strategy that only wins before costs is not an edge.' },
+  tradmax: { title: 'TradMax', intro: "TradeMax's own strategies by trading style, with a lab (settings, scanner, performance, rule checker) and an on-chart view." },
+  news: { title: 'News', intro: 'Economic releases measured on real 1-minute candles: reactions, traps, decay and forecasts, with filters and on-chart news zones.' },
+  stats: { title: 'Stats', intro: 'The no-chart desk: positioning (COT), who is trading, toxicity (VPIN), regime, statistical functions, risk outputs and the live Flow Globe.' },
+  coin: { title: 'Coin', intro: 'The DEX token desk: find tokens, check their safety (honeypots, deployers, launches), analyse them, trade on paper or with your own wallet, and track it all.', tip: 'Scores are screens, not financial advice. Check every token before you trade.' },
+  option: { title: 'Option', intro: 'US stock and ETF options: market and chain, trade tickets, analytics (Greeks, volatility, GEX), a strategy library, lessons, the asset and data feed, and underlying pairs.' },
+  ide: { title: 'IDE', intro: 'Write, test and debug your own indicators and strategies (TMScript, JavaScript or pasted Pine), learn with checked lessons, and ask the assistant.' },
+  help: { title: 'Help', intro: 'Lessons, keyboard shortcuts and About. Every tab also has its own tour: open a tab and press 🧭 Tour this tab.' },
+};
+
+const clean = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim();
+/** Hidden by itself or by an ancestor below `stop` (the pane / More menu, which the tour opens). */
+function shownIn(el: Element, stop: Element | null): boolean {
+  for (let x: Element | null = el; x && x !== stop; x = x.parentElement) {
+    if (x.classList.contains('rfit-menu')) return true;
+    if ((x as HTMLElement).hidden || x.classList.contains('cnr-hidden')) return false;
+    if (typeof getComputedStyle === 'function' && getComputedStyle(x).display === 'none') return false;
+  }
+  return true;
+}
+/** The name a user sees on a control. */
+export function controlName(el: HTMLElement): string {
+  const lab = el.closest('label');
+  if (el instanceof HTMLButtonElement && lab) {
+    const c = lab.cloneNode(true) as HTMLElement;
+    c.querySelectorAll('select, input, option, button, textarea').forEach((n) => n.remove());
+    const l = clean(c.textContent);
+    if (l) return `${l}: ${clean(el.textContent) || '…'}`;
+  }
+  if (el instanceof HTMLButtonElement) {
+    const t = clean(el.textContent).replace(/^[^\p{L}\p{N}$€£%]+/u, '');
+    if (t) return t.length > 40 ? `${t.slice(0, 38)}…` : t;
+  }
+  if (lab) {
+    const c = lab.cloneNode(true) as HTMLElement;
+    c.querySelectorAll('select, input, option, button, textarea').forEach((n) => n.remove());
+    const t = clean(c.textContent);
+    if (t) return t;
+  }
+  const t = clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.title);
+  if (t) return t.length > 40 ? `${t.slice(0, 38)}…` : t;
+  return el.id ? el.id.replace(/^[a-z]+(?=[A-Z])/, '').replace(/([a-z])([A-Z])/g, '$1 $2') : el.tagName.toLowerCase();
+}
+/** Kind badge of a control. */
+export function controlKind(el: HTMLElement): string {
+  if (el instanceof HTMLSelectElement) return 'Dropdown';
+  if (el instanceof HTMLInputElement) {
+    const t = el.type;
+    return t === 'checkbox' ? 'Switch' : t === 'radio' ? 'Choice' : t === 'number' ? 'Number' : t === 'date' ? 'Date' : t === 'file' ? 'File' : t === 'range' ? 'Slider' : t === 'color' ? 'Colour' : 'Text';
+  }
+  if (el instanceof HTMLTextAreaElement) return 'Text';
+  return /▾|▼$/.test(el.textContent ?? '') ? 'Menu' : 'Button';
+}
+/** What a control does: its tooltip (or its label's), else a plain description from its kind, group and options. */
+export function controlHelp(el: HTMLElement, group = ''): string {
+  const lab = el.closest('label');
+  // Its own tooltip, its label's, else the nearest titled wrapper inside the group (e.g. a segmented control).
+  const wrap = el.parentElement?.closest<HTMLElement>('[title]');
+  const inGroup = wrap && wrap.closest('.rgroup') && !wrap.classList.contains('rgroup') && !wrap.classList.contains('rpane');
+  const tip = clean(el.title || el.getAttribute('aria-label') || lab?.title || (inGroup ? wrap.title : ''));
+  const name = controlName(el);
+  const parts: string[] = [];
+  if (tip && tip.toLowerCase() !== name.toLowerCase()) parts.push(tip.endsWith('.') ? tip : `${tip}.`);
+  if (el instanceof HTMLSelectElement) {
+    const opts = [...el.options].map((o) => clean(o.textContent)).filter(Boolean);
+    if (!parts.length) parts.push(`Choose the ${name.toLowerCase()}${group ? ` for ${group}` : ''}.`);
+    if (opts.length) parts.push(`Options: ${opts.slice(0, 8).join(', ')}${opts.length > 8 ? ` and ${opts.length - 8} more` : ''}.`);
+  } else if (el instanceof HTMLInputElement) {
+    if (!parts.length) parts.push(el.type === 'checkbox' ? `Tick to turn ${name.toLowerCase()} on, untick to turn it off.` : el.type === 'radio' ? `Pick ${name}.` : el.type === 'file' ? `Pick a file for ${name.toLowerCase()}.` : `Enter the ${name.toLowerCase()}${group ? ` for ${group}` : ''}.`);
+    if (el.type === 'number' && (el.min || el.max)) parts.push(`Range ${el.min || '…'} to ${el.max || '…'}.`);
+  } else if (!parts.length) parts.push(`${name}${group ? ` (${group})` : ''}: click to use it.`);
+  if (controlKind(el) === 'Menu') parts.push('▾ opens a menu with more choices.');
+  return parts.join(' ');
+}
+
+/** The ribbon groups of a tab, including those the window was too narrow for (moved into its ⋯ More menu). */
+function tabGroups(id: string): { pane: HTMLElement | null; groups: HTMLElement[] } {
+  const pane = document.querySelector<HTMLElement>(`.rpane[data-rpane="${id}"]`);
+  if (!pane) return { pane, groups: [] };
+  const own = [...pane.querySelectorAll<HTMLElement>(':scope > .rgroup')].filter((g) => !g.classList.contains('rfit-more'));
+  const idx = [...document.querySelectorAll('.rpane')].indexOf(pane);
+  const menu = document.querySelectorAll<HTMLElement>('.rfit-menu')[idx];
+  const moved = menu ? [...menu.querySelectorAll<HTMLElement>(':scope > .rgroup')] : [];
+  const groups = [...own, ...moved].filter((g) => shownIn(g, g.closest('.rfit-menu') ?? pane) && g.querySelector('button, select, input, textarea'));
+  return { pane, groups };
+}
+const CONTROLS = 'button, select, input:not([type="hidden"]), textarea';
+/** The controls of a group a user can see, one per field (a label holding a field counts once). */
+function groupControls(g: HTMLElement): { el: HTMLElement; target: HTMLElement }[] {
+  const stop = g.closest('.rfit-menu') ?? g.closest('.rpane');
+  const seen = new Set<HTMLElement>();
+  const out: { el: HTMLElement; target: HTMLElement }[] = [];
+  for (const el of g.querySelectorAll<HTMLElement>(CONTROLS)) {
+    if (!shownIn(el, stop)) continue;
+    const target = (el.closest('label') as HTMLElement | null) ?? el;
+    if (!g.contains(target) || seen.has(target)) continue;
+    seen.add(target);
+    out.push({ el, target });
+  }
+  return out;
+}
+const tabLabel = (id: string) => clean(document.querySelector(`.rtab[data-rtab="${id}"]`)?.textContent) || TAB_INFO[id]?.title || id;
+
+/** Builds the tour of one ribbon tab from the live ribbon: intro, then each group (with its controls listed) and each control. */
+export function buildTabTour(id: string): TourStep[] {
+  const info = TAB_INFO[id];
+  const label = tabLabel(id);
+  const { groups } = tabGroups(id);
+  const caps = groups.map((g) => clean(g.querySelector(':scope > .rcap')?.textContent) || 'Group');
+  const steps: TourStep[] = [
+    { tab: id, title: `${label} tab`, text: `${info?.intro ?? `The ${label} tab.`} ${groups.length} groups below; → steps through every control, Skip section jumps a group, Esc ends.`, list: caps.map((c, i) => [c, `${groupControls(groups[i]).length} controls`]) },
+  ];
+  groups.forEach((g, gi) => {
+    const ctl = groupControls(g);
+    const cap = caps[gi];
+    steps.push({
+      el: () => g,
+      tab: id,
+      group: gi,
+      kind: 'Group',
+      title: cap,
+      text: `${ctl.length} control${ctl.length === 1 ? '' : 's'} in this group.`,
+      list: ctl.map(({ el }) => [controlName(el), clean(el.title || el.closest('label')?.title || '')]),
+    });
+    for (const { el, target } of ctl)
+      steps.push({ el: () => target, tab: id, group: gi, kind: controlKind(el), title: controlName(el), text: controlHelp(el, cap) });
+  });
+  steps.push({ tab: id, title: `That’s the ${label} tab`, text: `${info?.tip ? `${info.tip} ` : ''}Replay it any time with 🧭 Tour this tab, top right.` });
+  return steps;
+}
+
+/** The ribbon tabs a user can open, in order. */
+export const ribbonTabs = () => [...document.querySelectorAll<HTMLElement>('.rtab')].filter((t) => !t.hidden && t.dataset.rtab).map((t) => t.dataset.rtab!);
+
+/** One tour per ribbon tab (steps built when the tour starts, so modules loaded later are included). */
+export const TAB_TOURS: Tour[] = Object.keys(TAB_INFO).map((id) => ({
+  id: `tab-${id}`,
+  title: `${TAB_INFO[id].title} tab: every control`,
+  desc: TAB_INFO[id].intro,
+  get steps() {
+    return typeof document === 'undefined' ? [] : buildTabTour(id);
+  },
+}));
+
+/** What each side-panel screen is for (used when its tab has no tooltip). */
+export const SIDE_INFO: Record<string, string> = {
+  strategyTab: 'Live signals of the active strategy on the chart (paper), with its entry, stop and target.',
+  positioningTab: 'Crowd vs large traders, and open interest and funding aggregated over 5 venues.',
+  tradeTab: 'The order ticket: ATM templates (stop, targets, break-even, trailing) for paper and connected accounts.',
+  journalTab: 'Every trade with grades and notes; export it for review.',
+  alertsTab: 'Price, indicator and order-flow alerts with sound, desktop notification or webhook.',
+  backtestTab: 'Quick backtest of the active strategy on the chart, with Monte Carlo and walk-forward.',
+  scannerTab: 'Scans many symbols for setups at once.',
+  optionsTab: 'Crypto options gamma exposure (GEX) from Deribit: the levels where dealers hedge.',
+  calendarTab: 'Economic calendar, with the strategy news blackout.',
+  builderTab: 'Build a strategy from rules without code, then test it.',
+  onchainTab: 'Bitcoin on-chain data from mempool.space: fees, blocks and mempool pressure.',
+  lessonsTab: 'Trading lessons (concepts). Coding lessons are in IDE → Learn.',
+  tapeTab: 'Time & Sales and Depth & Sales: every print and the book around it.',
+  vistaTab: 'Auction Vista (5-second slices of the auction) and the Liquidity Tracker.',
+  toolsTab: 'Market recorder and other utilities: record live data to replay later.',
+  setupsTab: 'Setup monitor: live entry, stop and target alerts for every strategy.',
+  quantTab: 'Strategy Lab: multi-asset quant research and backtests.',
+  arbDeskTab: 'Arb & Vol desk: funding, options and volatility, and execution algos.',
+};
+
+/** Every side-panel tab, opening each so its screen shows behind the card. */
+export const SIDE_ALL_TOUR: Tour = {
+  id: 'side-all',
+  title: 'Side panels: every screen',
+  desc: 'Each side-panel tab opened in turn: signals, order ticket, alerts, journal, backtest and the rest.',
+  get steps() {
+    if (typeof document === 'undefined') return [];
+    const tabs = [...document.querySelectorAll<HTMLElement>('.side .tabs .tab')].filter((t) => !t.hidden && t.dataset.tab);
+    return [
+      { title: 'Side panels', text: `${tabs.length} panels sit beside the chart. Each step opens one so you can see its screen.` },
+      ...tabs.map((t): TourStep => {
+        const panel = () => document.getElementById(t.dataset.tab!);
+        return {
+          el: () => (panel() && visible(panel()) ? panel() : t),
+          before: () => t.click(),
+          kind: 'Panel',
+          title: controlName(t),
+          text: clean(t.title) || SIDE_INFO[t.dataset.tab!] || `The ${controlName(t)} panel. Hover any of its controls for what it does.`,
+        };
+      }),
+      { title: 'That’s every panel', text: 'Drag a panel tab out to open it as a mini window; drag it back to dock it.' },
+    ];
+  },
+};
+
+/** Starts the tour of a ribbon tab; its last card offers the next tab. */
+export function runTabTour(id: string): void {
+  const tour = TAB_TOURS.find((t) => t.id === `tab-${id}`) ?? { id: `tab-${id}`, title: `${tabLabel(id)} tab`, desc: '', steps: buildTabTour(id) };
+  const order = ribbonTabs();
+  const nxt = order[order.indexOf(id) + 1];
+  runTour(tour, undefined, nxt ? { onNext: { label: `${tabLabel(nxt)} tab ▸`, run: () => runTabTour(nxt) } } : {});
+}
+
+/** Adds "🧭 Tour this tab" beside the ribbon tabs: it tours whichever tab is open. */
+export function mountTabTours(): void {
+  if (document.getElementById('tabTourBtn')) return;
+  ensureStyle();
+  const anchor = document.getElementById('ribbonCollapse');
+  if (!anchor) return;
+  const b = document.createElement('button');
+  b.id = 'tabTourBtn';
+  b.type = 'button';
+  b.title = 'Guided tour of the open ribbon tab: every group, button, dropdown and field, one by one';
+  b.innerHTML = '🧭<span class="ttb-l"> Tour this tab</span>';
+  b.addEventListener('click', () => {
+    const id = document.querySelector<HTMLElement>('.rtab.active')?.dataset.rtab ?? 'home';
+    runTabTour(id);
+  });
+  anchor.before(b);
+}
+
+// The IDE → App tour list shows the tab tours and the side-panel tour after the topic tours.
+TOURS.push(...TAB_TOURS, SIDE_ALL_TOUR);

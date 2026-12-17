@@ -447,7 +447,7 @@ export function mountFlowPack(ctx: { app: OrderflowApp; chart: ChartView }): Flo
     const gear = document.createElement('button');
     gear.className = 'fpk-gear';
     gear.textContent = '⚙';
-    gear.title = `${it.label} settings`;
+    gear.title = `${it.label} settings. ${it.title}`;
     gear.addEventListener('click', (e) => {
       e.stopPropagation();
       openPopover(it, gear);

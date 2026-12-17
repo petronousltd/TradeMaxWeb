@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { APP_TOUR, TOURS, toursDone } from '../src/ide/tours';
+import { readFileSync } from 'node:fs';
+import { APP_TOUR, SIDE_ALL_TOUR, SIDE_INFO, TAB_INFO, TAB_TOURS, TOURS, toursDone } from '../src/ide/tours';
 
 describe('app tours', () => {
   it('lists the quick tour first, with unique ids', () => {
@@ -22,5 +23,27 @@ describe('app tours', () => {
 
   it('reads progress safely without storage', () => {
     expect(toursDone()).toEqual([]);
+  });
+
+  it('gives every ribbon tab and every side panel in the app its own tour text', () => {
+    const html = readFileSync('index.html', 'utf8');
+    const tabs = [...html.matchAll(/data-rtab="([A-Za-z]+)"/g)].map((m) => m[1]).filter((t) => t !== 'analysis');
+    expect(tabs.length).toBeGreaterThan(10);
+    for (const t of tabs) expect(TAB_INFO[t]?.intro, t).toBeTruthy();
+    const side = [...html.matchAll(/class="tab[^"]*" data-tab="([A-Za-z]+)"/g)].map((m) => m[1]);
+    expect(side.length).toBeGreaterThan(5);
+    for (const t of side) expect(SIDE_INFO[t], t).toBeTruthy();
+  });
+
+  it('lists one tour per tab plus the side-panel tour, all with unique ids', () => {
+    expect(TAB_TOURS.length).toBe(Object.keys(TAB_INFO).length);
+    for (const t of [...TAB_TOURS, SIDE_ALL_TOUR]) expect(TOURS).toContain(t);
+    expect(new Set(TOURS.map((t) => t.id)).size).toBe(TOURS.length);
+    // Steps are built from the live ribbon; without a DOM there are none (and nothing throws).
+    expect(TAB_TOURS[0].steps).toEqual([]);
+  });
+
+  it('points the quick tour at the per-tab tour button', () => {
+    expect(APP_TOUR.steps.some((s) => s.sel === '#tabTourBtn')).toBe(true);
   });
 });

@@ -24,7 +24,7 @@ import { CHEAT_SHEET, LESSONS, TEMPLATES, type Lesson } from '../ide/lessons';
 import type { ScanRow } from '../ide/protocol';
 import type { IdeBars, IdeResult, Lang, StrategyStats } from '../ide/runtime';
 import { compileSource, type Diag } from '../ide/tms';
-import { offerTourOnce, runAppTour, runTour, TOUR_CSS, TOURS, toursDone } from '../ide/tours';
+import { offerTourOnce, runAppTour, runTour, TOUR_CSS, TOURS, toursDone, mountTabTours } from '../ide/tours';
 import { loadRange } from '../report/data';
 import type { ChartView } from './chart';
 
@@ -1877,6 +1877,8 @@ ${TOUR_CSS}
     };
     pane.querySelector('#ideTourBtn')?.addEventListener('click', appTour);
     offerTourOnce(appTour);
+    // Every ribbon tab gets its own generated tour (🧭 Tour this tab, beside the ribbon tabs).
+    mountTabTours();
     // App tour lives on the Home tab (a Help group at its end), where new users look first.
     const tourBtn = pane.querySelector<HTMLElement>('#ideTourBtn');
     const home = document.querySelector<HTMLElement>('[data-rpane="home"]');

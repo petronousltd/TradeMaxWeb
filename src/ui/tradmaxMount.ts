@@ -670,7 +670,7 @@ export function mountTradmax(ctx: { app: OrderflowApp; chart: ChartView }): void
             .join('')}</optgroup>`,
       )
       .join('')}</select></div><div class="rcap">Strategy</div></div>
-      <div class="rgroup"><div class="rrow"><button class="rbig" id="tmChartBtn"><span>🧭</span>On chart</button><button class="rbig" id="tmLabBtn" title="Every TradMax strategy: idea, rules, results on real history, settings, performance"><span>🧪</span>Lab</button><button class="rbig" id="tmScanBtn" title="Scan the feed’s markets with the selected strategy"><span>🔎</span>Scanner</button><button class="rbig" id="tmSetBtn"><span>⚙</span>Settings</button></div><div class="rcap">TradMax</div></div>`;
+      <div class="rgroup"><div class="rrow"><button class="rbig" id="tmChartBtn" title="Draw the selected strategy’s signals, stops and targets on the chart"><span>🧭</span>On chart</button><button class="rbig" id="tmLabBtn" title="Every TradMax strategy: idea, rules, results on real history, settings, performance"><span>🧪</span>Lab</button><button class="rbig" id="tmScanBtn" title="Scan the feed’s markets with the selected strategy"><span>🔎</span>Scanner</button><button class="rbig" id="tmSetBtn" title="Settings of the selected TradMax strategy"><span>⚙</span>Settings</button></div><div class="rcap">TradMax</div></div>`;
     pane.querySelector('#tmPick')?.addEventListener('change', (e) => {
       U.active = (e.target as HTMLSelectElement).value;
       cache = undefined;
