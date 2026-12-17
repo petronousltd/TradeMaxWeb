@@ -26,6 +26,8 @@ export const PUBLIC_REST_HOSTS: Record<string, string> = {
   'query1.finance.yahoo.com': 'yahoo',
   // Clanker token list (Coin scanner source, www.clanker.world/api/tokens) sends no CORS header (verified 2026-12-14).
   'www.clanker.world': 'clanker',
+  // HTX spot tickers (api.huobi.pro/market/tickers, Perps independent prices) send no CORS header (verified 2026-12-17).
+  'api.huobi.pro': 'htx',
 };
 
 import { IS_WEB } from '../web/flags';

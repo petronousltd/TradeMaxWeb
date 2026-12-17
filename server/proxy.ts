@@ -19,6 +19,7 @@ export const XREST_HOSTS: Record<string, string> = {
   cftc: 'www.cftc.gov',
   yahoo: 'query1.finance.yahoo.com',
   clanker: 'www.clanker.world',
+  htx: 'api.huobi.pro',
 };
 
 /** Upstream URL for a proxied path, or undefined (exported for tests). */

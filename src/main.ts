@@ -1189,6 +1189,8 @@ lazyMounts.push(import('./ui/coinPipelineMount').then((m) => m.mountCoinPipeline
 lazyMounts.push(import('./ui/coinRadarMount').then((m) => m.mountCoinRadar()));
 // Coin → Risk desk: VaR / ES, component VaR, liquidity-adjusted VaR, stress and limits on the paper wallet.
 lazyMounts.push(import('./ui/coinRiskMount').then((m) => m.mountCoinRisk()));
+// Coin → Perps: Hyperliquid perp markets with eligibility checks + trading on the user's own account (testnet default).
+lazyMounts.push(import('./ui/coinPerpsMount').then((m) => m.mountCoinPerps()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
 lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));

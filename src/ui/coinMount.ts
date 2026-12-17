@@ -30,6 +30,8 @@
 import { cachedScan, cgDiscover, clankerNew, coinrankingLists, deepScan, dexCto, dextoolsHot, forgetScan, dexProfiles, dexSearch, dexTokens, gtDexPools, gtOhlcv, gtPools, hostStatus, jupTokens, resolveTokens, scanKey, solUsd, zoraNew, type DeepScan } from '../coin/api';
 import { curveText } from '../coin/pumpfun';
 import { noteCoins } from '../coin/universe';
+import { coinPerp } from '../perps/coinCheck';
+import { dexMove } from '../coin/moveWatch';
 import { HUNT_TIER_TEXT, HuntTape, huntScore, huntText, type HuntScore } from '../coin/hunter';
 import { notifyOut } from '../notify/outbox';
 import { radarScoreOf } from './coinRadarMount';
@@ -402,6 +404,28 @@ function dedupeRefs(refs: TokenRef[]): TokenRef[] {
 
 const esc = (s: unknown) => String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c] as string);
 const safeUrl = (u: string | undefined) => (u && /^https?:\/\//i.test(u) ? u : '');
+const MOVE_TXT = { pumping: '🚀 Pump', preparing: '🔥 Pre-pump', dumping: '📉 Dump', weakening: '⚠ Pre-fall', none: '' } as const;
+function moveCell(p: TokenPair): string {
+  const m = dexMove(p);
+  return m.label === 'none' ? '<td class="cn-mut">·</td>' : `<td class="cn-mv cn-mv-${m.label}" title="${esc(m.reasons.join(' · '))}">${MOVE_TXT[m.label]} <small>${m.score}</small></td>`;
+}
+
+/** Perps chip in the detail link row: long / short market on Hyperliquid and its phase-1 status (read-only). */
+function fillPerp(dr: HTMLElement, p: TokenPair): void {
+  const el = dr.querySelector<HTMLElement>('.cn-perp');
+  if (!el) return;
+  void coinPerp({ chainId: p.chainId, address: p.address, symbol: p.symbol, name: p.name, priceUsd: p.priceUsd, liq: p.liquidityUsd, createdAt: p.createdAt })
+    .then((r) => {
+      if (!el.isConnected) return;
+      el.className = `cn-perp cn-perp-${r.status}`;
+      el.title = r.title;
+      el.innerHTML = r.url ? `<a class="cn-lnk" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">📉 ${esc(r.text)} ↗</a>` : `📉 ${esc(r.text)}`;
+    })
+    .catch(() => {
+      if (el.isConnected) (el.textContent = '📉 Perp: check failed'), (el.title = 'Hyperliquid could not be reached');
+    });
+}
+
 const link = (u: string | undefined, text: string, cls = 'cn-lnk') => {
   const s = safeUrl(u);
   return s ? `<a class="${cls}" href="${esc(s)}" target="_blank" rel="noopener noreferrer">${text}</a>` : '';
@@ -680,6 +704,7 @@ const SORTS: Record<string, (s: Scored) => number | string> = {
   h1: (s) => s.pair.chg.h1,
   h6: (s) => s.pair.chg.h6,
   h24: (s) => s.pair.chg.h24,
+  move: (s) => { const m = dexMove(s.pair); return m.label === 'dumping' || m.label === 'weakening' ? -m.score : m.score; },
   liq: (s) => s.pair.liquidityUsd,
   vol: (s) => s.pair.vol.h24,
   fdv: (s) => s.pair.fdv || s.pair.mcap,
@@ -789,7 +814,7 @@ function paint(v: View) {
       const rm = reduced();
       const th = (k: string, t: string, title = '') => `<th data-sort="${k}" class="${cfg.sortK === k ? (cfg.sortDir > 0 ? 'asc' : 'desc') : ''}"${title ? ` title="${esc(title)}"` : ''}>${t}</th>`;
       const html = list.length
-        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age', 'Pair age')}${th('price', 'Price', 'Price in USD (DexScreener); flashes green / red when it moves')}${th('m5', '5m', 'Price change, 5 minutes')}${th('h1', '1h', 'Price change, 1 hour')}${th('h6', '6h', 'Price change, 6 hours')}${th('h24', '24h', 'Price change, 24 hours')}<th title="Price path rebuilt from the 5m / 1h / 6h / 24h changes">24h path</th>${th('liq', 'Liquidity', 'Pool liquidity in USD')}${th('vol', 'Vol 24h', '24h volume in USD')}${th('fdv', 'FDV', 'Fully diluted valuation (market cap when FDV is missing)')}${th('tx', 'Buys / sells', '24h transactions')}${th('hunt', '3X', '3X Hunter 0–100: pump-score setup + market cap / liquidity / buyer growth across rescans + source breadth + radar, minus "already ran". Rescan (or Auto) to build the growth reading. A ranking screen, not a forecast.')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum', 'Short-term momentum score 0–100 (a screen, not a forecast)')}${th('hold', 'Hold', 'Longer-hold quality score 0–100 (a screen, not advice)')}${th('social', 'Social', 'Social presence score 0–100 from listed links')}<th>Screen</th></tr></thead><tbody>${moving
+        ? `<table class="cn-t"><thead><tr><th></th>${th('sym', 'Token')}${th('age', 'Age', 'Pair age')}${th('price', 'Price', 'Price in USD (DexScreener); flashes green / red when it moves')}${th('m5', '5m', 'Price change, 5 minutes')}${th('h1', '1h', 'Price change, 1 hour')}${th('h6', '6h', 'Price change, 6 hours')}${th('h24', '24h', 'Price change, 24 hours')}${th('move', 'Move', '🚀 pumping · 🔥 about to pump · 📉 dumping · ⚠ about to fall. From volume pace and buy / sell mix. Signals, not promises.')}<th title="Price path rebuilt from the 5m / 1h / 6h / 24h changes">24h path</th>${th('liq', 'Liquidity', 'Pool liquidity in USD')}${th('vol', 'Vol 24h', '24h volume in USD')}${th('fdv', 'FDV', 'Fully diluted valuation (market cap when FDV is missing)')}${th('tx', 'Buys / sells', '24h transactions')}${th('hunt', '3X', '3X Hunter 0–100: pump-score setup + market cap / liquidity / buyer growth across rescans + source breadth + radar, minus "already ran". Rescan (or Auto) to build the growth reading. A ranking screen, not a forecast.')}${th('safety', 'Safety', 'Safety score with hard gates (honeypot, taxes, owner powers, LP, holders, code)')}${th('mom', 'Momentum', 'Short-term momentum score 0–100 (a screen, not a forecast)')}${th('hold', 'Hold', 'Longer-hold quality score 0–100 (a screen, not advice)')}${th('social', 'Social', 'Social presence score 0–100 from listed links')}<th>Screen</th></tr></thead><tbody>${moving
             .map(({ r, s, m }, i) => {
               const p = r.pair;
               const b = p.buys.h24;
@@ -798,7 +823,7 @@ function paint(v: View) {
               const entering = !rm && m.newAge < delay + MS.enter;
               const flash = !rm && m.priceAge < MS.flash;
               const drawing = !rm && m.newAge < delay + MS.draw;
-              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(dexLabel(p))}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small>${lpTags(p)}</span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td><td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${huntCell(huntOf(r, s))}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
+              return `<tr data-key="${esc(r.key)}" class="${v.sel === r.key ? 'sel' : ''}${entering ? ' cn-in' : ''}"${entering ? ` style="animation-delay:${Math.round(delay - m.newAge)}ms"` : ''}><td><button class="cn-star${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}" title="Watchlist">${inWatch(p.chainId, p.address) ? '★' : '☆'}</button></td><td class="cn-tok">${icon(p)}<span><b>${esc(p.symbol)}</b> <small>${esc(p.name.slice(0, 22))}</small><br><span class="cn-chain">${esc(chainOf(p.chainId).label)}</span> <small class="cn-mut">${esc(dexLabel(p))}${p.boosts ? ` · ⚡${p.boosts}` : ''}</small>${lpTags(p)}</span></td><td>${age(p)}</td><td class="cn-px${flash ? ` cn-fl ${m.priceDir > 0 ? 'cn-fl-up' : 'cn-fl-dn'}` : ''}"${flash ? ` style="--fd:${-Math.round(m.priceAge)}ms"` : ''}>${price(p.priceUsd)}</td><td>${pct(p.chg.m5)}</td><td>${pct(p.chg.h1)}</td><td>${pct(p.chg.h6)}</td><td>${pct(p.chg.h24)}</td>${moveCell(p)}<td>${spark(p, drawing ? delay + 120 - m.newAge : undefined)}</td><td>${usd(p.liquidityUsd)}</td><td>${usd(p.vol.h24)}</td><td>${usd(p.fdv || p.mcap)}</td><td><span class="cn-up">${b.toLocaleString()}</span> / <span class="cn-dn">${se.toLocaleString()}</span>${imbBar(b, se)}</td><td>${huntCell(huntOf(r, s))}</td><td>${badge(r, s, m, cuOn)}</td><td>${bar(s.momentum.score, 'Momentum score', m.from.mom, m.scoreAge.mom, cuOn)}</td><td>${bar(s.hold.score, 'Hold score', m.from.hold, m.scoreAge.hold, cuOn)}</td><td>${bar(s.social.score, 'Social score', m.from.social, m.scoreAge.social, cuOn)}</td><td><span class="cn-lbl">${screenLabel(s, lists)}</span></td></tr>`;
             })
             .join('')}</tbody></table>`
         : loading
@@ -1039,12 +1064,13 @@ function paintDrawer(v: View) {
 <span class="cn-badge cn-big ${vc}">${r.scanning ? '<i class="cn-spin"></i>' : ''}${vt}${s.safety.verdict !== 'unknown' ? ` ${s.safety.score}` : ''}</span>
 <div class="cn-dacts"><button class="cn-mini${inWatch(p.chainId, p.address) ? ' on' : ''}" data-watch="${esc(r.key)}">${inWatch(p.chainId, p.address) ? '★ Watching' : '☆ Watch'}</button><button class="cn-mini" data-act="rescan" title="Run every provider again">↻ Rescan</button>${v.kind === 'scanner' ? '<button class="cn-mini" data-act="close" title="Close">✕</button>' : ''}</div></div>
 <div class="cn-xacts">${XACTS.map(([k, ic, t, tip]) => `<button class="cn-xa" data-xact="${k}" title="${esc(tip)}"><span aria-hidden="true">${ic}</span>${t}</button>`).join('')}</div>
-<div class="cn-links">${link(dextoolsUrl(p.chainId, p.pairAddress), 'DEXTools ↗')}${link(dexscreenerUrl(p.chainId, p.pairAddress), 'DexScreener ↗')}${link(geckoterminalUrl(p.chainId, p.pairAddress), 'GeckoTerminal ↗')}${link(birdeyeUrl(p.chainId, p.address), 'Birdeye ↗')}${link(dexguruUrl(p.chainId, p.address), 'DexGuru ↗')}${link(poocoinUrl(p.chainId, p.address), 'PooCoin ↗')}${link(explorerUrl(p.chainId, p.address), 'Explorer ↗')}${p.chainId === 'solana' ? link(`https://rugcheck.xyz/tokens/${encodeURIComponent(p.address)}`, 'RugCheck ↗') : ''}${chainOf(p.chainId).honeypotIs ? link(`https://honeypot.is/?address=${encodeURIComponent(p.address)}`, 'honeypot.is ↗') : ''}${chainOf(p.chainId).goplus ? link(`https://gopluslabs.io/token-security/${chainOf(p.chainId).goplus}/${encodeURIComponent(p.address)}`, 'GoPlus ↗') : ''}</div>
+<div class="cn-links">${link(dextoolsUrl(p.chainId, p.pairAddress), 'DEXTools ↗')}${link(dexscreenerUrl(p.chainId, p.pairAddress), 'DexScreener ↗')}${link(geckoterminalUrl(p.chainId, p.pairAddress), 'GeckoTerminal ↗')}${link(birdeyeUrl(p.chainId, p.address), 'Birdeye ↗')}${link(dexguruUrl(p.chainId, p.address), 'DexGuru ↗')}${link(poocoinUrl(p.chainId, p.address), 'PooCoin ↗')}${link(explorerUrl(p.chainId, p.address), 'Explorer ↗')}${p.chainId === 'solana' ? link(`https://rugcheck.xyz/tokens/${encodeURIComponent(p.address)}`, 'RugCheck ↗') : ''}${chainOf(p.chainId).honeypotIs ? link(`https://honeypot.is/?address=${encodeURIComponent(p.address)}`, 'honeypot.is ↗') : ''}${chainOf(p.chainId).goplus ? link(`https://gopluslabs.io/token-security/${chainOf(p.chainId).goplus}/${encodeURIComponent(p.address)}`, 'GoPlus ↗') : ''}<span class="cn-perp" title="Checking for a long / short (perp) market…">📉 Perp…</span></div>
 ${sourcesLine(r)}
 ${lpBox(p)}
 <div class="cn-dtabs">${DTABS.map(([k, t]) => `<button data-dtab="${k}" class="${v.tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
 <div class="cn-dbody">${tabHtml(v, r, s)}</div>`;
   syncLoops(dr);
+  fillPerp(dr, p);
   const nb = dr.querySelector<HTMLElement>('.cn-dbody');
   if (nb) nb.scrollTop = keepScroll;
   if (dr.querySelector('[data-cu]')) startTicker();
@@ -1799,6 +1825,8 @@ const CSS = `
 .cn-addr{font-size:11px;opacity:.8}
 .cn-srcline{display:flex;gap:4px;flex-wrap:wrap;align-items:center;padding:2px 8px 4px}
 .cn-links{display:flex;gap:8px;flex-wrap:wrap;padding:4px 8px}
+.cn-mv{white-space:nowrap;font-weight:600;cursor:help}.cn-mv-pumping{color:#26a69a}.cn-mv-preparing{color:#9ccc65}.cn-mv-dumping{color:#ef5350}.cn-mv-weakening{color:#ffa726}
+.cn-perp{font-size:11px;opacity:.85}.cn-perp-eligible a{color:#26a69a;font-weight:600}.cn-perp-suspended a{color:#ffa726}.cn-perp-unsupported,.cn-perp-other,.cn-perp-none{opacity:.6}
 .cn-lnk{color:#80cbc4;text-decoration:none;font-size:11.5px}.cn-lnk:hover{text-decoration:underline}
 .cn-dtabs{display:flex;gap:2px;padding:0 6px;border-bottom:1px solid rgba(255,255,255,.07);flex-wrap:wrap}
 .cn-dtabs button{background:none;border:0;border-bottom:2px solid transparent;color:inherit;padding:5px 8px;cursor:pointer;opacity:.7;font:inherit}
@@ -1965,6 +1993,7 @@ const RGROUPS: Array<{ id: string; cap: string; big: RItem[]; small: RItem[] }> 
     { l: 'Auto entry', i: '🚀', via: 'Auto|Auto entry|coin-auto', tip: 'Verified-only early entries (you approve every real buy)' },
     { l: 'Hot wallet', i: '🔥', via: 'Trade|Hot wallet|coin-hot-wallet', tip: 'Optional unattended auto-sign with a throwaway wallet (high risk, off by default)' },
     { l: 'Paper wallet', i: '🧾', via: 'Paper|Paper wallet|coin-paper', tip: 'Practise with virtual money' },
+    { l: 'Perps', i: '📉', open: 'coin-perps', tip: 'Long / short markets, pump and fall signals, trading on your own Hyperliquid account' },
     { l: 'Risk desk', i: '🛡', open: 'coin-risk', tip: 'Portfolio risk of your paper positions: 24 h VaR / ES, component VaR, correlation, liquidity-adjusted VaR, stress tests, vol-target sizing and limits' },
   ] },
   { id: 'cnrTrack', cap: 'Track', big: [{ l: 'Journal', i: '📒', via: 'Journal|Journal|coin-journal', tip: 'Every coin trade recorded automatically, live P/L and stats' }], small: [
