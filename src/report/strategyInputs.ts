@@ -16,6 +16,7 @@ import { SPIKE_INPUTS } from './strategyInputsSpike';
 import { BOE_INPUTS } from './strategyInputsBoe';
 import { CRTLOC_INPUTS } from './strategyInputsCrtLoc';
 import { TRADMAX_INPUTS } from './strategiesTradmax';
+import { CRTPRO_INPUTS } from './strategyInputsCrtPro';
 
 export type InputField =
   | { k: string; label: string; type: 'num'; min?: number; max?: number; step?: number; hint?: string }
@@ -44,7 +45,7 @@ export interface StrategyInputs {
   note?: string;
 }
 
-export const STRATEGY_INPUTS: StrategyInputs[] = [...BASE_INPUTS, ...MORE_INPUTS_A, ...MORE_INPUTS_B, ...SPIKE_INPUTS, ...BOE_INPUTS, ...CRTLOC_INPUTS, ...TRADMAX_INPUTS];
+export const STRATEGY_INPUTS: StrategyInputs[] = [...BASE_INPUTS, ...MORE_INPUTS_A, ...MORE_INPUTS_B, ...SPIKE_INPUTS, ...BOE_INPUTS, ...CRTLOC_INPUTS, ...TRADMAX_INPUTS, ...CRTPRO_INPUTS];
 export const inputsOf = (id: string): StrategyInputs | undefined => STRATEGY_INPUTS.find((x) => x.id === id);
 
 const readJson = (key: string): Record<string, unknown> => {

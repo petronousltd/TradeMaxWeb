@@ -927,6 +927,8 @@ import { mountTradeRoute } from './ui/tradeRouteMount';
 mountTradeRoute({ app });
 // Indicators & Strategies → Reversal scan (after mountMiniScreens: it registers a mini window).
 lazyMounts.push(import('./ui/reversalScanMount').then((m) => m.mountReversalScan({ app })));
+// Indicators & Strategies → 🎛 Optimizer: statistical / ML parameter search for one strategy, with overfitting checks.
+lazyMounts.push(import('./ui/paramOptimizerMount').then((m) => m.mountParamOptimizer({ app })));
 // File → Account: Petronous SSO user + Sign out (desktop app).
 import { mountSsoAccount } from './ui/ssoAccountMount';
 mountSsoAccount();
