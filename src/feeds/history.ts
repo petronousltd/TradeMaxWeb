@@ -595,19 +595,22 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     // `limit` is a time window (limit × interval), not a bar count: a window inside a weekend or holiday comes back
     // empty, so step further back — at most ~4 days (the longest market closure), then conclude there is no history.
     // Through the history cache (weltrade.ts): repeat requests come from memory, only new candles are fetched.
+    // Each request is paced ~2 s apart (rate limit), so ask for a window wide enough to hold the candles wanted even
+    // across a weekend: 1.5× the count for the first load (no top-up page needed), the full 2000 when paging back.
     const back = async (ms: number, n: number, before: number | undefined, s: AbortSignal): Promise<Candle[]> => {
       if (before === undefined) {
-        const bars = await weltradeLatest(feed.symbol, ms, n, s);
+        const win = Math.min(2000, Math.max(n, Math.ceil(n * 1.5)));
+        const bars = (await weltradeLatest(feed.symbol, ms, win, s)).slice(-n);
         prefetchWeltrade(feed.symbol, ms);
         if (bars.length) return bars.map(toC(ms));
         before = Date.now() + ms;
       }
       let to = before;
-      const steps = 1 + Math.min(4, Math.ceil((4 * 86_400_000) / (Math.min(2000, Math.max(1, n)) * ms)));
+      const steps = 1 + Math.min(4, Math.ceil((4 * 86_400_000) / (2000 * ms)));
       for (let k = 0; k < steps; k++) {
-        const bars = await weltradeOlder(feed.symbol, ms, n, to, s);
+        const bars = (await weltradeOlder(feed.symbol, ms, 2000, to, s)).slice(-n);
         if (bars.length) return bars.map(toC(ms));
-        to -= Math.min(2000, Math.max(1, n)) * ms;
+        to -= 2000 * ms;
       }
       return [];
     };

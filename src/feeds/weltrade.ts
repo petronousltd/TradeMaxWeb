@@ -139,24 +139,66 @@ export function pickWeltradeSymbol(raw: string): string {
   return specs.has('EURUSD_r') ? 'EURUSD_r' : ([...specs.keys()][0] ?? 'EURUSD_r');
 }
 
-/**
- * Loads Weltrade's symbol list once (CORS-open) so a feed can check its symbol. Resolves false when it cannot be
- * loaded: the caller then connects anyway rather than block on the list.
- */
-let specsLoad: Promise<boolean> | undefined;
-export function ensureWeltradeSpecs(fetchFn: (url: string) => Promise<Response> = (u) => fetch(u)): Promise<boolean> {
-  if (specs.size) return Promise.resolve(true);
+// Weltrade's symbol server takes ~12 s for its 237 KB list and sends no cache headers. The parsed list is kept on the
+// device: it is used at once on the next start (no wait to connect or to fill the symbol picker) and refreshed in the
+// background once it is an hour old. One download is shared by every caller.
+const SPECS_KEY = 'trademax.weltrade.specs.v1';
+const SPECS_FRESH_MS = 60 * 60_000;
+const SPECS_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+let specsAt = 0;
+function hydrateSpecs(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const v = JSON.parse(localStorage.getItem(SPECS_KEY) ?? 'null') as { at?: number; specs?: WeltradeSpec[] } | null;
+    if (!v?.at || !Array.isArray(v.specs) || !v.specs.length || Date.now() - v.at > SPECS_MAX_AGE_MS) return;
+    rememberWeltradeSpecs(v.specs);
+    specsAt = v.at;
+  } catch {
+    /* storage unavailable or corrupt */
+  }
+}
+hydrateSpecs();
+/** True when the list at hand was loaded within the last hour. */
+export const weltradeSpecsFresh = (): boolean => specs.size > 0 && Date.now() - specsAt < SPECS_FRESH_MS;
+/** The kept list (any age up to 7 days), or none. */
+export const cachedWeltradeSpecs = (): WeltradeSpec[] => [...specs.values()];
+
+let specsLoad: Promise<WeltradeSpec[]> | undefined;
+/** Downloads and parses the list (one shared download), remembers it and keeps it on the device. */
+export function loadWeltradeSpecs(fetchFn: (url: string) => Promise<Response> = (u) => fetch(u)): Promise<WeltradeSpec[]> {
   specsLoad ??= fetchFn(WELTRADE_SYMBOLS_URL)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((j) => {
-      rememberWeltradeSpecs(parseWeltradeSymbols(j));
-      return specs.size > 0;
+      const list = parseWeltradeSymbols(j);
+      if (!list.length) throw new Error('empty list');
+      rememberWeltradeSpecs(list);
+      specsAt = Date.now();
+      try {
+        localStorage.setItem(SPECS_KEY, JSON.stringify({ at: specsAt, specs: list }));
+      } catch {
+        /* storage full / unavailable */
+      }
+      return list;
     })
-    .catch(() => {
+    .finally(() => {
       specsLoad = undefined;
-      return false;
     });
   return specsLoad;
+}
+
+/**
+ * Makes Weltrade's symbol list available so a feed can check its symbol. With a kept list it resolves at once (and
+ * refreshes it in the background when stale). Resolves false when it cannot be loaded: the caller then connects anyway.
+ */
+export function ensureWeltradeSpecs(fetchFn: (url: string) => Promise<Response> = (u) => fetch(u)): Promise<boolean> {
+  if (specs.size) {
+    if (Date.now() - specsAt > SPECS_FRESH_MS) loadWeltradeSpecs(fetchFn).catch(() => {});
+    return Promise.resolve(true);
+  }
+  return loadWeltradeSpecs(fetchFn).then(
+    () => specs.size > 0,
+    () => false,
+  );
 }
 
 /** Footprint row size: 10 pips (from the symbol list), else a guess from the code. */

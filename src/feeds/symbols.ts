@@ -10,7 +10,7 @@ import { assetName, genericName, nameFromLogo, withNames } from './assetNames';
 import { parseVestExchangeInfo, parseVestTickers, VEST_REST, vestGroup } from './vest';
 import { BREAKOUT_MARKETS } from './breakout';
 import { dexPoolPickerSymbols } from './dexPool';
-import { parseWeltradeSymbols, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
+import { cachedWeltradeSpecs, loadWeltradeSpecs, parseWeltradeSymbols, weltradeSpecsFresh, rememberWeltradeSpecs, WELTRADE_SYMBOLS_URL } from './weltrade';
 import { feedKey } from './keyStore';
 
 /**
@@ -519,7 +519,75 @@ export function rowSizeForPrice(price: number): number {
 }
 
 /** Live symbol list for a feed kind, sorted by 24h quote volume; cached for `maxAgeMs`. */
+// ── Kept lists: the last good list of each market stays on the device, so the picker fills at once next time ──
+const KEEP_KEY = 'trademax.symbols.v1.';
+const KEEP_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const KEEP_MAX_CHARS = 1_500_000;
+function readKept(kind: string): SymbolList | undefined {
+  try {
+    if (typeof localStorage === 'undefined') return undefined;
+    const v = JSON.parse(localStorage.getItem(KEEP_KEY + kind) ?? 'null') as SymbolList | null;
+    if (!v?.at || !Array.isArray(v.symbols) || !v.symbols.length || Date.now() - v.at > KEEP_MAX_AGE_MS) return undefined;
+    return { venue: kind, symbols: v.symbols, fallback: false, at: v.at };
+  } catch {
+    return undefined;
+  }
+}
+function keep(list: SymbolList): void {
+  try {
+    if (typeof localStorage === 'undefined' || list.fallback || !list.symbols.length) return;
+    const text = JSON.stringify({ at: list.at, symbols: list.symbols });
+    if (text.length <= KEEP_MAX_CHARS) localStorage.setItem(KEEP_KEY + list.venue, text);
+  } catch {
+    /* storage full / unavailable */
+  }
+}
+/**
+ * The newest list of a market already at hand (this session's, else the one kept on the device, up to 7 days old),
+ * without any network. The picker shows it at once while fetchSymbols refreshes it.
+ */
+export function peekSymbols(kind: string): SymbolList | undefined {
+  const hit = cache.get(kind);
+  if (hit && !hit.fallback) return hit;
+  return readKept(kind) ?? hit;
+}
+const inflightLists = new Map<string, Promise<SymbolList>>();
+/** Starts loading a market's list in the background (e.g. at start-up), so opening the picker is instant. */
+export function prefetchSymbols(kind: string): void {
+  if (kind) fetchSymbols(kind).catch(() => {});
+}
+
 export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxAgeMs?: number } = {}): Promise<SymbolList> {
+  const { maxAgeMs = 5 * 60_000 } = opts;
+  // Tests pass their own fetch: no sharing, no device storage.
+  if (opts.fetch) return fetchSymbolsNow(kind, opts);
+  const hit = cache.get(kind);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit;
+  const kept = readKept(kind);
+  if (kept && Date.now() - kept.at < maxAgeMs) {
+    cache.set(kind, kept);
+    return kept;
+  }
+  let p = inflightLists.get(kind);
+  if (!p) {
+    p = fetchSymbolsNow(kind, opts)
+      .then((list) => {
+        keep(list);
+        // A blocked venue: the last good list beats the short static fallback.
+        if (list.fallback && kept) {
+          const old = { ...kept, error: list.error };
+          cache.set(kind, old);
+          return old;
+        }
+        return list;
+      })
+      .finally(() => inflightLists.delete(kind));
+    inflightLists.set(kind, p);
+  }
+  return p;
+}
+
+async function fetchSymbolsNow(kind: string, opts: { fetch?: FetchLike; maxAgeMs?: number } = {}): Promise<SymbolList> {
   const { maxAgeMs = 5 * 60_000 } = opts;
   const fetchFn: FetchLike = opts.fetch ?? ((u, i) => fetch(u, i));
   const pub: FetchLike = opts.fetch ?? publicFetch;
@@ -607,8 +675,9 @@ export async function fetchSymbols(kind: string, opts: { fetch?: FetchLike; maxA
         break;
       case 'weltrade': {
         // CORS-open list; RAW_SPREAD (…_r) + SyntX with their groups (src/feeds/weltrade.ts).
-        const specs = parseWeltradeSymbols(await getJson(fetchFn, WELTRADE_SYMBOLS_URL));
-        rememberWeltradeSpecs(specs);
+        // The app's own fetch shares one download with the connect check (and keeps it on the device).
+        const specs = opts.fetch ? parseWeltradeSymbols(await getJson(fetchFn, WELTRADE_SYMBOLS_URL)) : weltradeSpecsFresh() ? cachedWeltradeSpecs() : await loadWeltradeSpecs();
+        if (opts.fetch) rememberWeltradeSpecs(specs);
         symbols = specs.map((s) => ({ symbol: s.code, base: s.base, quote: s.quote, name: s.name, pip: s.pip, market: s.group, last: s.last }));
         break;
       }

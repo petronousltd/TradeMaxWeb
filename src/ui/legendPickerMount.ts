@@ -11,7 +11,7 @@
  * Usage (main.ts): mountLegendPicker({ app, chart });
  */
 import type { OrderflowApp } from '../app';
-import { clearSymbolCache, fetchSymbols, searchSymbols, SymbolInfo } from '../feeds/symbols';
+import { clearSymbolCache, fetchSymbols, peekSymbols, prefetchSymbols, searchSymbols, SymbolInfo } from '../feeds/symbols';
 import { dexCoinFilter, dexSources, type DexSort } from '../feeds/dexPool';
 import type { ChartView } from './chart';
 
@@ -140,7 +140,8 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     box.classList.toggle('lp-dex', kind === 'dexpool');
     if (kind === 'dexpool') window.dispatchEvent(new CustomEvent('trademax:coin-discover-all'));
     if (!keep) {
-      symbols = [];
+      // The list already at hand (this session's or the one kept on the device) shows at once; the fresh one follows.
+      symbols = kind === 'dexpool' ? [] : (peekSymbols(kind)?.symbols ?? []);
       renderList();
     }
     renderFilters();
@@ -282,6 +283,15 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     }, 1500);
   };
   window.addEventListener('trademax:coin-universe', onUniverse);
+  // Load the active market's list in the background once the app is idle (and again when the market changes), so the
+  // picker opens full instead of waiting on a slow venue (Weltrade's list takes ~12 s).
+  const warm = () => {
+    const k = feedSel()?.value;
+    if (k && k !== 'dexpool') prefetchSymbols(k);
+  };
+  const idle = (cb: () => void) => ((window as Window & { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback ?? ((f: () => void) => setTimeout(f, 1500)))(cb, { timeout: 4000 });
+  idle(warm);
+  feedSel()?.addEventListener('change', warm);
   window.addEventListener('pointerdown', onDown, true);
   canvas.addEventListener('mousemove', onMove);
 
@@ -289,6 +299,7 @@ export function mountLegendPicker(ctx: { app: OrderflowApp; chart: ChartView }):
     destroy() {
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('trademax:coin-universe', onUniverse);
+      feedSel()?.removeEventListener('change', warm);
       canvas.removeEventListener('mousemove', onMove);
       box.remove();
     },
