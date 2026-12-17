@@ -962,7 +962,8 @@ export function mountFlowGlobe(): void {
     const pane = document.querySelector<HTMLElement>(paneSel);
     if (!pane) return;
     const ensure = () => {
-      if (pane.querySelector('#' + id)) return;
+      // Anywhere on the page counts (the ribbon fit may have moved it into ⋯ More; re-adding it looped the fit).
+      if (document.getElementById(id)) return;
       const grp = document.createElement('div');
       grp.className = 'rgroup';
       grp.id = id;

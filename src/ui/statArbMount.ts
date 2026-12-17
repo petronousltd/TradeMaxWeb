@@ -1070,7 +1070,9 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
   const addGroup = (pane: string, c: Ctx, cap: string, coinGroup: boolean) => {
     const ensure = () => {
       const el = document.querySelector<HTMLElement>(`[data-rpane="${pane}"]`);
-      if (!el || el.querySelector(`[data-sa-btn="${c}"]`)) return;
+      // Present anywhere counts: the ribbon fit moves groups that do not fit into its ⋯ More menu, and putting this one
+      // back made the two fight forever (a 1 s re-fit every second, freezing the chart's zoom and pan).
+      if (!el || document.querySelector(`[data-sa-btn="${c}"]`)) return;
       const g = document.createElement('div');
       g.className = 'rgroup';
       if (coinGroup) g.setAttribute('data-cnr-group', '');
