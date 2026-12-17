@@ -25,13 +25,22 @@ async function highImpactNews(): Promise<CalendarEvent[]> {
 /** The RunCtx for one strategy on one market: `from` is where the market's bars start (the warm-up), `to` its end. */
 export async function strategyCtx(st: ReportStrategy, kind: string, symbol: string, tf: number, from: number, to: number, signal: AbortSignal, tick?: number): Promise<RunCtx> {
   const ctx: RunCtx = tick && tick > 0 ? { tick } : {};
-  const need = st.needs?.(tf, symbol);
+  const need = st.needs?.(tf, symbol, kind);
   if (!need) return ctx;
   for (const h of need.htf ?? []) {
     if (!(h.tf > 0)) continue;
     try {
       const rb = await loadRange(kind, symbol, h.tf, from - h.count * h.tf, to, signal);
       (ctx.ext ??= {})[h.tf] = rb.bars.filter((b) => b.t + h.tf <= to);
+    } catch {
+      if (signal.aborted) throw new DOMException('stopped', 'AbortError');
+    }
+  }
+  // Paired markets (same venue and timeframe, same period): a leg that cannot load is left out.
+  for (const sym of need.pair ?? []) {
+    try {
+      const rb = await loadRange(kind, sym, tf, from, to, signal);
+      (ctx.legs ??= {})[sym] = rb.bars.filter((b) => b.t + tf <= to);
     } catch {
       if (signal.aborted) throw new DOMException('stopped', 'AbortError');
     }

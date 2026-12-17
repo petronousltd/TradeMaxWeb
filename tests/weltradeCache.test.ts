@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { mergeBars, resetWeltradeCache, weltradeLatest, weltradeOlder, type WeltradeBar } from '../src/feeds/weltrade';
+import { mergeBars, resampleFromCache, resetWeltradeCache, weltradeLatest, weltradeOlder, type WeltradeBar } from '../src/feeds/weltrade';
 
 const M5 = 300_000;
 const bar = (t: number, c = 1): WeltradeBar => ({ t, o: c, h: c, l: c, c });
@@ -87,5 +87,26 @@ describe('Weltrade history cache', () => {
     expect(await weltradeOlder('E', M5, 2000, firstT, undefined, fn as never)).toHaveLength(0);
     expect(await weltradeOlder('E', M5, 2000, firstT, undefined, fn as never)).toHaveLength(0);
     expect(calls).toHaveLength(2);
+  });
+
+  it('a timeframe switch is answered at once from a smaller cached timeframe (exact OHLC), real candles fetched behind', async () => {
+    const M15 = 900_000;
+    const M30 = 1_800_000;
+    const now = 4000 * M15;
+    const a = api(now);
+    await weltradeLatest('S', M15, 1000, undefined, a.fn as never, now);
+    const q = resampleFromCache('S', M30, 400, now)!;
+    expect(q).toHaveLength(400);
+    expect(q.every((b) => b.t % M30 === 0)).toBe(true);
+    // The fake API prices each candle at t / 15m; a 30m candle = two 15m candles (open of the first, close of the second).
+    const last = q[q.length - 2]; // the newest one is still forming (one 15m candle so far)
+    expect(last.o).toBe(last.t / M15);
+    expect(last.c).toBe((last.t + M15) / M15);
+    const b = api(now);
+    const got = await weltradeLatest('S', M30, 400, undefined, b.fn as never, now);
+    expect(got).toEqual(q);
+    expect(b.calls).toHaveLength(1); // the background request for the real 30m candles
+    // 45 minutes does not divide an hour: no resampling.
+    expect(resampleFromCache('S', 2_700_000, 100, now)).toBeUndefined();
   });
 });

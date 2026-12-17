@@ -52,6 +52,11 @@ interface Source {
   older?(intervalMs: number, count: number, beforeTs: number, signal: AbortSignal): Promise<Candle[]>;
   /** Most candles one `older` page returns, when below `max`. */
   olderMax?: number;
+  /**
+   * The chart paints from the first answer and pages older candles in the background (deepenCandleHistory): for a
+   * rate-limited venue each extra page is a ~2 s wait in its queue.
+   */
+  quickFirst?: boolean;
 }
 
 const S = 1000;
@@ -618,6 +623,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
       intervals: Object.keys(WELTRADE_RES).map(Number),
       max: 2000,
       olderMax: 2000,
+      quickFirst: true,
       fetch: (ms, n, s) => back(ms, n, undefined, s),
       older: (ms, n, before, s) => back(ms, n, before, s),
     };
@@ -788,6 +794,11 @@ export function hasOlderPages(feed: MarketFeed): boolean {
 
 export function hasHistory(feed: MarketFeed): boolean {
   return sourceFor(feed) !== undefined;
+}
+
+/** The chart's first history load should not wait for older pages (they follow in the background). */
+export function historyQuickFirst(feed: MarketFeed): boolean {
+  return sourceFor(feed)?.quickFirst === true;
 }
 
 /**

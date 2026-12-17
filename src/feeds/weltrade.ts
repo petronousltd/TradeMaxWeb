@@ -363,6 +363,38 @@ export function mergeBars(a: readonly WeltradeBar[], b: readonly WeltradeBar[]):
 }
 type Fetch = typeof weltradeHistory;
 /**
+ * Instant timeframe switch: `ms` candles built exactly from a fresher cached smaller timeframe of the same symbol
+ * (UTC-aligned, so only timeframes that divide an hour: 2m … 30m, 1h). Undefined when no such run is cached.
+ */
+export function resampleFromCache(symbol: string, ms: number, n: number, now = Date.now()): WeltradeBar[] | undefined {
+  if (ms > 3_600_000 || 3_600_000 % ms !== 0) return undefined;
+  let best: WeltradeBar[] | undefined;
+  let bestMs = 0;
+  for (const [k, run] of cache) {
+    const [sym, srcS] = k.split('|');
+    const src = Number(srcS);
+    if (sym !== symbol || !(src < ms) || ms % src !== 0 || src <= bestMs || !run.bars.length) continue;
+    // Fresh: refreshed recently, so the newest candles are there (a stale run would leave a hole before the live ticks).
+    if (now - run.at > Math.max(2 * src, 120_000)) continue;
+    best = run.bars;
+    bestMs = src;
+  }
+  if (!best) return undefined;
+  const out: WeltradeBar[] = [];
+  for (const b of best) {
+    const t = Math.floor(b.t / ms) * ms;
+    const cur = out[out.length - 1];
+    if (cur && cur.t === t) {
+      cur.h = Math.max(cur.h, b.h);
+      cur.l = Math.min(cur.l, b.l);
+      cur.c = b.c;
+    } else out.push({ t, o: b.o, h: b.h, l: b.l, c: b.c });
+  }
+  // The oldest candle is partial when the run starts mid-candle.
+  if (out.length && best[0].t !== out[0].t) out.shift();
+  return out.slice(-n);
+}
+/**
  * The newest `n` candles. From the cache when it is fresh (refreshed within the last candle), else only the missing
  * window is requested and merged. `now` and `fetchHist` are injectable for tests.
  */
@@ -370,6 +402,19 @@ export async function weltradeLatest(symbol: string, ms: number, n: number, sign
   const k = ckey(symbol, ms);
   const run = cache.get(k);
   if (run && run.bars.length >= Math.min(n, 1) && now - run.at < Math.min(ms, 60_000)) return run.bars.slice(-n);
+  if (!run) {
+    // Not cached yet: answer at once from a smaller cached timeframe, and fetch the real candles in the background
+    // (they serve the next request; the rate-limited queue no longer holds the chart empty for seconds).
+    const quick = resampleFromCache(symbol, ms, n, now);
+    if (quick && quick.length >= Math.min(n, 100)) {
+      fetchHist(symbol, ms, now + ms, n, undefined, undefined, undefined, -1)
+        .then((b) => {
+          if (b.length && !cache.has(k)) cache.set(k, { bars: b, at: Date.now() });
+        })
+        .catch(() => undefined);
+      return quick;
+    }
+  }
   let bars: WeltradeBar[];
   if (run && run.bars.length) {
     const last = run.bars[run.bars.length - 1].t;

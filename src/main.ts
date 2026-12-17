@@ -1108,6 +1108,11 @@ lazyMounts.push(import('./ui/goldIntermarketMount').then((m) => m.mountGoldInter
 // Indicators / Option / Coin → Stat Arb: residual-reversion pairs (NQ ~ ES + ZN, Gold ~ DXY, Gold ~ Silver, crypto…).
 lazyMounts.push(import('./ui/statArbMount').then((m) => m.mountStatArb({ app, chart })));
 lazyMounts.push(import('./ui/statSoloMount').then((m) => m.mountStatSolo({ app, chart })));
+// Stat Arb* / Stat Solo*: copies of the two with the extra models (regime switch, lead-lag, bands, ML filter, …).
+lazyMounts.push(import('./ui/statArbMount').then((m) => m.mountStatArb({ app, chart }, { star: true })));
+lazyMounts.push(import('./ui/statSoloMount').then((m) => m.mountStatSolo({ app, chart }, { star: true })));
+// Trade tab → Rally Plan: Stat Arb's Gold 30m BREAKOUT traded on 1m with a staged pyramid (simulated, with backtest).
+lazyMounts.push(import('./ui/rallyPlanMount').then((m) => m.mountRallyPlan({ app, chart })));
 import { mountSzsModel } from './ui/szsModelMount';
 mountSzsModel({ app, chart });
 import { mountClcModel } from './ui/clcModelMount';

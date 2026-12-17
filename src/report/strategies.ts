@@ -22,6 +22,7 @@ import { sniperPipFor } from '../indicators/sniperDemand';
 import type { BtTrade, DrawTone, SetupDraw } from './metrics';
 import { MORE_STRATEGIES } from './strategiesMore';
 import { TRADMAX_STRATEGIES } from './strategiesTradmax';
+import { STAT_STRATEGIES } from './strategiesStat';
 
 const M = 60_000;
 const H = 60 * M;
@@ -58,7 +59,7 @@ export interface ReportStrategy {
    * What the strategy's chart tool also uses, so the Report runs it the same way: real higher-timeframe history (the
    * chart loads it from the venue: timeframe → candles before the period) and the economic calendar.
    */
-  needs?: (tf: number, symbol: string) => { htf?: Array<{ tf: number; count: number }>; news?: boolean };
+  needs?: (tf: number, symbol: string, venue?: string) => { htf?: Array<{ tf: number; count: number }>; news?: boolean; pair?: string[] };
   /**
    * A known, documented bias of the engine that the bias audit should not fail on (it still must not make money on
    * noise, and no entry may depend on later bars): e.g. CRT Pro counts the stop when its fill candle also reaches TP1.
@@ -70,6 +71,8 @@ export interface ReportStrategy {
 
 /** Extra inputs the Report passes to a strategy (the same ones its chart tool uses). */
 export interface RunCtx {
+  /** Other markets of the same venue and timeframe, by symbol (`needs.pair`: e.g. Stat Arb's hedge legs). */
+  legs?: Record<string, CrtBar[]>;
   /** Real higher-timeframe candles by timeframe (closed candles; the engines use only those closed at each bar). */
   ext?: Record<number, CrtBar[]>;
   /** High-impact economic events (the app's calendar: it holds the current week only). */
@@ -351,4 +354,4 @@ function iccNews(): { on: boolean; min: number } {
 /** Every Report strategy: the seven above (group set here) and the other Indicators-tab engines. */
 
 const BASE_GROUP: Record<string, string> = { 'poi-cisd': 'Liquidity & SMC', 'crt-irl': 'Liquidity & SMC', 'amd-fractal': 'Sessions', sniper: 'Liquidity & SMC', 'sweeps-ifvg': 'Liquidity & SMC', engulf: 'Patterns', icc: 'Trend & momentum' };
-export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES, ...TRADMAX_STRATEGIES];
+export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES, ...TRADMAX_STRATEGIES, ...STAT_STRATEGIES];

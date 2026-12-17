@@ -684,7 +684,8 @@ export function axisValues(from: number, to: number, step: number, cap = 40): nu
   if (!(step > 0) || !Number.isFinite(from) || !Number.isFinite(to)) return [from];
   const lo = Math.min(from, to);
   const hi = Math.max(from, to);
-  const dec = Math.max(0, Math.min(8, Math.ceil(-Math.log10(step) + 1e-9)));
+  // Decimals of the step itself (0.25 → 2): rounding to ceil(−log10 step) turned 1.25 into 1.3.
+  const dec = Math.max(0, Math.min(8, Math.max(Math.ceil(-Math.log10(step) + 1e-9), (step.toFixed(8).replace(/0+$/, '').split('.')[1] ?? '').length)));
   const n = Math.floor((hi - lo) / step + 1e-9) + 1;
   const mult = Math.max(1, Math.ceil(n / cap));
   const out: number[] = [];

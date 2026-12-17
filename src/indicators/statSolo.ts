@@ -281,24 +281,27 @@ export function findPools(bars: readonly SoloBar[], atrV: readonly number[], p: 
     bars.map((b) => b.l),
     p.pivot,
   );
+  // Causal, bar by bar: a pivot joins a pool only once it is confirmed (index + pivot bars), sweeps are checked on
+  // each bar for pools already confirmed, and a swept pool is frozen. So a pool's touches and price at its sweep never
+  // depend on later bars (the old version merged every pivot first and could count a touch from after the sweep).
   const pools: SoloPool[] = [];
-  for (const pv of piv) {
-    const tol = (Number.isFinite(atrV[pv.index]) ? atrV[pv.index] : bars[pv.index].h - bars[pv.index].l) * p.poolTolAtr;
-    const side = pv.kind === 'high' ? 'buy-side' : 'sell-side';
-    const hit = pools.find((q) => q.side === side && q.sweptAt === undefined && Math.abs(q.price - pv.price) <= tol);
-    if (hit) {
-      hit.price = side === 'buy-side' ? Math.max(hit.price, pv.price) : Math.min(hit.price, pv.price);
-      hit.touches++;
-      hit.last = pv.index;
-    } else pools.push({ price: pv.price, side, touches: 1, first: pv.index, last: pv.index });
-  }
-  // Swept: the first bar after the pool was confirmed that trades through it.
-  for (const q of pools) {
-    for (let i = q.last + p.pivot + 1; i < n; i++) {
-      if (q.side === 'buy-side' ? bars[i].h > q.price : bars[i].l < q.price) {
-        q.sweptAt = i;
-        break;
-      }
+  const order = [...piv].sort((x, y) => x.index - y.index);
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    for (const q of pools) {
+      if (q.sweptAt !== undefined || q.last + p.pivot >= i) continue;
+      if (q.side === 'buy-side' ? bars[i].h > q.price : bars[i].l < q.price) q.sweptAt = i;
+    }
+    while (k < order.length && order[k].index + p.pivot <= i) {
+      const pv = order[k++];
+      const tol = (Number.isFinite(atrV[pv.index]) ? atrV[pv.index] : bars[pv.index].h - bars[pv.index].l) * p.poolTolAtr;
+      const side = pv.kind === 'high' ? 'buy-side' : 'sell-side';
+      const hit = pools.find((q) => q.side === side && q.sweptAt === undefined && Math.abs(q.price - pv.price) <= tol);
+      if (hit) {
+        hit.price = side === 'buy-side' ? Math.max(hit.price, pv.price) : Math.min(hit.price, pv.price);
+        hit.touches++;
+        hit.last = pv.index;
+      } else pools.push({ price: pv.price, side, touches: 1, first: pv.index, last: pv.index });
     }
   }
   return pools.filter((q) => q.touches >= 2);

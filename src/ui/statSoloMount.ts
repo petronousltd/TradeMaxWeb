@@ -14,6 +14,8 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ExpBar } from '../indicators/expansion';
 import { alignOf, htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
 import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
+import { autoSwitch, bandBreakout, idxAt, metaLabel, ouBands, returnsBp, rollingRegime, sessionProfile, type Deal, type MetaSample, type Regime } from '../indicators/statStar';
+import { STAR_CSS, starCardHtml, type StarView } from './starCard';
 import { SOLO_DEFAULTS, analyzeSolo, type SoloBar, type SoloParams, type SoloResult, type SoloStats } from '../indicators/statSolo';
 
 const KEY = 'trademax.statSolo.v1';
@@ -32,9 +34,9 @@ interface Ui {
   view: 'mtf' | 'classic';
 }
 
-function load(): Ui {
+function load(key = KEY): Ui {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Ui> | null;
+    const v = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<Ui> | null;
     return { p: v?.p && typeof v.p === 'object' ? v.p : {}, onChart: v?.onChart === true, htfLevels: v?.htfLevels === true, htfOnly: v?.htfOnly === true, view: v?.view === 'classic' ? 'classic' : 'mtf' };
   } catch {
     return { p: {}, onChart: false, htfLevels: false, htfOnly: false, view: 'mtf' };
@@ -53,12 +55,16 @@ function residBand(resid: readonly number[], N: number): { m: number; sd: number
   return { m, sd };
 }
 
-export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): void {
+/** `star`: the Stat Solo* copy (own window, ribbon button and settings) with the extra single-asset models. */
+export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }, opt: { star?: boolean } = {}): void {
   const { app, chart } = ctx;
-  const S = load();
+  const star = opt.star === true;
+  const SKEY = star ? KEY + '.star' : KEY;
+  const MK = star ? 'stat-solo-star' : 'stat-solo';
+  const S = load(SKEY);
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(S));
+      localStorage.setItem(SKEY, JSON.stringify(S));
     } catch {
       /* storage unavailable */
     }
@@ -76,6 +82,39 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   let biasTfs: string[] = [];
   /** Daily candles from the venue (the chart's own bars rarely cover 30+ days): refreshed every 30 min. */
   let d1: { key: string; at: number; bars: ExpBar[]; busy: boolean } = { key: '', at: 0, bars: [], busy: false };
+  /** Stat Solo* only: regime auto-switch, calculated bands, ML filter and session drift on the chart's market. */
+  let sv: StarView | undefined;
+  const starUpdate = (r: SoloResult, tf: number) => {
+    const n = bars.length;
+    const name = app.feed?.symbol ?? '';
+    if (n < 400) {
+      sv = { names: [name], notes: ['Needs at least 400 closed bars.'] };
+      return;
+    }
+    const p = P();
+    const t = bars.map((b) => b.t);
+    const c = bars.map((b) => b.c);
+    const lp = c.map((v) => 1e4 * Math.log(v));
+    const rg = rollingRegime(lp);
+    const regAt = (ts: number): Regime => {
+      const k = idxAt(t, ts);
+      return k < 0 ? 'unclear' : rg.regime[k];
+    };
+    const fades: Deal[] = r.trades.filter((x) => x.kind === 'fade').map((x) => ({ t: x.t, side: x.side, bp: x.netBps }));
+    const brks = bandBreakout(c, r.z, t, { entry: p.entryZ, exit: 0.5, maxHold: p.maxHold, cost: p.costBps, from: p.N });
+    const ang = (ts: number) => (new Date(ts).getUTCHours() / 24) * 2 * Math.PI;
+    const fx = (i: number, trap: boolean) => [Math.abs(r.z[i] ?? 0), rg.z[i] ?? 0, Math.sin(ang(t[i])), Math.cos(ang(t[i])), trap ? 1 : 0, ((r.atr[i] ?? 0) / c[i]) * 1e4];
+    const samples: MetaSample[] = r.trades.map((x) => ({ t: x.t, bp: x.netBps, x: fx(x.i, x.kind === 'trap') }));
+    const liveX = r.signal ? fx(n - 1, r.signal.kind === 'trap') : undefined;
+    sv = {
+      names: [name],
+      regime: { now: rg.regime[n - 1], z: rg.z[n - 1], sw: autoSwitch(regAt, fades, brks), fade: 'stretch fade', brk: 'band breakout' },
+      bands: { b: ouBands(r.resid.map((v, i) => (v / c[i]) * 1e4), lp, t, { demean: false, cost: p.costBps, maxHold: p.maxHold }), unit: 'residual from fair price' },
+      meta: { m: metaLabel(samples, liveX), what: 'Stat Solo signal', live: !!liveX },
+      session: tf < 3_600_000 ? sessionProfile(t, returnsBp(c, t)) : undefined,
+      notes: ['Lead–lag, correlation break, copula and ratio extremes need a second market: they are in Stat Arb*.', `Costs: ${p.costBps} bp per round trip.`],
+    };
+  };
   const loadDaily = () => {
     const feed = app.feed;
     const grid = app.grid;
@@ -143,6 +182,14 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
         b.at,
       );
     } else htf = split = undefined;
+    if (star) {
+      try {
+        sv = res ? (starUpdate(res, tf), sv) : undefined;
+      } catch (e) {
+        console.warn('Stat Solo* models failed', e);
+        sv = undefined;
+      }
+    }
     note = !app.feed ? 'Start a feed on the chart first: Stat Solo reads the chart’s own market.' : !res ? `Needs at least ${Math.max(60, P().N + 10)} closed bars on the chart (has ${bars.length}). Load more history or wait.` : '';
     render();
     if (S.onChart) app.dirty = true;
@@ -160,7 +207,8 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     let h = `<div class="ss-win"><div class="ss-row"><b>${esc(sym)}</b> · ${tfL} · ${bars.length >= 5000 ? "last " : ""}${bars.length.toLocaleString()} closed bars · ${esc(app.feed?.name ?? 'no feed')}
       <label title="Draw fair price, fade zone, stop pools, absorption, past signals and the live setup on the main chart"><input type="checkbox" data-k="onChart"${S.onChart ? ' checked' : ''}> Draw on chart</label>
       <select data-k="view" title="Classic = the original single-asset statistics. + Top-down MTF = also the 1D → 5m read, the bias split of the record and the 1D / 4H / 1H swing levels."><option value="mtf"${S.view === 'mtf' ? ' selected' : ''}>View: + Top-down MTF</option><option value="classic"${S.view === 'classic' ? ' selected' : ''}>View: Classic</option></select>
-      <button data-act="refresh" title="Recompute now">↻</button></div>`;
+      <button data-act="refresh" title="Recompute now">↻</button>
+      <button data-act="defaults" title="Every model setting back to the original values">⟲ Reset</button></div>`;
     if (note || !res) return `${h}<div class="ss-note">${esc(note || 'Loading…')}</div></div>`;
     const r = res;
     const L = r.n - 1;
@@ -197,6 +245,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     }
 
     if (htf) h += htfCardHtml({ ctx: htf, split, biasTfs, side: r.signal?.side, unit: 'bp', fmt: px, levelsKey: 'htfLevels', levelsOn: S.htfLevels, onlyKey: 'htfOnly', onlyOn: S.htfOnly, title: '1D → 5m' });
+    if (star && sv) h += starCardHtml(sv);
     // Levels.
     const rows: Array<[string, number | undefined, string]> = [
       ['Fair price (Kalman)', r.last.fair, 'Where price returns to after a stretch'],
@@ -284,7 +333,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   };
 
   const st = document.createElement('style');
-  st.textContent = `${HTF_CSS}
+  st.textContent = `${HTF_CSS}${STAR_CSS}
 .ss-win{font-size:12px;display:flex;flex-direction:column;gap:6px;padding:2px}
 .ss-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .ss-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:4px}
@@ -302,8 +351,8 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
-        key: 'stat-solo',
-        title: 'Stat Solo — single-asset statistics',
+        key: MK,
+        title: star ? 'Stat Solo* — single asset + extra models' : 'Stat Solo — single-asset statistics',
         build: (body: HTMLElement) => {
           bodies.add(body);
           body.addEventListener('change', onChange);
@@ -319,10 +368,10 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     }),
   );
   const open = () => {
-    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'stat-solo' } }));
+    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
     compute(true);
   };
-  document.addEventListener('trademax:stat-solo-open', open);
+  document.addEventListener(star ? 'trademax:stat-solo-star-open' : 'trademax:stat-solo-open', open);
   // Bar closes, symbol and feed changes: checked every 2 s while the window or the chart drawing is on.
   setInterval(() => {
     if (bodies.size || S.onChart || (S.view === 'mtf' && S.htfLevels)) compute();
@@ -331,10 +380,10 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
   // Ribbon button on the Indicators tab (present anywhere counts: the ribbon fit may move it into ⋯ More).
   const ensure = () => {
     const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
-    if (!pane || document.querySelector('[data-ss-btn]')) return;
+    if (!pane || document.querySelector(star ? '[data-ss-btn="star"]' : '[data-ss-btn=""]')) return;
     const g = document.createElement('div');
     g.className = 'rgroup';
-    g.innerHTML = `<div class="rrow"><button class="rbig" data-ss-btn title="Stat Solo: statistics on the chart's own market — fair price, stretch z, regime, stop pools, absorption, traps, with a walk-forward record."><span>◎</span>Stat Solo</button></div><div class="rcap">Single asset</div>`;
+    g.innerHTML = `<div class="rrow"><button class="rbig" data-ss-btn="${star ? 'star' : ''}" title="${star ? 'Stat Solo* = Stat Solo plus regime auto-switch, calculated bands, ML filter and session drift. ' : ''}Stat Solo: statistics on the chart's own market — fair price, stretch z, regime, stop pools, absorption, traps, with a walk-forward record."><span>◎</span>Stat Solo${star ? '*' : ''}</button></div><div class="rcap">Single asset</div>`;
     g.querySelector('button')!.addEventListener('click', open);
     pane.append(g);
   };
@@ -490,8 +539,8 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }): vo
     if (S.view === 'mtf' && S.htfLevels && htf && res) drawHtfLevels(g, tr, htf.levels, (v) => px(v));
     if (S.onChart && res && !tr.priceBased) drawOnChart(g, tr, res);
   };
-  registerChartLayer('stat-solo', {
-    label: 'Stat Solo',
+  registerChartLayer(MK, {
+    label: star ? 'Stat Solo*' : 'Stat Solo',
     isOn: () => S.onChart,
     off: () => {
       S.onChart = false;

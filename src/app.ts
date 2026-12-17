@@ -18,7 +18,7 @@ import { AuctionVista, DepthSalesTracker, LiquidityTracker, TapeAggregator } fro
 import { PluginHost } from './plugins/host';
 import { PythonBridgeClient } from './plugins/pythonBridge';
 import { FeedStatus, MarketFeed } from './feeds/feed';
-import { fetchHistoryBars, fetchHistoryBarsBefore, hasHistory, hasOlderPages } from './feeds/history';
+import { fetchHistoryBars, fetchHistoryBarsBefore, hasHistory, hasOlderPages, historyQuickFirst } from './feeds/history';
 import { followsWallClock, gapFillMs } from './feeds/gapPolicy';
 import { fetchTradeHistory, hasTradeHistory, liveFilter, planReplay, TRADE_HISTORY_DEFAULTS, tradeTimeResolutionMs } from './feeds/tradeHistory';
 import { localTime } from './core/session';
@@ -608,7 +608,8 @@ export class OrderflowApp {
       }, s * 1000);
       return true;
     };
-    fetchHistoryBars(feed, tf, this.grid, CHART_HISTORY_BARS, ac.signal)
+    // Rate-limited venues (Weltrade): paint from the first answer; deepenCandleHistory pages the older candles behind.
+    fetchHistoryBars(feed, tf, this.grid, CHART_HISTORY_BARS, ac.signal, historyQuickFirst(feed) ? 0 : undefined)
       .then((hist) => {
         // Empty = the venue has no candles for this timeframe (not a failure): nothing to retry.
         if (ac.signal.aborted || this.feed !== feed || !hist.length) return;

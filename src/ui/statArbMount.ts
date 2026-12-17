@@ -19,6 +19,8 @@ import { prep } from './optionsCharts';
 import type { ExpBar } from '../indicators/expansion';
 import { htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
 import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
+import { autoSwitch, copulaPairs, corrBreak, idxAt, leadLag, metaLabel, ouBands, ratioExtremes, rollingRegime, sessionProfile, type Deal, type MetaSample, type Regime } from '../indicators/statStar';
+import { STAR_CSS, starCardHtml, type StarView } from './starCard';
 import { orbit, surfaceChart } from './surface3d';
 import {
   RALLY_DEFAULTS,
@@ -128,9 +130,9 @@ const DEF: Ui = {
   htfLevels: false,
   view: 'mtf',
 };
-function load(): Ui {
+function load(key = KEY): Ui {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Ui>;
+    const raw = JSON.parse(localStorage.getItem(key) ?? '{}') as Partial<Ui>;
     return { ...DEF, ...raw, p: { ...DEF.p, ...(raw.p ?? {}) }, custom: { ...DEF.custom, ...(raw.custom ?? {}) }, rally: { ...DEF.rally, ...(raw.rally ?? {}) } };
   } catch {
     return { ...DEF, p: { ...DEF.p }, rally: { ...DEF.rally } };
@@ -287,12 +289,16 @@ function drawCloud3d(cv: HTMLCanvasElement, pts: readonly SaPoint[], names: stri
   g.fillText(`3-D regression cloud · ${n} bars · plane = fair value at β ${last.beta.map((b) => b.toFixed(3)).join(' / ')} · drag to rotate`, 6, 12);
 }
 
-export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): void {
+/** `star`: the Stat Arb* copy (own window, ribbon button and settings) with the extra models of indicators/statStar. */
+export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt: { star?: boolean } = {}): void {
   const { app, chart } = ctx;
-  const S = load();
+  const star = opt.star === true;
+  const SKEY = star ? KEY + '.star' : KEY;
+  const MK = star ? 'stat-arb-star' : 'stat-arb';
+  const S = load(SKEY);
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(S));
+      localStorage.setItem(SKEY, JSON.stringify(S));
     } catch {
       /* storage unavailable */
     }
@@ -324,6 +330,68 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
   let htfSplit: Record<Align, AlignStats> | undefined;
   let htfTfs: string[] = [];
   let d1: { key: string; at: number; bars: ExpBar[]; busy: boolean } = { key: '', at: 0, bars: [], busy: false };
+  /** Stat Arb* only: the extra models on the loaded pair (first hedge leg). */
+  let sv: StarView | undefined;
+  const starUpdate = (d: Loaded, r: Result) => {
+    const pts = r.pts.slice(-3000);
+    if (pts.length < 400 || !d.xs[0]) {
+      sv = { names: d.names.slice(0, 2), notes: ['Needs at least 400 bars of the pair: raise Bars or pick a shorter timeframe.'] };
+      return;
+    }
+    const t = pts.map((q) => q.t);
+    const A = pts.map((q) => d.y[q.i].c);
+    const B = pts.map((q) => d.xs[0][q.i].c);
+    let cum = 0;
+    const lvl = pts.map((q) => (cum += q.gap));
+    const pairCost = 2 * r.costBp;
+    const rg = rollingRegime(lvl);
+    const at = <T,>(arr: readonly T[], dflt: T) => (ts: number): T => {
+      const k = idxAt(t, ts);
+      return k < 0 ? dflt : arr[k];
+    };
+    const regAt = at<Regime>(rg.regime, 'unclear');
+    const zAt = at(rg.z, 0);
+    const notional = (x: SaTrade) => Math.abs(x.qtyY) * x.entryY * r.p.multY;
+    const done = r.trades.filter((x) => notional(x) > 0);
+    const fades: Deal[] = done.map((x) => ({ t: x.t, side: x.side, bp: (x.net / notional(x)) * 1e4 }));
+    const ev = r.ral.filter((e) => e.kind !== 'trap' && e.pnlBp !== undefined);
+    const brks: Deal[] = ev.map((e) => ({ t: e.t, side: e.side, bp: e.pnlBp as number }));
+    const ang = (ts: number) => (new Date(ts).getUTCHours() / 24) * 2 * Math.PI;
+    const last = pts[pts.length - 1];
+    let samples: MetaSample[];
+    let liveX: number[] | undefined;
+    let what: string;
+    if (S.mode === 'rally') {
+      what = 'rally signal';
+      const fx = (e: RallyEvent) => [Math.abs(e.move) / Math.max(1e-9, e.thr), Math.abs(e.lead) / Math.max(1e-9, e.thrLead), zAt(e.t), Math.sin(ang(e.t)), Math.cos(ang(e.t))];
+      samples = ev.map((e) => ({ t: e.t, bp: e.pnlBp as number, x: fx(e) }));
+      const le = r.ral.find((e) => e.kind !== 'trap' && e.t === last.t);
+      liveX = le ? fx(le) : undefined;
+    } else {
+      what = 'pair signal';
+      const fx = (q: SaPoint) => [Math.abs(q.z), q.r2, q.share, zAt(q.t), Math.sin(ang(q.t)), Math.cos(ang(q.t))];
+      samples = done.flatMap((x) => {
+        const k = idxAt(t, x.t);
+        return k < 0 ? [] : [{ t: x.t, bp: (x.net / notional(x)) * 1e4, x: fx(pts[k]) }];
+      });
+      liveX = last.signal ? fx(last) : undefined;
+    }
+    sv = {
+      names: [d.names[0], d.names[1]],
+      regime: { now: rg.regime[rg.regime.length - 1], z: rg.z[rg.z.length - 1], sw: autoSwitch(regAt, fades, brks), fade: 'pair reversion', brk: 'rally catcher' },
+      lead: leadLag(A, B, t, 8, r.costBp),
+      bands: { b: ouBands(lvl, lvl, t, { cost: pairCost }), unit: 'spread' },
+      meta: { m: metaLabel(samples, liveX), what, live: !!liveX },
+      corr: corrBreak(A, B, t, lvl),
+      copula: copulaPairs(A, B, t, { cost: pairCost }),
+      ratio: ratioExtremes(A, B, t, { cost: pairCost }),
+      session: S.tf < 3_600_000 ? sessionProfile(t, pts.map((q) => q.gap)) : undefined,
+      notes: [
+        ...(d.xs.length > 1 ? [`Models use ${d.names[0]} vs ${d.names[1]} (first hedge leg).`] : ['Basket (3 legs): pick e.g. Gold ~ Silver + DXY in the pair list.']),
+        `Costs: ${pairCost.toFixed(1)} bp per pair round trip.`,
+      ],
+    };
+  };
   const htfUpdate = (d: Loaded, r: Result) => {
     const kind = kindOf(d.source);
     const sym = d.syms[0];
@@ -601,6 +669,19 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     };
     if (S.view === 'mtf') htfUpdate(d, res);
     else htf = htfSplit = undefined;
+    if (star) {
+      const r0 = res;
+      setTimeout(() => {
+        if (data !== d || res !== r0) return;
+        try {
+          starUpdate(d, r0);
+        } catch (e) {
+          console.warn('Stat Arb* models failed', e);
+          sv = undefined;
+        }
+        render();
+      }, 0);
+    }
     alertNew(d, res);
     app.dirty = true;
     render();
@@ -685,6 +766,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       ${sel('tf', S.tf, [[60_000, '1m'], [300_000, '5m'], [900_000, '15m'], [3_600_000, '1h']])}
       ${sel('bars', S.bars, [[1500, '1,500 bars'], [3000, '3,000 bars'], [5000, '5,000 bars']])}
       <button data-act="reload">↻ Load</button>
+      <button data-act="reset" title="Model and rally-catcher settings back to the original values (pair, timeframe and bars kept)">⟲ Reset</button>
       <button data-act="solo" title="Stat Solo: the same statistics on the chart's own market, no second leg (fair price, stretch, regime, stop pools, absorption, traps).">◎ Single asset</button>
       ${sel('mode', S.mode, [['rally', 'Mode: Rally catcher (few, early)'], ['revert', 'Mode: Pair reversion (every gap)']])}
       ${sel('view', S.view, [['mtf', 'View: + Top-down MTF'], ['classic', 'View: Classic']])}</div>`;
@@ -753,6 +835,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       h += htfCardHtml({ ctx: htf, split: htfSplit, biasTfs: htfTfs, side: liveSide, unit: S.mode === 'rally' ? 'bp' : 'USD', fmt: (v) => (v === undefined || !Number.isFinite(v) ? '—' : v.toPrecision(6)), levelsKey: 'htfLevels', levelsOn: S.htfLevels, title: d.names[0] + ' · 1D → ' + tfName });
       if (S.htfLevels && !chartIsTarget(d)) h += '<div class="sa-note">Swing levels are drawn when the chart shows ' + esc(d.names[0]) + '.</div>';
     }
+    if (star) h += sv ? starCardHtml(sv) : '<div class="sa-note">★ Extra models: computing…</div>';
     // Research panel.
     const c = r.coint;
     h += `<div class="sa-h">PAIR DIAGNOSTICS</div><div class="sa-kpis">
@@ -1277,7 +1360,13 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'reload') return reload();
-    if (act === 'solo') return void document.dispatchEvent(new CustomEvent('trademax:stat-solo-open'));
+    if (act === 'reset') {
+      S.p = { ...DEF.p };
+      S.rally = { ...DEF.rally };
+      save();
+      return compute();
+    }
+    if (act === 'solo') return void document.dispatchEvent(new CustomEvent(star ? 'trademax:stat-solo-star-open' : 'trademax:stat-solo-open'));
     if (act === 'best' && res) {
       const b = bestSetting();
       if (b) {
@@ -1357,15 +1446,15 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
 .sa-plan-c{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:11px}
 .sa-on{border-color:${UP}!important;color:${UP}}
 .sa-up{color:${UP}}.sa-dn{color:${DN}}.sa-mut{color:var(--muted,#8a93a6)}
-${HTF_CSS}`;
+${HTF_CSS}${STAR_CSS}`;
     document.head.append(st);
   }
 
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
-        key: 'stat-arb',
-        title: 'Stat Arb — residual reversion pairs',
+        key: MK,
+        title: star ? 'Stat Arb* — pairs + extra models' : 'Stat Arb — residual reversion pairs',
         build: (body: HTMLElement) => {
           bodies.add(body);
           body.addEventListener('change', onChange);
@@ -1392,7 +1481,7 @@ ${HTF_CSS}`;
       }
       save();
     }
-    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'stat-arb' } }));
+    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
     render();
     if (!data && !busy) reload();
   };
@@ -1403,11 +1492,11 @@ ${HTF_CSS}`;
       const el = document.querySelector<HTMLElement>(`[data-rpane="${pane}"]`);
       // Present anywhere counts: the ribbon fit moves groups that do not fit into its ⋯ More menu, and putting this one
       // back made the two fight forever (a 1 s re-fit every second, freezing the chart's zoom and pan).
-      if (!el || document.querySelector(`[data-sa-btn="${c}"]`)) return;
+      if (!el || document.querySelector(`[data-sa-btn="${c}${star ? '*' : ''}"]`)) return;
       const g = document.createElement('div');
       g.className = 'rgroup';
       if (coinGroup) g.setAttribute('data-cnr-group', '');
-      g.innerHTML = `<div class="rrow"><button class="rbig" data-sa-btn="${c}" title="Statistical arbitrage: residual reversion between related markets (rolling or Kalman β, P90 gap, depth proxy, lead-lag, cointegration, costs, paper trading)."><span>⚖️</span>Stat Arb</button></div><div class="rcap">${cap}</div>`;
+      g.innerHTML = `<div class="rrow"><button class="rbig" data-sa-btn="${c}${star ? '*' : ''}" title="${star ? 'Stat Arb* = Stat Arb plus regime auto-switch, lead–lag, calculated bands, ML filter, correlation break, copula and ratio extremes. ' : ''}Statistical arbitrage: residual reversion between related markets (rolling or Kalman β, P90 gap, depth proxy, lead-lag, cointegration, costs, paper trading)."><span>⚖️</span>Stat Arb${star ? '*' : ''}</button></div><div class="rcap">${cap}</div>`;
       g.querySelector('button')!.addEventListener('click', () => open(c));
       el.append(g);
     };
@@ -1423,8 +1512,8 @@ ${HTF_CSS}`;
       if (S.view === 'mtf' && S.htfLevels && htf && data && chartIsTarget(data)) drawHtfLevels(g, tr, htf.levels, (v) => v.toPrecision(6));
       if (S.onChart && !tr.priceBased) drawOnChart(g, tr);
     };
-    registerChartLayer('stat-arb', {
-      label: 'Stat Arb',
+    registerChartLayer(MK, {
+      label: star ? 'Stat Arb*' : 'Stat Arb',
       isOn: () => S.onChart,
       off: () => {
         S.onChart = false;
