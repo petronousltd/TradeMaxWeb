@@ -18,7 +18,7 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { weltradePausedUntil, weltradeQueued } from '../feeds/weltrade';
 import { autoRowSize, createFeed, normalizeSymbol } from '../feeds/registry';
 import { alignSeries, analyze, rallies, RALLY_DEFAULTS, SA_DEFAULTS, type RallyParams, type SaParams, type SBar } from '../indicators/statArb';
-import { atrBefore, backtestRallies, planStages, rallyOdds, rallyPoints, RP_DEFAULTS, RP_OPT_AXES, tradeRally, type RpOptAxis, type RpOptKey, type Backtest, type Odds, type Plan, type RallyResult, type RpBar, type RpParams, type RpSignal } from '../indicators/rallyPlan';
+import { atrBefore, backtestRallies, type RpFeed, planStages, rallyOdds, rallyPoints, RP_DEFAULTS, RP_OPT_AXES, tradeRally, type RpOptAxis, type RpOptKey, type Backtest, type Odds, type Plan, type RallyResult, type RpBar, type RpParams, type RpSignal } from '../indicators/rallyPlan';
 import { simCsv, simStats } from '../exec/simTrades';
 import { axisValues, inputImportance, rankTrials, SEARCH_METHODS, smartSearchSteps, type SearchMethod, type SmartResult, type Trial } from '../report/smartOpt';
 import { PARAM_RANK, type ParamAxis, type ParamRank } from '../report/paramOpt';
@@ -27,6 +27,8 @@ const KEY = 'trademax.rallyPlan.v1';
 /** Signal candle (Stat Arb runs on it) and execution bar (the stages fill on it) choices. */
 const SIG_TFS = [300_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 14_400_000];
 const BAR_TFS = [60_000, 300_000, 900_000];
+/** Fallback execution bars for signals older than the fine history. */
+const COARSE = 300_000;
 const lbl = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000}h` : `${ms / 60_000}m`);
 const UP = '#26a69a';
 const DN = '#ef5350';
@@ -80,6 +82,8 @@ interface Data {
   g30: SBar[];
   d30: SBar[];
   g1: RpBar[];
+  /** 5m Gold back to the start of the signal history: older signals are traded on it (empty when executing on 5m+). */
+  gc: RpBar[];
   at: number;
 }
 interface Live {
@@ -162,14 +166,24 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
         busy = `Loading Gold ${lbl(S.bar)} · ${S.days} days (~${Math.ceil(nExec() / 2000)} pages)…`;
         render();
         const g1 = await fetchWt('XAUUSD_r', S.bar, nExec(), a.signal, 90_000);
+        // The fine history is often shorter than the signal history (Weltrade can return only a few days of 1m):
+        // signals older than it are traded on 5m candles reaching back as far as the signals.
+        let gc: RpBar[] = [];
+        if (S.bar < COARSE && g30.length && !a.signal.aborted) {
+          busyStep = 2.5;
+          busy = 'Loading Gold 5m for the older signals…';
+          render();
+          const span = Date.now() - g30[0].t;
+          gc = await fetchWt('XAUUSD_r', COARSE, Math.min(15_000, Math.ceil(span / COARSE)), a.signal, 60_000);
+        }
         if (a.signal.aborted) return;
         if (!g30.length || !d30.length || !g1.length) throw new Error('Weltrade returned no history (market closed, offline or rate-limited): press ↻ in a minute.');
-        data = { g30, d30, g1, at: Date.now() };
+        data = { g30, d30, g1, gc, at: Date.now() };
       } else {
         // Live top-up: only the newest candles (the history cache fetches just what is new).
         const [g30, d30, g1] = [await fetchWt('XAUUSD_r', S.tf, 4, a.signal, 0), await fetchWt('DXYUSD_r', S.tf, 4, a.signal, 0), await fetchWt('XAUUSD_r', S.bar, Math.max(10, Math.ceil((3 * S.tf) / S.bar)), a.signal, 0)];
         if (a.signal.aborted || !data) return;
-        data = { g30: merge(data.g30, g30), d30: merge(data.d30, d30), g1: merge(data.g1, g1), at: Date.now() };
+        data = { g30: merge(data.g30, g30), d30: merge(data.d30, d30), g1: merge(data.g1, g1), gc: data.gc, at: Date.now() };
       }
     } catch (e) {
       if (!a.signal.aborted) error = e instanceof Error ? e.message : String(e);
@@ -181,6 +195,13 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
   };
 
   // ── compute ──
+  /** 5m bars before the fine history starts (none when the execution bars are 5m or longer). */
+  const coarseFeed = (fine: readonly RpBar[]): RpFeed | undefined => {
+    if (!data?.gc.length || S.bar >= COARSE) return undefined;
+    const start = fine[0]?.t ?? Infinity;
+    const bars = data.gc.filter((b) => b.t + COARSE <= start);
+    return bars.length ? { bars, bar: COARSE } : undefined;
+  };
   const compute = () => {
     if (!data) return render();
     const p = P();
@@ -197,7 +218,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
     signals = ev.filter((e) => e.kind !== 'trap').map((e) => ({ t: e.t, side: e.side, kind: e.kind as 'early' | 'breakout' }));
     const want = (s: RpSignal) => p.kinds === 'both' || s.kind === p.kinds;
     const g1 = data.g1.filter((b) => b.t + S.bar <= now);
-    bt = backtestRallies(g1, signals.filter(want), p);
+    bt = backtestRallies(g1, signals.filter(want), p, false, true, coarseFeed(g1));
     odds = rallyOdds(bt.returns, p.start, p.goal, S.horizon);
     // Candle sizes: every 30m candle vs the candles right after a signal.
     const byT = new Map(y.map((b) => [b.t, b]));
@@ -242,7 +263,8 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
       <button data-act="sim" title="Open the Sim trades window to paper-trade the live plan by hand">Open Sim trades</button></div>`;
     const set = `<div class="rp-set">
       ${num('start', p.start, '10', 70, 'Starting balance $')}${num('goal', p.goal, '100', 76, 'Goal balance $')}${num('risk %', Math.round(p.riskPct * 100), '1', 52, 'Equity lost if the first position is stopped')}
-      ${num('stages', p.stages, '1', 46, 'Most positions: first + adds')}${num('step R', p.stepR, '0.25', 52, 'Add a position every step × the first stop distance in profit')}${num('add ×', p.addScale, '0.1', 52, 'Each add = previous size × this (1 = equal, 0.5 = shrinking pyramid)')}
+      ${num('stages', p.stages, '1', 46, 'Most positions: first + adds')}${num('step R', p.stepR, '0.25', 52, 'Add a position every step × the first stop distance in profit')}${num('add ×', p.addScale, '0.1', 52, 'Grow: each add risks risk % of the equity then, × this. Fixed: each add = the previous size × this.')}
+      <label title="Grow: each add is sized from your balance plus the open profit at that moment, so the lots get bigger as the candle runs. Fixed: each add = the previous size × add ×.">Sizing<select data-k="sizing"><option value="grow"${p.sizing === 'grow' ? ' selected' : ''}>Grow with profit</option><option value="fixed"${p.sizing === 'fixed' ? ' selected' : ''}>Fixed adds</option></select></label>
       ${num('stop ATR', p.stopAtr, '0.5', 52, `First stop = this × the ${lbl(S.bar)} ATR(14)`)}${num('leverage', p.leverage, '50', 62, 'Account leverage (check your broker: metals are often 1:100–1:500)')}${num('spread $', p.spread, '0.05', 56, 'Spread in $ per oz, paid on every position')}
       <label>Signals<select data-k="kinds"><option value="breakout"${p.kinds === 'breakout' ? ' selected' : ''}>BREAKOUT</option><option value="early"${p.kinds === 'early' ? ' selected' : ''}>EARLY</option><option value="both"${p.kinds === 'both' ? ' selected' : ''}>Both</option></select></label>
       <label title="Stat Arb finds the signal on this candle; the plan trades the next one">Signal TF<select data-k="tf">${SIG_TFS.map((m) => `<option value="${m}"${m === S.tf ? ' selected' : ''}>${lbl(m)}</option>`).join('')}</select></label>
@@ -253,7 +275,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
       ${num('max lot', p.maxLot, '1', 56, 'Largest total stack')}${num('oz / lot', p.contract, '1', 56, 'Contract size: XAUUSD is 100 oz per lot at most brokers (check yours)')}${num('min lot', p.minLot, '0.01', 56, 'Smallest order')}${num('lot step', p.lotStep, '0.01', 56, 'Lot size increment')}
       </div></details>`;
     if (busy || !data) {
-      const pctDone = Math.round(((busyStep + 0.5) / 3) * 100);
+      const pctDone = Math.round(((busyStep + 0.5) / 3.5) * 100);
       const wait = Math.ceil((weltradePausedUntil() - Date.now()) / 1000);
       const q = weltradeQueued();
       return `<div class="rp-win">${head}${set}<div class="rp-load"><div class="rp-load-t">${esc(busy || error || 'Loading…')} ${Math.round((Date.now() - busySince) / 1000)} s${wait > 0 ? ` · Weltrade rate limit: resumes in ${wait} s` : q ? ` · ${q} requests queued` : ''}</div><div class="rp-bar"><i style="width:${pctDone}%"></i></div></div></div>`;
@@ -291,8 +313,8 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
       h += `<div class="rp-h">ODDS FROM THE BACKTEST · ${S.horizon} rallies, ${odds?.runs ?? 0} bootstrapped runs ${num('horizon', S.horizon, '5', 46, 'Rallies per run')}</div>`;
       h += odds
         ? `<div class="rp-kpis">${kpi(`Reach ${usd(p.goal)}`, pc(odds.goal, 1), odds.goal >= 0.3 ? 'rp-up' : 'rp-dn')}${kpi('Blow the account', pc(odds.bust, 1), odds.bust > 0.3 ? 'rp-dn' : '')}${kpi('Median end balance', usd(odds.median))}${kpi('Bad case (10 %)', usd(odds.p10), 'rp-dn')}${kpi('Good case (90 %)', usd(odds.p90), 'rp-up')}</div>`
-        : `<div class="rp-note">Fewer than 5 rallies in the ${lbl(S.bar)} history: raise “days” or pick “Both” signals for odds.</div>`;
-      h += `<div class="rp-h">BACKTEST · Sim trades book · ${b.rallies.length} rallies on ${data.g1.length ? ((data.g1[data.g1.length - 1].t - data.g1[0].t) / 864e5).toFixed(1) : 0} days of ${lbl(S.bar)} Gold (asked ${S.days}) · ${signals.filter((x) => p.kinds === 'both' || x.kind === p.kinds).length} signals on ${lbl(S.tf)}${b.skipped ? ` · ${b.skipped} skipped (no ${lbl(S.bar)} data)` : ''}</div>
+        : `<div class="rp-note">Only ${bt?.rallies.length ?? 0} rallies: the odds need 5 or more — pick “Both” signals or a shorter Signal TF (Stat Arb's BREAKOUT fires only a few times a month).</div>`;
+      h += `<div class="rp-h">BACKTEST · Sim trades book · ${b.rallies.length} rallies on ${data.g1.length ? ((data.g1[data.g1.length - 1].t - data.g1[0].t) / 864e5).toFixed(1) : 0} days of ${lbl(S.bar)} Gold (asked ${S.days}) · ${signals.filter((x) => p.kinds === 'both' || x.kind === p.kinds).length} signals on ${lbl(S.tf)}${b.rallies.some((r) => r.coarse) ? ` · <span class="rp-gold">${b.rallies.filter((r) => r.coarse).length} older ones on 5m candles</span> (before the ${lbl(S.bar)} history; stop = ${P().stopAtr}× 5m ATR)` : ''}${b.skipped ? ` · ${b.skipped} skipped (no candles: market closed or not loaded)` : ''}</div>
         <div class="rp-kpis">${kpi('Start → end', `${usd(p.start)} → <b>${usd(b.final)}</b>`, b.final >= p.start ? 'rp-up' : 'rp-dn')}${kpi('Peak', usd(b.peak))}${kpi('Max drawdown', pc(b.maxDd), b.maxDd > 0.5 ? 'rp-dn' : '')}${kpi('Rallies won', `${b.wins}/${b.rallies.length} · ${pc(winR)}`)}${kpi('Avg / rally', pc(avgRet, 1), avgRet > 0 ? 'rp-up' : 'rp-dn')}${kpi('Best / worst', rets.length ? `${pc(Math.max(...rets))} / ${pc(Math.min(...rets))}` : '—')}${kpi('Goal reached', b.goalAt ? `rally #${b.goalAt}` : 'no')}${kpi('Account blown', b.bustAt !== undefined ? `rally #${b.bustAt}` : 'no', b.bustAt !== undefined ? 'rp-dn' : '')}${kpi('Positions', `${st.trades} · ${pc(st.winRate)} won`)}${kpi('Profit factor', st.profitFactor === Infinity ? '∞' : st.profitFactor.toFixed(2))}${kpi('Expectancy', `${st.expectancyR.toFixed(2)} R`)}</div>
         <canvas data-cv="eq" height="110"></canvas>
         <div class="rp-tw"><table class="rp-t"><thead><tr><th>#</th><th>Candle (UTC)</th><th>Signal</th><th>Stages</th><th>Max lots</th><th>Exit</th><th>P&amp;L</th><th>Balance</th><th></th></tr></thead><tbody>
@@ -300,7 +322,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
           .map((r, i) => ({ r, i }))
           .reverse()
           .slice(0, 60)
-          .map(({ r, i }) => `<tr data-r="${i}" class="${sel === i ? 'rp-sel' : ''}"><td>${i + 1}</td><td>${when(r.sig.t + S.tf)}</td><td class="${r.sig.side > 0 ? 'rp-up' : 'rp-dn'}">${r.sig.kind === 'breakout' ? 'BREAKOUT' : 'EARLY'} ${r.sig.side > 0 ? 'BUY' : 'SELL'}</td><td>${r.filled}</td><td>${lot(r.maxLots)}</td><td>${r.exit}</td><td class="${r.pnl >= 0 ? 'rp-up' : 'rp-dn'}">${usd(r.pnl)} (${pc(r.pnl / r.equityBefore)})</td><td>${usd(r.equityAfter)}</td><td><button data-r="${i}">▶</button></td></tr>`)
+          .map(({ r, i }) => `<tr data-r="${i}" class="${sel === i ? 'rp-sel' : ''}"><td>${i + 1}</td><td>${when(r.sig.t + S.tf)}</td><td class="${r.sig.side > 0 ? 'rp-up' : 'rp-dn'}">${r.sig.kind === 'breakout' ? 'BREAKOUT' : 'EARLY'} ${r.sig.side > 0 ? 'BUY' : 'SELL'}${r.coarse ? ' <span class="rp-gold" title="Older than the fine history: traded on 5m candles">5m</span>' : ''}</td><td>${r.filled}</td><td>${lot(r.maxLots)}</td><td>${r.exit}</td><td class="${r.pnl >= 0 ? 'rp-up' : 'rp-dn'}">${usd(r.pnl)} (${pc(r.pnl / r.equityBefore)})</td><td>${usd(r.equityAfter)}</td><td><button data-r="${i}">▶</button></td></tr>`)
           .join('')}</tbody></table></div>`;
     }
     h += `<div class="rp-note">Simulated on past Weltrade candles with ${p.spread} $/oz spread, fills at the trigger price and the stop checked before any add in each minute (no slippage on fast moves: real fills are worse). A past record is no promise; turning $50–$100 into $1,000+ on single candles needs a run of outsized moves, and the odds above show how often the account is lost first. Not financial advice.</div></div>`;
@@ -373,7 +395,8 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
     const cv = root.querySelector<HTMLCanvasElement>('canvas[data-cv="anim"]');
     if (!cv || !data) return;
     const p = P();
-    const g1 = data.g1;
+    let g1 = data.g1;
+    let xb = S.bar;
     let r: RallyResult | undefined;
     let i0: number;
     let i1: number;
@@ -383,6 +406,10 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
       i1 = g1.length;
     } else {
       r = bt?.rallies[sel];
+      if (r?.coarse) {
+        g1 = data.gc;
+        xb = COARSE;
+      }
       i0 = r?.i0 ?? 0;
       i1 = r?.i1 ?? 0;
     }
@@ -414,7 +441,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
     const L = 52;
     const R = w - 150;
     const Y = (v: number) => 14 + ((hi - v) / (hi - lo)) * (h - 40);
-    const cw = (R - L) / Math.max(total, Math.round(S.tf / S.bar));
+    const cw = (R - L) / Math.max(total, Math.round(S.tf / xb));
     // Grid + price labels.
     g.font = '10px system-ui';
     g.strokeStyle = 'rgba(255,255,255,.05)';
@@ -495,7 +522,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
     g.fillRect(bx, Y(Math.max(O, C)), 28, Math.max(2, Math.abs(Y(O) - Y(C))));
     g.globalAlpha = 1;
     g.fillStyle = '#8a93a6';
-    g.fillText(`${lbl(S.tf)} · ${k}/${Math.round(S.tf / S.bar)} × ${lbl(S.bar)}`, bx - 4, h - 8);
+    g.fillText(`${lbl(S.tf)} · ${k}/${Math.round(S.tf / xb)} × ${lbl(xb)}`, bx - 4, h - 8);
     // Lot stack.
     const sx = bx + 44;
     let sy = h - 30;
@@ -568,6 +595,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
     else if (k === 'oz / lot') set('contract', v, 1, 10_000);
     else if (k === 'min lot') set('minLot', v, 0.001, 100);
     else if (k === 'lot step') set('lotStep', v, 0.001, 100);
+    else if (k === 'sizing') S.p.sizing = el.value === 'fixed' ? 'fixed' : 'grow';
     else if (k === 'kinds') S.p.kinds = (el.value as RpParams['kinds']) || 'breakout';
     else if (k === 'horizon') S.horizon = Math.min(100, Math.max(5, Math.round(v) || 20));
     else if (k === 'tf' || k === 'bar') {
@@ -700,9 +728,10 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
       return { label: a.label, values: axisValues(Math.min(v.from, v.to), Math.max(v.from, v.to), Math.max(1e-6, v.step)).map((x) => x * a.scale), target: { kind: 'section', section: 'rallyPlan', k: a.k }, step: v.step * a.scale };
     });
     const keys = axesOn.map((a) => a.k);
-    const from = g1[0]?.t ?? now;
+    const coarse = coarseFeed(g1);
+    const from = Math.min(g1[0]?.t ?? now, coarse?.bars[0]?.t ?? Infinity);
     const to = (g1[g1.length - 1]?.t ?? now) + S.bar;
-    const gen = smartSearchSteps(axes, (vals) => rallyPoints(g1, sigs, { ...base, ...Object.fromEntries(keys.map((k, j) => [k, vals[j]])) }), {
+    const gen = smartSearchSteps(axes, (vals) => rallyPoints(g1, sigs, { ...base, ...Object.fromEntries(keys.map((k, j) => [k, vals[j]])) }, coarse), {
       method: O.method,
       budget: O.budget,
       by: O.by,
@@ -724,7 +753,7 @@ export function mountRallyPlan(ctx: { app: OrderflowApp; chart?: ChartView }): v
         const r = gen.next();
         if (r.done) {
           const res = r.value;
-          opt = { res, ranked: rankTrials(res), keys, scales: axesOn.map((a) => a.scale), rallies: backtestRallies(g1, sigs, base, false, false).rallies.length, at: Date.now() };
+          opt = { res, ranked: rankTrials(res), keys, scales: axesOn.map((a) => a.scale), rallies: backtestRallies(g1, sigs, base, false, false, coarse).rallies.length, at: Date.now() };
           optRun = undefined;
           return renderOpt();
         }

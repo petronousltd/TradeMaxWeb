@@ -37,6 +37,11 @@ export interface RpParams {
   stepR: number;
   /** Each add's size = the previous position's × addScale (1 = equal, < 1 = shrinking pyramid). */
   addScale: number;
+  /**
+   * How adds are sized: 'grow' = riskPct of the equity at the add (balance + open profit) over the add's own risk
+   * (its trigger to the new stop), times addScale — lots grow as the candle runs; 'fixed' = previous size × addScale.
+   */
+  sizing: 'grow' | 'fixed';
   /** First stop = stopAtr × the 1m ATR(14) before entry. */
   stopAtr: number;
   /** Signal candle length (ms). */
@@ -65,6 +70,7 @@ export const RP_DEFAULTS: RpParams = {
   stages: 4,
   stepR: 1,
   addScale: 1,
+  sizing: 'grow',
   stopAtr: 3,
   tf: 1_800_000,
   bar: 60_000,
@@ -142,7 +148,9 @@ export function planStages(equity: number, entry: number, side: 1 | -1, stopDist
     const trigger = entry + side * k * p.stepR * stopDist;
     // Equity at the trigger before this add: open profit of the stack so far.
     const eqHere = equity - paid + (total ? side * (trigger * total - notional) * C : 0);
-    let lots = k === 0 ? lots0 : floorStep(prevLots * p.addScale, p.lotStep);
+    // The add's own risk: from its trigger back to the stop it moves to (the previous trigger).
+    const addRisk = p.stepR * stopDist * C;
+    let lots = k === 0 ? lots0 : p.sizing === 'grow' ? floorStep(((eqHere * p.riskPct) / addRisk) * p.addScale, p.lotStep) : floorStep(prevLots * p.addScale, p.lotStep);
     let note: string | undefined;
     if (k === 0 && minLotOverRisk) note = `min lot ${p.minLot}: risks more than ${Math.round(p.riskPct * 100)} %`;
     const maxByMargin = floorStep((eqHere * p.leverage * p.marginUse) / (trigger * C) - total, p.lotStep);
@@ -202,6 +210,8 @@ export interface RallyResult {
   path: number[];
   /** Positions in the Sim trades book format. */
   sims: SimTrade[];
+  /** Traded on the coarser fallback bars (the signal is older than the fine execution history). */
+  coarse?: boolean;
 }
 
 /** Trade one rally window [i0, i1) of 1m bars with the plan. */
@@ -317,10 +327,19 @@ export interface Backtest {
   skipped: number;
 }
 /** Every signal in time order, one bankroll; stops trading once the goal is reached or the account is blown. */
-/** compound = false: every rally starts from p.start (no bust), so each one is scored on its own (the optimizer). */
-export function backtestRallies(bars: readonly RpBar[], signals: readonly RpSignal[], p: RpParams = RP_DEFAULTS, stopAtGoal = false, compound = true): Backtest {
+/** Coarser execution bars (e.g. 5m) for signals older than the fine (e.g. 1m) history. */
+export interface RpFeed {
+  bars: readonly RpBar[];
+  bar: number;
+}
+/**
+ * compound = false: every rally starts from p.start (no bust), so each one is scored on its own (the optimizer).
+ * coarse: a signal whose trade candle is not in `bars` is traded on these bars instead (marked `coarse`).
+ */
+export function backtestRallies(bars: readonly RpBar[], signals: readonly RpSignal[], p: RpParams = RP_DEFAULTS, stopAtGoal = false, compound = true, coarse?: RpFeed): Backtest {
   const t = bars.map((b) => b.t);
-  const lower = (x: number) => {
+  const tc = coarse?.bars.map((b) => b.t) ?? [];
+  const lowerIn = (t: number[], x: number) => {
     let lo = 0;
     let hi = t.length;
     while (lo < hi) {
@@ -329,6 +348,12 @@ export function backtestRallies(bars: readonly RpBar[], signals: readonly RpSign
       else hi = m;
     }
     return lo;
+  };
+  /** The window [w0, w1) in this series, if it is covered (most of its bars, starting near w0). */
+  const windowIn = (src: readonly RpBar[], ts: number[], bar: number, w0: number, w1: number) => {
+    const i0 = lowerIn(ts, w0);
+    const i1 = lowerIn(ts, w1);
+    return i0 < src.length && i0 > 0 && i1 - i0 >= Math.max(1, Math.floor(p.tf / bar) * 0.6) && src[i0].t - w0 <= Math.max(5 * 60_000, 2 * bar) ? { i0, i1 } : undefined;
   };
   let eq = p.start;
   const curve = [eq];
@@ -346,22 +371,30 @@ export function backtestRallies(bars: readonly RpBar[], signals: readonly RpSign
     const w0 = s.t + p.tf;
     const w1 = w0 + p.tf;
     if (w0 < busyUntil) continue;
-    const i0 = lower(w0);
-    const i1 = lower(w1);
-    // Need the whole window in 1m data (a gap at the start = market closed / no data).
-    if (i0 >= bars.length || i1 - i0 < Math.max(1, Math.floor(p.tf / p.bar) * 0.6) || bars[i0].t - w0 > Math.max(5 * 60_000, 2 * p.bar)) {
+    let src: readonly RpBar[] = bars;
+    let pp = p;
+    let win = windowIn(bars, t, p.bar, w0, w1);
+    if (!win && coarse && coarse.bar < p.tf) {
+      win = windowIn(coarse.bars, tc, coarse.bar, w0, w1);
+      src = coarse.bars;
+      pp = { ...p, bar: coarse.bar };
+    }
+    // Need the whole window in execution data (a gap at the start = market closed / no data).
+    if (!win) {
       skipped++;
       continue;
     }
-    if (compound && eq < minMargin(bars[i0].o) * 1.2) {
+    const { i0, i1 } = win;
+    if (compound && eq < minMargin(src[i0].o) * 1.2) {
       bustAt ??= rallies.length;
       break;
     }
-    const r = tradeRally(bars, i0, i1, s, compound ? eq : p.start, p);
+    const r = tradeRally(src, i0, i1, s, compound ? eq : p.start, pp);
     if (!r) {
       skipped++;
       continue;
     }
+    if (src !== bars) r.coarse = true;
     rallies.push(r);
     returns.push(r.pnl / r.equityBefore);
     if (compound) eq = r.equityAfter;
@@ -444,8 +477,8 @@ export const RP_OPT_AXES: RpOptAxis[] = [
  * One combination's rallies as optimizer points: r = % return on equity of the rally after costs, g = before costs,
  * t = the trade candle's start. Every rally starts from p.start, so a rally's score does not depend on earlier ones.
  */
-export function rallyPoints(bars: readonly RpBar[], signals: readonly RpSignal[], p: RpParams): Array<{ r: number; t: number; g: number }> {
-  return backtestRallies(bars, signals, p, false, false).rallies.map((r) => {
+export function rallyPoints(bars: readonly RpBar[], signals: readonly RpSignal[], p: RpParams, coarse?: RpFeed): Array<{ r: number; t: number; g: number }> {
+  return backtestRallies(bars, signals, p, false, false, coarse).rallies.map((r) => {
     const fees = r.sims.reduce((s, x) => s + x.fees, 0);
     return { r: (100 * r.pnl) / r.equityBefore, g: (100 * (r.pnl + fees)) / r.equityBefore, t: r.sig.t + p.tf };
   });
