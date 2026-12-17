@@ -636,6 +636,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
       ${sel('tf', S.tf, [[60_000, '1m'], [300_000, '5m'], [900_000, '15m'], [3_600_000, '1h']])}
       ${sel('bars', S.bars, [[1500, '1,500 bars'], [3000, '3,000 bars'], [5000, '5,000 bars']])}
       <button data-act="reload">↻ Load</button>
+      <button data-act="solo" title="Stat Solo: the same statistics on the chart's own market, no second leg (fair price, stretch, regime, stop pools, absorption, traps).">◎ Single asset</button>
       ${sel('mode', S.mode, [['rally', 'Mode: Rally catcher (few, early)'], ['revert', 'Mode: Pair reversion (every gap)']])}</div>`;
     if (S.pair === CUSTOM_ID) h += `<div class="sa-row">Feed <input type="text" data-k="ckind" value="${esc(S.custom.kind)}" style="width:90px"> Symbols (target first) <input type="text" data-k="csyms" value="${esc(S.custom.syms)}" style="width:220px"></div>`;
     if (pair.note) h += `<div class="sa-note">${esc(pair.note)}</div>`;
@@ -1210,6 +1211,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }): voi
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'reload') return reload();
+    if (act === 'solo') return void document.dispatchEvent(new CustomEvent('trademax:stat-solo-open'));
     if (act === 'best' && res) {
       const b = bestSetting();
       if (b) {

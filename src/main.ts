@@ -1107,6 +1107,7 @@ mountDolModel({ app, chart });
 lazyMounts.push(import('./ui/goldIntermarketMount').then((m) => m.mountGoldIntermarket({ app, chart })));
 // Indicators / Option / Coin → Stat Arb: residual-reversion pairs (NQ ~ ES + ZN, Gold ~ DXY, Gold ~ Silver, crypto…).
 lazyMounts.push(import('./ui/statArbMount').then((m) => m.mountStatArb({ app, chart })));
+lazyMounts.push(import('./ui/statSoloMount').then((m) => m.mountStatSolo({ app, chart })));
 import { mountSzsModel } from './ui/szsModelMount';
 mountSzsModel({ app, chart });
 import { mountClcModel } from './ui/clcModelMount';
