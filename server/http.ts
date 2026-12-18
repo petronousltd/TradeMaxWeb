@@ -47,6 +47,30 @@ export function staticFile(root: string, urlPath: string): string | undefined {
   return abs;
 }
 
+/** Text types the build pre-compresses (vite.config.ts → brotliAssets). */
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt', '.wasm']);
+
+/** "br" listed in Accept-Encoding with a non-zero q. */
+export const acceptsBrotli = (req: IncomingMessage): boolean => {
+  const ae = req.headers['accept-encoding'];
+  return (Array.isArray(ae) ? ae.join(',') : ae ?? '').split(',').some((tok) => {
+    const [name, ...params] = tok.split(';').map((x) => x.trim().toLowerCase());
+    if (name !== 'br') return false;
+    const q = params.find((x) => x.startsWith('q='));
+    return q === undefined || Number(q.slice(2)) > 0;
+  });
+};
+
+/** The pre-compressed copy of `file`, if the build wrote one at least as new as the file. */
+function brotliCopy(file: string, st: fs.Stats): fs.Stats | undefined {
+  try {
+    const b = fs.statSync(`${file}.br`);
+    return b.isFile() && b.mtimeMs >= st.mtimeMs ? b : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): boolean {
   const file = staticFile(root, req.url ?? '/');
   if (!file) return false;
@@ -59,15 +83,20 @@ export function serveStatic(root: string, req: IncomingMessage, res: ServerRespo
   if (!st.isFile()) return false;
   const ext = path.extname(file).toLowerCase();
   const immutable = /[\\/]assets[\\/]/.test(file);
+  // The build writes a Brotli copy (<file>.br, quality 11) next to each text asset: send it to browsers that take br.
+  // Smaller than an on-the-fly gzip/zstd (the proxy leaves an already-encoded response as it is) and costs no CPU per request.
+  const br = COMPRESSIBLE.has(ext) && acceptsBrotli(req) ? brotliCopy(file, st) : undefined;
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     'Content-Type': TYPES[ext] ?? 'application/octet-stream',
-    'Content-Length': String(st.size),
+    'Content-Length': String(br ? br.size : st.size),
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ...(COMPRESSIBLE.has(ext) ? { Vary: 'Accept-Encoding' } : {}),
+    ...(br ? { 'Content-Encoding': 'br' } : {}),
     ...(ext === '.html' ? { 'Content-Security-Policy': "frame-ancestors 'none'" } : {}),
   });
   if (req.method === 'HEAD') res.end();
-  else fs.createReadStream(file).pipe(res);
+  else fs.createReadStream(br ? `${file}.br` : file).pipe(res);
   return true;
 }
 

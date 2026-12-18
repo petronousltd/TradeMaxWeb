@@ -1,6 +1,11 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from 'vite';
+import type { OutputChunk } from 'rollup';
 import { fileURLToPath } from 'node:url';
+import nodeFs from 'node:fs';
+import nodePath from 'node:path';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 
 /**
  * Dev: /xrest/cftc/… → 'www.cftc.gov' with fetch. cftc.gov refuses Node's https client (http-proxy gets 403, verified
@@ -63,6 +68,91 @@ function tmWebPlugin(): Plugin {
   };
 }
 
+/**
+ * Web build: the page's entry first signs in and pulls the saved state (src/web/bootstrap.ts), and only then imports the
+ * app (src/main.ts, several MB). Preloading that chunk and its imports from the HTML downloads and compiles it during
+ * the sign-in round trips instead of after them; it still runs only when the entry imports it.
+ */
+function preloadApp(): Plugin {
+  return {
+    name: 'trademax-preload-app',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const bundle = ctx.bundle;
+        const entry = ctx.chunk;
+        if (!bundle || !entry) return html;
+        const chunks = new Map<string, OutputChunk>();
+        for (const c of Object.values(bundle)) if (c.type === 'chunk') chunks.set(c.fileName, c);
+        // The page entry (src/web/entry*.ts) dynamically imports only the app.
+        const app = entry.dynamicImports.map((n) => chunks.get(n)).filter((c): c is OutputChunk => !!c);
+        const js = new Set<string>();
+        const css = new Set<string>();
+        const walk = (c: OutputChunk) => {
+          if (js.has(c.fileName)) return;
+          js.add(c.fileName);
+          for (const f of c.viteMetadata?.importedCss ?? []) css.add(f);
+          for (const n of c.imports) {
+            const d = chunks.get(n);
+            if (d) walk(d);
+          }
+        };
+        app.forEach(walk);
+        const tags = [
+          ...[...js].filter((f) => !html.includes(f)).map((f) => `<link rel="modulepreload" crossorigin href="./${f}">`),
+          // Fetched only: applying the app's styles before it runs would restyle the sign-in screens.
+          ...[...css].filter((f) => !html.includes(f)).map((f) => `<link rel="preload" as="style" crossorigin href="./${f}">`),
+        ];
+        return tags.length ? html.replace('</head>', `    ${tags.join('\n    ')}\n  </head>`) : html;
+      },
+    },
+  };
+}
+
+/** Text files the web server sends pre-compressed (server/http.ts → serveStatic). */
+const BROTLI_EXT = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg', '.txt', '.wasm']);
+
+/**
+ * Web build: a Brotli copy (quality 11) of every text file over 1 KB, as <file>.br. The server sends it to browsers that
+ * accept br: about a quarter smaller than the proxy's on-the-fly gzip/zstd, with no compression work per request.
+ */
+function brotliAssets(): Plugin {
+  let outDir = '';
+  const compress = promisify(zlib.brotliCompress);
+  return {
+    name: 'trademax-brotli',
+    apply: 'build',
+    configResolved(c) {
+      outDir = nodePath.resolve(c.root, c.build.outDir);
+    },
+    async closeBundle() {
+      const files: string[] = [];
+      const walk = (d: string) => {
+        for (const e of nodeFs.readdirSync(d, { withFileTypes: true })) {
+          const p = nodePath.join(d, e.name);
+          if (e.isDirectory()) walk(p);
+          else if (BROTLI_EXT.has(nodePath.extname(e.name).toLowerCase()) && nodeFs.statSync(p).size >= 1024) files.push(p);
+        }
+      };
+      if (!nodeFs.existsSync(outDir)) return;
+      walk(outDir);
+      // Largest first, a few at a time (zlib runs them on the thread pool).
+      files.sort((a, b) => nodeFs.statSync(b).size - nodeFs.statSync(a).size);
+      let next = 0;
+      const work = async () => {
+        while (next < files.length) {
+          const p = files[next++];
+          const raw = nodeFs.readFileSync(p);
+          const out = await compress(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length } });
+          if (out.length < raw.length) nodeFs.writeFileSync(`${p}.br`, out);
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, work));
+    },
+  };
+}
+
 // Same-origin proxies for providers that send no CORS headers (the desktop app fetches these in the main process).
 const proxy = {
   // The ForexFactory calendar feed.
@@ -96,7 +186,7 @@ const proxy = {
 };
 
 export default defineConfig(({ mode }) => ({
-  plugins: mode === 'web' ? [tmWebPlugin(), cftcDevProxy()] : [cftcDevProxy()],
+  plugins: mode === 'web' ? [tmWebPlugin(), preloadApp(), brotliAssets(), cftcDevProxy()] : [cftcDevProxy()],
   // Relative asset paths so the same build runs from a web server or from file:// inside the desktop shell.
   base: './',
   // No source maps in the build: they would ship the full readable source inside the installer.

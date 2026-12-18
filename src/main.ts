@@ -152,6 +152,24 @@ function isCryptoComposite(kind: string): boolean {
 
 /** Rarely used windows / scanners load as separate chunks right after startup (smaller main bundle). */
 const lazyMounts: Array<Promise<unknown>> = [];
+/**
+ * Panels and windows load after the first paint, in their own chunks: the page starts on a much smaller main chunk.
+ * Their mount functions still run one after another in source order (ribbon buttons keep their places), and one
+ * that fails to load is logged without stopping the rest.
+ */
+let mountChain: Promise<unknown> = Promise.resolve();
+const lazyMount = <M>(load: () => Promise<M>, run: (m: M) => unknown): void => {
+  const mod = load();
+  mountChain = mountChain
+    .then(() => mod)
+    .then(run)
+    .catch((e: unknown) => console.error('[TradeMax] a panel failed to load', e));
+  lazyMounts.push(mountChain);
+};
+let coreReady: () => void = () => undefined;
+const coreMounted = new Promise<void>((r) => (coreReady = r));
+/** The other lazy windows mount after the ones above, as they did when those were in the main chunk. */
+const afterCore = <M>(p: Promise<M>): Promise<M> => Promise.all([p, coreMounted]).then(([m]) => m);
 const app = new OrderflowApp(makeConfig());
 const chart = new ChartView($<HTMLCanvasElement>('chart'), readViewOpts());
 const dom = new DomView($<HTMLCanvasElement>('dom'));
@@ -465,8 +483,7 @@ mountChartEngine({
 import { mountChartDisplay } from './ui/chartDisplayMount';
 mountChartDisplay({ app, chart });
 // Market / symbol / timeframe dropdown on the chart legend (click the symbol at the top-left).
-import { mountLegendPicker } from './ui/legendPickerMount';
-mountLegendPicker({ app, chart });
+lazyMount(() => import('./ui/legendPickerMount'), (m) => m.mountLegendPicker({ app, chart }));
 if (dtc.available) setInterval(() => void dtc.clients().then((n) => ($('dtcClients').textContent = String(n))), 2000);
 else $('dtcClients').textContent = 'desktop app only';
 
@@ -907,28 +924,23 @@ mountOrderflowSuite({ app, chart });
 import { mountMarketplaceSuite } from './ui/marketplaceSuiteMount';
 mountMarketplaceSuite({ app, chart });
 import { mountRibbonDropdowns } from './ui/ribbonDropdowns';
-lazyMounts.push(import('./ui/quantLabMount').then((m) => m.mountQuantLab({ app })));
-lazyMounts.push(import('./ui/arbDeskMount').then((m) => m.mountArbDesk({ app })));
+lazyMounts.push(afterCore(import('./ui/quantLabMount')).then((m) => m.mountQuantLab({ app })));
+lazyMounts.push(afterCore(import('./ui/arbDeskMount')).then((m) => m.mountArbDesk({ app })));
 import { mountMiniScreens } from './ui/miniScreens';
 mountMiniScreens({ app });
 // Home → Connection (status light, Connections mini screen, Recent ▾, Auto-connect) + Panels.
-lazyMounts.push(import('./ui/connectionsHubMount').then((m) => m.mountConnectionsHub({ app, indicators: indicatorsHandle.manager })));
-import { mountFeedBridges } from './ui/feedBridgesMount';
-mountFeedBridges({ app, feedKind: () => $<HTMLSelectElement>('feed').value, symbol: () => val('symbol') });
-import { mountBridgeSetup } from './ui/bridgeSetupMount';
-mountBridgeSetup({ app, feedKind: () => $<HTMLSelectElement>('feed').value });
-lazyMounts.push(import('./ui/vendorConnectionsMount').then((m) => m.mountVendorConnections()));
-import { mountTvSignals } from './ui/tvSignalsMount';
-mountTvSignals({ app });
-import { mountLiveTrading } from './ui/liveTradingMount';
-mountLiveTrading({ app });
+lazyMounts.push(afterCore(import('./ui/connectionsHubMount')).then((m) => m.mountConnectionsHub({ app, indicators: indicatorsHandle.manager })));
+lazyMount(() => import('./ui/feedBridgesMount'), (m) => m.mountFeedBridges({ app, feedKind: () => $<HTMLSelectElement>('feed').value, symbol: () => val('symbol') }));
+lazyMount(() => import('./ui/bridgeSetupMount'), (m) => m.mountBridgeSetup({ app, feedKind: () => $<HTMLSelectElement>('feed').value }));
+lazyMounts.push(afterCore(import('./ui/vendorConnectionsMount')).then((m) => m.mountVendorConnections()));
+lazyMount(() => import('./ui/tvSignalsMount'), (m) => m.mountTvSignals({ app }));
+lazyMount(() => import('./ui/liveTradingMount'), (m) => m.mountLiveTrading({ app }));
 // Trade ribbon → Send orders to (Paper / MetaTrader 5 / Deriv) + Go LIVE mini screen.
-import { mountTradeRoute } from './ui/tradeRouteMount';
-mountTradeRoute({ app });
+lazyMount(() => import('./ui/tradeRouteMount'), (m) => m.mountTradeRoute({ app }));
 // Indicators & Strategies → Reversal scan (after mountMiniScreens: it registers a mini window).
-lazyMounts.push(import('./ui/reversalScanMount').then((m) => m.mountReversalScan({ app })));
+lazyMounts.push(afterCore(import('./ui/reversalScanMount')).then((m) => m.mountReversalScan({ app })));
 // Indicators & Strategies → 🎛 Optimizer: statistical / ML parameter search for one strategy, with overfitting checks.
-lazyMounts.push(import('./ui/paramOptimizerMount').then((m) => m.mountParamOptimizer({ app })));
+lazyMounts.push(afterCore(import('./ui/paramOptimizerMount')).then((m) => m.mountParamOptimizer({ app })));
 // File → Account: Petronous SSO user + Sign out (desktop app).
 import { mountSsoAccount } from './ui/ssoAccountMount';
 mountSsoAccount();
@@ -940,16 +952,12 @@ const setupsHandle = mountSetupMonitor({ app, chart });
 import { mountNotify } from './ui/notifyMount';
 mountNotify({ app, chart, setups: setupsHandle });
 // Tools → Strategies: every setup strategy in one dropdown, drawn on the chart when enabled.
-import { mountStrategiesTools } from './ui/strategiesToolsMount';
-mountStrategiesTools({ setups: setupsHandle });
+lazyMount(() => import('./ui/strategiesToolsMount'), (m) => m.mountStrategiesTools({ setups: setupsHandle }));
 // Trade → Verified strategies (70 %+ in the backtest study) + 'Verified only' gate for signals, trades and LIVE AUTO.
-import { mountVerifiedStrategies } from './ui/verifiedStrategiesMount';
-import { mountQuantCategories } from './ui/quantCategoriesMount';
-mountVerifiedStrategies({ app, setups: setupsHandle });
+lazyMount(() => import('./ui/verifiedStrategiesMount'), (m) => m.mountVerifiedStrategies({ app, setups: setupsHandle }));
 // Trade → Forex / Crypto / Gold / Stocks / Indices / Synthetics / Commodities & Metals: setups that passed the 70 % study on each class's real data.
-mountQuantCategories({ app, setups: setupsHandle });
-import { mountLiveStrategy } from './ui/liveStrategyMount';
-mountLiveStrategy({ app });
+lazyMount(() => import('./ui/quantCategoriesMount'), (m) => m.mountQuantCategories({ app, setups: setupsHandle }));
+lazyMount(() => import('./ui/liveStrategyMount'), (m) => m.mountLiveStrategy({ app }));
 // Development-only handle for driving the app from the console (stripped from production builds).
 if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app, chart, indicators: indicatorsHandle, drawings: drawingHandle.tools };
 
@@ -957,20 +965,14 @@ import { mountHvnProfile } from './ui/hvnProfileMount';
 mountHvnProfile({ app, chart });
 import { mountPulseV2 } from './ui/pulseV2Mount';
 mountPulseV2({ app, chart });
-import { mountXRay } from './ui/xrayMount';
-mountXRay({ app, chart });
-import { mountPrintPro } from './ui/printProMount';
-mountPrintPro({ app, chart });
-import { mountVpSuite } from './ui/vpSuiteMount';
-mountVpSuite({ app, chart });
+lazyMount(() => import('./ui/xrayMount'), (m) => m.mountXRay({ app, chart }));
+lazyMount(() => import('./ui/printProMount'), (m) => m.mountPrintPro({ app, chart }));
+lazyMount(() => import('./ui/vpSuiteMount'), (m) => m.mountVpSuite({ app, chart }));
 
 // Indicators → Reversal engines → Pressure flip (Candle Pressure Flip engine on the chart).
-import { mountPressureFlip } from './ui/pressureFlipMount';
-mountPressureFlip({ app, chart });
-import { mountTmStructure } from './ui/tmStructureMount';
-mountTmStructure({ app, chart });
-import { mountStopsTracker } from './ui/stopsTrackerMount';
-mountStopsTracker({ app, chart, startFeed });
+lazyMount(() => import('./ui/pressureFlipMount'), (m) => m.mountPressureFlip({ app, chart }));
+lazyMount(() => import('./ui/tmStructureMount'), (m) => m.mountTmStructure({ app, chart }));
+lazyMount(() => import('./ui/stopsTrackerMount'), (m) => m.mountStopsTracker({ app, chart, startFeed }));
 
 import { mountProfilePack } from './ui/profilePackMount';
 mountProfilePack({ app, chart });
@@ -978,190 +980,131 @@ mountProfilePack({ app, chart });
 import { mountFlowPack } from './ui/flowPackMount';
 mountFlowPack({ app, chart });
 // Indicators → Trade manager ▾ (and Trade → Trade manager): the professional trade calculator. Before the dropdowns fold the group.
-import { mountTradeCalc } from './ui/tradeCalcMount';
-mountTradeCalc({ app, chart });
-lazyMounts.push(import('./ui/propCalcMount').then((m) => m.mountPropCalc({ app })));
+lazyMount(() => import('./ui/tradeCalcMount'), (m) => m.mountTradeCalc({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/propCalcMount')).then((m) => m.mountPropCalc({ app })));
 // Sim trades ribbon tab: quick-scalp simulator ($ SL / $ TP → prices, auto-closes at TP / SL; paper only).
-lazyMounts.push(import('./ui/simTradesMount').then((m) => m.mountSimTrades({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/simTradesMount')).then((m) => m.mountSimTrades({ app, chart })));
 // Indicators → Institutional ▾: ⚛ Quantum Flow (tape-as-signal microstructure suite + self-learning forecasts).
 import { mountQuantumFlow } from './ui/quantumFlowMount';
 const quantumFlow = mountQuantumFlow({ app, chart });
 // Indicators → Institutional ▾ → ⚛ Cross-exchange lead-lag window.
-lazyMounts.push(import('./ui/leadLagMount').then((m) => m.mountLeadLag({ app })));
-lazyMounts.push(import('./ui/fxVenuesMount').then((m) => m.mountFxVenues({ app })));
-import { mountLiquidityMap } from './ui/liquidityMapMount';
-mountLiquidityMap({ app, chart });
-import { mountRestingLiquidity } from './ui/restingLiquidityMount';
-mountRestingLiquidity({ app, chart });
-import { mountTapeBubbles } from './ui/tapeBubblesMount';
-mountTapeBubbles({ app, chart });
-import { mountTrendCloud } from './ui/trendCloudMount';
-mountTrendCloud({ app, chart });
-import { mountStopsIcebergsPane } from './ui/stopsIcebergsPaneMount';
-mountStopsIcebergsPane({ app, chart });
-import { mountRangeDetector } from './ui/rangeDetectorMount';
-mountRangeDetector({ app, chart });
-import { mountReversalRadar } from './ui/reversalRadarMount';
-mountReversalRadar({ app, chart });
-import { mountStopTrackerPro } from './ui/stopTrackerProMount';
-mountStopTrackerPro({ app, chart });
-import { mountFairLiquidity } from './ui/fairLiquidityMount';
-mountFairLiquidity({ app, chart });
-import { mountHeatmapSettings } from './ui/heatmapSettingsMount';
-mountHeatmapSettings({ app, chart });
-import { mountBookmapView } from './ui/bookmapViewMount';
-mountBookmapView({ app, chart });
-import { mountPatternTrader } from './ui/patternTraderMount';
-mountPatternTrader({ app, chart });
-lazyMounts.push(import('./ui/liquidityScanMount').then((m) => m.mountLiquidityScan({ app })));
-import { mountTmScanners } from './ui/tmScannerMount';
-mountTmScanners({ app, chart });
-import { mountDrt } from './ui/drtMount';
-mountDrt({ app, chart });
-import { mountDrtHhLl } from './ui/drtHhLlMount';
-mountDrtHhLl({ app, chart });
-import { mountDrtPredictor } from './ui/drtPredictorMount';
-mountDrtPredictor({ app, chart });
+lazyMounts.push(afterCore(import('./ui/leadLagMount')).then((m) => m.mountLeadLag({ app })));
+lazyMounts.push(afterCore(import('./ui/fxVenuesMount')).then((m) => m.mountFxVenues({ app })));
+lazyMount(() => import('./ui/liquidityMapMount'), (m) => m.mountLiquidityMap({ app, chart }));
+lazyMount(() => import('./ui/restingLiquidityMount'), (m) => m.mountRestingLiquidity({ app, chart }));
+lazyMount(() => import('./ui/tapeBubblesMount'), (m) => m.mountTapeBubbles({ app, chart }));
+lazyMount(() => import('./ui/trendCloudMount'), (m) => m.mountTrendCloud({ app, chart }));
+lazyMount(() => import('./ui/stopsIcebergsPaneMount'), (m) => m.mountStopsIcebergsPane({ app, chart }));
+lazyMount(() => import('./ui/rangeDetectorMount'), (m) => m.mountRangeDetector({ app, chart }));
+lazyMount(() => import('./ui/reversalRadarMount'), (m) => m.mountReversalRadar({ app, chart }));
+lazyMount(() => import('./ui/stopTrackerProMount'), (m) => m.mountStopTrackerPro({ app, chart }));
+lazyMount(() => import('./ui/fairLiquidityMount'), (m) => m.mountFairLiquidity({ app, chart }));
+lazyMount(() => import('./ui/heatmapSettingsMount'), (m) => m.mountHeatmapSettings({ app, chart }));
+lazyMount(() => import('./ui/bookmapViewMount'), (m) => m.mountBookmapView({ app, chart }));
+lazyMount(() => import('./ui/patternTraderMount'), (m) => m.mountPatternTrader({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/liquidityScanMount')).then((m) => m.mountLiquidityScan({ app })));
+lazyMount(() => import('./ui/tmScannerMount'), (m) => m.mountTmScanners({ app, chart }));
+lazyMount(() => import('./ui/drtMount'), (m) => m.mountDrt({ app, chart }));
+lazyMount(() => import('./ui/drtHhLlMount'), (m) => m.mountDrtHhLl({ app, chart }));
+lazyMount(() => import('./ui/drtPredictorMount'), (m) => m.mountDrtPredictor({ app, chart }));
 import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
 // Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing — the pane + BUY / SELL with Entry / SL / TP.
-import { mountDoubleRsi } from './ui/doubleRsiMount';
-mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager });
-import { mountOptionTactics } from './ui/optionTacticsMount';
-mountOptionTactics({ app, chart });
-import { mountBookPatterns } from './ui/bookPatternsMount';
-mountBookPatterns({ app, chart });
-lazyMounts.push(import('./ui/toolScanMount').then((m) => m.mountToolScan({ app })));
+lazyMount(() => import('./ui/doubleRsiMount'), (m) => m.mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager }));
+lazyMount(() => import('./ui/optionTacticsMount'), (m) => m.mountOptionTactics({ app, chart }));
+lazyMount(() => import('./ui/bookPatternsMount'), (m) => m.mountBookPatterns({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/toolScanMount')).then((m) => m.mountToolScan({ app })));
 // RESEARCH: Global FX vol (CTVOL), HAR vol forecast, 151 Strategies + factor scan.
-lazyMounts.push(import('./ui/researchMount').then((m) => m.mountResearch({ app, chart, indicators: indicatorsHandle.manager })));
+lazyMounts.push(afterCore(import('./ui/researchMount')).then((m) => m.mountResearch({ app, chart, indicators: indicatorsHandle.manager })));
 // ALCHEMY: Trading Alchemy strategies manual + the Alchemist SMC e-book.
-lazyMounts.push(import('./ui/alchemyMount').then((m) => m.mountAlchemy({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/alchemyMount')).then((m) => m.mountAlchemy({ app, chart })));
 // ICC (Trades By Sci): Indication → Correction → Continuation.
-import { mountIcc } from './ui/iccMount';
-mountIcc({ app, chart });
+lazyMount(() => import('./ui/iccMount'), (m) => m.mountIcc({ app, chart }));
 // Trading journal dashboard (Home / Trade → Journal, Ctrl+J): calendar, analytics, PDF / Excel export.
 import { mountJournalDashboard } from './ui/journalDashboard';
 mountJournalDashboard({ app, drawings: drawingHandle.tools });
 // Built-in web browser (Home / Tools → Browser): docked over the chart area, ⧉ Pop out into its own window.
-import { mountBrowser } from './ui/browserMount';
-mountBrowser();
+lazyMount(() => import('./ui/browserMount'), (m) => m.mountBrowser());
 // Webcam for livestreaming (Home / Tools → Webcam): camera overlay, pop-out, recording. Off until turned on.
-import { mountWebcam } from './ui/webcamMount';
-mountWebcam();
+lazyMount(() => import('./ui/webcamMount'), (m) => m.mountWebcam());
 // Live Studio (Home / Tools → Studio): scenes, layers, transitions, program output and recording.
-import { mountStudio } from './ui/studioMount';
-mountStudio({ app });
-import { mountCdx } from './ui/cdxMount';
-mountCdx({ app, chart });
-lazyMounts.push(import('./ui/drtCdxScanMount').then((m) => m.mountDrtCdxScan({ app })));
-import { mountCrt } from './ui/crtMount';
-mountCrt({ app, chart });
-lazyMounts.push(import('./ui/crtScanMount').then((m) => m.mountCrtScan({ app })));
-import { mountMsnr } from './ui/msnrMount';
-mountMsnr({ app, chart });
-lazyMounts.push(import('./ui/msnrScanMount').then((m) => m.mountMsnrScan({ app })));
-import { mountFlipCalc } from './ui/flipCalcMount';
-mountFlipCalc({ app, chart });
-import { mountConfEntry } from './ui/confEntryMount';
-mountConfEntry({ app, chart });
-lazyMounts.push(import('./ui/confEntryScanMount').then((m) => m.mountConfEntryScan({ app })));
-import { mountNyOrbFvg } from './ui/casperMount';
-mountNyOrbFvg({ app, chart });
+lazyMount(() => import('./ui/studioMount'), (m) => m.mountStudio({ app }));
+lazyMount(() => import('./ui/cdxMount'), (m) => m.mountCdx({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/drtCdxScanMount')).then((m) => m.mountDrtCdxScan({ app })));
+lazyMount(() => import('./ui/crtMount'), (m) => m.mountCrt({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/crtScanMount')).then((m) => m.mountCrtScan({ app })));
+lazyMount(() => import('./ui/msnrMount'), (m) => m.mountMsnr({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/msnrScanMount')).then((m) => m.mountMsnrScan({ app })));
+lazyMount(() => import('./ui/flipCalcMount'), (m) => m.mountFlipCalc({ app, chart }));
+lazyMount(() => import('./ui/confEntryMount'), (m) => m.mountConfEntry({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/confEntryScanMount')).then((m) => m.mountConfEntryScan({ app })));
+lazyMount(() => import('./ui/casperMount'), (m) => m.mountNyOrbFvg({ app, chart }));
 import { mountOrb930 } from './ui/orb930Mount';
 mountOrb930({ app, chart });
-import { mountFiveStepOte } from './ui/fiveStepOteMount';
-mountFiveStepOte({ app, chart });
-import { mountSessionIfvg } from './ui/sessionIfvgMount';
-mountSessionIfvg({ app, chart });
-import { mountHaDoji } from './ui/haDojiMount';
-mountHaDoji({ app, chart });
-import { mountMtf } from './ui/mtfMount';
-mountMtf({ app, chart });
-import { mountKumoAi } from './ui/kumoAiMount';
-mountKumoAi({ app, chart, flow: () => quantumFlow.history() });
-import { mountKumoPlan } from './ui/kumoPlanMount';
-mountKumoPlan({ app, chart });
-lazyMounts.push(import('./ui/iccScanMount').then((m) => m.mountIccScan({ app })));
-import { mountSniperDemand } from './ui/sniperDemandMount';
-mountSniperDemand({ app, chart });
-lazyMounts.push(import('./ui/sniperDemandScanMount').then((m) => m.mountSniperDemandScan({ app })));
-import { mountSpikeSniper } from './ui/spikeSniperMount';
-mountSpikeSniper({ app, chart });
-lazyMounts.push(import('./ui/spikeSniperScanMount').then((m) => m.mountSpikeSniperScan({ app })));
-import { mountEngulfingBar } from './ui/engulfingBarMount';
-mountEngulfingBar({ app, chart });
-lazyMounts.push(import('./ui/engulfingBarScanMount').then((m) => m.mountEngulfingBarScan({ app })));
-import { mountSweepsIfvg } from './ui/sweepsIfvgMount';
-mountSweepsIfvg({ app, chart });
-lazyMounts.push(import('./ui/sweepsIfvgScanMount').then((m) => m.mountSweepsIfvgScan({ app })));
-import { mountKeyLevels } from './ui/keyLevelsMount';
-mountKeyLevels({ app, chart });
-import { mountVwapProfile } from './ui/vwapProfileMount';
-mountVwapProfile({ app, chart });
-import { mountOfModels } from './ui/ofModelsMount';
-mountOfModels({ app, chart });
-lazyMounts.push(import('./ui/ofModelsScanMount').then((m) => m.mountOfModelsScan({ app })));
-import { mountDolModel } from './ui/dolModelMount';
-mountDolModel({ app, chart });
+lazyMount(() => import('./ui/fiveStepOteMount'), (m) => m.mountFiveStepOte({ app, chart }));
+lazyMount(() => import('./ui/sessionIfvgMount'), (m) => m.mountSessionIfvg({ app, chart }));
+lazyMount(() => import('./ui/haDojiMount'), (m) => m.mountHaDoji({ app, chart }));
+lazyMount(() => import('./ui/mtfMount'), (m) => m.mountMtf({ app, chart }));
+lazyMount(() => import('./ui/kumoAiMount'), (m) => m.mountKumoAi({ app, chart, flow: () => quantumFlow.history() }));
+lazyMount(() => import('./ui/kumoPlanMount'), (m) => m.mountKumoPlan({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/iccScanMount')).then((m) => m.mountIccScan({ app })));
+lazyMount(() => import('./ui/sniperDemandMount'), (m) => m.mountSniperDemand({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/sniperDemandScanMount')).then((m) => m.mountSniperDemandScan({ app })));
+lazyMount(() => import('./ui/spikeSniperMount'), (m) => m.mountSpikeSniper({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/spikeSniperScanMount')).then((m) => m.mountSpikeSniperScan({ app })));
+lazyMount(() => import('./ui/engulfingBarMount'), (m) => m.mountEngulfingBar({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/engulfingBarScanMount')).then((m) => m.mountEngulfingBarScan({ app })));
+lazyMount(() => import('./ui/sweepsIfvgMount'), (m) => m.mountSweepsIfvg({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/sweepsIfvgScanMount')).then((m) => m.mountSweepsIfvgScan({ app })));
+lazyMount(() => import('./ui/keyLevelsMount'), (m) => m.mountKeyLevels({ app, chart }));
+lazyMount(() => import('./ui/vwapProfileMount'), (m) => m.mountVwapProfile({ app, chart }));
+lazyMount(() => import('./ui/ofModelsMount'), (m) => m.mountOfModels({ app, chart }));
+lazyMounts.push(afterCore(import('./ui/ofModelsScanMount')).then((m) => m.mountOfModelsScan({ app })));
+lazyMount(() => import('./ui/dolModelMount'), (m) => m.mountDolModel({ app, chart }));
 // Indicators & Strategies → Gold XAG·DXY: gold from silver and the dollar index (intermarket composite + SMT).
-lazyMounts.push(import('./ui/goldIntermarketMount').then((m) => m.mountGoldIntermarket({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/goldIntermarketMount')).then((m) => m.mountGoldIntermarket({ app, chart })));
 // Indicators / Option / Coin → Stat Arb: residual-reversion pairs (NQ ~ ES + ZN, Gold ~ DXY, Gold ~ Silver, crypto…).
-lazyMounts.push(import('./ui/statArbMount').then((m) => m.mountStatArb({ app, chart })));
-lazyMounts.push(import('./ui/statSoloMount').then((m) => m.mountStatSolo({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/statArbMount')).then((m) => m.mountStatArb({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/statSoloMount')).then((m) => m.mountStatSolo({ app, chart })));
 // Stat Arb* / Stat Solo*: copies of the two with the extra models (regime switch, lead-lag, bands, ML filter, …).
-lazyMounts.push(import('./ui/statArbMount').then((m) => m.mountStatArb({ app, chart }, { star: true })));
-lazyMounts.push(import('./ui/statSoloMount').then((m) => m.mountStatSolo({ app, chart }, { star: true })));
+lazyMounts.push(afterCore(import('./ui/statArbMount')).then((m) => m.mountStatArb({ app, chart }, { star: true })));
+lazyMounts.push(afterCore(import('./ui/statSoloMount')).then((m) => m.mountStatSolo({ app, chart }, { star: true })));
 // Trade tab → Rally Plan: Stat Arb's Gold 30m BREAKOUT traded on 1m with a staged pyramid (simulated, with backtest).
-lazyMounts.push(import('./ui/rallyPlanMount').then((m) => m.mountRallyPlan({ app, chart })));
-import { mountSzsModel } from './ui/szsModelMount';
-mountSzsModel({ app, chart });
-import { mountClcModel } from './ui/clcModelMount';
-mountClcModel({ app, chart });
-import { mountDriftVwap } from './ui/driftVwapMount';
-mountDriftVwap({ app, chart });
-import { mountAmtGrade } from './ui/amtGradeMount';
-mountAmtGrade({ app, chart });
-import { mountHurstRotation } from './ui/hurstRotationMount';
-mountHurstRotation({ app, chart });
-import { mountPbdRanges } from './ui/pbdRangesMount';
-mountPbdRanges({ app, chart });
-import { mountReopenScalp } from './ui/reopenScalpMount';
+lazyMounts.push(afterCore(import('./ui/rallyPlanMount')).then((m) => m.mountRallyPlan({ app, chart })));
+lazyMount(() => import('./ui/szsModelMount'), (m) => m.mountSzsModel({ app, chart }));
+lazyMount(() => import('./ui/clcModelMount'), (m) => m.mountClcModel({ app, chart }));
+lazyMount(() => import('./ui/driftVwapMount'), (m) => m.mountDriftVwap({ app, chart }));
+lazyMount(() => import('./ui/amtGradeMount'), (m) => m.mountAmtGrade({ app, chart }));
+lazyMount(() => import('./ui/hurstRotationMount'), (m) => m.mountHurstRotation({ app, chart }));
+lazyMount(() => import('./ui/pbdRangesMount'), (m) => m.mountPbdRanges({ app, chart }));
 import { mountStepNr4 } from './ui/stepNr4Mount';
-import { mountOfFib } from './ui/ofFibEntryMount';
-mountReopenScalp({ app, chart });
+lazyMount(() => import('./ui/reopenScalpMount'), (m) => m.mountReopenScalp({ app, chart }));
 mountStepNr4({ app, chart });
-mountOfFib({ app, chart });
-import { mountDayCycle } from './ui/dayCycleMount';
-mountDayCycle({ app, chart });
+lazyMount(() => import('./ui/ofFibEntryMount'), (m) => m.mountOfFib({ app, chart }));
+lazyMount(() => import('./ui/dayCycleMount'), (m) => m.mountDayCycle({ app, chart }));
 // Multi-asset alert scanners for Key Levels / VWAP + VP / AMD Cycle and the signal strategies (after their buttons exist).
-import { mountKeyLevelsScan, mountVwapProfileScan, mountDayCycleScan, mountSzsScan, mountClcScan, mountDriftVwapScan, mountDolScan, mountAmtGradeScan, mountHurstRotationScan, mountPbdRangesScan, mountReopenScalpScan, mountStepNr4Scan, mountOfFibScan } from './ui/moreScansMount';
-mountKeyLevelsScan({ app });
-mountVwapProfileScan({ app });
-mountDayCycleScan({ app });
-mountSzsScan({ app });
-mountClcScan({ app });
-mountDriftVwapScan({ app });
-mountDolScan({ app });
-mountAmtGradeScan({ app });
-mountHurstRotationScan({ app });
-mountPbdRangesScan({ app });
-mountReopenScalpScan({ app });
-mountStepNr4Scan({ app });
-mountOfFibScan({ app });
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountKeyLevelsScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountVwapProfileScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountDayCycleScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountSzsScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountClcScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountDriftVwapScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountDolScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountAmtGradeScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountHurstRotationScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountPbdRangesScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountReopenScalpScan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountStepNr4Scan({ app }));
+lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountOfFibScan({ app }));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/signalScansMount')).then((m) => m.mountSignalScans({ app })));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/platformScanMount')).then((m) => m.mountPlatformScan({ app, manager: indicatorsHandle.manager })));
-import { mountCrtIrl } from './ui/crtIrlMount';
-mountCrtIrl({ app, chart });
-import { mountPoiCisd } from './ui/poiCisdMount';
-mountPoiCisd({ app, chart });
-import { mountBoe } from './ui/boeMount';
-mountBoe({ app, chart });
-import { mountCrtLoc } from './ui/crtLocMount';
-mountCrtLoc({ app, chart });
-import { mountAmdFractal } from './ui/amdFractalMount';
-mountAmdFractal({ app, chart });
+lazyMount(() => import('./ui/crtIrlMount'), (m) => m.mountCrtIrl({ app, chart }));
+lazyMount(() => import('./ui/poiCisdMount'), (m) => m.mountPoiCisd({ app, chart }));
+lazyMount(() => import('./ui/boeMount'), (m) => m.mountBoe({ app, chart }));
+lazyMount(() => import('./ui/crtLocMount'), (m) => m.mountCrtLoc({ app, chart }));
+lazyMount(() => import('./ui/amdFractalMount'), (m) => m.mountAmdFractal({ app, chart }));
 lazyMounts.push(
-  import('./ui/indicatorScanMount').then((m) => {
+  afterCore(import('./ui/indicatorScanMount')).then((m) => {
     m.mountCrtIrlScan({ app });
     m.mountPoiCisdScan({ app });
     m.mountBoeScan({ app });
@@ -1170,44 +1113,44 @@ lazyMounts.push(
   }),
 );
 // ERL/IRL versions of the indicators (loads every engine through its adapter, so it is lazy).
-lazyMounts.push(import('./ui/erlIrlMount').then((m) => m.mountErlIrl({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/erlIrlMount')).then((m) => m.mountErlIrl({ app, chart })));
 // Report ribbon tab: multi-market backtests with an account, KPIs, comparisons and drill-down.
-lazyMounts.push(import('./ui/reportMount').then((m) => m.mountReport({ app })));
-lazyMounts.push(import('./ui/tradmaxMount').then((m) => m.mountTradmax({ app, chart })));
-lazyMounts.push(import('./ui/newsMount').then((m) => m.mountNews({ app, chart })));
-lazyMounts.push(import('./ui/statsMount').then((m) => m.mountStats({ app, chart })));
-lazyMounts.push(import('./ui/flowGlobe').then((m) => m.mountFlowGlobe()));
+lazyMounts.push(afterCore(import('./ui/reportMount')).then((m) => m.mountReport({ app })));
+lazyMounts.push(afterCore(import('./ui/tradmaxMount')).then((m) => m.mountTradmax({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/newsMount')).then((m) => m.mountNews({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/statsMount')).then((m) => m.mountStats({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/flowGlobe')).then((m) => m.mountFlowGlobe()));
 // Coin ribbon tab: DEX / meme-coin scanner with anti-honeypot deep scan, contract code review and screening scores.
-lazyMounts.push(import('./ui/coinMount').then((m) => m.mountCoin()));
+lazyMounts.push(afterCore(import('./ui/coinMount')).then((m) => m.mountCoin()));
 // Coin tab satellite windows: explorer scans, pump analysis + LP, paper wallet + sell test, whale tracker, real-wallet trading, journal.
-lazyMounts.push(import('./ui/coinExplorerMount').then((m) => m.mountCoinExplorer()));
-lazyMounts.push(import('./ui/coinPumpMount').then((m) => m.mountCoinPump()));
-lazyMounts.push(import('./ui/coinPaperMount').then((m) => m.mountCoinPaper()));
-lazyMounts.push(import('./ui/coinWhaleMount').then((m) => m.mountCoinWhales()));
-lazyMounts.push(import('./ui/coinTradeMount').then((m) => m.mountCoinTrade()));
-lazyMounts.push(import('./ui/coinExtrasMount').then((m) => m.mountCoinExtras()));
-lazyMounts.push(import('./ui/coinJournalMount').then((m) => m.mountCoinJournal()));
-lazyMounts.push(import('./ui/coinAutoEntryMount').then((m) => m.mountCoinAutoEntry()));
-lazyMounts.push(import('./ui/coinForensicsMount').then((m) => m.mountCoinForensics()));
+lazyMounts.push(afterCore(import('./ui/coinExplorerMount')).then((m) => m.mountCoinExplorer()));
+lazyMounts.push(afterCore(import('./ui/coinPumpMount')).then((m) => m.mountCoinPump()));
+lazyMounts.push(afterCore(import('./ui/coinPaperMount')).then((m) => m.mountCoinPaper()));
+lazyMounts.push(afterCore(import('./ui/coinWhaleMount')).then((m) => m.mountCoinWhales()));
+lazyMounts.push(afterCore(import('./ui/coinTradeMount')).then((m) => m.mountCoinTrade()));
+lazyMounts.push(afterCore(import('./ui/coinExtrasMount')).then((m) => m.mountCoinExtras()));
+lazyMounts.push(afterCore(import('./ui/coinJournalMount')).then((m) => m.mountCoinJournal()));
+lazyMounts.push(afterCore(import('./ui/coinAutoEntryMount')).then((m) => m.mountCoinAutoEntry()));
+lazyMounts.push(afterCore(import('./ui/coinForensicsMount')).then((m) => m.mountCoinForensics()));
 // Option tab: US listed options (chain, builder, finder, volatility, GEX, paper positions).
-lazyMounts.push(import('./ui/optionsMount').then((m) => m.mountOptions({ app, chart })));
-lazyMounts.push(import('./ui/coinGlobeMount').then((m) => m.mountCoinGlobe()));
+lazyMounts.push(afterCore(import('./ui/optionsMount')).then((m) => m.mountOptions({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/coinGlobeMount')).then((m) => m.mountCoinGlobe()));
 // Coin → Chart: candlestick window for any token (EMA / VWAP / RSI, live swaps, entry + exit plan, open on the main chart).
-lazyMounts.push(import('./ui/coinChartMount').then((m) => m.mountCoinChart()));
+lazyMounts.push(afterCore(import('./ui/coinChartMount')).then((m) => m.mountCoinChart()));
 // Coin → Pipeline: auto pipeline (find → safety → analysis → trade → monitor); Coin → Radar: early pumps, P(≥2×) predictions, model accuracy.
-lazyMounts.push(import('./ui/coinPipelineMount').then((m) => m.mountCoinPipeline()));
-lazyMounts.push(import('./ui/coinRadarMount').then((m) => m.mountCoinRadar()));
+lazyMounts.push(afterCore(import('./ui/coinPipelineMount')).then((m) => m.mountCoinPipeline()));
+lazyMounts.push(afterCore(import('./ui/coinRadarMount')).then((m) => m.mountCoinRadar()));
 // Coin → Risk desk: VaR / ES, component VaR, liquidity-adjusted VaR, stress and limits on the paper wallet.
-lazyMounts.push(import('./ui/coinRiskMount').then((m) => m.mountCoinRisk()));
+lazyMounts.push(afterCore(import('./ui/coinRiskMount')).then((m) => m.mountCoinRisk()));
 // Coin → Perps: Hyperliquid perp markets with eligibility checks + trading on the user's own account (testnet default).
-lazyMounts.push(import('./ui/coinPerpsMount').then((m) => m.mountCoinPerps()));
+lazyMounts.push(afterCore(import('./ui/coinPerpsMount')).then((m) => m.mountCoinPerps()));
 void import('./ui/tabPopout').then((m) => m.mountTabPopout());
 // Tools → Options levels: IV walls, gamma ceiling / floor, OI walls (Deribit BTC / ETH; stocks / ETFs via OpenBB).
-lazyMounts.push(import('./ui/ivWallsMount').then((m) => m.mountIvWalls({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/ivWallsMount')).then((m) => m.mountIvWalls({ app, chart })));
 // Tools → Risk: volatility, VaR, drawdown, beta, correlation and volatility sizing (GS Quant sidecar).
-lazyMounts.push(import('./ui/riskMount').then((m) => m.mountRisk({ app })));
+lazyMounts.push(afterCore(import('./ui/riskMount')).then((m) => m.mountRisk({ app })));
 // IDE ribbon tab: code, test, debug and chart your own scripts; lessons, app tours and Kumo AI.
-lazyMounts.push(import('./ui/ideMount').then((m) => m.mountIde({ app, chart })));
+lazyMounts.push(afterCore(import('./ui/ideMount')).then((m) => m.mountIde({ app, chart })));
 
 // Indicator templates (after every module that registers a template part; its ribbon group stays plain).
 import { mountTemplates } from './ui/templatesMount';
@@ -1222,12 +1165,12 @@ import { mountCommandIcons } from './ui/commandIcons';
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
 import { mountRibbonCategories } from './ui/ribbonCategories';
 import { mountPopupDrag } from './ui/popupDrag';
-import { mountAdminUsers } from './ui/adminUsersMount';
 import { bootProgress, endBoot, mountLoadingFx } from './ui/loadingFx';
 import { installIcons } from './ui/icons';
 import { mountRibbonFit } from './ui/ribbonFit';
 import { mountRibbonDock } from './ui/ribbonDock';
 // Animated boot screen (index.html #tmBoot): its bar follows these parts; the app shows once the ribbon is built.
+void mountChain.then(coreReady);
 bootProgress(lazyMounts);
 mountLoadingFx();
 void Promise.allSettled(lazyMounts).then(() => {
@@ -1239,7 +1182,7 @@ void Promise.allSettled(lazyMounts).then(() => {
   mountRibbonOrganize();
   // Then arrange it by category: Analysis (order flow, liquidity, profile, structure, quant), Trading models, Risk.
   mountRibbonCategories();
-  mountAdminUsers();
+  lazyMount(() => import('./ui/adminUsersMount'), (m) => m.mountAdminUsers());
   mountPopupDrag();
   // The hidden indicator values window; its Settings button joins the organised Indicators group.
   mountIndicatorSettings({ app });
@@ -1252,7 +1195,8 @@ void Promise.allSettled(lazyMounts).then(() => {
   mountRibbonFit();
 }).finally(endBoot);
 // A brand-new install starts with a clean chart: candles only — no indicators, overlays, analysis layers or drawings.
-if (FRESH_INSTALL) {
+// After every panel has mounted: one that loads later could otherwise switch its layer back on.
+if (FRESH_INSTALL) void Promise.allSettled(lazyMounts).then(() => {
   // The calculators' levels only draw while their window is open: keep their "show on chart" default.
   clearChartAll({ app, chart, templates: templatesHandle, drawings: drawingHandle.tools }, { drawings: false, skipLayers: ['trade-calc', 'flip-calc'] });
   try {
@@ -1260,7 +1204,7 @@ if (FRESH_INSTALL) {
   } catch {
     /* storage unavailable */
   }
-}
+});
 // Command palette (Ctrl+K or /): every command, panel, indicator, feed, timeframe, or a typed symbol.
 import { mountCommandPalette } from './ui/commandPalette';
 mountCommandPalette({ app, indicators: indicatorsHandle.manager });
