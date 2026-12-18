@@ -14,7 +14,7 @@ import './orderflowSuite.css';
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import type { FootprintAggregator } from '../core/footprint';
-import { PriceGrid, Trade } from '../core/types';
+import { FootprintBar, PriceGrid, Trade } from '../core/types';
 import { defaultSuiteSettings, mergeSuiteSettings, OrderflowSuite, SuiteIndicatorId, SuiteSettings } from '../indicators/orderflowSuite';
 import { drawOrderflowSuite } from './orderflowSuiteLayer';
 import { registerTemplatePart } from './templateRegistry';
@@ -124,6 +124,28 @@ export interface OrderflowSuiteHandle {
   realFrom(): number | undefined;
 }
 
+/** Longest stretch of history seeding before the page gets to draw and handle input. */
+const SEED_SLICE_MS = 8;
+/**
+ * Closed bars replayed into a new suite: the same depth rebuild() replays (OrderflowSuite maxHistory, 2000), so
+ * a settings change gives the same picture. Every marker list is capped at 2000 or fewer; seeding all 20 000
+ * bars of a deep chart cost about 1 ms a bar (about 20 s of work, mostly the HVN profile) for nothing visible.
+ */
+const SEED_MAX_BARS = 2000;
+/** Bars per seed() call inside a slice (the clock is checked between calls). */
+const SEED_CHUNK = 4; // ~1 ms a bar on a busy 1m chart
+/** Runs `f` as a new task right away (a MessageChannel message: not clamped like nested timers). */
+const nextTask = (() => {
+  if (typeof MessageChannel === 'undefined') return (f: () => void) => void setTimeout(f, 0);
+  const ch = new MessageChannel();
+  const q: Array<() => void> = [];
+  ch.port1.onmessage = () => q.shift()?.();
+  return (f: () => void) => {
+    q.push(f);
+    ch.port2.postMessage(0);
+  };
+})();
+
 export function mountOrderflowSuite(ctx: { app: OrderflowApp; chart: ChartView }): OrderflowSuiteHandle {
   const { app, chart } = ctx;
   const settings = loadSettings();
@@ -149,13 +171,63 @@ export function mountOrderflowSuite(ctx: { app: OrderflowApp; chart: ChartView }
   // app.tradeFp = the aggregator trades are being added to: during a trade-history replay that is the
   // replay target (app.fp still holds the candle bars until the replay swaps it in), so the suite resets
   // once onto the replayed bars and receives every historical print.
+  // History is seeded in slices of SEED_SLICE_MS so a new chart (20 000 bars) never freezes the page: the
+  // whole replay used to run in one go (about 3 s on 1m). Live prints that arrive meanwhile wait in `queued`
+  // and are applied, in order, right after the last closed bar, so the results are the same as a one-shot seed.
+  let seedJob = 0;
+  let queued: Array<[Trade, FootprintBar]> | undefined;
+  const applyTrade = (t: Trade, bar: FootprintBar) => {
+    suite.onTrade(t, bar);
+    if (realFrom === undefined && suite.bigPrints.stats.n >= settings.bigPrints.minSamples) realFrom = bar.start;
+  };
+  const seedSliced = (bars: FootprintBar[]) => {
+    const job = ++seedJob;
+    queued = [];
+    let i = 0;
+    let lastPaint = performance.now();
+    const step = () => {
+      if (job !== seedJob) return; // the chart changed again: a newer job owns the suite
+      const t0 = performance.now();
+      try {
+        while (i < bars.length && performance.now() - t0 < SEED_SLICE_MS) {
+          const end = Math.min(bars.length, i + SEED_CHUNK);
+          suite.seed(bars.slice(i, end));
+          i = end;
+        }
+      } catch (e) {
+        console.error('[orderflow suite]', e);
+        i = bars.length;
+      }
+      if (i < bars.length) {
+        if (t0 - lastPaint > 250) {
+          lastPaint = t0;
+          app.dirty = true; // markers fill in as the history is read
+        }
+        nextTask(step);
+        return;
+      }
+      const q = queued ?? [];
+      queued = undefined;
+      for (const [t, bar] of q) {
+        try {
+          applyTrade(t, bar);
+        } catch (e) {
+          console.error('[orderflow suite]', e);
+        }
+      }
+      app.dirty = true;
+    };
+    step();
+  };
   const sync = (): boolean => {
     const cur = app.fp ? app.tradeFp : undefined;
     if (cur === fp) return false;
     fp = cur;
     realFrom = undefined;
+    seedJob++;
+    queued = undefined;
     suite.reset(app.grid ?? new PriceGrid(1));
-    if (fp) suite.seed(fp.bars.slice(0, -1));
+    if (fp) seedSliced(fp.bars.slice(Math.max(0, fp.bars.length - 1 - SEED_MAX_BARS), -1));
     app.dirty = true;
     return true;
   };
@@ -175,8 +247,8 @@ export function mountOrderflowSuite(ctx: { app: OrderflowApp; chart: ChartView }
       sync();
       const bar = fp?.last;
       if (bar) {
-        suite.onTrade(t, bar);
-        if (realFrom === undefined && suite.bigPrints.stats.n >= settings.bigPrints.minSamples) realFrom = bar.start;
+        if (queued) queued.push([t, bar]);
+        else applyTrade(t, bar);
       }
     } catch (e) {
       console.error('[orderflow suite]', e); // never break the trade pipeline

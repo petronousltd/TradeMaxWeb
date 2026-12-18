@@ -26,10 +26,39 @@ export interface LocalTime {
   minutes: number;
 }
 
+/**
+ * The zone's UTC offset (ms) for each 15-minute block, read once from Intl: offsets and DST switches always fall on
+ * a 15-minute boundary in UTC, so one lookup covers the block. Intl.formatToParts per call was the main cost of
+ * session keys on a 20 000-bar chart.
+ */
+const OFFSET_BLOCK_MS = 15 * 60_000;
+const offsets = new Map<string, Map<number, number>>();
+
+function offsetAt(ts: number, tz: string): number {
+  let m = offsets.get(tz);
+  if (!m) offsets.set(tz, (m = new Map()));
+  const block = Math.floor(ts / OFFSET_BLOCK_MS);
+  let off = m.get(block);
+  if (off === undefined) {
+    const t0 = block * OFFSET_BLOCK_MS;
+    const parts: Record<string, string> = {};
+    for (const p of fmt(tz).formatToParts(t0)) parts[p.type] = p.value;
+    off = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute)) - t0;
+    if (m.size > 100_000) m.clear();
+    m.set(block, off);
+  }
+  return off;
+}
+
+const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
+
 export function localTime(ts: number, tz: string): LocalTime {
-  const parts: Record<string, string> = {};
-  for (const p of fmt(tz).formatToParts(ts)) parts[p.type] = p.value;
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+  const d = new Date(ts + offsetAt(ts, tz));
+  const y = d.getUTCFullYear();
+  return {
+    date: `${y < 1000 ? String(y).padStart(4, '0') : y}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`,
+    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
+  };
 }
 
 export function parseHHMM(s: string): number {

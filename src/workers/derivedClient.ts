@@ -69,6 +69,11 @@ interface Snapshot {
   vwapPrev: VwapSums;
 }
 
+/** A gap this long between request() calls means the main thread itself was busy. */
+const STALL_MS = 1000;
+/** Worker timeouts in a row (each followed by a restart) before computing on the main thread. */
+const MAX_TIMEOUTS = 3;
+
 export class DerivedClient {
   /** Last full result as computed (worker or sync), indexed against the bars of its request. */
   latest?: Derived;
@@ -80,6 +85,11 @@ export class DerivedClient {
   private nextId = 1;
   private inFlight?: { id: number; fp: object; starts: Float64Array; sentAt: number; host: DerivedHost };
   private lastSendAt = -Infinity;
+  /** Last request() call: a long gap means the main thread was blocked, not the worker. */
+  private lastCheckAt = -Infinity;
+  /** Timeouts in a row with no result; the worker is restarted on each, given up on at MAX_TIMEOUTS. */
+  private timeouts = 0;
+  private factory?: () => Worker;
   private sentTrades = new WeakMap<FootprintBar, number>();
   private sentFp?: object;
   private sentCfgKey = '';
@@ -91,14 +101,21 @@ export class DerivedClient {
   constructor(opts: DerivedClientOptions = {}) {
     this.timeoutMs = opts.timeoutMs ?? 3000;
     if (opts.forceSync || (!opts.workerFactory && typeof Worker === 'undefined')) return;
+    this.factory = opts.workerFactory ?? (() => new Worker(new URL('./derived.worker.ts', import.meta.url), { type: 'module' }));
+    if (!this.spawn()) this.toSync();
+  }
+
+  private spawn(): boolean {
     try {
-      this.worker = opts.workerFactory ? opts.workerFactory() : new Worker(new URL('./derived.worker.ts', import.meta.url), { type: 'module' });
-      this.worker.onmessage = (e: MessageEvent<DerivedResponse>) => this.onResult(e.data);
-      this.worker.onerror = () => this.toSync();
-      this.worker.onmessageerror = () => this.toSync();
+      const w = this.factory!();
+      w.onmessage = (e: MessageEvent<DerivedResponse>) => this.onResult(e.data);
+      w.onerror = () => this.toSync();
+      w.onmessageerror = () => this.toSync();
+      this.worker = w;
       this.mode = 'worker';
+      return true;
     } catch {
-      this.toSync();
+      return false;
     }
   }
 
@@ -123,10 +140,22 @@ export class DerivedClient {
       return;
     }
 
+    // The main thread was blocked since the last call: a reply may be queued behind that block, so the
+    // wait restarts instead of counting as a worker timeout (that used to switch analytics to this thread for good).
+    const stalled = now - this.lastCheckAt > STALL_MS;
+    this.lastCheckAt = now;
     if (this.inFlight) {
-      if (now - this.inFlight.sentAt > this.timeoutMs) {
-        this.toSync();
-        this.request(host, minIntervalMs);
+      if (stalled) this.inFlight.sentAt = now;
+      else if (now - this.inFlight.sentAt > this.timeoutMs) {
+        // No answer: restart the worker with a full resend; give up only after MAX_TIMEOUTS in a row.
+        this.worker?.terminate();
+        this.worker = undefined;
+        this.inFlight = undefined;
+        this.needReset = true; // the last result stays on screen (aligned to new bars) until the restart answers
+        if (++this.timeouts >= MAX_TIMEOUTS || !this.spawn()) {
+          this.toSync();
+          this.request(host, minIntervalMs);
+        }
       }
       return;
     }
@@ -184,6 +213,7 @@ export class DerivedClient {
     const f = this.inFlight;
     if (!f || res.id !== f.id) return;
     this.inFlight = undefined;
+    this.timeouts = 0;
     if (!res.ok) {
       this.needReset = true; // worker mirror out of sync → full resend next time
       return;

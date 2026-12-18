@@ -203,10 +203,11 @@ export interface NotifierHost {
   pushEvent(e: { ts: number; level: 'signal'; text: string }): void;
 }
 
+let sharedAudio: AudioContext | undefined;
+
 export class Notifier {
   settings: NotifySettings;
   private readonly limiter: RateLimiter;
-  private audio?: AudioContext;
   private toastBox?: HTMLElement;
   /** Last outbound error (shown in Settings). */
   lastError?: string;
@@ -270,8 +271,10 @@ export class Notifier {
     try {
       const Ctx = (globalThis as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
-      this.audio ??= new Ctx();
-      const ac = this.audio;
+      // One context for every notifier: each alert panel has its own Notifier, and opening a context is slow
+      // (browsers also cap how many a page may hold).
+      sharedAudio ??= new Ctx();
+      const ac = sharedAudio;
       if (ac.state === 'suspended') void ac.resume();
       let t = ac.currentTime + 0.01;
       for (const [f, ms] of tone) {
