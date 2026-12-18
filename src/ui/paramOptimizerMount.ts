@@ -98,6 +98,8 @@ export interface OptInput {
   step?: number;
   opts?: unknown[];
 }
+/** A select input's option labels by input label (a timeframe shows as "1H", not 3600000). */
+const optLabels = new Map<string, Map<string, string>>();
 /** The strategy's adjustable inputs (its ⚙ Inputs: store fields and Indicator-settings fields). */
 export function strategyOptInputs(id: string): OptInput[] {
   const out: OptInput[] = [];
@@ -112,7 +114,7 @@ export function strategyOptInputs(id: string): OptInput[] {
       }
       continue;
     }
-    for (const f of g.fields)
+    for (const f of g.fields) {
       out.push({
         key: `k:${g.key}:${g.path}:${f.k}`,
         label: f.label,
@@ -122,6 +124,8 @@ export function strategyOptInputs(id: string): OptInput[] {
         ...(f.type === 'num' ? { min: f.min, max: f.max, step: f.step } : {}),
         ...(f.type === 'select' ? { opts: f.opts.map((o) => o[0]) } : {}),
       });
+      if (f.type === 'select') optLabels.set(f.label, new Map(f.opts.map(([v, l]) => [String(v), l])));
+    }
   }
   return out;
 }
@@ -158,7 +162,8 @@ const fR = (v: number) => (Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed
 const usd = (v: number) => (Number.isFinite(v) ? `${v < 0 ? '−' : ''}$${Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—');
 const pct = (v: number, d = 0) => (Number.isFinite(v) ? `${(v * 100).toFixed(d)}%` : '—');
 const tone = (v: number) => (v > 0 ? 'po-up' : v < 0 ? 'po-dn' : '');
-const fmtVal = (v: unknown) => (typeof v === 'boolean' ? (v ? 'on' : 'off') : typeof v === 'number' ? String(Number(v.toFixed(6))) : String(v));
+const fmtVal = (v: unknown, label?: string) =>
+  (label !== undefined ? optLabels.get(label)?.get(String(v)) : undefined) ?? (typeof v === 'boolean' ? (v ? 'on' : 'off') : typeof v === 'number' ? String(Number(v.toFixed(6))) : String(v));
 
 type Col = { k: string; label: string; tip: string; side: 'is' | 'oos'; get: (r: Trial) => number; show: (v: number) => string; tone?: boolean };
 const COLS = (perR: number): Col[] =>
@@ -284,7 +289,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
         const d = i.type === 'num' ? defaultRange(i) : undefined;
         const box = (act: string, val: number) => `<input type="number" data-po="${act}" data-k="${esc(i.key)}" value="${val}" step="${d?.step ?? 1}" ${dis}>`;
         const range = i.type === 'num' && d ? `<span class="po-rng">from ${box('v-from', v?.from ?? d.from)} to ${box('v-to', v?.to ?? d.to)} step ${box('v-step', v?.step ?? d.step)}</span>` : `<span class="po-mut">${i.type === 'bool' ? 'on / off' : `${vals.length} choices`}</span>`;
-        return `<tr class="${on ? 'po-on' : ''}"><td><label><input type="checkbox" data-po="v-on" data-k="${esc(i.key)}" ${on ? 'checked' : ''} ${dis}> ${esc(i.label)}</label></td><td class="po-mut">${esc(fmtVal(i.cur))}</td><td>${range}</td><td class="po-mut">${on ? `${vals.length} values` : ''}</td></tr>`;
+        return `<tr class="${on ? 'po-on' : ''}"><td><label><input type="checkbox" data-po="v-on" data-k="${esc(i.key)}" ${on ? 'checked' : ''} ${dis}> ${esc(i.label)}</label></td><td class="po-mut">${esc(fmtVal(i.cur, i.label))}</td><td>${range}</td><td class="po-mut">${on ? `${vals.length} values` : ''}</td></tr>`;
       })
       .join('');
     return `<div class="po-ctl">
@@ -387,7 +392,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
           })
           .join('');
         const btn = r.current ? '' : `<button type="button" class="po-btn po-sm" data-po="apply" data-i="${res.rows.indexOf(r)}" title="Accept: write this row into the strategy settings">Accept</button>`;
-        return `<tr class="${r.current ? 'po-cur' : ''}"><td>${rk === undefined ? '—' : rk + 1}</td><td class="po-mut" title="${r.current ? 'Current settings' : r.via === 'model' ? 'Chosen by the model' : r.via}">${how}</td>${r.values.map((v) => `<td>${esc(fmtVal(v))}</td>`).join('')}${cells}<td>${btn}</td></tr>`;
+        return `<tr class="${r.current ? 'po-cur' : ''}"><td>${rk === undefined ? '—' : rk + 1}</td><td class="po-mut" title="${r.current ? 'Current settings' : r.via === 'model' ? 'Chosen by the model' : r.via}">${how}</td>${r.values.map((v, k) => `<td>${esc(fmtVal(v, res.axes[k]?.label))}</td>`).join('')}${cells}<td>${btn}</td></tr>`;
       })
       .join('');
     const tabs = (['both', 'is', 'oos'] as const).map((v) => `<button type="button" class="po-btn po-sm ${view === v ? 'po-act' : ''}" data-po="view" data-v="${v}">${v === 'both' ? 'Both' : v === 'is' ? 'In-sample' : 'Out-of-sample'}</button>`).join('');
@@ -423,11 +428,11 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
             return `<td style="background:${color(v)}" class="${g.est[j][i] ? 'po-hm-e' : ''} ${isBest ? 'po-hm-b' : ''}" title="${g.est[j][i] ? 'Model estimate (not backtested)' : `Backtested ${g.tested[j][i]}×: best in-sample score`}">${g.est[j][i] ? '~' : ''}${f2(v, 2)}</td>`;
           })
           .join('');
-        return `<tr><th>${esc(fmtVal(yv))}</th>${cells}</tr>`;
+        return `<tr><th>${esc(fmtVal(yv, res.axes[hy].label))}</th>${cells}</tr>`;
       })
       .join('');
     return `<div class="po-ctl po-tabs"><b>Parameter stability</b> X ${pick('hx', hx)} Y ${pick('hy', hy)} <span class="po-mut">Best in-sample score in each cell (other inputs free). ~ = the model's estimate where nothing was tried; · = tried, too few trades. Outlined = the best row.</span></div>
-      <div class="po-tw"><table class="po-t po-hm"><tr><th>${esc(res.axes[hy].label)} ↓ / ${esc(res.axes[hx].label)} →</th>${g.xs.map((x) => `<th>${esc(fmtVal(x))}</th>`).join('')}</tr>${rows}</table></div>`;
+      <div class="po-tw"><table class="po-t po-hm"><tr><th>${esc(res.axes[hy].label)} ↓ / ${esc(res.axes[hx].label)} →</th>${g.xs.map((x) => `<th>${esc(fmtVal(x, res.axes[hx].label))}</th>`).join('')}</tr>${rows}</table></div>`;
   };
 
   /** Sim trade: the chosen vs the current settings on the simulated account (whole period and out-of-sample only). */
@@ -501,7 +506,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
     const list = [oosOk && beatCur, dsrOk, rcOk, wfOk, stableOk, pboOk, mcOk];
     const passes = list.filter((x) => x === true).length;
     const checks = list.filter((x) => x !== undefined).length;
-    const vals = (r: Trial) => res.axes.map((a, i) => `${esc(a.label)} <b>${esc(fmtVal(r.values[i]))}</b>`).join(' · ');
+    const vals = (r: Trial) => res.axes.map((a, i) => `${esc(a.label)} <b>${esc(fmtVal(r.values[i], a.label))}</b>`).join(' · ');
     const cards = [
       card(
         out.pick === 'plateau' ? 'Best in-sample (robust plateau pick)' : 'Best in-sample (peak)',
