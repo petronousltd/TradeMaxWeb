@@ -86,8 +86,16 @@ const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
 export const CHART_HISTORY_BARS = 1200;
 /** After connect the chart keeps loading older candles in the background, back this far ... */
 export const DEEP_HISTORY_MS = 183 * 24 * 3600_000;
-/** ... up to this many bars (6 months for 15 m and up; ~14 days of 1 m) so memory and indicators stay fast. */
+/** ... up to this many bars (at least; see chartMaxBars) so memory and indicators stay fast. */
 export const CHART_MAX_BARS = 20_000;
+/**
+ * The chart's bar limit for a timeframe. Measured (Weltrade 1 m, 3 months ≈ 94 000 bars): the chart frame and the
+ * indicators work over every bar, so the page spent more time frozen than running (186 ms a frame, 500 MB) — the
+ * limit stays at CHART_MAX_BARS for every timeframe until that work is limited to the visible / recent bars.
+ */
+export const chartMaxBars = (_tf: number): number => CHART_MAX_BARS;
+/** While paging back, the chart shows the older candles collected so far at most this often (each swap recomputes). */
+const DEEP_COMMIT_MS = 20_000;
 /** Price rows per background-loaded candle bar (the detailed recent bars keep up to MAX_APPROX_LEVELS). */
 const DEEP_LEVELS = 16;
 /** Candle history retries (seconds) when the venue is busy or briefly unreachable. */
@@ -372,7 +380,7 @@ export class OrderflowApp {
             if (current() && bars.length) {
               // Show the approximate history right away; live prints stay parked until the replay.
               const fp = this.newFp(grid, tf);
-              fp.bars.push(...bars.slice(-CHART_MAX_BARS));
+              fp.bars.push(...bars.slice(-chartMaxBars(tf)));
               fp.fillGaps();
               this.fp = fp;
               this.derivedCache = undefined;
@@ -445,7 +453,7 @@ export class OrderflowApp {
     const exactStart = plan.exactFrom ?? firstLive;
     const exactBars = exactStart !== undefined ? tfBarsBetween(exactStart, Date.now(), tf) + 1 : 1;
     const fp = this.newFp(this.grid, tf);
-    fp.bars.push(...approx.slice(-Math.max(0, CHART_MAX_BARS - exactBars)));
+    fp.bars.push(...approx.slice(-Math.max(0, chartMaxBars(tf) - exactBars)));
     // Replay into a private aggregator; app.fp keeps the candle bars until the swap below, so pollers (chart,
     // derived worker, setups monitor, marketplace suite) see ONE identity change to the finished bar set.
     // Only per-trade consumers (plugins.onTrade → order-flow suite) see `tradeFp` while it is being built.
@@ -628,7 +636,7 @@ export class OrderflowApp {
         const older = hist.filter((b) => !first || b.start < first.start);
         if (!older.length) return;
         const fp = this.newFp(this.grid, tf);
-        fp.bars.push(...older.slice(-Math.max(0, CHART_MAX_BARS - live.length)), ...live);
+        fp.bars.push(...older.slice(-Math.max(0, chartMaxBars(tf) - live.length)), ...live);
         fp.fillGaps();
         this.fp = fp;
         this.derivedCache = undefined;
@@ -683,7 +691,7 @@ export class OrderflowApp {
       if (!older.length || rawFp(this.fp).bars[0]?.start !== before) break;
       const fp = this.newFp(this.grid, tf);
       fp.bars.push(...older, ...rawFp(this.fp).bars);
-      if (fp.bars.length > CHART_MAX_BARS) fp.bars.splice(0, fp.bars.length - CHART_MAX_BARS);
+      if (fp.bars.length > chartMaxBars(tf)) fp.bars.splice(0, fp.bars.length - chartMaxBars(tf));
       fp.fillGaps();
       this.fp = fp;
       this.derivedCache = undefined;
@@ -702,32 +710,57 @@ export class OrderflowApp {
   async deepenCandleHistory(feed: MarketFeed, signal: AbortSignal, rounds = 12): Promise<number> {
     const tf = this.cfg.timeframeMs;
     const target = Date.now() - DEEP_HISTORY_MS;
+    const max = chartMaxBars(tf);
+    // Enough 5000-bar rounds to fill the timeframe's limit (3 months of 1 m candles is ~19 rounds).
+    rounds = Math.max(rounds, Math.ceil(max / 5000) + 2);
     let added = 0;
-    for (let round = 0; round < rounds; round++) {
-      const live = () => !signal.aborted && this.feed === feed && this.cfg.timeframeMs === tf && !this.cfg.bars && !this.backfill && !this.replaying;
-      if (!live()) break;
-      const real = rawFp(this.fp);
-      const first = real.bars[0];
-      if (!first || first.start <= target || real.bars.length >= CHART_MAX_BARS) break;
-      const want = Math.min(5000, CHART_MAX_BARS - real.bars.length, Math.ceil((first.start - target) / tf));
-      if (want <= 0) break;
-      // Venues without older pages: one bigger request ending now (as many as the venue serves in one go).
-      const older = hasOlderPages(feed)
-        ? await fetchHistoryBarsBefore(feed, tf, this.grid, first.start, want, signal, 30_000, DEEP_LEVELS).catch(() => [] as FootprintBar[])
-        : (await fetchHistoryBars(feed, tf, this.grid, real.bars.length + want, signal, 30_000).catch(() => [] as FootprintBar[])).filter((b) => b.start < first.start);
-      // Nothing older at the venue, or the chart was rebuilt meanwhile (reconnect / timeframe change).
-      if (!live() || !older.length || rawFp(this.fp).bars[0]?.start !== first.start) break;
+    // Older bars collected but not on the chart yet: the chart is rebuilt once at the end (and at most every
+    // DEEP_COMMIT_MS meanwhile), not after every page — each rebuild recomputes every indicator over all bars.
+    let acc: FootprintBar[] = [];
+    let base = rawFp(this.fp).bars[0]?.start;
+    let lastCommit = Date.now();
+    const live = () => !signal.aborted && this.feed === feed && this.cfg.timeframeMs === tf && !this.cfg.bars && !this.backfill && !this.replaying;
+    const commit = (): boolean => {
+      if (!acc.length) return true;
+      // The chart was rebuilt meanwhile (reconnect / timeframe change / a newer page): drop what was collected.
+      if (!live() || rawFp(this.fp).bars[0]?.start !== base) return false;
       const fp = this.newFp(this.grid, tf);
-      fp.bars.push(...older.filter((b) => b.start >= target), ...rawFp(this.fp).bars);
-      if (fp.bars.length > CHART_MAX_BARS) fp.bars.splice(0, fp.bars.length - CHART_MAX_BARS);
+      fp.bars.push(...acc.filter((b) => b.start >= target), ...rawFp(this.fp).bars);
+      if (fp.bars.length > max) fp.bars.splice(0, fp.bars.length - max);
       fp.fillGaps();
       const gained = fp.bars.length - rawFp(this.fp).bars.length;
       this.fp = fp;
       this.derivedCache = undefined;
       this.dirty = true;
       added += Math.max(0, gained);
-      if (gained <= 0 || !hasOlderPages(feed)) break;
+      acc = [];
+      base = fp.bars[0]?.start;
+      lastCommit = Date.now();
+      return true;
+    };
+    for (let round = 0; round < rounds; round++) {
+      if (!live()) break;
+      const real = rawFp(this.fp).bars;
+      const first = acc[0] ?? real[0];
+      const have = real.length + acc.length;
+      if (!first || first.start <= target || have >= max) break;
+      const want = Math.min(5000, max - have, Math.ceil((first.start - target) / tf));
+      if (want <= 0) break;
+      // Venues without older pages: one bigger request ending now (as many as the venue serves in one go).
+      const older = hasOlderPages(feed)
+        ? await fetchHistoryBarsBefore(feed, tf, this.grid, first.start, want, signal, 30_000, DEEP_LEVELS).catch(() => [] as FootprintBar[])
+        : (await fetchHistoryBars(feed, tf, this.grid, have + want, signal, 30_000).catch(() => [] as FootprintBar[])).filter((b) => b.start < first.start);
+      if (!live() || rawFp(this.fp).bars[0]?.start !== base) {
+        acc = [];
+        break;
+      }
+      const fresh = older.filter((b) => b.start < first.start);
+      if (!fresh.length) break;
+      acc = fresh.concat(acc);
+      if (!hasOlderPages(feed)) break;
+      if (Date.now() - lastCommit >= DEEP_COMMIT_MS && !commit()) break;
     }
+    commit();
     if (added) {
       const days = (Date.now() - (rawFp(this.fp).bars[0]?.start ?? Date.now())) / 86_400_000;
       this.pushEvent({ ts: Date.now(), level: 'info', text: `History: +${added} older bars · chart now reaches back ${days >= 2 ? `${Math.round(days)} days` : `${(days * 24).toFixed(1)} h`}` });
@@ -737,7 +770,7 @@ export class OrderflowApp {
 
   /** A chart aggregator for the current feed: quiet slots fill with flat bars (gapPolicy). */
   private newFp(grid: PriceGrid, tf: number): FootprintAggregator {
-    const fp = new FootprintAggregator(grid, tf, CHART_MAX_BARS, this.cfg.bars);
+    const fp = new FootprintAggregator(grid, tf, chartMaxBars(tf), this.cfg.bars);
     fp.fillGapMs = gapFillMs(this.feed);
     return fp;
   }

@@ -1,4 +1,5 @@
 import { FeedBase, ReconnectingSocket } from './feed';
+import { loadCandles, saveCandlesSoon } from './candleStore';
 import { publicFetch } from './publicRest';
 import { TickRule } from './sideRules';
 import { IS_WEB } from '../web/flags';
@@ -362,6 +363,8 @@ interface CacheRun {
   at: number;
   /** The venue returned nothing before this time: no older history exists (not asked again). */
   floor?: number;
+  /** The run is complete from here (≤ its first candle: a weekend before it was asked for and holds no candles). */
+  from?: number;
 }
 const cache = new Map<string, CacheRun>();
 const ckey = (symbol: string, ms: number) => `${symbol}|${ms}`;
@@ -369,6 +372,36 @@ const ckey = (symbol: string, ms: number) => `${symbol}|${ms}`;
 export function resetWeltradeCache(): void {
   cache.clear();
   olderInflight.clear();
+  diskTried.clear();
+  diskLoading.clear();
+}
+// ── Saved on this device (candleStore): a reload gets the run back from disk and fetches only the delta ──
+const diskKey = (k: string) => `weltrade|${k}`;
+const diskTried = new Set<string>();
+const diskLoading = new Map<string, Promise<void>>();
+/** Load the saved run into the cache once per symbol × timeframe (no-op when memory already has it). */
+function fromDisk(k: string): Promise<void> {
+  if (cache.has(k) || diskTried.has(k)) return diskLoading.get(k) ?? Promise.resolve();
+  diskTried.add(k);
+  const p = loadCandles(diskKey(k)).then((d) => {
+    if (d?.bars.length && !cache.has(k)) cache.set(k, { bars: d.bars, at: d.at, floor: d.floor, from: d.from });
+  });
+  diskLoading.set(k, p);
+  return p.finally(() => diskLoading.delete(k));
+}
+/** Save the run a moment after its last change. */
+const persist = (k: string): void => void saveCandlesSoon(diskKey(k), () => cache.get(k));
+/** Requests a long absence may take to fetch the missing candles (more → only the newest window is fetched). */
+export const WELTRADE_BRIDGE_PAGES = 10;
+/** New candles onto the end of a run: the overlap is replaced, nothing before it is re-sorted (runs hold 100 000+). */
+export function mergeTail(run: readonly WeltradeBar[], fresh: readonly WeltradeBar[]): WeltradeBar[] {
+  if (!fresh.length) return run.slice();
+  let t0 = Infinity;
+  for (const b of fresh) if (b.t < t0) t0 = b.t;
+  let i = run.length;
+  while (i > 0 && run[i - 1].t >= t0) i--;
+  // Only the run's end from the first new candle on is merged (newer copies win); everything before is kept as is.
+  return run.slice(0, i).concat(mergeBars(run.slice(i), fresh));
 }
 /** Older-page requests in flight, by symbol × timeframe × `to`: parallel pages asking for the same page share one. */
 const olderInflight = new Map<string, Promise<WeltradeBar[]>>();
@@ -418,6 +451,7 @@ export function resampleFromCache(symbol: string, ms: number, n: number, now = D
  */
 export async function weltradeLatest(symbol: string, ms: number, n: number, signal?: AbortSignal, fetchHist: Fetch = weltradeHistory, now = Date.now(), pri?: number): Promise<WeltradeBar[]> {
   const k = ckey(symbol, ms);
+  await fromDisk(k);
   const run = cache.get(k);
   if (run && run.bars.length >= Math.min(n, 1) && now - run.at < Math.min(ms, 60_000)) return run.bars.slice(-n);
   if (!run) {
@@ -427,7 +461,10 @@ export async function weltradeLatest(symbol: string, ms: number, n: number, sign
     if (quick && quick.length >= Math.min(n, 100)) {
       fetchHist(symbol, ms, now + ms, n, undefined, undefined, undefined, -1)
         .then((b) => {
-          if (b.length && !cache.has(k)) cache.set(k, { bars: b, at: Date.now() });
+          if (b.length && !cache.has(k)) {
+            cache.set(k, { bars: b, at: Date.now() });
+            persist(k);
+          }
         })
         .catch(() => undefined);
       return quick;
@@ -444,7 +481,10 @@ export async function weltradeLatest(symbol: string, ms: number, n: number, sign
       fetchHist(symbol, ms, now + ms, Math.min(2000, need), undefined, undefined, undefined, -1)
         .then((fresh) => {
           const cur = cache.get(k);
-          if (fresh.length && cur) cache.set(k, { ...cur, bars: mergeBars(cur.bars, fresh), at: Date.now() });
+          if (fresh.length && cur) {
+            cache.set(k, { ...cur, bars: mergeTail(cur.bars, fresh), at: Date.now() });
+            persist(k);
+          }
         })
         .catch(() => undefined);
       return stitched.slice(-n);
@@ -455,15 +495,27 @@ export async function weltradeLatest(symbol: string, ms: number, n: number, sign
     const last = run.bars[run.bars.length - 1].t;
     // Only the candles since the newest cached one (+2 to redraw the forming candle); a long gap → a full request.
     const need = Math.ceil((now - last) / ms) + 2;
-    const fresh = need <= 2000 ? await fetchHist(symbol, ms, now + ms, need, signal, undefined, undefined, pri) : await fetchHist(symbol, ms, now + ms, n, signal, undefined, undefined, pri);
-    bars = need <= 2000 ? mergeBars(run.bars, fresh) : fresh;
+    if (need <= 2000) bars = mergeTail(run.bars, await fetchHist(symbol, ms, now + ms, need, signal, undefined, undefined, pri));
+    else if (need <= 2000 * WELTRADE_BRIDGE_PAGES) {
+      // Back after a while (the run came from disk): page back from now to the newest saved candle, so the months
+      // already saved stay. Weltrade's limit is a time window, so empty pages (weekends) are stepped over.
+      let got: WeltradeBar[] = [];
+      for (let to = now + ms; to > last; to -= 2000 * ms) got = mergeBars(await fetchHist(symbol, ms, to, 2000, signal, undefined, undefined, pri), got);
+      bars = mergeTail(run.bars, got);
+    } else bars = await fetchHist(symbol, ms, now + ms, n, signal, undefined, undefined, pri);
   } else bars = await fetchHist(symbol, ms, now + ms, n, signal, undefined, undefined, pri);
-  if (bars.length) cache.set(k, { bars, at: now });
+  if (bars.length) {
+    // The known start of the history survives a refresh of the newest end (when the run was kept).
+    const kept = run?.bars.length && bars[0].t <= run.bars[0].t;
+    cache.set(k, { bars, at: now, ...(kept && run.floor !== undefined ? { floor: run.floor } : {}), ...(kept && run.from !== undefined ? { from: run.from } : {}) });
+    persist(k);
+  }
   return bars.slice(-n);
 }
 /** `n` candles before `before`: from the cache when it holds them, else the run is extended back with one request. */
 export async function weltradeOlder(symbol: string, ms: number, n: number, before: number, signal?: AbortSignal, fetchHist: Fetch = weltradeHistory): Promise<WeltradeBar[]> {
   const k = ckey(symbol, ms);
+  await fromDisk(k);
   const run = cache.get(k);
   const have = run ? run.bars.filter((b) => b.t < before) : [];
   if (have.length >= n) return have.slice(-n);
@@ -480,12 +532,22 @@ export async function weltradeOlder(symbol: string, ms: number, n: number, befor
   }
   const got = await p;
   const cur = cache.get(k);
-  if (cur && to === cur.bars[0]?.t) {
-    // Empty only means "no history" when the window spans more than a weekend / holiday (~4 days).
-    if (!got.some((b) => b.t < to)) {
-      if (n * ms >= 4 * 86_400_000) cur.floor = to;
+  // Weltrade's limit is a time window: this page covers [to − n·ms, to). It joins the run without a hole when its
+  // window reaches the run's start as it is NOW — the chart sends several pages at once, so the page above may have
+  // extended the run while this one waited in the queue.
+  const start = cur?.bars[0] ? Math.min(cur.from ?? Infinity, cur.bars[0].t) : undefined;
+  if (cur && start !== undefined && to >= start && to - n * ms < start) {
+    cur.from = to - n * ms;
+    // Empty only means "no history" when the window spans more than a weekend / holiday (~4 days) before the run.
+    if (!got.some((b) => b.t < start)) {
+      if (start - (to - n * ms) >= 4 * 86_400_000) cur.floor = start;
     }
-    else cur.bars = mergeBars(got, cur.bars);
+    else {
+      const g = got.filter((b) => b.t < cur.bars[0].t).sort((x, y) => x.t - y.t);
+      // Older page before the run (the usual case): put in front, no re-sort of the whole run.
+      cur.bars = g.length === got.length ? g.concat(cur.bars) : mergeBars(got, cur.bars);
+    }
+    persist(k);
   }
   return mergeBars(got, have)
     .filter((b) => b.t < before)
