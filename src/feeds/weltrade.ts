@@ -311,18 +311,25 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
       nextAt = Date.now() + gapMs;
       // One request at a time: a reply that never comes must not hold every later request (timeframe switches, the
       // MTF read, scanners) for ever. Past the limit it counts as dropped and is retried.
-      const limit = AbortSignal.timeout(WELTRADE_REQUEST_TIMEOUT_MS);
-      const sig = signal ? AbortSignal.any([signal, limit]) : limit;
+      // A plain controller + timer (AbortSignal.any / .timeout are missing in older browsers, e.g. Safari before 17.4,
+      // where using them failed every history request before it was sent).
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), WELTRADE_REQUEST_TIMEOUT_MS);
+      const onAbort = () => ac.abort();
+      signal?.addEventListener('abort', onAbort, { once: true });
       let r: Response;
       let json: unknown;
       try {
-        r = await fetchFn(url, { signal: sig });
+        r = await fetchFn(url, { signal: ac.signal });
         json = r.status === 429 || !r.ok ? undefined : await r.json();
       } catch (e) {
         // A dropped request ("Failed to fetch", a reset connection) is retried quietly before giving up.
         if (signal?.aborted || attempt >= 3) throw e;
         await sleep(1500 * (attempt + 1), signal);
         continue;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
       }
       if (r.status === 429) {
         const ra = num(r.headers.get('retry-after'), 60);
