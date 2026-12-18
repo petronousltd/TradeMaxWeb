@@ -307,6 +307,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
   let data: Loaded | undefined;
   let res: Result | undefined;
   let variants: Variant[] | undefined;
+  /** Each calculation's number: a newer one (new data or settings) stops the older one's comparison backtests. */
+  let researchGen = 0;
   let surf: Surf | undefined;
   const cam3 = { yaw: 0.75, pitch: 0.45 };
   /** The forming bar, polled every 10 s (moves vs the last closed close, priced with the last β). */
@@ -685,10 +687,17 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
     alertNew(d, res);
     app.dirty = true;
     render();
-    // Comparisons the spec asks for (threshold, each filter on / off, β model), off the main tick.
-    setTimeout(() => {
-      if (data !== d) return;
+    // Comparisons the spec asks for (threshold, each filter on / off, β model), off the main tick and one backtest
+    // per task (37 in all, ~0.3 s each): run in one go they froze the page for ~12 s after every calculation.
+    const gen = ++researchGen;
+    setTimeout(async () => {
+      if (data !== d || gen !== researchGen) return;
       const base = p;
+      /** Lets the page paint and take input between backtests; false once a newer calculation started. */
+      const breathe = async () => {
+        await new Promise((r) => setTimeout(r, 0));
+        return data === d && gen === researchGen;
+      };
       const vs: Array<[string, Partial<SaParams>]> = [
         ['As set', {}],
         ['P80', { pct: 0.8 }],
@@ -703,21 +712,29 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
         ['Regime: R² ≥ 0.3, no news bars', { minR2: 0.3, newsMult: 3 }],
         ['Enter at signal close', { entry: 'close' }],
       ];
-      variants = vs.map(([label, o]) => ({ label, o, st: saStats(run(d, { ...base, ...o }).trades) }));
+      const vars: Variant[] = [];
+      for (const [label, o] of vs) {
+        vars.push({ label, o, st: saStats(run(d, { ...base, ...o }).trades) });
+        if (!(await breathe())) return;
+      }
+      variants = vars;
+      render();
       // Net P&L surface: threshold percentile × hold bars (one analysis per threshold, one backtest per hold).
       const pcts = [0.8, 0.85, 0.9, 0.95, 0.975];
       const holds = [1, 2, 3, 4, 6];
       const net = holds.map(() => new Array<number>(pcts.length).fill(0));
       const sts: SaStats[][] = holds.map(() => []);
-      pcts.forEach((pct, ix) => {
+      for (const [ix, pct] of pcts.entries()) {
         const q = { ...base, pct, exit: 'time' as const };
         const pts = analyze(d.y, d.xs, q, d.sub);
-        holds.forEach((hb, iy) => {
+        if (!(await breathe())) return;
+        for (const [iy, hb] of holds.entries()) {
           const st = saStats(backtest(d.y, d.xs, pts, { ...q, holdBars: hb }));
           sts[iy][ix] = st;
           net[iy][ix] = st.net;
-        });
-      });
+        }
+        if (!(await breathe())) return;
+      }
       surf = { pcts, holds, net, st: sts };
       render();
     }, 30);

@@ -215,6 +215,8 @@ export function weltradeRowSize(code: string): number {
 
 /** Minimum gap between two history requests; a 429 pauses the queue for the server's Retry-After. */
 export const WELTRADE_GAP_MS = 2200;
+/** A history request gets this long (the server's proxy gives up at 20 s); then it is retried. */
+export const WELTRADE_REQUEST_TIMEOUT_MS = 15_000;
 /**
  * The paced queue: one request at a time, ≥ gap apart. The live chart's symbol goes first (a scanner sweeping dozens of
  * symbols must not leave the chart showing one candle for minutes); otherwise first come, first served.
@@ -301,12 +303,21 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
   const url = `${WELTRADE_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&to=${Math.floor(beforeMs / 1000)}&resolution=${res}&limit=${Math.max(1, Math.min(2000, Math.floor(limit)))}`;
   const run = async (): Promise<WeltradeBar[]> => {
     for (let attempt = 0; attempt < 4; attempt++) {
+      // Cancelled while queued (the chart moved to another timeframe or symbol): leave without taking a slot, so the
+      // request that replaced it is not held back by the gap of a request that never went out.
+      if (signal?.aborted) throw new Error('aborted');
       const wait = Math.max(nextAt, pausedUntil) - Date.now();
       if (wait > 0) await sleep(wait, signal);
       nextAt = Date.now() + gapMs;
+      // One request at a time: a reply that never comes must not hold every later request (timeframe switches, the
+      // MTF read, scanners) for ever. Past the limit it counts as dropped and is retried.
+      const limit = AbortSignal.timeout(WELTRADE_REQUEST_TIMEOUT_MS);
+      const sig = signal ? AbortSignal.any([signal, limit]) : limit;
       let r: Response;
+      let json: unknown;
       try {
-        r = await fetchFn(url, { signal });
+        r = await fetchFn(url, { signal: sig });
+        json = r.status === 429 || !r.ok ? undefined : await r.json();
       } catch (e) {
         // A dropped request ("Failed to fetch", a reset connection) is retried quietly before giving up.
         if (signal?.aborted || attempt >= 3) throw e;
@@ -320,7 +331,7 @@ export function weltradeHistory(symbol: string, resolutionMs: number, beforeMs: 
         continue;
       }
       if (!r.ok) throw new Error(`Weltrade history HTTP ${r.status}`);
-      return parseWeltradeHistory(await r.json());
+      return parseWeltradeHistory(json);
     }
     throw new Error('Weltrade rate limit: try again in a few minutes');
   };
@@ -413,6 +424,23 @@ export async function weltradeLatest(symbol: string, ms: number, n: number, sign
         })
         .catch(() => undefined);
       return quick;
+    }
+  }
+  // Cached but out of date, with a fresher smaller timeframe in memory: the cached candles plus that run's resampled
+  // tail answer at once (a seamless switch back to a timeframe seen before); the missing window refreshes behind.
+  if (run && run.bars.length && !signal?.aborted) {
+    const tail = resampleFromCache(symbol, ms, n, now);
+    const lastT = run.bars[run.bars.length - 1].t;
+    if (tail?.length && tail[0].t <= lastT + ms) {
+      const stitched = mergeBars(run.bars, tail);
+      const need = Math.ceil((now - lastT) / ms) + 2;
+      fetchHist(symbol, ms, now + ms, Math.min(2000, need), undefined, undefined, undefined, -1)
+        .then((fresh) => {
+          const cur = cache.get(k);
+          if (fresh.length && cur) cache.set(k, { ...cur, bars: mergeBars(cur.bars, fresh), at: Date.now() });
+        })
+        .catch(() => undefined);
+      return stitched.slice(-n);
     }
   }
   let bars: WeltradeBar[];

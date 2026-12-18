@@ -29,6 +29,30 @@ const TFS: Array<{ tf: string; ms: number; bars: number }> = [
   { tf: '5m', ms: 300_000, bars: 200 },
 ];
 const LEVEL_TFS = new Set(['1D', '4H', '1H']);
+
+function ensureLoaderCss(): void {
+  if (document.getElementById('mtfLoaderCss')) return;
+  const st = document.createElement('style');
+  st.id = 'mtfLoaderCss';
+  st.textContent = `.mtl{display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px 8px 10px}
+.mtl-row{display:flex;gap:14px;align-items:flex-end}
+.mtl-tf{display:flex;flex-direction:column;align-items:center;gap:5px;opacity:.55;transition:opacity .3s}
+.mtl-tf b{font-size:11px;color:var(--muted,#9aa)}.mtl-tf em{font-style:normal;font-size:10px;height:12px;color:#5fd38d}
+.mtl-col{display:flex;gap:2px;align-items:flex-end;height:34px}
+.mtl-col i{display:block;width:5px;border-radius:2px;background:var(--accent,#f2b705);animation:mtl-bob 1.1s ease-in-out infinite;animation-delay:calc(var(--d) + var(--k,0s))}
+.mtl-col i:nth-child(1){height:40%;--k:0s}.mtl-col i:nth-child(2){height:75%;--k:.15s}.mtl-col i:nth-child(3){height:55%;--k:.3s}.mtl-col i:nth-child(4){height:90%;--k:.45s}
+.mtl-ok{opacity:1}.mtl-ok .mtl-col i{animation:none;background:#5fd38d;transform:none}
+.mtl-bar{width:220px;max-width:90%;height:4px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden}
+.mtl-bar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--accent,#f2b705),#5fd38d);transition:width .35s ease}
+.mtl-txt{font-size:12px;color:var(--muted,#9aa)}
+@keyframes mtl-bob{0%,100%{transform:scaleY(.45);transform-origin:bottom}50%{transform:scaleY(1);transform-origin:bottom}}
+@media (prefers-reduced-motion:reduce){.mtl-col i{animation:none}}`;
+  document.head.append(st);
+}
+/** A timeframe's history gets this long; then the chart's own candles stand in for it. */
+const TF_TIMEOUT_MS = 20_000;
+/** A read still running after this long no longer blocks a new one. */
+const READ_STUCK_MS = 60_000;
 const COLOR: Record<string, string> = { '1D': '#ce93d8', '4H': '#90caf9', '1H': '#a5d6a7' };
 const STORAGE_KEY = 'trademax.mtf.v1';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -60,6 +84,14 @@ export function mountMtf(ctx: { app: OrderflowApp; chart: ChartView }): { destro
   let reads: TfRead[] = [];
   let note = '';
   let busy = false;
+  /** When the read in flight started, and its count of timeframes done (for the progress line). */
+  let busyAt = 0;
+  let done = 0;
+  /** Timeframes of the read in flight whose history has come back (for the loading graphic). */
+  const doneTf = new Set<string>();
+  /** Each read's number: a newer one (forced, or after a stuck one) makes the older one's result void. */
+  let gen = 0;
+  let abortRead: AbortController | undefined;
   let lastKey = '';
   let lastAt = 0;
   const bodies = new Set<HTMLElement>();
@@ -68,42 +100,72 @@ export function mountMtf(ctx: { app: OrderflowApp; chart: ChartView }): { destro
 
   async function refresh(force = false): Promise<void> {
     const feed = app.feed;
-    if (!feed || !app.grid || busy) return;
+    if (!feed || !app.grid) return;
     const key = `${feed.feedKind}|${feed.symbol}`;
-    if (!force && key === lastKey && Date.now() - lastAt < 60_000) return;
+    // One read at a time, unless it is stuck (a history request that never answers must not freeze the panel).
+    if (busy && Date.now() - busyAt < READ_STUCK_MS) return;
+    if (!force && !busy && key === lastKey && Date.now() - lastAt < 60_000) return;
+    abortRead?.abort();
+    const ac = new AbortController();
+    abortRead = ac;
+    const my = ++gen;
     busy = true;
+    busyAt = Date.now();
+    done = 0;
+    doneTf.clear();
+    if (key !== lastKey) reads = [];
+    render();
     try {
       const now = Date.now();
-      const out: TfRead[] = [];
-      const missing: string[] = [];
       const own = (app.fp?.bars ?? []).slice(0, -1).map(toExp);
       const grid = app.grid;
-      for (const t of TFS) {
-        let bars: ExpBar[] = [];
-        if (hasHistory(feed)) {
-          try {
-            bars = (await fetchHistoryBars(feed, t.ms, grid, t.bars)).map(toExp);
-          } catch {
-            bars = [];
+      // All timeframes at once, each with its own time limit; a failed or slow one falls back to the chart's candles.
+      const got = await Promise.all(
+        TFS.map(async (t) => {
+          let bars: ExpBar[] = [];
+          if (hasHistory(feed)) {
+            const one = new AbortController();
+            const stop = () => one.abort();
+            ac.signal.addEventListener('abort', stop);
+            const limit = setTimeout(stop, TF_TIMEOUT_MS);
+            try {
+              bars = (
+                await Promise.race([
+                  fetchHistoryBars(feed, t.ms, grid, t.bars, one.signal),
+                  new Promise<never>((_, rej) => one.signal.addEventListener('abort', () => rej(new Error('timeout')))),
+                ])
+              ).map(toExp);
+            } catch {
+              bars = [];
+            } finally {
+              clearTimeout(limit);
+              ac.signal.removeEventListener('abort', stop);
+            }
           }
-          // The user switched feed while history loaded: these reads belong to the old market.
-          if (app.feed !== feed) return;
-        }
-        if (bars.length < 30 && own.length && t.ms >= app.cfg.timeframeMs) bars = resampleBars(own, t.ms);
-        // Closed candles only.
-        bars = bars.filter((b) => b.t + t.ms <= now);
-        const r = analyzeTf(t.tf, bars);
-        if (r) out.push(r);
-        else missing.push(t.tf);
-      }
-      reads = out;
-      note = missing.length ? `Not enough candles for ${missing.join(', ')} on this feed.` : '';
+          if (bars.length < 30 && own.length && t.ms >= app.cfg.timeframeMs) bars = resampleBars(own, t.ms);
+          if (my === gen) {
+            done++;
+            doneTf.add(t.tf);
+            render();
+          }
+          // Closed candles only.
+          return { tf: t.tf, read: analyzeTf(t.tf, bars.filter((b) => b.t + t.ms <= now)) };
+        }),
+      );
+      // A newer read started, or the user switched feed while history loaded: these reads belong to the old one.
+      if (my !== gen || app.feed !== feed) return;
+      reads = got.flatMap((g) => (g.read ? [g.read] : []));
+      const missing = got.filter((g) => !g.read).map((g) => g.tf);
+      note = missing.length ? `Not enough candles for ${missing.join(', ')} on this feed (or its history did not answer in time — press Refresh).` : '';
       lastKey = key;
       lastAt = Date.now();
       app.dirty = true;
-      render();
     } finally {
-      busy = false;
+      if (my === gen) {
+        busy = false;
+        abortRead = undefined;
+        render();
+      }
     }
   }
 
@@ -114,7 +176,7 @@ export function mountMtf(ctx: { app: OrderflowApp; chart: ChartView }): { destro
   };
 
   const html = (): string => {
-    if (!reads.length) return `<div class="llw"><p class="mu">${busy ? 'Reading 1D → 5m…' : esc(note || 'Connect a feed to read the timeframes.')}</p></div>`;
+    if (!reads.length) return `<div class="llw"><p class="mu">${busy ? loadingHtml() : esc(note || 'Connect a feed to read the timeframes.')}</p></div>`;
     const td = topDown(reads);
     const c = app.feed ? categoryOf(app.feed.feedKind ?? '', app.feed.symbol) : undefined;
     const rec = c ? STUDY.classes[c] : undefined;
@@ -143,6 +205,17 @@ ${note ? `<p class="mu">${esc(note)}</p>` : ''}
 <p><label><input type="checkbox" data-mtf="chart"${onChart ? ' checked' : ''}> Show 1D / 4H / 1H swing levels on the chart</label> <button data-mtf="refresh">Refresh</button></p>
 </div>`;
   };
+  /** Animated loading card: one bar per timeframe, highest first; each fills and turns solid as its candles arrive. */
+  function loadingHtml(): string {
+    ensureLoaderCss();
+    const pct = Math.round((done / TFS.length) * 100);
+    const bars = TFS.map((t, i) => {
+      const ok = doneTf.has(t.tf);
+      return `<span class="mtl-tf${ok ? ' mtl-ok' : ''}" style="--d:${i * 0.12}s"><span class="mtl-col"><i></i><i></i><i></i><i></i></span><b>${t.tf}</b><em>${ok ? '✓' : ''}</em></span>`;
+    }).join('');
+    return `<span class="mtl" role="progressbar" aria-valuemin="0" aria-valuemax="${TFS.length}" aria-valuenow="${done}" aria-label="Reading the timeframes"><span class="mtl-row">${bars}</span><span class="mtl-bar"><i style="width:${Math.max(6, pct)}%"></i></span><span class="mtl-txt">Reading 1D → 5m… ${done}/${TFS.length}</span></span>`;
+  }
+
   function render(): void {
     for (const b of bodies) b.innerHTML = html();
   }

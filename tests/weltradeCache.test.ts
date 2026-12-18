@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { mergeBars, resampleFromCache, resetWeltradeCache, weltradeLatest, weltradeOlder, type WeltradeBar } from '../src/feeds/weltrade';
+import { mergeBars, resampleFromCache, resetWeltradeCache, resetWeltradeQueue, weltradeHistory, weltradeLatest, weltradeOlder, type WeltradeBar } from '../src/feeds/weltrade';
 
 const M5 = 300_000;
 const bar = (t: number, c = 1): WeltradeBar => ({ t, o: c, h: c, l: c, c });
@@ -108,5 +108,48 @@ describe('Weltrade history cache', () => {
     expect(b.calls).toHaveLength(1); // the background request for the real 30m candles
     // 45 minutes does not divide an hour: no resampling.
     expect(resampleFromCache('S', 2_700_000, 100, now)).toBeUndefined();
+  });
+
+  it('switching back to a timeframe whose cache went stale answers at once: cached candles + a fresher smaller run', async () => {
+    const M15 = 900_000;
+    const M30 = 1_800_000;
+    const t0 = 4000 * M15;
+    // 30m loaded at t0, then 15m loaded two hours later (the 30m run is now stale, the 15m one fresh).
+    await weltradeLatest('S', M30, 400, undefined, api(t0).fn as never, t0);
+    const later = t0 + 4 * M30;
+    await weltradeLatest('S', M15, 1000, undefined, api(later).fn as never, later);
+    const b = api(later);
+    const got = await weltradeLatest('S', M30, 400, undefined, b.fn as never, later);
+    // No wait for the network: only the background refresh of the missing window went out.
+    expect(b.calls).toHaveLength(1);
+    expect(got).toHaveLength(400);
+    const ts = got.map((x) => x.t);
+    expect(ts.every((t, i) => i === 0 || t - ts[i - 1] === M30)).toBe(true); // contiguous: no hole between the runs
+    expect(ts[ts.length - 1]).toBe(Math.floor(later / M30) * M30); // up to the current candle
+  });
+
+  it('a request cancelled while queued leaves without taking a rate-limit slot', async () => {
+    resetWeltradeQueue();
+    const at: number[] = [];
+    const gap = 400;
+    // The first request is slow (600 ms > the gap): when the cancelled one reaches the front its wait is over, and it
+    // used to reserve the next slot before failing, so the request after it waited a whole extra gap.
+    let n = 0;
+    const api2 = async () => {
+      at.push(Date.now());
+      if (n++ === 0) await new Promise((r) => setTimeout(r, 600));
+      return new Response(JSON.stringify({ status: 'ok', data: [] }));
+    };
+    const t = Date.now();
+    const first = weltradeHistory('S', 60_000, t, 10, undefined, api2, gap);
+    const ac = new AbortController();
+    const cancelled = weltradeHistory('S', 60_000, t, 10, ac.signal, api2, gap).catch((e: Error) => e.message);
+    const next = weltradeHistory('S', 60_000, t, 10, undefined, api2, gap);
+    setTimeout(() => ac.abort(), 100);
+    await Promise.all([first, cancelled, next]);
+    expect(await cancelled).toBe('aborted');
+    expect(at).toHaveLength(2);
+    // The next request goes out as soon as the slow one ends (600 ms), not a gap later (1000 ms).
+    expect(at[1] - at[0]).toBeLessThan(800);
   });
 });

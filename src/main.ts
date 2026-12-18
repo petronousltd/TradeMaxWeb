@@ -8,7 +8,7 @@ import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { alpacaRthOnly, setAlpacaRthOnly } from './feeds/alpaca';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
-import { ensureWeltradeSpecs, weltradeSpec } from './feeds/weltrade';
+import { ensureWeltradeSpecs, onWeltradeWait, weltradeSpec } from './feeds/weltrade';
 import { dexPoolName, primeDexPoolPrice } from './feeds/dexPool';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
@@ -406,6 +406,12 @@ $('file').addEventListener('change', async (e) => {
   csvText = f ? await f.text() : undefined;
   csvName = f?.name ?? '';
 });
+// Weltrade's history is rate-limited: when it pauses requests, say so (the chart would otherwise sit without history).
+onWeltradeWait((until) => {
+  const s = Math.max(1, Math.round((until - Date.now()) / 1000));
+  app.pushEvent({ ts: Date.now(), level: 'warn', text: `Weltrade is limiting history requests — candles resume in ${s} s (live prices keep coming)` });
+});
+
 function startFeed(feed: MarketFeed): void {
   $('log').innerHTML = '';
   chart.offset = 0;
