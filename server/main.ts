@@ -233,7 +233,38 @@ const alertsAllowed = (w: Workspace) => !w.id || !w.username || rightsOf({ usern
 const wsRights = (w: Workspace): Rights => (!w.id || !w.username ? ALL_RIGHTS : rightsOf({ username: w.username, roles: [] }));
 const adminWs = openWorkspace('') as Workspace;
 /** The user's workspace (undefined: they have not created it yet). */
-const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || userIsPrimary(u) ? adminWs : openWorkspace(userKey(u.username)));
+const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || userIsPrimary(u) ? adminWs : openWorkspace(userKey(u.username)) ?? adoptByEmail(u));
+
+/**
+ * A workspace the admin created for a user they added by e-mail lives under the e-mail's folder; on that user's first
+ * sign-in it moves to their username's folder, where every later sign-in finds it.
+ */
+function adoptByEmail(u: SsoUser): Workspace | undefined {
+  if (!u.email) return undefined;
+  const from = wsDir(userKey(u.email));
+  const to = wsDir(userKey(u.username));
+  if (from === to || !readWorkspaceInfo(from) || fs.existsSync(to)) return undefined;
+  try {
+    fs.renameSync(from, to);
+    console.log(`workspace for ${u.email} moved to ${userKey(u.username)} on first sign-in`);
+  } catch (e) {
+    console.error('workspace move:', e instanceof Error ? e.message : e);
+    return undefined;
+  }
+  return openWorkspace(userKey(u.username));
+}
+
+/** The admin creates a user's workspace for them (when adding them, or later), so the user goes straight into the app. */
+function adminCreateWorkspace(id: string, rawName: unknown): string | undefined {
+  const primary = ACCESS.admins[0] ?? readOwner();
+  if (id === primary) return 'The owner uses the admin workspace.';
+  const dir = wsDir(userKey(id));
+  if (readWorkspaceInfo(dir)) return `${id} already has a workspace.`;
+  const name = cleanWorkspaceName(rawName);
+  if (!name) return 'Give the workspace a name (2–60 characters).';
+  createWorkspace(dir, name, id);
+  return undefined;
+}
 
 // ── HTTP ──
 const isHttps = (req: http.IncomingMessage) => (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') || !!(req.socket as { encrypted?: boolean }).encrypted;
@@ -363,6 +394,21 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
       return json(res, 400, { error: String((e as Error)?.message ?? e) });
     }
   }
+  const mw = /^\/api\/admin\/users\/([^/]+)\/workspace$/.exec(p);
+  if (mw) {
+    if (req.method !== 'POST') return json(res, 405, { error: 'POST' });
+    if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
+    const uid = decodeURIComponent(mw[1]).toLowerCase();
+    if (!userRows().some((u) => u.id === uid)) return json(res, 404, { error: 'unknown user' });
+    try {
+      const err = adminCreateWorkspace(uid, (JSON.parse(await readBody(req, 4096)) as { name?: unknown }).name);
+      if (err) return json(res, 400, { error: err });
+      console.log(`users page: ${me || 'admin'} created the workspace of ${uid}`);
+      return json(res, 200, { ok: true, users: userRows() });
+    } catch (e) {
+      return json(res, 400, { error: e instanceof Error ? e.message : 'bad request' });
+    }
+  }
   const m = /^\/api\/admin\/users(?:\/([^/]+))?$/.exec(p);
   if (!m) return json(res, 404, { error: 'not found' });
   if (req.method === 'GET' && !m[1]) return json(res, 200, { users: userRows(), rights: RIGHTS, settings: { allowed: ACCESS.allowed, admins: ACCESS.admins }, me });
@@ -372,11 +418,15 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
   try {
     if (req.method === 'POST' && !m[1]) {
       const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
-      const r = registry.upsert({ ...body, id: body.id }, true);
+      const { workspace, ...entry } = body;
+      const r = registry.upsert({ ...entry, id: entry.id }, true);
       if (typeof r === 'string') return json(res, 400, { error: r });
       enforceUsers();
       console.log(`users page: ${me || 'admin'} added ${r.id} (${r.role})`);
-      return json(res, 200, { ok: true, users: userRows() });
+      // Optional: their workspace too, named by the admin.
+      const wsErr = typeof workspace === 'string' && workspace.trim() ? adminCreateWorkspace(r.id, workspace) : undefined;
+      if (!wsErr && typeof workspace === 'string' && workspace.trim()) console.log(`users page: ${me || 'admin'} created the workspace of ${r.id}`);
+      return json(res, 200, { ok: true, users: userRows(), note: wsErr ? `${r.id} added, but the workspace was not created: ${wsErr}` : undefined });
     }
     if (req.method === 'PUT' && id) {
       const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
@@ -478,7 +528,12 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
       return json(res, (e as { status?: number }).status ?? 400, { error: e instanceof Error ? e.message : 'bad request' });
     }
   }
-  if (!w) return json(res, 409, { error: 'Create your workspace first.', needsWorkspace: true });
+  if (!w) {
+    // The app's own files (no user data) load before a workspace exists: its first screen is where a new user names
+    // their workspace (src/web/bootstrap.ts). Refusing them too showed new users this JSON instead of that screen.
+    if ((req.method === 'GET' || req.method === 'HEAD') && !p.startsWith('/api/') && serveStatic(WEB_DIR, req, res)) return;
+    return json(res, 409, { error: 'Create your workspace first.', needsWorkspace: true });
+  }
   if (p === '/api/state') {
     if (req.method === 'GET') return json(res, 200, { ...w.state.snapshot(), role: kind });
     if (req.method === 'PUT') {

@@ -201,7 +201,7 @@ ${slotHtml('paper', v)}${slotHtml('live', v)}
 <td><label class="au-sw" title="${u.enabled ? 'Can sign in' : 'Blocked'}"><input type="checkbox" data-k="enabled"${u.enabled ? ' checked' : ''}${locked ? ' disabled' : ''}><i></i></label></td>
 <td><div class="au-r">${rights}</div></td>
 <td>${ago(u.lastSeen)}</td>
-<td><button data-a="broker" title="Set up this user's own Alpaca trading keys (paper / real money)">🔑 Alpaca</button> <button data-a="note" title="Edit note">✎</button> <button data-a="remove"${locked ? ' disabled' : ''} title="Remove this user">Remove</button></td></tr>`;
+<td>${!u.workspace && !u.primary ? '<button data-a="mkws" title="Create this user\'s workspace now (starts from the admin\'s setup)">🗂 Create workspace</button> ' : ''}<button data-a="broker" title="Set up this user's own Alpaca trading keys (paper / real money)">🔑 Alpaca</button> <button data-a="note" title="Edit note">✎</button> <button data-a="remove"${locked ? ' disabled' : ''} title="Remove this user">Remove</button></td></tr>`;
   };
 
   const render = () => {
@@ -209,12 +209,13 @@ ${slotHtml('paper', v)}${slotHtml('live', v)}
       // Keep what is being typed in the Add box across refreshes.
       const addIn = body.querySelector<HTMLInputElement>('input[name=id]');
       const keep = addIn?.value ?? '';
+      const keepWs = body.querySelector<HTMLInputElement>('input[name=ws]')?.value ?? '';
       const hadFocus = !!addIn && document.activeElement === addIn;
       const users = (data?.users ?? []).filter((u) => !query || u.id.includes(query) || (u.workspace?.name ?? '').toLowerCase().includes(query));
       const n = data?.users.length ?? 0;
       body.innerHTML = `<div class="au">
 <div class="au-top"><h4>Users<small>${n} total · ${data?.users.filter((u) => u.online).length ?? 0} online</small></h4><input type="search" data-k="q" placeholder="Search" value="${esc(query)}"><button data-a="refresh" title="Reload">⟳</button></div>
-<form class="au-add" data-a="add"><input name="id" placeholder="Keycloak username or e-mail" autocomplete="off" spellcheck="false"><select name="role"><option value="member">Member</option><option value="admin">Admin</option></select><button class="primary" type="submit">Add user</button></form>
+<form class="au-add" data-a="add"><input name="id" placeholder="Keycloak username or e-mail" autocomplete="off" spellcheck="false"><input name="ws" placeholder="Workspace name (optional)" maxlength="60" autocomplete="off" title="Create their workspace now, so they go straight into the app on first sign-in. Leave empty to let them name it themselves."><select name="role"><option value="member">Member</option><option value="admin">Admin</option></select><button class="primary" type="submit">Add user</button></form>
 <div class="au-msg ${msg.kind}" role="status">${esc(msg.text)}</div>
 ${brokerHtml()}
 ${
@@ -227,6 +228,8 @@ ${
 <div class="au-help">Changes apply at once. Blocked users are signed out. Rights are enforced by the server.</div></div>`;
       const nextIn = body.querySelector<HTMLInputElement>('input[name=id]');
       if (nextIn && keep) nextIn.value = keep;
+      const nextWs = body.querySelector<HTMLInputElement>('input[name=ws]');
+      if (nextWs && keepWs) nextWs.value = keepWs;
       if (nextIn && hadFocus) nextIn.focus();
     }
   };
@@ -266,6 +269,11 @@ ${
       bk = { id: u.id };
       render();
       return void bkDo(undefined, '');
+    }
+    if (a.dataset.a === 'mkws') {
+      return void askText(`Workspace name for ${u.id}`, u.id.split('@')[0], { okLabel: 'Create', placeholder: '2–60 characters' }).then((name) => {
+        if (name !== null && name.trim()) void change('POST', `/${encodeURIComponent(u.id)}/workspace`, { name: name.trim() }, `Workspace "${name.trim()}" created for ${u.id}. They go straight into the app on sign-in.`);
+      });
     }
     if (a.dataset.a === 'note') {
       return void askText(`Note for ${u.id}`, u.note, { okLabel: 'Save', placeholder: 'Visible to admins only' }).then((note) => {
@@ -312,7 +320,8 @@ ${
     const fd = new FormData(f);
     const id = String(fd.get('id') ?? '').trim();
     if (!id) return;
-    void change('POST', '', { id, role: fd.get('role') }, `${id} added. They can sign in now.`);
+    const ws = String(fd.get('ws') ?? '').trim();
+    void change('POST', '', { id, role: fd.get('role'), ...(ws ? { workspace: ws } : {}) }, ws ? `${id} added with the workspace "${ws}". They can sign in now.` : `${id} added. They can sign in now (they name their workspace on first visit).`);
   };
 
   document.dispatchEvent(

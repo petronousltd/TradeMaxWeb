@@ -148,3 +148,46 @@ describe('Users page registry', () => {
     expect(r.get('dave')).toBeUndefined();
   });
 });
+
+describe('indicator and strategy settings: copied from the admin once, then the user\'s own', () => {
+  const setup = () => {
+    const d = tmp();
+    const admin = new StateStore(path.join(d, 'admin.json'), 10);
+    return { d, admin, open: () => new LayeredState(new StateStore(path.join(d, 'u', 'state.json'), 10), admin, path.join(d, 'u', 'removed.json')) };
+  };
+
+  it("a new user starts from the admin's indicator values; later admin changes do not reach them", () => {
+    const { admin, open } = setup();
+    admin.apply({ set: { 'trademax.statArb.v1': '{"z":2}', 'trademax.setups.params.v1': 'P1', 'trademax.layout': 'L1' } });
+    const user = open();
+    expect(user.get('trademax.statArb.v1')).toBe('{"z":2}');
+    const heard: string[][] = [];
+    user.onChange((k) => heard.push(k));
+    admin.apply({ set: { 'trademax.statArb.v1': '{"z":3}', 'trademax.setups.params.v1': 'P2', 'trademax.layout': 'L2', 'trademax.crt.v1': 'new' } });
+    expect(user.get('trademax.statArb.v1')).toBe('{"z":2}');
+    expect(user.get('trademax.setups.params.v1')).toBe('P1');
+    expect(user.get('trademax.crt.v1')).toBeUndefined(); // an indicator the admin set up later: app defaults for the user
+    expect(user.get('trademax.layout')).toBe('L2'); // the layout still follows the admin
+    expect(heard).toEqual([['trademax.layout']]);
+  });
+
+  it('the copy happens once: a restart does not take the admin\'s newer values', () => {
+    const { admin, open } = setup();
+    admin.apply({ set: { 'trademax.cdx.v1': 'A' } });
+    open().flush();
+    admin.apply({ set: { 'trademax.cdx.v1': 'B', 'trademax.msnr.v1': 'M' } });
+    const again = open();
+    expect(again.get('trademax.cdx.v1')).toBe('A');
+    expect(again.get('trademax.msnr.v1')).toBeUndefined();
+  });
+
+  it("a user's own change, and re-saving the copied value, stay the user's", () => {
+    const { admin, open } = setup();
+    admin.apply({ set: { 'trademax.icc.v1': 'A' } });
+    const user = open();
+    user.apply({ set: { 'trademax.icc.v1': 'mine' } });
+    admin.apply({ set: { 'trademax.icc.v1': 'B' } });
+    expect(user.get('trademax.icc.v1')).toBe('mine');
+    expect(admin.items['trademax.icc.v1']).toBe('B');
+  });
+});

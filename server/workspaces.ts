@@ -6,7 +6,9 @@
  *  - Every other user creates their workspace on first sign-in: <data>/users/<id>/ with their own mirrored settings,
  *    notification channels, AI key, recordings, send log and alert engine.
  *  - A user's settings view = the admin's settings, overlaid with what that user changed (LayeredState). A user's
- *    change only touches their own layer; an admin change still reaches every user who has not changed that key.
+ *    change only touches their own layer. Look, layout and market-data setup (FOLLOW_ADMIN_KEYS) keep following the
+ *    admin where the user has not changed them; indicator and strategy settings are copied from the admin once, when
+ *    the workspace first opens, and after that only the user's own changes apply.
  *  - Personal data (alerts, drawings, journal, notification rules, IDE scripts, paper trades…) is never inherited:
  *    the admin's alerts must not fire into other people's channels, and nobody sees another user's journal.
  */
@@ -47,6 +49,25 @@ export const PERSONAL_KEYS: RegExp[] = [
 ];
 export const inheritable = (key: string): boolean => !PERSONAL_KEYS.some((r) => r.test(key));
 
+/**
+ * Settings that keep following the admin after a user's workspace exists: the app's look and layout and the market
+ * data setup. Every other inherited key is an indicator, strategy, scanner or tool setting: a user gets the admin's
+ * value once (when their workspace first opens) and from then on only their own changes count, so the admin tuning
+ * an indicator or strategy never changes it under someone else.
+ */
+export const FOLLOW_ADMIN_KEYS: RegExp[] = [
+  /^trademax\.(layout|panes|views|theme|sideLayout|siPane|sectionWin|miniScreens|infoDock|drawDock|workspaces)\b/,
+  /^trademax\.ribbon/,
+  /^trademax\.chart(Density|Display|Engine)\b/,
+  /^trademax\.heatmap\b/,
+  /^trademax\.scanShow\./,
+  /^trademax\.drawings\.(templates|prefs|defaults)/,
+  /^trademax\.(symbols|recentFeeds|savedConnections|autoConnect|weltrade|dexpool|news|webcam|web)\./,
+  /^trademax\.(recentFeeds|savedConnections|autoConnect)\b/,
+  /^trademax\.tour\./,
+];
+export const followsAdmin = (key: string): boolean => FOLLOW_ADMIN_KEYS.some((r) => r.test(key));
+
 /** A safe folder name for a user (their Keycloak username, lower-cased; anything odd is hashed). */
 export function userKey(username: string): string {
   const u = username.trim().toLowerCase();
@@ -80,6 +101,7 @@ export class LayeredState implements WorkspaceState {
     } catch {
       /* none yet */
     }
+    this.copyOwnSettingsOnce();
     own.onChange((keys, from) => this.emit(keys, from));
     // An admin change reaches this user only where they still use the admin's value.
     base.onChange((keys) => {
@@ -92,9 +114,26 @@ export class LayeredState implements WorkspaceState {
     return this.own.rev + this.base.rev;
   }
 
-  /** True when this key's value comes from the admin's workspace. */
+  /** True when this key's value comes from the admin's workspace (only look, layout and data setup do, live). */
   private inherits(k: string): boolean {
-    return inheritable(k) && !has(this.own.items, k) && !this.removed.has(k);
+    return inheritable(k) && followsAdmin(k) && !has(this.own.items, k) && !this.removed.has(k);
+  }
+
+  /**
+   * Indicator and strategy settings: the admin's values at this moment become the user's own, once per workspace
+   * (marker file next to removed.json), so later admin changes do not reach them. A workspace made before this
+   * existed gets the admin's current values on its next open, then the same.
+   */
+  private copyOwnSettingsOnce(): void {
+    const marker = path.join(path.dirname(this.removedFile), 'own-settings.json');
+    if (fs.existsSync(marker)) return;
+    const set: Record<string, string> = {};
+    for (const [k, v] of Object.entries(this.base.items))
+      if (inheritable(k) && !followsAdmin(k) && !has(this.own.items, k) && !this.removed.has(k)) set[k] = v;
+    if (Object.keys(set).length) this.own.apply({ set });
+    this.own.flush();
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ copiedAt: new Date().toISOString(), keys: Object.keys(set).length }));
   }
 
   get(k: string): string | undefined {
