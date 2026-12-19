@@ -1060,6 +1060,7 @@ lazyMounts.push(afterCore(import('./ui/sniperDemandScanMount')).then((m) => m.mo
 lazyMount(() => import('./ui/spikeSniperMount'), (m) => m.mountSpikeSniper({ app, chart }));
 lazyMounts.push(afterCore(import('./ui/spikeSniperScanMount')).then((m) => m.mountSpikeSniperScan({ app })));
 lazyMount(() => import('./ui/engulfingBarMount'), (m) => m.mountEngulfingBar({ app, chart }));
+lazyMount(() => import('./ui/ebpSuiteMount'), (m) => m.mountEbpSuite({ app, chart }));
 lazyMounts.push(afterCore(import('./ui/engulfingBarScanMount')).then((m) => m.mountEngulfingBarScan({ app })));
 lazyMount(() => import('./ui/sweepsIfvgMount'), (m) => m.mountSweepsIfvg({ app, chart }));
 lazyMounts.push(afterCore(import('./ui/sweepsIfvgScanMount')).then((m) => m.mountSweepsIfvgScan({ app })));

@@ -190,7 +190,7 @@ const CATEGORIES: Category[] = [
     group: 'Trading models',
     sections: [
       { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
-      { title: 'Candle & sniper', from: [{ menu: '1m HA Doji Scalper' }, { menu: 'Engulfing Bar' }, { menu: 'Sniper 50%' }, { menu: 'Spike Sniper' }] },
+      { title: 'Candle & sniper', from: [{ menu: '1m HA Doji Scalper' }, { menu: 'Engulfing Bar' }, { menu: 'EBP Suite' }, { menu: 'Sniper 50%' }, { menu: 'Spike Sniper' }] },
     ],
   },
   {

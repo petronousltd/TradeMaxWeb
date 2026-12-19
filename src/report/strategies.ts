@@ -26,6 +26,7 @@ import { STAT_STRATEGIES } from './strategiesStat';
 import { CDXMSNR_STRATEGIES } from './strategiesCdxMsnr';
 import { APA_STRATEGIES } from './strategiesApa';
 import { MODELS_STRATEGIES } from './strategiesModels';
+import { EBP_STRATEGIES } from './strategiesEbp';
 
 const M = 60_000;
 const H = 60 * M;
@@ -357,4 +358,4 @@ function iccNews(): { on: boolean; min: number } {
 /** Every Report strategy: the seven above (group set here) and the other Indicators-tab engines. */
 
 const BASE_GROUP: Record<string, string> = { 'poi-cisd': 'Liquidity & SMC', 'crt-irl': 'Liquidity & SMC', 'amd-fractal': 'Sessions', sniper: 'Liquidity & SMC', 'sweeps-ifvg': 'Liquidity & SMC', engulf: 'Patterns', icc: 'Trend & momentum' };
-export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES, ...CDXMSNR_STRATEGIES, ...APA_STRATEGIES, ...MODELS_STRATEGIES, ...TRADMAX_STRATEGIES, ...STAT_STRATEGIES];
+export const REPORT_STRATEGIES: ReportStrategy[] = [...BASE_STRATEGIES.map((x) => ({ ...x, group: BASE_GROUP[x.id] })), ...MORE_STRATEGIES, ...CDXMSNR_STRATEGIES, ...APA_STRATEGIES, ...MODELS_STRATEGIES, ...EBP_STRATEGIES, ...TRADMAX_STRATEGIES, ...STAT_STRATEGIES];
