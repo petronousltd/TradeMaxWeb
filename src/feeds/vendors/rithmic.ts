@@ -3,7 +3,7 @@ import { FUTURES_EXCHANGE } from '../futuresSpecs';
 import { BridgeCandle } from '../bridgeProtocol';
 import { bookFromMaps, QuoteSideInference, VendorConn, VendorFeed, VendorTransport } from './common';
 import { pbDecode, pbEncode, PbMessage } from './protobuf';
-import { MONTH_CODES, parseFuturesInput, rootOfVendorSymbol, rootSpecs } from './vendorSymbols';
+import { frontMonth, MONTH_CODES, parseFuturesInput, rootOfVendorSymbol, rootSpecs } from './vendorSymbols';
 
 /**
  * Rithmic — direct R | Protocol API client (WebSocket + Protocol Buffers), market data only.
@@ -135,7 +135,7 @@ export const RITHMIC_SYSTEMS = [
 export const RITHMIC_SETUP =
   'Rithmic setup: Tools → Connections → Rithmic: enter your Rithmic user + password (from your broker or prop firm, with R | Protocol API access enabled), ' +
   'the system name and gateway. "Rithmic Test" (wss://rituz00100.rithmic.com:443) works right away; production gateways (Rithmic 01, Rithmic Paper Trading, prop-firm systems) ' +
-  'are released by Rithmic after TradeMax passes their conformance test. Symbols: NQ / ES / GC / CL (front month) or NQZ6, or SYMBOL.EXCHANGE.';
+  'are released by Rithmic after TradeMax passes their conformance test. Symbols: NQ / ES / GC / CL (front month), a contract (root + month letter + year digit, e.g. NQH7), or SYMBOL.EXCHANGE.';
 
 // ───────────────────────────── Messages ─────────────────────────────
 
@@ -289,6 +289,8 @@ export class RithmicFeed extends VendorFeed {
   private beat?: ReturnType<typeof setInterval>;
   private histBeat?: ReturnType<typeof setInterval>;
   private histTimer?: ReturnType<typeof setTimeout>;
+  /** The history plant answered the login (for the timeout message). */
+  private histLoggedIn = false;
   private bookTimer?: ReturnType<typeof setTimeout>;
   private readonly inf = new QuoteSideInference();
   private bids = new Map<number, number>();
@@ -407,7 +409,15 @@ export class RithmicFeed extends VendorFeed {
         const rc = rpCode(m) ?? ['0'];
         const want = rithmicSymbol(this.symbol, this.now());
         const sym = m.str(RF.tradingSymbol) || m.str(RF.symbol);
-        if (rc[0] !== '0' || !sym || sym === want.root) return this.fatal(gen, `Rithmic: no front month for ${this.symbol} (${rpError(rc)}). Type a contract such as NQZ6, or SYMBOL.EXCHANGE.`);
+        if (rc[0] !== '0' || !sym || sym === want.root) {
+          // Some systems (Rithmic Test) answer "no data" to RequestFrontMonthContract: use the calendar front month
+          // (quarterly roll before the third-Friday expiry, as for the other vendors) instead of stopping.
+          if (want.root) {
+            const c = frontMonth(want.root, this.now());
+            return this.subscribe(gen, { symbol: `${c.root}${MONTH_CODES[c.month - 1]}${c.year % 10}`, exchange: want.exchange, root: want.root });
+          }
+          return this.fatal(gen, `Rithmic: no front month for ${this.symbol} (${rpError(rc)}). Type a contract (root + month letter + year digit, e.g. NQH7), or SYMBOL.EXCHANGE.`);
+        }
         return this.subscribe(gen, { symbol: sym, exchange: m.str(RF.tradingExchange) || m.str(RF.exchange) || want.exchange, root: want.root });
       }
       case RT.MARKET_DATA_R: {
@@ -491,8 +501,12 @@ export class RithmicFeed extends VendorFeed {
     const tickFrom = nowSec - H.tickHours * 3600;
     this.tickCursor = { from: tickFrom, to: nowSec, pages: 0, lastKey: -1, rows: 0 };
     this.candleCursor = { from: nowSec - H.candleDays * 86_400, to: tickFrom, pages: 0, last: 0, rows: 0 };
+    this.histLoggedIn = false;
     this.histTimer = setTimeout(() => {
-      this.emitStatus('live', `Rithmic · ${this.sym?.symbol} — history took too long; showing what arrived`);
+      // Say how far it got: no login answer, or the replays that did not finish (with what they sent).
+      const got = `${this.histCandles.size} candles, ${this.histTicks.length} trades`;
+      const where = !this.histLoggedIn ? 'the history login got no answer' : `candle replay ${this.candlesDone ? 'done' : 'unfinished'}, trade replay ${this.ticksDone ? 'done' : 'unfinished'}`;
+      this.emitStatus('live', `Rithmic · ${this.sym?.symbol} — history took too long (${where}; ${got} received); showing what arrived`);
       this.finishHistory(gen);
     }, H.deadlineMs);
     const conn = (this.hist = this.transport!.open('rithmic', 'hist', {
@@ -521,6 +535,7 @@ export class RithmicFeed extends VendorFeed {
           this.emitStatus('live', `Rithmic · history login rejected (${rpError(rc)}) — live data only`);
           return this.finishHistory(gen);
         }
+        this.histLoggedIn = true;
         const hb = Math.max(5, Math.min(60, m.double(RF.heartbeatInterval) ?? 30));
         clearInterval(this.histBeat);
         this.histBeat = setInterval(() => this.hist?.write(rtMsg.heartbeat()), hb * 800);

@@ -13,6 +13,7 @@ import { isVendorKind, VENDOR_KINDS } from '../src/feeds/vendors';
 import { pbDecode, pbEncode, PbKind, PbValue } from '../src/feeds/vendors/protobuf';
 import { RF, RithmicFeed, rithmicSymbol, rtDecode, rtLastTrade, rtMinuteBar, rtMsg, rtTickBar, RT, testRithmic } from '../src/feeds/vendors/rithmic';
 import { feedTradeQuality } from '../src/ui/dataQuality';
+import { frontMonth, MONTH_CODES } from '../src/feeds/vendors/vendorSymbols';
 
 const require = createRequire(import.meta.url);
 const ROOT = join(__dirname, '..');
@@ -130,6 +131,8 @@ class FakeRithmic implements VendorTransport {
   constructor(
     private readonly cfg: Record<string, string | boolean> = { hasUser: true, hasPassword: true, systemName: 'Rithmic Test' },
     private readonly loginCode: string[] = ['0'],
+    /** Answer RequestFrontMonthContract with "7 no data", as the Rithmic Test system does. */
+    private readonly noFrontMonth = false,
   ) {}
   async settings() {
     return this.cfg;
@@ -160,6 +163,7 @@ class FakeRithmic implements VendorTransport {
       case RT.LOGIN:
         return this.send(c, RT.LOGIN_R, [...um, [RF.rpCode, 'string', this.loginCode], [RF.heartbeatInterval, 'double', 30], [RF.fcmId, 'string', 'AMP']]);
       case RT.FRONT_MONTH:
+        if (this.noFrontMonth) return this.send(c, RT.FRONT_MONTH_R, [...um, [RF.rpCode, 'string', ['7', 'no data']]]);
         return this.send(c, RT.FRONT_MONTH_R, [...um, [RF.rpCode, 'string', ['0']], [RF.symbol, 'string', 'NQ'], [RF.tradingSymbol, 'string', 'NQZ6'], [RF.tradingExchange, 'string', 'CME']]);
       case RT.MARKET_DATA:
         this.send(c, RT.MARKET_DATA_R, [...um, [RF.rpCode, 'string', ['0']]]);
@@ -240,6 +244,21 @@ describe('RithmicFeed (simulated gateway)', () => {
     feed.stop();
     expect(fake.conns[1].closed).toBe(true);
     expect(pbDecode(fake.conns[1].written.at(-1)!).int(RF.templateId)).toBe(RT.LOGOUT);
+  });
+
+  it('a system with no front-month answer (Rithmic Test) gets the calendar front month instead of an error', async () => {
+    const fake = new FakeRithmic(undefined, ['0'], true);
+    const feed = new RithmicFeed('NQ', 0.25, fake, { now: () => NOW, history: { deadlineMs: 5000, maxPages: 3 } });
+    const st: string[] = [];
+    feed.onStatus((s, d) => st.push(`${s}:${d ?? ''}`));
+    feed.start();
+    for (let i = 0; i < 40; i++) await wait(5);
+    const c = frontMonth('NQ', NOW);
+    const want = `NQ${MONTH_CODES[c.month - 1]}${c.year % 10}`;
+    const md = fake.conns[1].written.map((w) => pbDecode(w)).find((m) => m.int(RF.templateId) === RT.MARKET_DATA);
+    expect(md?.str(RF.symbol)).toBe(want);
+    expect(st.some((x) => x.startsWith('error'))).toBe(false);
+    feed.stop();
   });
 
   it('stops with a clear message when credentials are missing, the system is unknown or the login is rejected', async () => {
