@@ -157,7 +157,8 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
       alerted.set(id, ev);
       if (!primed || !live) continue;
       const side = s.dir === 1 ? 'BUY' : 'SELL';
-      app.pushEvent({
+      const evs: EbpEvent[] = ev === 'EBP_BULL' || ev === 'EBP_BEAR' || ev === 'PIN_BULL' || ev === 'PIN_BEAR' ? [ev, 'ENTRY_SET'] : [ev];
+      for (const ev of evs) app.pushEvent({
         ts: Date.now(),
         level: ev === 'TP' || ev === 'SL' || ev === 'NO_FILL_CANCEL' || ev === 'DOL_HIT' ? 'info' : 'signal',
         text: `EBP Suite · ${sym} · ${s.model} ${tfName(s.tf)} · ${ev} · ${side} ${fmtP(s.entry)} SL ${fmtP(s.stop)} TP ${fmtP(s.target)} (${s.rr.toFixed(2)}R) · ${ebpAlertJson(s, ev, sym)}`,
@@ -382,7 +383,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
       ${sl('m5Tf', 'Timeframe', [[30 * M, 'M30'], [H, 'H1']])}
       ${sl('m5Loc', 'Key level', [['any', 'FVG or liquidity pool (default)'], ['fvg', 'FVG only'], ['liq', 'Liquidity only'], ['off', 'Off']])}
       ${ck('m5NeedBias', 'Also require daily / 4H bias (not needed at a key level)')} ${ck('m5Po3', 'PO3 gate')}
-      ${sl('m5SlRef', 'Stop beyond', [['ebp', 'EBP extreme (the video chart)'], ['prior', 'Swept (prior) candle (the notes)']])}
+      ${sl('m5SlRef', 'Stop beyond', [['prior', 'Swept (prior) candle — notes & video (default)'], ['ebp', 'EBP extreme']])}
       ${sl('targetMode', 'Target', [['prop', 'Prop maths: target % ÷ risk %'], ['funded', 'Funded: 3R, ½ at 2.8R, needs bias'], ['fixed', 'Fixed R']])}
       ${ck('propRound', 'Round up as in the video (0.83 → 0.9, 1.67 → 1.7)')} ${nm('fixedR', 'Fixed R', 0.1)} ${nm('fundedR', 'Funded R', 0.1)} ${nm('fundedPartialR', 'Funded: half off at R (0 = none)', 0.1)}
       <b>Prop account</b>

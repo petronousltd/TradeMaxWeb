@@ -140,7 +140,7 @@ export const EBP_INPUTS: StrategyInputs[] = [
           sel('m5Loc', 'Key level required', [['any', 'FVG or liquidity'], ['fvg', 'FVG only'], ['liq', 'Liquidity only'], ['off', 'Off']]),
           bool('m5NeedBias', 'Also require the daily / 4H bias'),
           bool('m5Po3', 'PO3: only after price trades past the next open'),
-          sel('m5SlRef', 'Stop beyond', [['ebp', 'The EBP extreme (video chart)'], ['prior', 'The swept (prior) candle']]),
+          sel('m5SlRef', 'Stop beyond', [['prior', 'The swept (prior) candle — notes & video'], ['ebp', 'The EBP extreme']]),
           sel('targetMode', 'Target', [['prop', 'Prop maths (target % ÷ risk %)'], ['funded', 'Funded 3R (½ at 2.8R, needs bias)'], ['fixed', 'Fixed R']]),
           bool('propRound', 'Round the prop R up (0.9 / 1.7)'),
           num('fixedR', 'Fixed R', 0.5, 5, 0.1),
