@@ -332,13 +332,31 @@ export function roc(src: number[], len: number): number[] {
  * ROC at `divLen` swing pivots — marked on the bar that CONFIRMS the second pivot (`divLen` bars after it), so nothing
  * is drawn before it is known. `signal`: +1 = cross up, −1 = cross down, 0 = none.
  */
-export function rocSignals(
-  src: number[],
-  high: number[],
-  low: number[],
-  len: number,
-  o: { obos: 'Adaptive ±σ' | 'Fixed %' | 'Off'; bandLen: number; bandK: number; fixed: number; divLen: number },
-): { roc: number[]; upper: number[]; lower: number[]; buy: number[]; sell: number[]; bullDiv: number[]; bearDiv: number[]; signal: number[] } {
+type RocOpts = { obos: 'Adaptive ±σ' | 'Fixed %' | 'Off'; bandLen: number; bandK: number; fixed: number; divLen: number };
+type RocOut = { roc: number[]; upper: number[]; lower: number[]; buy: number[]; sell: number[]; bullDiv: number[]; bearDiv: number[]; signal: number[] };
+
+/**
+ * Idle (filler) candles — high = low with no volume — are what a 24/7 feed prints while the market behind it is shut
+ * (e.g. a gold / index perp over the weekend). They carry no price change, so ROC over them falls to exactly 0 and the
+ * ±σ band collapses onto it. They are left out: ROC, the bands, crosses and divergences run on the trading candles
+ * only (`len` = trading candles back), and the idle candles get no value.
+ */
+export function rocSignals(src: number[], high: number[], low: number[], len: number, o: RocOpts, volume?: number[]): RocOut {
+  const n = src.length;
+  const live: number[] = [];
+  if (!volume) return rocSignalsCore(src, high, low, len, o); // no volume = the plain ROC over every candle
+  for (let i = 0; i < n; i++) if (!(high[i] === low[i] && !(volume[i] > 0))) live.push(i);
+  if (live.length === n || live.length < 2) return rocSignalsCore(src, high, low, len, o);
+  const pick = (a: number[]) => live.map((i) => a[i]);
+  const c = rocSignalsCore(pick(src), pick(high), pick(low), len, o);
+  const out = { roc: NaNs(n), upper: NaNs(n), lower: NaNs(n), buy: NaNs(n), sell: NaNs(n), bullDiv: NaNs(n), bearDiv: NaNs(n), signal: new Array<number>(n).fill(0) } as RocOut;
+  live.forEach((i, k) => {
+    for (const key of Object.keys(out) as Array<keyof RocOut>) out[key][i] = c[key][k];
+  });
+  return out;
+}
+
+function rocSignalsCore(src: number[], high: number[], low: number[], len: number, o: RocOpts): RocOut {
   const n = src.length;
   const r = roc(src, len);
   const upper = NaNs(n);
@@ -408,17 +426,23 @@ export interface RocScanStatus {
 
 /** The ROC Signals state at the last bar, for the scanner. */
 export function rocScanStatus(s: ReturnType<typeof rocSignals>, recent: number): RocScanStatus {
-  const L = s.roc.length - 1;
+  // The last trading candle (idle filler candles have no ROC); ages count trading candles.
+  const idx: number[] = [];
+  for (let i = 0; i < s.roc.length; i++) if (ok(s.roc[i]) || s.signal[i] || ok(s.bullDiv[i]) || ok(s.bearDiv[i])) idx.push(i);
+  const L = idx.length ? idx[idx.length - 1] : s.roc.length - 1;
   const r = s.roc[L];
   const zone = ok(s.upper[L]) && r >= s.upper[L] ? 'overbought' : ok(s.lower[L]) && r <= s.lower[L] ? 'oversold' : 'normal';
   let cross: RocScanStatus['cross'];
   let div: RocScanStatus['div'];
-  for (let i = L; i >= 0 && (!cross || !div); i--) {
-    if (!cross && s.signal[i]) cross = { dir: s.signal[i] > 0 ? 1 : -1, barsAgo: L - i };
-    if (!div && (ok(s.bullDiv[i]) || ok(s.bearDiv[i]))) div = { dir: ok(s.bullDiv[i]) ? 1 : -1, barsAgo: L - i };
+  for (let k = idx.length - 1; k >= 0 && (!cross || !div); k--) {
+    const i = idx[k];
+    const ago = idx.length - 1 - k;
+    if (!cross && s.signal[i]) cross = { dir: s.signal[i] > 0 ? 1 : -1, barsAgo: ago };
+    if (!div && (ok(s.bullDiv[i]) || ok(s.bearDiv[i]))) div = { dir: ok(s.bullDiv[i]) ? 1 : -1, barsAgo: ago };
   }
   const hot = (cross !== undefined && cross.barsAgo <= recent) || (div !== undefined && div.barsAgo <= recent) || zone !== 'normal';
-  return { roc: r, rising: L > 0 && r > s.roc[L - 1], zone, cross, div, hot };
+  const prev = idx.length > 1 ? s.roc[idx[idx.length - 2]] : NaN;
+  return { roc: r, rising: ok(prev) && r > prev, zone, cross, div, hot };
 }
 
 export function cum(src: number[]): number[] {
@@ -1402,7 +1426,8 @@ export const INDICATORS: IndicatorDef[] = [
       'ROC = 100·(src − src[len])/src[len]: above 0 = bullish momentum, below 0 = bearish; rising / falling = the trend gaining strength. ' +
       'Green dot = ROC crosses above 0 (buy), red dot = crosses below 0 (sell). Overbought / oversold: ROC beyond the band — adaptive (mean ± k·σ of ROC over the lookback) or a fixed ±% level. ' +
       'Divergence (dot on the bar that confirms the pivot): price higher high + ROC lower high = bearish (orange); price lower low + ROC higher low = bullish (aqua). ' +
-      'Length 9 = more sensitive, 25 = more stable (12 / 14 in between). Whipsaws in ranging markets — use it with trend / structure tools.',
+      'Length 9 = more sensitive, 25 = more stable (12 / 14 in between). Whipsaws in ranging markets — use it with trend / structure tools. ' +
+      'Idle candles (high = low, no volume — a 24/7 feed while the market is shut, e.g. weekends) are skipped: no ROC is drawn on them and Length counts trading candles (turn off for the plain TradingView ROC over every candle).',
     inputs: [
       int('length', 'Length (9 · 12 · 14 · 25)', 12),
       srcIn(),
@@ -1411,6 +1436,7 @@ export const INDICATORS: IndicatorDef[] = [
       flt('bandK', 'Adaptive: σ multiplier', 2, 0.5, 5, 0.1),
       flt('fixed', 'Fixed level ± %', 5, 0.01, 100, 0.05),
       int('divLen', 'Divergence pivot length', 5, 2, 50),
+      { id: 'skipIdle', label: 'Skip idle candles (market shut: high = low, no volume)', type: 'bool', default: true },
     ],
     outputs: [
       line('roc', 'ROC', BLUE, 2),
@@ -1424,13 +1450,20 @@ export const INDICATORS: IndicatorDef[] = [
     ],
     levels: [lvl(0, '#787B86B0')],
     compute: (d, p) =>
-      rocSignals(sourceOf(d, p.source), d.high, d.low, N(p, 'length'), {
-        obos: (String(p.obos) as 'Adaptive ±σ' | 'Fixed %' | 'Off') ?? 'Adaptive ±σ',
-        bandLen: N(p, 'bandLen'),
-        bandK: N(p, 'bandK'),
-        fixed: N(p, 'fixed'),
-        divLen: N(p, 'divLen'),
-      }),
+      rocSignals(
+        sourceOf(d, p.source),
+        d.high,
+        d.low,
+        N(p, 'length'),
+        {
+          obos: (String(p.obos) as 'Adaptive ±σ' | 'Fixed %' | 'Off') ?? 'Adaptive ±σ',
+          bandLen: N(p, 'bandLen'),
+          bandK: N(p, 'bandK'),
+          fixed: N(p, 'fixed'),
+          divLen: N(p, 'divLen'),
+        },
+        p.skipIdle === false ? undefined : d.volume,
+      ),
   },
   {
     id: 'doubleRsi',

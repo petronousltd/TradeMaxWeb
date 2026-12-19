@@ -72,3 +72,40 @@ describe('Rate of Change — Signals', () => {
     expect(INDICATORS.find((d) => d.id === 'roc')?.outputs.map((o) => o.id)).toEqual(['roc']);
   });
 });
+
+describe('ROC Signals over idle (market-closed) candles', () => {
+  // 30 trading candles, then 20 flat zero-volume filler candles (a 24/7 feed while the market is shut).
+  const close = Array.from({ length: 30 }, (_, i) => 100 + Math.sin(i / 3) * 5 + i * 0.2);
+  const high = close.map((c) => c + 1);
+  const low = close.map((c) => c - 1);
+  const vol = close.map(() => 10);
+  const last = close[close.length - 1];
+  for (let k = 0; k < 20; k++) {
+    close.push(last);
+    high.push(last);
+    low.push(last);
+    vol.push(0);
+  }
+  const A = { obos: 'Adaptive ±σ' as const, bandLen: 10, bandK: 2, fixed: 5, divLen: 2 };
+
+  it('trading candles keep the plain ROC; idle candles get no value (not a false 0)', () => {
+    const s = rocSignals(close, high, low, 5, A, vol);
+    const plain = roc(close.slice(0, 30), 5);
+    for (let i = 5; i < 30; i++) expect(s.roc[i]).toBeCloseTo(plain[i], 9);
+    for (let i = 30; i < 50; i++) expect(Number.isNaN(s.roc[i])).toBe(true);
+    // Without volume (the setting off): the plain TradingView ROC over every candle, 0 over the flat run.
+    expect(rocSignals(close, high, low, 5, A).roc[49]).toBe(0);
+  });
+
+  it('the scanner reads the last trading candle, not the filler', () => {
+    const s = rocSignals(close, high, low, 5, A, vol);
+    const st = rocScanStatus(s, 3);
+    expect(st.roc).toBeCloseTo(roc(close.slice(0, 30), 5)[29], 9);
+  });
+
+  it('a candle with one price but real volume still counts as trading', () => {
+    const c = [100, 101, 102, 102, 104, 105];
+    const s = rocSignals(c, [101, 102, 103, 102, 105, 106], [99, 100, 101, 102, 103, 104], 2, OPTS, [5, 5, 5, 7, 5, 5]);
+    expect(s.roc[3]).toBeCloseTo((100 * (102 - 101)) / 101, 9);
+  });
+});

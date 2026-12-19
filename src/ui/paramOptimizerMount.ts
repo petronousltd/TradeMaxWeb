@@ -498,7 +498,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
     const method = SEARCH_METHODS.find((m) => m[0] === res.method)?.[1] ?? '';
     const head = `<div class="po-mut">${esc(REPORT_STRATEGIES.find((x) => x.id === out!.st)?.name ?? out.st)} · ${esc(out.symbols.join(', '))} · ${tfLabel(out.tf)} · ${iso(res.from)} → ${iso(res.to - 1)} (in-sample to ${iso(res.splitAt)}) · ${res.tested} combinations tried of ${res.space.toLocaleString()} · ${esc(method)} · ${out.worker ? 'ran in a background worker' : 'ran on the page (workers unavailable)'}</div>${out.errors.length ? `<div class="po-warn">${esc(out.errors.join(' · '))}</div>` : ''}`;
     const auto = autoLog.length ? `<div class="po-ok">🤖 ${autoLog.map(esc).join(' · ')}</div>` : '';
-    if (!best) return `${head}${auto}<div class="po-warn">No combination reached ${res.minTrades} in-sample trades, so none is ranked. Widen the dates, add symbols, use a lower timeframe or lower Min trades (fewer trades = less reliable).</div>${table(ranked, cur)}`;
+    if (!best) return `${head}${auto}<div class="po-warn">No combination reached ${res.minTrades} in-sample trades, so none is ranked. Widen the dates, add symbols, use a lower timeframe or lower Min trades (fewer trades = less reliable).</div>${note ? `<div class="po-warn">${esc(note)}</div>` : ""}${table(ranked, cur)}`;
     const nb = neighbourhood(res, best);
     const oosOk = best.oos.n >= 5 && best.oos.sumR > 0;
     const beatCur = cur ? best.oos.sumR > cur.oos.sumR : true;
@@ -717,12 +717,33 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
       }
       note = skipped.length ? `Skipped — ${skipped.join(' · ')}` : '';
       if (!markets.length) throw new Error(skipped.join(' · ') || 'no market loaded');
+      // What the venue really gave: a venue with a short history (Vest: ~500 candles per timeframe, so 1m ≈ 8 hours)
+      // can start long after From, leaving the in-sample part empty. Trim the dates to the data so both parts have
+      // candles, and say so.
+      const hm = (t: number) => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
+      const firstT = Math.min(...markets.map((m) => m.bars[0].t));
+      const lastT = Math.max(...markets.map((m) => m.bars[m.bars.length - 1].t)) + tf;
+      const cover = markets.map((m) => `${m.symbol}: ${m.bars.length.toLocaleString()} candles, ${hm(m.bars[0].t)} → ${hm(m.bars[m.bars.length - 1].t + tf)} UTC`).join(' · ');
+      let runFrom = from;
+      let runTo = to;
+      if (firstT > from + 2 * tf || lastT < to - 2 * tf) {
+        runFrom = Math.max(from, firstT + Math.min(warm, (lastT - firstT) * 0.1));
+        runTo = Math.min(to, lastT);
+        const short = markets.some((m) => m.bars.length <= 600);
+        note = [
+          note,
+          `Data from ${venue}: ${cover}. Dates trimmed to the data (${hm(runFrom)} → ${hm(runTo)} UTC) so the in-sample and out-of-sample parts both have candles.`,
+          short ? `${venue} gives only about 500 candles per timeframe — too short to trust; use a higher timeframe (${venue} H1 ≈ 3 weeks, 4H ≈ 80 days) or a venue with deep history.` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+      }
       const axes: ParamAxis[] = vary.map((i) => ({ label: i.label, target: i.target, values: inputAxisValues(i, S.vary[i.key]), step: i.step, min: i.min, max: i.max }));
       const job: SmartJob = {
         strategyId: st.id,
         axes,
         markets,
-        opts: { method: S.method, budget: S.budget, by: S.by, minTrades: S.minTrades, split: S.split, from, to, current: vary.map((i) => i.cur), seed },
+        opts: { method: S.method, budget: S.budget, by: S.by, minTrades: S.minTrades, split: S.split, from: runFrom, to: runTo, current: vary.map((i) => i.cur), seed },
         costs: { ...S.costs },
         folds: S.folds,
         boots: 400,
@@ -791,7 +812,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
       const score = best ? plateauScore(out.res, best) : -Infinity;
       autoLog.push(`Round ${r}: ${out.res.tested} tried · robust score ${Number.isFinite(score) ? score.toFixed(3) : '—'}${best ? ` · out-of-sample ${best.oos.sumR.toFixed(1)}R over ${best.oos.n} trades` : ''}`);
       if (!best) {
-        autoLog.push(`No combination reached ${S.minTrades} in-sample trades: try a lower timeframe, longer dates or more symbols.`);
+        autoLog.push(`No combination reached ${S.minTrades} in-sample trades: try longer dates, more symbols, a venue with deeper history, or lower Min trades.`);
         break;
       }
       if (r === ROUNDS) break;

@@ -166,6 +166,7 @@ export function mountRocSignalsButton(ctx: { app: OrderflowApp; indicators: Indi
               closed.map((b) => b.low),
               settings.length,
               OPTS,
+              closed.map((b) => b.volume ?? 0),
             );
             r.st = rocScanStatus(sig, settings.recent);
             r.price = fp[fp.length - 1]?.close;
