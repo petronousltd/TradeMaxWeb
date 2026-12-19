@@ -58,24 +58,16 @@ function m5Run(next: EbpBar[], extra: Partial<typeof EBP_DEFAULTS> = {}) {
 }
 
 describe('M5 intraday prop', () => {
-  it('default stop: a few points past the swept (prior) candle high — 110 + 2 = 112 (notes; video ≈ Fib 0.8)', () => {
+  it('entry 104, stop above the EBP high 114, 10% → TP 87.33 exact / 87 rounded; 5% → 95.67 / 95', () => {
     const fill = [bar(2, 99, 104.5, 98, 103), bar(3, 103, 103, 80, 81)];
-    const s = m5Run(fill)[0];
-    expect(s.stop).toBe(112);
-    expect(s.target).toBeCloseTo(104 - 1.7 * 8, 6);
-    expect(s.levels[3]).toBe(108); // the stop sits between Fib 0.75 and 1, as on the video
-  });
-  it('pack test (stop above the EBP high): entry 104, stop 114, 10% → TP 87.33 exact / 87 rounded; 5% → 95.67 / 95', () => {
-    const fill = [bar(2, 99, 104.5, 98, 103), bar(3, 103, 103, 80, 81)];
-    const m5Run2 = (n: EbpBar[], e: Partial<typeof EBP_DEFAULTS> = {}) => m5Run(n, { m5SlRef: 'ebp', ...e });
-    const exact = m5Run2(fill, { propRound: false })[0];
+    const exact = m5Run(fill, { propRound: false })[0];
     expect(exact.entry).toBe(104);
     expect(exact.stop).toBe(114);
     expect(exact.target).toBeCloseTo(87.333, 2);
-    expect(m5Run2(fill)[0].target).toBeCloseTo(87, 6);
-    expect(m5Run2(fill, { profitTargetPct: 5, propRound: false })[0].target).toBeCloseTo(95.667, 2);
-    expect(m5Run2(fill, { profitTargetPct: 5 })[0].target).toBeCloseTo(95, 6);
-    const w = m5Run2(fill)[0];
+    expect(m5Run(fill)[0].target).toBeCloseTo(87, 6);
+    expect(m5Run(fill, { profitTargetPct: 5, propRound: false })[0].target).toBeCloseTo(95.667, 2);
+    expect(m5Run(fill, { profitTargetPct: 5 })[0].target).toBeCloseTo(95, 6);
+    const w = m5Run(fill)[0];
     expect(w.status).toBe('win');
     expect(w.r).toBeCloseTo(1.7, 6);
   });
@@ -94,27 +86,13 @@ describe('M5 intraday prop', () => {
   it('sizing: qty = risk cash ÷ (stop distance × point value)', () => {
     const s = m5Run([bar(2, 99, 104.5, 98, 103)])[0];
     expect(s.riskCash).toBe(600);
-    expect(s.qty).toBeCloseTo(600 / (8 * 20), 9);
+    expect(s.qty).toBeCloseTo(600 / (10 * 20), 9);
   });
   it('the location filter (on by default) skips an EBP away from any key level', () => {
     const bars = [bar(0, 100, 110, 98, 108), bar(1, 108, 112, 96, 99), bar(2, 99, 104.5, 98, 103)];
     const s = runEbpSuite({ bars, barMs: 30 * M }, { m3: false, m4: false }).setups[0];
     expect(s.status).toBe('skipped');
     expect(s.why).toBe('not at a key level');
-  });
-});
-
-describe('M5 liquidity: session highs / lows', () => {
-  it('an EBP that sweeps the London high and closes back below it is at a key level', () => {
-    // 30m candles from 02:00 NY (06:00 UTC, June): London 02:00–07:00 high 120, then the EBP at 09:30 NY sweeps it.
-    const t0 = Date.UTC(2026, 5, 2, 6, 0);
-    const bars: EbpBar[] = [];
-    for (let k = 0; k < 10; k++) bars.push({ t: t0 + k * 30 * M, o: 110, h: k === 3 ? 120 : 112, l: 108, c: 111 });
-    for (let k = 10; k < 15; k++) bars.push({ t: t0 + k * 30 * M, o: 111, h: 115, l: 109, c: 114 });
-    bars.push({ t: t0 + 15 * 30 * M, o: 114, h: 122, l: 108, c: 110 }); // sweeps 120 (and the prior 115), closes < prior open 111
-    const s = runEbpSuite({ bars, barMs: 30 * M }, { m3: false, m4: false, side: 'bear', pivotLen: 40 }).setups.find((x) => x.model === 'M5' && x.t === bars[15].t)!;
-    expect(s.location).toBe('liquidity');
-    expect(s.locLabel).toBe('London high');
   });
 });
 

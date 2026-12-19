@@ -17,7 +17,7 @@
  *     Entry at the FVG's near edge, stop beyond the retrace extreme, target the DOL.
  *  M5 Intraday prop (M30 / H1): the EBP must form at a key level (an unfilled FVG its sweep wick trades into, else a
  *     liquidity pool: swing / prior-day / equal highs-lows). Limit at the EBP's 0.5 for the NEXT candle only (no fill =
- *     no trade). Stop a few points beyond the swept (prior) candle's extreme — the notes, and the video's live short (stop ≈ Fib 0.8) — or the EBP's own (option). Target: prop maths — R = profit
+ *     no trade). Stop a few points beyond the EBP's extreme (or the swept candle's). Target: prop maths — R = profit
  *     target % ÷ risk % (full 6 % DD: 5 % → 0.83R ≈ 0.9R, 10 % → 1.67R ≈ 1.7R), funded 3R (half at 2.8R, needs 4H /
  *     daily bias), or a fixed R.
  * Fills: inside a candle the path is O → L → H → C (up candle) or O → H → L → C (down candle); stop and target in the
@@ -131,7 +131,7 @@ export const EBP_DEFAULTS: EbpParams = {
   m5Loc: 'any',
   m5NeedBias: false,
   m5Po3: false,
-  m5SlRef: 'prior',
+  m5SlRef: 'ebp',
   targetMode: 'prop',
   propRound: true,
   fixedR: 2,
@@ -645,20 +645,6 @@ export function runEbpSuite(inp: EbpInput, pIn: Partial<EbpParams> = {}): EbpRes
         v.l = Math.min(v.l, x.l);
       }
     }
-    // Sessions (New York time): Asia 18:00–02:00, London 02:00–07:00.
-    const sessions: Array<{ name: 'Asia' | 'London'; h: number; l: number; end: number; id: number }> = [];
-    for (const x of b) {
-      const hr = nyHour(x.t);
-      const name = hr >= 18 || hr < 2 ? 'Asia' : hr < 7 ? 'London' : undefined;
-      if (!name) continue;
-      const id = dayKey(x.t);
-      const last = sessions[sessions.length - 1];
-      if (last && last.name === name && last.id === id) {
-        last.h = Math.max(last.h, x.h);
-        last.l = Math.min(last.l, x.l);
-        last.end = x.t + tf;
-      } else sessions.push({ name, h: x.h, l: x.l, end: x.t + tf, id });
-    }
     for (let i = 1; i < b.length; i++) {
       const dir = ebpDir(b, i, p, atr);
       if (!dir || !sideOk(dir)) continue;
@@ -697,15 +683,6 @@ export function runEbpSuite(inp: EbpInput, pIn: Partial<EbpParams> = {}): EbpRes
         }
         const pd = dayHL.get(dayKey(x.t) - 1);
         if (pd) cands.push([dir === 1 ? pd.l : pd.h, dir === 1 ? 'PDL' : 'PDH']);
-        // The last completed Asia / London session high / low within a day [INFERRED session times, New York].
-        for (const name of ['Asia', 'London'] as const) {
-          for (let k = sessions.length - 1; k >= 0; k--) {
-            const z = sessions[k];
-            if (z.end > x.t || z.name !== name) continue;
-            if (z.end >= x.t - D) cands.push([dir === 1 ? z.l : z.h, `${name} ${dir === 1 ? 'low' : 'high'}`]);
-            break;
-          }
-        }
         for (const [lv, lab] of cands) {
           const sweptIt = dir === 1 ? x.l < lv && x.c > lv : x.h > lv && x.c < lv;
           if (sweptIt) {
@@ -895,8 +872,7 @@ export function runEbpSuite(inp: EbpInput, pIn: Partial<EbpParams> = {}): EbpRes
             done = { ...s0, why: `reward : risk ${rr.toFixed(2)} below ${p.m4MinRR}` };
             break;
           }
-          // The video: ~50 % is the ideal retrace, 75 % less ideal.
-          done = (dir === -1 ? extreme > levels[3] : extreme < levels[3]) ? { ...s0, why: 'retrace past 0.75 — less ideal' } : s0;
+          done = s0;
           sim = simulate(ser, idxAt(ser, tArm), dir, entry, stop, dol, tEnd, tArm + p.maxHold * etf * 2, { cancelAtTarget: true });
           break;
         }
