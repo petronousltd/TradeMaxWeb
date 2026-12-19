@@ -190,6 +190,10 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
   const bodies = new Set<HTMLElement>();
   let busy = false;
   let progress = '';
+  /** Auto mode: the round shown in the progress line ('' when not in Auto). */
+  let autoTag = '';
+  /** Auto mode: what each round found (shown above the results). */
+  let autoLog: string[] = [];
   let pctDone = 0;
   let err = '';
   let note = '';
@@ -323,7 +327,7 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
       <label>Sizing ${sel('a-sizing', [['percent', '% of balance a trade'], ['fixed', 'Fixed $ a trade']] as Array<[SimAccount['sizing'], string]>, S.acct.sizing)}</label>
       <label>Risk ${num('a-risk', S.acct.risk, S.acct.sizing === 'percent' ? 0.25 : 10, 0.01, 1e7, 64)}${S.acct.sizing === 'percent' ? '%' : '$'}</label>
       <label title="Most trades open at once (0 = no cap)">Max open ${num('a-maxOpen', S.acct.maxOpen, 1, 0, 100, 46)}</label>
-      ${busy ? '<button type="button" class="po-btn" data-po="stop">■ Stop</button>' : `<button type="button" class="po-btn po-go" data-po="run" ${ticked && !tfWhy ? '' : 'disabled'}>🎛 Optimise</button>`}
+      ${busy ? '<button type="button" class="po-btn" data-po="stop">■ Stop</button>' : `<button type="button" class="po-btn po-go" data-po="run" ${ticked && !tfWhy ? '' : 'disabled'}>🎛 Optimise</button><button type="button" class="po-btn po-go" data-po="auto" ${inputs.length && !tfWhy ? '' : 'disabled'} title="Auto: tick every input, search with the reinforcement-learning policy, then re-centre on the best and search again until it stops improving (up to 3 rounds). Out-of-sample stays untouched; nothing is applied until you Accept">🤖 Auto (self-learning)</button>`}
     </div>
     ${tfWhy ? `<div class="po-warn">${esc(tfWhy)}</div>` : ''}
     ${st ? `<div class="po-mut po-about">${esc(st.about())}</div>` : ''}
@@ -493,7 +497,8 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
     const lab = PARAM_RANK.find((x) => x[0] === res.by)?.[1] ?? res.by;
     const method = SEARCH_METHODS.find((m) => m[0] === res.method)?.[1] ?? '';
     const head = `<div class="po-mut">${esc(REPORT_STRATEGIES.find((x) => x.id === out!.st)?.name ?? out.st)} · ${esc(out.symbols.join(', '))} · ${tfLabel(out.tf)} · ${iso(res.from)} → ${iso(res.to - 1)} (in-sample to ${iso(res.splitAt)}) · ${res.tested} combinations tried of ${res.space.toLocaleString()} · ${esc(method)} · ${out.worker ? 'ran in a background worker' : 'ran on the page (workers unavailable)'}</div>${out.errors.length ? `<div class="po-warn">${esc(out.errors.join(' · '))}</div>` : ''}`;
-    if (!best) return `${head}<div class="po-warn">No combination reached ${res.minTrades} in-sample trades, so none is ranked. Widen the dates, add symbols, use a lower timeframe or lower Min trades (fewer trades = less reliable).</div>${table(ranked, cur)}`;
+    const auto = autoLog.length ? `<div class="po-ok">🤖 ${autoLog.map(esc).join(' · ')}</div>` : '';
+    if (!best) return `${head}${auto}<div class="po-warn">No combination reached ${res.minTrades} in-sample trades, so none is ranked. Widen the dates, add symbols, use a lower timeframe or lower Min trades (fewer trades = less reliable).</div>${table(ranked, cur)}`;
     const nb = neighbourhood(res, best);
     const oosOk = best.oos.n >= 5 && best.oos.sumR > 0;
     const beatCur = cur ? best.oos.sumR > cur.oos.sumR : true;
@@ -563,14 +568,14 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
         : '',
       card(
         'Search',
-        `<div>Best ${esc(lab)} after each try</div>${spark(res.trace)}<div class="po-mut">${res.rows.filter((r) => r.via === 'model').length} chosen by the model · ${res.rows.filter((r) => r.via === 'random' || r.via === 'grid').length} ${res.method === 'grid' ? 'grid' : 'random'} · costs: fee ${S.costs.feePct}% + slippage ${S.costs.slipPct}% a side + ${S.costs.fixedR}R a trade</div>`,
+        `<div>Best ${esc(lab)} after each try</div>${spark(res.trace)}<div class="po-mut">${res.method === 'rl' ? `${res.rows.filter((r) => r.via === 'policy').length} chosen by the learned policy` : `${res.rows.filter((r) => r.via === 'model').length} chosen by the model`} · ${res.rows.filter((r) => r.via === 'random' || r.via === 'grid').length} ${res.method === 'grid' ? 'grid' : 'random'} · costs: fee ${S.costs.feePct}% + slippage ${S.costs.slipPct}% a side + ${S.costs.fixedR}R a trade</div>`,
       ),
     ].join('');
     const verdict = `<div class="po-verdict"><b>${passes} of ${checks} overfitting checks passed.</b> ${
       passes === checks && checks >= 4 ? 'The best combination looks robust on this data — in the past only: test it on demo before real money.' : passes >= Math.ceil(checks / 2) ? 'Mixed: treat the improvement as uncertain.' : 'The in-sample improvement is likely luck or curve-fitting: keep the current settings or widen the test.'
     } Optimised numbers are in-sample; the out-of-sample and walk-forward numbers are closer to what trading it would have given, and nothing here promises profit.</div>`;
     const decide = `<div class="po-ctl po-decide"><b>Best combination:</b> ${vals(best)}<button type="button" class="po-btn po-go" data-po="apply" data-i="${res.rows.indexOf(best)}" title="Write these values into the strategy's settings (its window, the chart, scanners, alerts and Report use them)">✓ Accept</button><button type="button" class="po-btn po-no" data-po="reject" title="Keep the current settings and clear these results">✗ Reject</button><button type="button" class="po-btn" data-po="again" title="Search again with a new seed, the ranges re-centred on this best combination">↻ Optimise again</button></div>`;
-    return `${head}${verdict}${decide}${undo.length ? `<div class="po-ok">${esc(undoWhat)} <button type="button" class="po-btn po-sm" data-po="undo">↶ Undo</button></div>` : ''}<div class="po-cards">${cards}</div>${simView()}${note ? `<div class="po-ok">${esc(note)}</div>` : ''}${table(ranked, cur)}${heatmap()}`;
+    return `${head}${auto}${verdict}${decide}${undo.length ? `<div class="po-ok">${esc(undoWhat)} <button type="button" class="po-btn po-sm" data-po="undo">↶ Undo</button></div>` : ''}<div class="po-cards">${cards}</div>${simView()}${note ? `<div class="po-ok">${esc(note)}</div>` : ''}${table(ranked, cur)}${heatmap()}`;
   };
 
   const render = () => {
@@ -727,10 +732,10 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
       const t0 = performance.now();
       const onStep = (s: JobStep) => {
         pctDone = 0.25 + 0.75 * (s.done / Math.max(1, s.total));
-        progress =
-          s.phase === 'checks'
+        progress = autoTag +
+          (s.phase === 'checks'
             ? 'Overfitting checks (deflated Sharpe, Reality Check bootstrap, walk-forward)…'
-            : `Backtested ${s.done} of ${s.total} combinations · best in-sample ${Number.isFinite(s.best) ? s.best.toFixed(3) : '— (none with enough trades yet)'} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
+            : `Backtested ${s.done} of ${s.total} combinations · best in-sample ${Number.isFinite(s.best) ? s.best.toFixed(3) : '— (none with enough trades yet)'} · ${((performance.now() - t0) / 1000).toFixed(0)} s`);
         render();
       };
       let worker = true;
@@ -754,6 +759,55 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
     }
     busy = false;
     stop = undefined;
+    render();
+  };
+
+  /**
+   * 🤖 Auto: the optimizer drives itself. It ticks every input (numbers get their automatic range), searches with the
+   * reinforcement-learning policy, then re-centres the ranges on the best combination and searches again with a new
+   * seed, round after round, until a round no longer improves the robust (plateau) in-sample score or 3 rounds are
+   * done. Every round keeps the out-of-sample period untouched, so the final checks stay honest. Nothing is applied:
+   * Accept / Reject stay with you.
+   */
+  const autoRun = async () => {
+    const st = strat();
+    if (!st || busy) return;
+    const inputs = strategyOptInputs(st.id);
+    if (!inputs.length) return;
+    const was = { method: S.method, budget: S.budget, pick: S.pick };
+    for (const i of inputs) S.vary[i.key] = { ...(S.vary[i.key] ?? {}), on: true };
+    S.method = 'rl';
+    S.pick = 'plateau';
+    autoLog = [];
+    let prev = -Infinity;
+    const ROUNDS = 3;
+    for (let r = 1; r <= ROUNDS; r++) {
+      const space = inputs.reduce((n, i) => n * inputAxisValues(i, S.vary[i.key]).length, 1);
+      S.budget = Math.max(40, Math.min(r === 1 ? 300 : 160, space + 1));
+      autoTag = `🤖 Auto round ${r} of ${ROUNDS} · `;
+      await run();
+      if (!out) break; // stopped or failed: the message is already shown
+      const best = rankBy(out.res, out.pick)[0];
+      const score = best ? plateauScore(out.res, best) : -Infinity;
+      autoLog.push(`Round ${r}: ${out.res.tested} tried · robust score ${Number.isFinite(score) ? score.toFixed(3) : '—'}${best ? ` · out-of-sample ${best.oos.sumR.toFixed(1)}R over ${best.oos.n} trades` : ''}`);
+      if (!best) {
+        autoLog.push(`No combination reached ${S.minTrades} in-sample trades: try a lower timeframe, longer dates or more symbols.`);
+        break;
+      }
+      if (r === ROUNDS) break;
+      if (r > 1 && !(score > prev + Math.max(1e-3, Math.abs(prev) * 0.01))) {
+        autoLog.push('Stopped: the last round did not improve the robust score (converged).');
+        break;
+      }
+      prev = Math.max(prev, score);
+      recentre(best);
+      seed++;
+    }
+    autoTag = '';
+    S.method = was.method;
+    S.budget = was.budget;
+    S.pick = was.pick;
+    save();
     render();
   };
 
@@ -847,7 +901,10 @@ export function mountParamOptimizer(ctx: { app: OrderflowApp }): void {
       save();
       return render();
     }
-    if (act === 'run') void run();
+    if (act === 'run') {
+      autoLog = [];
+      void run();
+    } else if (act === 'auto') void autoRun();
     else if (act === 'stop') stop?.();
     else if (act === 'view') {
       view = (el.dataset.v as typeof view) ?? 'both';

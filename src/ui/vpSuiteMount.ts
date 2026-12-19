@@ -23,6 +23,7 @@
  *
  * Usage (main.ts, after mountPrintPro): mountVpSuite({ app, chart });
  */
+import { type FootprintAggregator, sameSeries } from '../core/footprint';
 import type { OrderflowApp } from '../app';
 import { localTime } from '../core/session';
 import type { FootprintBar, Trade } from '../core/types';
@@ -272,7 +273,7 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   };
 
   // ── Aggressive orders → bubbles (from every print, live and history replay) ──
-  let fp: unknown;
+  let fp: FootprintAggregator | undefined;
   let agg = new OrderAggregator(S.windowMs);
   let sizes = new OrderSizes(20_000);
   type Big = AggOrder & { det: boolean; auto: boolean };
@@ -301,7 +302,10 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const sync = () => {
     const now = app.fp ? app.tradeFp : undefined;
     if (now === fp) return;
+    // Older history pages swap in a new aggregator holding the same bars: keep what was measured.
+    const same = sameSeries(fp, now);
     fp = now;
+    if (same) return;
     reset();
   };
   const take = (o?: AggOrder) => {
@@ -339,11 +343,12 @@ export function mountVpSuite(ctx: { app: OrderflowApp; chart: ChartView }): { de
     if (!S.enabled || dead) return;
     try {
       sync();
-      const bar = app.tradeFp?.last;
-      if (!bar) return;
-      take(agg.add(t, bar.start));
-      const pb = pull.get(bar.start);
-      if (!pb) pull.set(bar.start, { hi: t.price, lo: t.price, afterHi: 0, afterLo: 0 });
+      // The print's own bar (not fp.last: during a history replay older prints fill older bars).
+      const start = app.tradeFp?.barStartOf(t.ts);
+      if (start === undefined) return;
+      take(agg.add(t, start));
+      const pb = pull.get(start);
+      if (!pb) pull.set(start, { hi: t.price, lo: t.price, afterHi: 0, afterLo: 0 });
       else {
         if (t.price > pb.hi) (pb.hi = t.price), (pb.afterHi = 0);
         else pb.afterHi += t.size;

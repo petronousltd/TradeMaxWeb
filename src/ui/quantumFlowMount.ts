@@ -13,7 +13,7 @@
  */
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
-import type { FootprintAggregator } from '../core/footprint';
+import { type FootprintAggregator, sameSeries } from '../core/footprint';
 import type { BookSnapshot, Trade } from '../core/types';
 import { BookPressure, QfBar, QfBarBuilder, qfDerive, QfDerived, VacuumMeter } from '../indicators/quantumFlow';
 import { candleExpansion } from '../indicators/expansion';
@@ -113,7 +113,10 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
   const sync = () => {
     const now = app.fp ? app.tradeFp : undefined;
     if (now === fp) return;
+    // Older history pages swap in a new aggregator holding the same bars: keep what was measured.
+    const same = sameSeries(fp, now);
     fp = now;
+    if (same) return;
     reset();
     app.dirty = true;
   };
@@ -185,11 +188,14 @@ export function mountQuantumFlow(ctx: { app: OrderflowApp; chart: ChartView }): 
     origTrade(t);
     try {
       sync();
-      const bar = fp?.last;
-      if (!bar) return;
-      if (!cur || cur.start !== bar.start) {
-        if (cur && bar.start > cur.start) closeBar();
-        cur = new QfBarBuilder(bar.start);
+      // The print's own bar: during a history replay the bars already reach the present (fp.last is the newest bar),
+      // so taking fp.last put every replayed print into one bar and the lanes never had a closed bar to draw.
+      const start = fp?.barStartOf(t.ts);
+      if (start === undefined) return;
+      if (cur && start < cur.start) return; // a late print for an already-closed bar
+      if (!cur || cur.start !== start) {
+        if (cur) closeBar();
+        cur = new QfBarBuilder(start);
       }
       cur.add(t);
     } catch (e) {

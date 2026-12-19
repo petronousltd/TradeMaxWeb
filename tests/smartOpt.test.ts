@@ -149,6 +149,26 @@ describe('search', () => {
     expect(med(seeds.map((s) => run('gp', s)))).toBeLessThanOrEqual(med(seeds.map((s) => run('random', s))));
   });
 
+  it('the reinforcement-learning policy learns its way to the peak and never repeats a combination', () => {
+    const res = smartSearch(AX, synth, opts('rl', 80));
+    expect(res.tested).toBe(80);
+    expect(new Set(res.rows.map((r) => JSON.stringify(r.values))).size).toBe(80);
+    expect(res.rows.filter((r) => r.via === 'policy').length).toBe(79);
+    const best = rankTrials(res)[0];
+    expect(Math.abs(Number(best.values[0]) - 12)).toBeLessThanOrEqual(3);
+    expect(Math.abs(Number(best.values[1]) - 2)).toBeLessThanOrEqual(0.6);
+    // It learns: the later half of its tries scores better on average than the first half.
+    const fin = res.rows.slice(1).map((r) => r.y).map((y) => (Number.isFinite(y) ? y : -1));
+    const mean = (xs: number[]) => xs.reduce((x, v) => x + v, 0) / xs.length;
+    expect(mean(fin.slice(40))).toBeGreaterThan(mean(fin.slice(0, 40)));
+    // and it beats random search with the same budget (median over seeds).
+    const gap = (v: unknown[]) => edge(12, 2) - edge(Number(v[0]), Number(v[1]));
+    const run = (m: SearchMethod, seed: number) => gap(rankTrials(smartSearch(AX, synth, { ...opts(m, 40), seed }))[0].values);
+    const med = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const seeds = [1, 2, 3, 4, 5];
+    expect(med(seeds.map((x) => run('rl', x)))).toBeLessThanOrEqual(med(seeds.map((x) => run('random', x))));
+  });
+
   it('splits in-sample / out-of-sample at the split and tries the current settings first', () => {
     const res = smartSearch(AX, synth, opts('random', 10));
     expect(res.splitAt).toBe(0.7 * 300 * DAY);

@@ -50,6 +50,18 @@ export function parseBarSpec(v: string): BarSpec | undefined {
  * Builds footprint (cluster) bars from a trade stream — time bars, or non-time bars when a BarSpec is given.
  * Every trade is bucketed into a price row and credited to the bid or ask side by aggressor.
  */
+/**
+ * The app replaced its aggregator but the chart is the same series: older history was prepended or gaps filled (the
+ * newest bar object is carried over). A new symbol, feed or timeframe builds fresh bars, so this is false then.
+ * Per-trade consumers keep what they measured instead of starting over on every history page.
+ */
+export function sameSeries(prev: FootprintAggregator | undefined, next: FootprintAggregator | undefined): boolean {
+  const last = prev?.last;
+  if (!prev || !next || !last || prev.timeframeMs !== next.timeframeMs || prev.grid.rowSize !== next.grid.rowSize) return false;
+  for (let i = next.bars.length - 1; i >= 0 && i >= next.bars.length - 50; i--) if (next.bars[i] === last) return true;
+  return false;
+}
+
 export class FootprintAggregator {
   readonly bars: FootprintBar[] = [];
   /** Non-time bars: running threshold measure of the forming bar, and the calibration state for size 0. */
@@ -76,6 +88,19 @@ export class FootprintAggregator {
 
   get last(): FootprintBar | undefined {
     return this.bars[this.bars.length - 1];
+  }
+
+  /**
+   * Start of the bar a print at `ts` belongs to. Time bars: its time bucket — also during a history replay, where the
+   * bars already reach the present and older prints fill older bars (`last` is then the newest bar, not the print's).
+   * Range / tick / volume bars: the last bar. Undefined before the first bar.
+   */
+  barStartOf(ts: number): number | undefined {
+    const last = this.last;
+    if (!last) return undefined;
+    if (this.spec) return last.start;
+    const s = tfBucketStart(ts, this.timeframeMs);
+    return s < last.start ? s : last.start;
   }
 
   private push(bar: FootprintBar): void {

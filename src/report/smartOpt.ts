@@ -19,8 +19,9 @@ import { normCdf } from './metrics';
 import { normInv, statsOf } from './optimizer';
 import { combos, rankValue, type ParamAxis, type ParamRank, type ParamResult, type ParamRow } from './paramOpt';
 
-export type SearchMethod = 'grid' | 'random' | 'gp' | 'rf';
+export type SearchMethod = 'grid' | 'random' | 'gp' | 'rf' | 'rl';
 export const SEARCH_METHODS: Array<[SearchMethod, string, string]> = [
+  ['rl', 'Reinforcement learning (self-learning policy)', 'Learns by itself: a policy over every input’s values is sampled, each backtest is its reward, and the policy moves towards what scored best (cross-entropy policy search) while it keeps exploring'],
   ['gp', 'Bayesian (Gaussian process)', 'Statistical model: a Gaussian process fitted to the scores so far picks the combination with the highest expected improvement'],
   ['rf', 'ML: random forest surrogate', 'Machine-learning model: a forest of regression trees predicts the score; the spread between trees is its uncertainty'],
   ['random', 'Random search', 'Combinations drawn at random from the ranges'],
@@ -309,7 +310,7 @@ export interface Trial extends ParamRow {
   /** The in-sample score the search maximised (−Infinity below the minimum trade count). */
   y: number;
   /** How it was chosen. */
-  via: 'current' | 'grid' | 'random' | 'model';
+  via: 'current' | 'grid' | 'random' | 'model' | 'policy';
   /** Order tried (0 = first). */
   order: number;
   /** Sum of R before costs over the whole period (the rows' stats are after costs). */
@@ -393,7 +394,65 @@ export function* smartSearchSteps(
   run(o.current.slice(), 'current');
   yield { done: 1, total: budget, best: bestY };
 
-  if (o.method === 'grid') {
+  if (o.method === 'rl') {
+    // Reinforcement learning, cross-entropy policy search: a policy (one probability per value of each input) is
+    // sampled in batches; every backtest is a reward (the in-sample score; under the trade minimum = a penalty). After
+    // each batch the policy moves towards the values of the best-rewarded tries (the elite), a little probability
+    // leaks to neighbouring values (a good region usually continues) and a floor keeps exploring.
+    const P = axes.map((ax) => ax.values.map(() => 1 / Math.max(1, ax.values.length)));
+    const cur = indexOf(axes, o.current);
+    // Start leaning a little towards the current settings (they are a sensible prior, not the answer).
+    P.forEach((p, a) => {
+      if (cur[a] >= 0 && p.length > 1) {
+        for (let j = 0; j < p.length; j++) p[j] = j === cur[a] ? 0.25 + 0.75 / p.length : (0.75 / p.length);
+      }
+    });
+    const draw = (p: number[]) => {
+      let u = rnd();
+      for (let j = 0; j < p.length; j++) if ((u -= p[j]) <= 0) return j;
+      return p.length - 1;
+    };
+    const batch = Math.max(4, Math.min(16, Math.round(budget / 8)));
+    const lr = 0.35;
+    while (rows.length < budget) {
+      for (let k = 0; k < batch && rows.length < budget; k++) {
+        let c: unknown[] | undefined;
+        for (let tries = 0; tries < 40 && !c; tries++) {
+          const x = axes.map((ax, a) => ax.values[draw(P[a])]);
+          if (!seen.has(keyOf(x))) c = x;
+        }
+        c ??= randomUnseen();
+        if (!c) break;
+        run(c, 'policy');
+        yield { done: rows.length, total: budget, best: bestY };
+      }
+      if (rows.length >= space) break;
+      // Policy update from the elite (top quarter of every try so far, at least 2).
+      const y = targets(rows);
+      const order = rows.map((_, i) => i).sort((p, q) => y[q] - y[p]);
+      const elite = order.slice(0, Math.max(2, Math.ceil(rows.length * 0.25)));
+      axes.forEach((ax, a) => {
+        const n = ax.values.length;
+        if (n < 2) return;
+        const freq = new Array<number>(n).fill(0);
+        for (const i of elite) {
+          const j = indexOf(axes, rows[i].values)[a];
+          if (j < 0) continue;
+          freq[j] += 0.7;
+          if (j > 0) freq[j - 1] += 0.15;
+          if (j < n - 1) freq[j + 1] += 0.15;
+        }
+        const tot = freq.reduce((x, v) => x + v, 0) || 1;
+        const floor = 0.05 / n;
+        let sum = 0;
+        for (let j = 0; j < n; j++) {
+          P[a][j] = Math.max(floor, (1 - lr) * P[a][j] + (lr * freq[j]) / tot);
+          sum += P[a][j];
+        }
+        for (let j = 0; j < n; j++) P[a][j] /= sum;
+      });
+    }
+  } else if (o.method === 'grid') {
     const { list } = combos(axes, budget, o.current, o.seed ?? 7);
     for (const c of list) {
       if (rows.length >= budget) break;
