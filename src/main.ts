@@ -964,6 +964,7 @@ lazyMount(() => import('./ui/verifiedStrategiesMount'), (m) => m.mountVerifiedSt
 // Trade → Forex / Crypto / Gold / Stocks / Indices / Synthetics / Commodities & Metals: setups that passed the 70 % study on each class's real data.
 lazyMount(() => import('./ui/quantCategoriesMount'), (m) => m.mountQuantCategories({ app, setups: setupsHandle }));
 lazyMount(() => import('./ui/liveStrategyMount'), (m) => m.mountLiveStrategy({ app }));
+lazyMount(() => import('./ui/creamerMount'), (m) => m.mountCreamer({ app, chart }));
 // Development-only handle for driving the app from the console (stripped from production builds).
 if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app, chart, indicators: indicatorsHandle, drawings: drawingHandle.tools };
 

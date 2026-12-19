@@ -201,7 +201,7 @@ const CATEGORIES: Category[] = [
     sections: [
       {
         title: 'Order-flow & auction models',
-        from: [{ menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
+        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
       { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },

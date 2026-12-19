@@ -116,6 +116,20 @@ export interface StrategyEvent {
   };
 }
 
+/** A step of the process, with its price, for drawing on the chart (closed bars only, never repainted). */
+export interface CreamerMark {
+  /** Bar open (ms) of the bar that produced it; exits: the fill time. */
+  ts: number;
+  kind: 'armed' | 'absorb' | 'shift' | 'entry' | 'exit' | 'invalid' | 'retest-fail';
+  side: 'long' | 'short';
+  price: number;
+  stop?: number;
+  target?: number;
+  /** Exits: R multiple and how it closed. */
+  r?: number;
+  how?: string;
+}
+
 interface TradeCtx {
   entryIdx: number;
   /** Value-area boundary to reclaim (VAL for longs, VAH for shorts). */
@@ -132,6 +146,8 @@ export class CreamerEngine {
   phase: Phase = 'idle';
   prevVA?: { poc: number; vah: number; val: number };
   bias: Bias = 'both';
+  /** Every step of the process so far (newest last, capped), for the chart. */
+  readonly marks: CreamerMark[] = [];
 
   private readonly highs: number[] = [];
   private readonly lows: number[] = [];
@@ -207,6 +223,8 @@ export class CreamerEngine {
 
     this.updateSession(bar);
     this.updatePivots(idx);
+    // A Bias changed in the Strategy tab / chart settings applies from the next bar (not only at a new session).
+    this.bias = this.computeBias();
 
     if (this.broker.position) {
       this.manageTrade(bar, idx);
@@ -334,6 +352,7 @@ export class CreamerEngine {
     // Close beyond 0.886 kills the leg (Creamer: "I'm not taking the trade").
     if (s * (bar.close - leg.deep) < 0) {
       leg.invalidated = true;
+      this.mark({ ts: bar.start, kind: 'invalid', side: longSide ? 'long' : 'short', price: leg.deep });
       this.emit('warn', `Close beyond ${this.cfg.fibDeep} (${round(leg.deep)}) — leg invalidated`);
       return this.resetSetup();
     }
@@ -350,6 +369,7 @@ export class CreamerEngine {
         this.phase = 'armed';
         this.phaseIdx = idx;
         this.absorptionSeen = false;
+        this.mark({ ts: bar.start, kind: 'armed', side: longSide ? 'long' : 'short', price: extreme });
         this.emit('signal', `${longSide ? 'Discount' : 'Premium'} zone reached — armed, waiting for absorption`);
         this.checkAbsorption(bar, idx, longSide);
         return;
@@ -368,9 +388,11 @@ export class CreamerEngine {
           this.phase = 'armed';
           this.phaseIdx = idx;
           this.absorptionSeen = false;
+          this.mark({ ts: bar.start, kind: 'retest-fail', side: longSide ? 'long' : 'short', price: probe });
           this.emit('warn', 'Second test broke the first failure — back to armed');
           return;
         }
+        if (bar.approx) return; // the second test needs real prints
         const flipped = s * (bar.close - bar.open) > 0;
         const tested = longSide ? bar.minDelta < 0 : bar.maxDelta > 0;
         if (flipped && tested) return this.enter(bar, idx, longSide);
@@ -381,6 +403,8 @@ export class CreamerEngine {
   }
 
   private checkAbsorption(bar: FootprintBar, idx: number, longSide: boolean): void {
+    // A candle from history backfill has an estimated per-price split and delta: it cannot confirm absorption.
+    if (bar.approx) return;
     const abs = footprintAbsorption(bar, this.grid, this.cfg.absorption);
     const wanted = longSide ? 'sell-absorption' : 'buy-absorption';
     const dominance = this.dominanceShift(bar, longSide);
@@ -388,24 +412,27 @@ export class CreamerEngine {
     if (abs?.kind === wanted) {
       this.fail1 = longSide ? bar.low : bar.high;
       this.absorptionSeen = true;
+      this.mark({ ts: bar.start, kind: 'absorb', side: longSide ? 'long' : 'short', price: this.fail1 });
       this.emit('signal', `Absorption at ${longSide ? 'low' : 'high'} ${this.fail1} (score ${abs.score.toFixed(2)})`);
-      if (dominance) this.toShifted(idx);
+      if (dominance) this.toShifted(bar, idx, longSide);
       return;
     }
-    if (this.absorptionSeen && dominance && (longSide ? bar.low >= this.fail1 : bar.high <= this.fail1)) this.toShifted(idx);
+    if (this.absorptionSeen && dominance && (longSide ? bar.low >= this.fail1 : bar.high <= this.fail1)) this.toShifted(bar, idx, longSide);
   }
 
   /** Bar closes in the trade direction with net aggression and/or imbalances on that side. */
   private dominanceShift(bar: FootprintBar, longSide: boolean): boolean {
     const s = longSide ? 1 : -1;
+    if (bar.approx) return false; // estimated delta / imbalances
     if (s * (bar.close - bar.open) <= 0 || s * bar.delta <= 0) return false;
     const imbs = findImbalances(bar, this.cfg.imbalance).filter((i) => i.side === (longSide ? 'buy' : 'sell'));
     return imbs.length > 0 || Math.abs(bar.delta) / Math.max(bar.volume, 1e-9) >= 0.15;
   }
 
-  private toShifted(idx: number): void {
+  private toShifted(bar: FootprintBar, idx: number, longSide: boolean): void {
     this.phase = 'shifted';
     this.phaseIdx = idx;
+    this.mark({ ts: bar.start, kind: 'shift', side: longSide ? 'long' : 'short', price: bar.close });
     this.emit('signal', 'Dominance shifted — waiting for a second test that fails');
   }
 
@@ -447,6 +474,7 @@ export class CreamerEngine {
       checkpointDone: false,
       t1Hit: false,
     };
+    this.mark({ ts: bar.start, kind: 'entry', side: longSide ? 'long' : 'short', price: bar.close, stop, target });
     const rr = Math.abs(target - bar.close) / Math.abs(bar.close - stop);
     this.emit('trade', `ENTRY ${longSide ? 'LONG' : 'SHORT'} ${qty} @ ~${bar.close}, stop ${round(stop)}, target ${round(target)} (~${rr.toFixed(1)}R)`);
   }
@@ -527,6 +555,7 @@ export class CreamerEngine {
     const total = this.exitPnl;
     this.exitPnl = 0;
     this.risk.onExit(total);
+    this.mark({ ts: f.ts, kind: 'exit', side: f.side, price: f.price, r: f.r, how: f.reason ? `${f.kind}: ${f.reason}` : f.kind });
     this.emit('trade', `EXIT (${f.kind}${f.reason ? `: ${f.reason}` : ''}) @ ${round(f.price)}  ${f.r!.toFixed(2)}R  ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`);
     const lock = this.risk.blocked();
     if (lock) this.emit('warn', `Trading locked: ${lock}`);
@@ -539,6 +568,17 @@ export class CreamerEngine {
     if (why && this.phase !== 'idle') this.emit('info', why);
     if (this.phase !== 'in-trade') this.phase = 'idle';
     this.absorptionSeen = false;
+  }
+
+  /** The first failure (absorption extreme) the second test must hold, while a setup is building. */
+  get firstFailure(): number | undefined {
+    return (this.phase === 'armed' && this.absorptionSeen) || this.phase === 'shifted' ? this.fail1 : undefined;
+  }
+
+  private mark(m: CreamerMark): void {
+    if (this.quiet) return;
+    this.marks.push(m);
+    if (this.marks.length > 600) this.marks.splice(0, this.marks.length - 600);
   }
 
   private emit(level: StrategyEvent['level'], text: string): void {
