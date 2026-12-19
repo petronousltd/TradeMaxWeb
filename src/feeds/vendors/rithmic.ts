@@ -282,6 +282,21 @@ interface RithmicSettings {
 /** History windows: 1-minute candles for the last days, real trades for the last hours. */
 export const RITHMIC_HISTORY = { candleDays: 3, tickHours: 2, maxTicks: 400_000, maxPages: 80, deadlineMs: 30_000 };
 
+/**
+ * Rithmic keeps one session per login: a second login (another chart, panel or scanner on this page opening its own
+ * RithmicFeed, or the Test button) logs the first one out ("logged in from elsewhere"). So one RithmicFeed per page
+ * holds the session. The chart's feed (primary) takes it over; any other feed is refused without logging in.
+ */
+let sessionOwner: RithmicFeed | undefined;
+
+/** True while a RithmicFeed on this page holds the Rithmic session. */
+export function rithmicSessionBusy(): boolean {
+  return sessionOwner !== undefined;
+}
+
+export const RITHMIC_ONE_SESSION =
+  'Rithmic: one session per login — the chart is already connected to Rithmic, so this panel does not log in a second time (that would log the chart out). Use another feed here, or a second Rithmic login.';
+
 export class RithmicFeed extends VendorFeed {
   private ticker?: VendorConn;
   private hist?: VendorConn;
@@ -309,8 +324,25 @@ export class RithmicFeed extends VendorFeed {
   private candlesDone = false;
   private ticksDone = false;
 
-  constructor(symbol: string, rowSizeHint: number, transport: VendorTransport | undefined, private readonly opts: { now?: () => number; history?: Partial<typeof RITHMIC_HISTORY> } = {}) {
+  constructor(
+    symbol: string,
+    rowSizeHint: number,
+    transport: VendorTransport | undefined,
+    private readonly opts: { now?: () => number; history?: Partial<typeof RITHMIC_HISTORY>; primary?: boolean } = {},
+  ) {
     super('Rithmic', 'rithmic', symbol, rowSizeHint, transport);
+    // Rithmic counts logins: reconnect calmly after a dropped connection (5 s, 10 s, 20 s, then every 30 s).
+    this.retryBaseMs = 5000;
+  }
+
+  /** The chart's own feed: takes the Rithmic session over from a panel's feed. */
+  get primary(): boolean {
+    return this.opts.primary === true;
+  }
+
+  /** Another (primary) feed takes the session: stop here without a reconnect. */
+  private yieldSession(): void {
+    this.fatal(this.gen, 'Rithmic: the chart took over the Rithmic session (Rithmic keeps one session per login).');
   }
 
   /** Short: shown in the status line (the full setup text lives in Tools → Connections). */
@@ -327,6 +359,13 @@ export class RithmicFeed extends VendorFeed {
   }
 
   protected connect(gen: number): void {
+    if (sessionOwner && sessionOwner !== this) {
+      if (this.primary && !sessionOwner.primary) sessionOwner.yieldSession();
+      else if (!this.primary) return this.fatal(gen, RITHMIC_ONE_SESSION);
+      // A newer chart feed replaces an older one that was not stopped: the older one is stale.
+      else sessionOwner.yieldSession();
+    }
+    sessionOwner = this;
     this.reset();
     const settings = this.transport!.settings?.('rithmic') ?? Promise.resolve({} as Record<string, unknown>);
     settings.then(
@@ -382,6 +421,8 @@ export class RithmicFeed extends VendorFeed {
       onState: (st, d) => {
         if (gen !== this.gen) return;
         if (st === 'open') conn.write(rtMsg.login(INFRA.TICKER, this.cfg.systemName, this.cfg.appName, this.cfg.appVersion, this.cfg.aggregatedQuotes));
+        // Another window / tab holds this login: stop, never retry (retrying would only repeat the refusal).
+        else if (d && /already connected in another TradeMax/.test(d)) this.fatal(gen, d);
         else this.fail(gen, `Rithmic ticker connection ${st}${d ? `: ${d}` : ''}`);
       },
       onData: (d) => {
@@ -612,6 +653,7 @@ export class RithmicFeed extends VendorFeed {
     }
     this.hist?.close();
     this.hist = undefined;
+    const noHistory = this.histCandles.size === 0 && this.histTicks.length === 0;
     const firstLive = this.liveBuffer.length ? this.liveBuffer[0].ts : Infinity;
     const ticks = this.histTicks.filter((t) => t.ts < firstLive).concat(this.liveBuffer);
     ticks.sort((a, b) => a.ts - b.ts);
@@ -620,14 +662,29 @@ export class RithmicFeed extends VendorFeed {
     this.histTicks = [];
     this.liveBuffer = [];
     this.history(gen, candles, 60_000, 'open', ticks);
+    // An empty replay is not an error, but say so: otherwise the chart just waits with no reason given.
+    if (noHistory)
+      this.emitStatus(
+        'live',
+        `Rithmic · ${this.sym?.symbol} — Rithmic sent no history for this contract (the Rithmic Test system has little or none; outside trading hours nothing new arrives). Candles start with the next live trade.`,
+      );
   }
 
   protected disconnect(): void {
+    if (sessionOwner === this) sessionOwner = undefined;
     clearInterval(this.beat);
     clearInterval(this.histBeat);
     clearTimeout(this.histTimer);
     clearTimeout(this.bookTimer);
     this.bookTimer = undefined;
+    // Unsubscribe market data before logging out (clean session end, as Rithmic expects).
+    if (this.ticker && this.sym) {
+      try {
+        this.ticker.write(rtMsg.marketData(this.sym.symbol, this.sym.exchange, false));
+      } catch {
+        /* closing anyway */
+      }
+    }
     for (const c of [this.ticker, this.hist]) {
       try {
         c?.write(rtMsg.logout());
@@ -668,6 +725,8 @@ export function listRithmicSystems(transport: VendorTransport, timeoutMs = 10_00
 }
 
 export function testRithmic(transport: VendorTransport, timeoutMs = 12_000): Promise<string> {
+  // Testing logs in: with the chart connected, that second login would log the chart out.
+  if (sessionOwner) return Promise.resolve('TradeMax is connected to Rithmic now — press Disconnect first, then Test (Rithmic keeps one session per login; a test login would log the chart out).');
   return new Promise((resolve) => {
     let done = false;
     let conn: VendorConn | undefined;

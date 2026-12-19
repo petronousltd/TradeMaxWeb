@@ -193,6 +193,86 @@ export interface PersonalDeps {
   userData: string;
   /** This user's documents folder (recordings). */
   documents: string;
+  /** The shared modules' ipc (for channels this user's modules pass on). */
+  shared?: IpcMainShim;
+  /** A user's own Rithmic login replaces the shared one (every workspace but the admin's). */
+  ownRithmic?: boolean;
+}
+
+/** A user-saved Rithmic gateway: only Rithmic's own wss:// hosts (the server must not open sockets anywhere else). */
+export function rithmicGatewayAllowed(url: unknown): boolean {
+  try {
+    const u = new URL(String(url ?? ''));
+    return u.protocol === 'wss:' && /(^|\.)rithmic\.com$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * This user's OWN Rithmic login (web). Rithmic and the exchanges license market data per person, so a user's charts
+ * never log in with the admin's Rithmic account: Rithmic settings, saves and connections use this user's own
+ * encrypted store; every other data vendor is passed on to the shared modules unchanged.
+ */
+function registerOwnRithmic(ipc: IpcMainShim, shared: IpcMainShim, req: NodeRequire, userData: string, safe: SafeStorageShim): { stop(): void } {
+  const owner = new Map<string, WebSender>();
+  const net = req('./vendorNet.cjs').createVendorNet({
+    file: path.join(userData, 'vendor-connections.json'),
+    safeStorage: safe,
+    send: (ch: string, payload: { id?: unknown }) => {
+      const o = payload && owner.get(String(payload.id));
+      if (o && !o.isDestroyed()) o.send(ch, payload);
+    },
+    reservedPorts: () => [Number(process.env.PORT) || 8080],
+  });
+  const handle = (ch: string, e: unknown, ...a: unknown[]) => shared.handlers.get(ch)?.(e, ...a);
+  const emit = (ch: string, e: unknown, ...a: unknown[]) => {
+    for (const fn of shared.listeners.get(ch) ?? []) fn(e, ...a);
+  };
+  const senderOf = (e: unknown) => (e as { sender: WebSender }).sender;
+  ipc.handle('vendor-config-get', async (e) => {
+    const base = ((await handle('vendor-config-get', e)) ?? {}) as Record<string, unknown>;
+    return { ...base, rithmic: { ...(net.view() as Record<string, Record<string, unknown>>).rithmic, ownLogin: true } };
+  });
+  ipc.handle('vendor-config-save', (e, vendor, patch) => {
+    if (String(vendor) !== 'rithmic') return handle('vendor-config-save', e, vendor, patch);
+    const p = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {};
+    if ('gateway' in p && !rithmicGatewayAllowed(p.gateway)) return { ok: false, error: 'The Rithmic gateway must be a wss://…rithmic.com address.' };
+    return net.save('rithmic', p);
+  });
+  ipc.handle('vendor-open', (e, id, vendor, channel, opts) => {
+    if (String(vendor) !== 'rithmic') return handle('vendor-open', e, id, vendor, channel, opts);
+    const key = String(id);
+    const s = senderOf(e);
+    const cur = owner.get(key);
+    if (cur && cur !== s && !cur.isDestroyed()) return { error: 'This connection id belongs to another window.' };
+    owner.set(key, s);
+    s.once('destroyed', () => {
+      if (owner.get(key) === s) {
+        owner.delete(key);
+        net.close(key);
+      }
+    });
+    return net.open(key, 'rithmic', String(channel), {});
+  });
+  ipc.on('vendor-write', (e, id, data) => {
+    const o = owner.get(String(id));
+    if (!o) return emit('vendor-write', e, id, data);
+    if (o === senderOf(e)) net.write(String(id), typeof data === 'string' ? data : data instanceof Uint8Array ? data : undefined);
+  });
+  ipc.on('vendor-close', (e, id) => {
+    const o = owner.get(String(id));
+    if (!o) return emit('vendor-close', e, id);
+    if (o !== senderOf(e) && !o.isDestroyed()) return;
+    owner.delete(String(id));
+    net.close(String(id));
+  });
+  return {
+    stop() {
+      for (const k of owner.keys()) net.close(k);
+      owner.clear();
+    },
+  };
 }
 
 /** One user's own modules: saved templates and recordings. */
@@ -237,10 +317,12 @@ export function registerPersonalModules(d: PersonalDeps): { stop(): void } {
     return rec.remove(id);
   });
   ipc.handle('rec-reveal', () => false);
+  const ownRithmic = d.ownRithmic && d.shared ? registerOwnRithmic(ipc, d.shared, req, userData, d.safe) : undefined;
 
   return {
     stop() {
       for (const r of recBySender.values()) void Promise.resolve(r.close()).catch(() => undefined);
+      ownRithmic?.stop();
     },
   };
 }

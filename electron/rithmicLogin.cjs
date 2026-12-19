@@ -87,4 +87,24 @@ function fillRithmicLogin(buf, creds) {
   return Buffer.concat(parts);
 }
 
-module.exports = { fillRithmicLogin };
+const F_INFRA_TYPE = 153621;
+
+/** infra_type of a RequestLogin (1 ticker, 2 order, 3 history), or undefined for any other message. */
+function rithmicLoginInfra(buf) {
+  let fields;
+  try {
+    fields = scan(buf);
+  } catch {
+    return undefined;
+  }
+  const tid = fields.find((f) => f.no === F_TEMPLATE_ID && f.wt === 0);
+  if (!tid || readVarint(buf, tid.vs)[0] !== TEMPLATE_LOGIN) return undefined;
+  const inf = fields.find((f) => f.no === F_INFRA_TYPE && f.wt === 0);
+  return inf ? readVarint(buf, inf.vs)[0] : 0;
+}
+
+/** Shown when a second window / tab tries the same Rithmic login (the renderer stops on it, no retry). */
+const RITHMIC_IN_USE =
+  'Rithmic: this login is already connected in another TradeMax window or tab — Rithmic keeps one session per login, so this one does not log in (it would log the other out). Disconnect there, or close it, then press Connect here.';
+
+module.exports = { fillRithmicLogin, rithmicLoginInfra, RITHMIC_IN_USE };

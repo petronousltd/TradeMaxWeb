@@ -104,7 +104,7 @@ const hasAll = (c: Vals, names: string[]) => names.every((n) => c[hasKey(n)] ===
 // ── Field definitions (labels / placeholders match the vendors' own wording) ──
 
 const RITHMIC_FIELDS: FieldDef[] = [
-  { name: 'user', label: 'User ID', secret: true, hint: 'Rithmic user ID from your broker / prop-firm email — not the account number' },
+  { name: 'user', label: 'User ID', secret: true, hint: 'Your own Rithmic user ID (broker / prop-firm email), not the account number — one login per person, kept in your workspace' },
   { name: 'password', label: 'Password', secret: true },
   { name: 'systemName', label: 'System', list: RITHMIC_SYSTEMS, ph: 'Rithmic Test', hint: 'Exactly as in your Rithmic email (wrong system = login rejected)' },
   { name: 'gateway', label: 'Gateway', list: [RITHMIC_TEST_GATEWAY], ph: RITHMIC_TEST_GATEWAY, hint: 'Rithmic Test gateway works now; production gateways come with Rithmic conformance' },

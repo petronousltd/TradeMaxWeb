@@ -81,6 +81,8 @@ export interface CreateFeedOptions {
   derivAppId?: string;
   /** Synthetic demo speed (simulated seconds per real second). */
   speed?: number;
+  /** The chart's own feed (single-session vendors such as Rithmic give it the session over panels and scanners). */
+  primary?: boolean;
 }
 
 /** Symbol in the exact form the venue expects (case matters for Deriv and Bitstamp). */
@@ -221,7 +223,7 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
   const keys = opts.keys ?? {};
   // ATAS-routed presets (Rithmic, CQG… via ATAS) and the native broker / data-vendor connectors.
   if (isAtasPreset(kind)) return createAtasPresetFeed(kind, rawSymbol.trim() ? symbol : 'ATAS', row);
-  if (isVendorKind(kind)) return createVendorFeed(kind, symbol, row);
+  if (isVendorKind(kind)) return createVendorFeed(kind, symbol, row, undefined, { primary: opts.primary });
   if (isVenueKind(kind)) return createVenueFeed(kind, symbol, row);
   if (isCcxtKind(kind)) return new CcxtFeed(kind, symbol, row);
   switch (kind) {

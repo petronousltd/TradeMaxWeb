@@ -22,7 +22,7 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const { connectWebSocket } = require('./wsClient.cjs');
-const { fillRithmicLogin } = require('./rithmicLogin.cjs');
+const { fillRithmicLogin, rithmicLoginInfra, RITHMIC_IN_USE } = require('./rithmicLogin.cjs');
 const tls = require('node:tls');
 const { fillFixLogon } = require('./fixLogon.cjs');
 const databento = require('./databentoLive.cjs');
@@ -847,7 +847,20 @@ function createVendorNet(opts) {
     if (c.kind === 'ws' && c.vendor === 'rithmic') {
       // Binary protobuf only; the stored user / password go into RequestLogin (template 10) and nowhere else.
       if (!d || typeof d !== 'object' || typeof d.length !== 'number' || d.length > 1_000_000) return false;
-      const out = fillRithmicLogin(Buffer.from(d), { user: secret('rithmic', 'user'), password: secret('rithmic', 'password') });
+      const buf = Buffer.from(d);
+      // One session per login and plant: a second window / tab logging in would make Rithmic log the first out
+      // ("logged in from elsewhere"), and two windows on auto-connect would keep doing it to each other.
+      const infra = rithmicLoginInfra(buf);
+      if (infra !== undefined) {
+        for (const [oid, o] of conns)
+          if (oid !== id && o.kind === 'ws' && o.vendor === 'rithmic' && !o.closed && o.rithmicInfra === infra) {
+            close(id);
+            state(id, 'error', RITHMIC_IN_USE);
+            return false;
+          }
+      }
+      const out = fillRithmicLogin(buf, { user: secret('rithmic', 'user'), password: secret('rithmic', 'password') });
+      if (out && infra !== undefined) c.rithmicInfra = infra;
       return out ? c.ws.sendBinary(out) : false;
     }
     if (c.kind === 'ws' && BROKERS[c.vendor] && typeof d === 'string' && d.length <= 1_000_000) {

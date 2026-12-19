@@ -193,7 +193,7 @@ function openWorkspace(id: string): Workspace | undefined {
     state: id ? new LayeredState(new StateStore(path.join(dir, 'state.json')), adminStore, path.join(dir, 'removed.json')) : new OwnState(adminStore),
     ipc: own,
     route: routeVia(own),
-    modules: registerPersonalModules({ ipc: own, safe, appDir: APP_DIR, userData: path.join(dir, 'userData'), documents: path.join(dir, 'documents') }),
+    modules: registerPersonalModules({ ipc: own, safe, appDir: APP_DIR, userData: path.join(dir, 'userData'), documents: path.join(dir, 'documents'), shared: ipc, ownRithmic: !!id }),
     senders: new Set(),
     workerLastSeen: 0,
     helloWorker: false,
@@ -606,8 +606,10 @@ server.on('upgrade', (req, socket, head) => {
   const w = wsOfToken(t);
   if (!w) return void socket.end('HTTP/1.1 409 Conflict\r\n\r\n'); // workspace not created yet
   const admin = adminToken(t);
-  const guard = (ch: string) => {
-    if (ADMIN_ONLY.has(ch) && !admin) return ADMIN_ONLY_REASON;
+  const guard = (ch: string, args: unknown[]) => {
+    // A user saves their OWN Rithmic login (kept in their workspace, never the shared one: see registerOwnRithmic).
+    const ownRithmicSave = ch === 'vendor-config-save' && args[0] === 'rithmic' && !!w.id;
+    if (ADMIN_ONLY.has(ch) && !admin && !ownRithmicSave) return ADMIN_ONLY_REASON;
     // The Users page rights, read at each call so a change applies at once.
     const r = admin ? undefined : refusedByRights(ch, wsRights(w));
     return r ? `Your account does not include “${RIGHTS[r]}”. Ask the admin of this TradeMax server.` : undefined;

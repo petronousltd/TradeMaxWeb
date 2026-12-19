@@ -276,7 +276,7 @@ function makeBridgeFeed(kind: string, h: BridgeHello | undefined, rawSymbol = ''
     feed = createVenueFeed(kind, h?.symbol ?? (rawSymbol || val('symbol')), row || 0) ?? new AtasBridgeFeed('ATAS', 0.25);
   } else if (isVendorKind(kind)) {
     // Native vendor connector restarted by its hello (tick size differs from the auto row): same symbol, vendor tick.
-    feed = createFeed(kind, h?.symbol ?? (rawSymbol || val('symbol')), { rowSize: row || undefined }) ?? new AtasBridgeFeed('ATAS', 0.25);
+    feed = createFeed(kind, h?.symbol ?? (rawSymbol || val('symbol')), { rowSize: row || undefined, primary: true }) ?? new AtasBridgeFeed('ATAS', 0.25);
   }
   else if (kind === 'apex') {
     // Apex: the picker symbol until the NT8 chart says otherwise (a remembered hello for the same root wins).
@@ -370,7 +370,7 @@ function makeFeedFor(kind: string, rawSymbol: string): MarketFeed | undefined {
       // Every network venue, the composites and the synthetic demo come from the shared DOM-free registry
       // (also used by scripts/feedHealth.ts). Unknown kinds fall back to the synthetic demo.
       return (
-        createFeed(kind, rawSymbol, { rowSize: rowFor(normalizeSymbol(kind, rawSymbol), kind), keys: readKeys(), speed: num('speed') }) ??
+        createFeed(kind, rawSymbol, { rowSize: rowFor(normalizeSymbol(kind, rawSymbol), kind), keys: readKeys(), speed: num('speed'), primary: true }) ??
         createFeed('synthetic', '', { speed: num('speed') })
       );
   }

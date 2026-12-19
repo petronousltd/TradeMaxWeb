@@ -133,6 +133,8 @@ class FakeRithmic implements VendorTransport {
     private readonly loginCode: string[] = ['0'],
     /** Answer RequestFrontMonthContract with "7 no data", as the Rithmic Test system does. */
     private readonly noFrontMonth = false,
+    /** Answer both history replays with "7 no data". */
+    private readonly noHistory = false,
   ) {}
   async settings() {
     return this.cfg;
@@ -172,6 +174,7 @@ class FakeRithmic implements VendorTransport {
         this.send(c, RT.ORDER_BOOK, [[RF.bookUpdateType, 'varint', 3], [RF.bookBidPrice, 'double', [21_009.75, 21_009.5]], [RF.bookBidSize, 'varint', [4, 9]], [RF.bookAskPrice, 'double', [21_010]], [RF.bookAskSize, 'varint', [6]]]);
         return;
       case RT.TIME_BARS: {
+        if (this.noHistory) return this.send(c, RT.TIME_BARS_R, [...um, [RF.rpCode, 'string', ['7', 'no data']]]);
         const from = m.int(RF.startIndex)!;
         const firstPage = from === NOW / 1000 - 3 * 86_400;
         if (firstPage)
@@ -181,6 +184,7 @@ class FakeRithmic implements VendorTransport {
         return this.send(c, RT.TIME_BARS_R, [...um, [RF.rpCode, 'string', firstPage ? ['0'] : ['7']]]);
       }
       case RT.TICK_BARS: {
+        if (this.noHistory) return this.send(c, RT.TICK_BARS_R, [...um, [RF.rpCode, 'string', ['7', 'no data']]]);
         const from = m.int(RF.startIndex)!;
         const firstPage = from === NOW / 1000 - 2 * 3600;
         // Page 2 restarts at the last second already seen: its first row repeats the last row of page 1.
@@ -261,6 +265,54 @@ describe('RithmicFeed (simulated gateway)', () => {
     feed.stop();
   });
 
+  it('says so when Rithmic sends no history, and stays live', async () => {
+    const fake = new FakeRithmic(undefined, ['0'], false, true);
+    const feed = new RithmicFeed('GC', 0.1, fake, { now: () => NOW, history: { deadlineMs: 5000, maxPages: 3 } });
+    const st: string[] = [];
+    feed.onStatus((s, d) => st.push(`${s}:${d ?? ''}`));
+    feed.start();
+    for (let i = 0; i < 40; i++) await wait(5);
+    expect(st.at(-1)).toMatch(/^live:.*Rithmic sent no history for this contract/);
+    feed.stop();
+  });
+
+  it('one Rithmic session per page: panels never log in a second time, the chart takes the session over', async () => {
+    const statuses = (feed: RithmicFeed) => {
+      const st: string[] = [];
+      feed.onStatus((s, d) => st.push(`${s}:${d ?? ''}`));
+      return st;
+    };
+    const chartFake = new FakeRithmic();
+    const chart = new RithmicFeed('NQ', 0.25, chartFake, { now: () => NOW, primary: true, history: { deadlineMs: 5000, maxPages: 3 } });
+    chart.start();
+    for (let i = 0; i < 20; i++) await wait(5);
+    const panelFake = new FakeRithmic();
+    const panel = new RithmicFeed('GC', 0.1, panelFake, { now: () => NOW });
+    const pst = statuses(panel);
+    panel.start();
+    await wait(20);
+    expect(pst.at(-1)).toMatch(/^error:Rithmic: one session per login/);
+    expect(panelFake.conns.length).toBe(0); // never connected, never logged in
+    expect(await testRithmic(new FakeRithmic())).toMatch(/press Disconnect first/);
+    expect(chartFake.conns[1].closed).toBe(false); // the chart stays connected
+    panel.stop();
+    chart.stop();
+
+    // A panel holding the session gives it to the chart.
+    const p2 = new RithmicFeed('GC', 0.1, new FakeRithmic(), { now: () => NOW });
+    const p2st = statuses(p2);
+    p2.start();
+    for (let i = 0; i < 10; i++) await wait(5);
+    const c2Fake = new FakeRithmic();
+    const c2 = new RithmicFeed('NQ', 0.25, c2Fake, { now: () => NOW, primary: true });
+    c2.start();
+    for (let i = 0; i < 10; i++) await wait(5);
+    expect(p2st.at(-1)).toMatch(/^error:Rithmic: the chart took over/);
+    expect(c2Fake.conns.length).toBeGreaterThan(0);
+    c2.stop();
+    p2.stop();
+  });
+
   it('stops with a clear message when credentials are missing, the system is unknown or the login is rejected', async () => {
     const last = async (feed: RithmicFeed) => {
       const st: string[] = [];
@@ -294,6 +346,16 @@ describe('RithmicFeed (simulated gateway)', () => {
 });
 
 // ───────────────────────────── Electron main process ─────────────────────────────
+
+describe('per-user Rithmic gateway (web server)', () => {
+  it('only Rithmic wss:// hosts', async () => {
+    const { rithmicGatewayAllowed } = await import('../server/modules');
+    expect(rithmicGatewayAllowed('wss://rituz00100.rithmic.com:443')).toBe(true);
+    expect(rithmicGatewayAllowed('wss://rprotocol.rithmic.com:443')).toBe(true);
+    for (const bad of ['ws://rituz00100.rithmic.com:443', 'wss://127.0.0.1:8080', 'wss://rithmic.com.evil.example', 'wss://evilrithmic.com', 'http://x', '', undefined])
+      expect(rithmicGatewayAllowed(bad)).toBe(false);
+  });
+});
 
 describe('Rithmic credentials in the main process', () => {
   const { fillRithmicLogin } = require('../electron/rithmicLogin.cjs');
@@ -360,6 +422,16 @@ describe('Rithmic credentials in the main process', () => {
     expect(JSON.stringify(events)).not.toContain(SECRET);
     expect(vn.open('r2', 'rithmic', 'hist').ok).toBe(true);
     expect(vn.open('r3', 'rithmic', 'l1').ok).toBe(false);
+
+    // A second window logging in to the same plant is refused here, before Rithmic sees it (it would log r1 out).
+    for (let i = 0; i < 50 && events.filter((e) => e[1].state === 'open').length < 2; i++) await wait(20);
+    expect(vn.write('r2', rtMsg.login(3, 'Rithmic Test', 'TradeMax', '1.0'))).toBe(true); // history plant: allowed
+    expect(vn.open('r4', 'rithmic', 'ws').ok).toBe(true);
+    for (let i = 0; i < 50 && events.filter((e) => e[1].state === 'open').length < 3; i++) await wait(20);
+    expect(vn.write('r4', rtMsg.login(1, 'Rithmic Test', 'TradeMax', '1.0'))).toBe(false);
+    expect(events.find((e) => e[1].id === 'r4' && e[1].state === 'error')?.[1]).toMatchObject({ detail: expect.stringMatching(/already connected in another TradeMax/) });
+    await wait(60);
+    expect(logins.filter((m) => m.int(RF.infraType) === 1)).toHaveLength(1);
     vn.closeAll();
     http.close();
   });

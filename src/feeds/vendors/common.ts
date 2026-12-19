@@ -184,6 +184,8 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
   private attempt = 0;
   /** Connection generation; async callbacks of an older connection are ignored. */
   protected gen = 0;
+  /** First reconnect delay (doubles per attempt, up to 30 s). */
+  protected retryBaseMs = 500;
 
   constructor(
     readonly name: string,
@@ -234,7 +236,7 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
     this.gen++;
     this.disconnect();
     this.bridge.setConnected(false, detail);
-    const delay = Math.min(30_000, 500 * 2 ** this.attempt++);
+    const delay = Math.min(30_000, this.retryBaseMs * 2 ** this.attempt++);
     this.emitStatus('reconnecting', `${detail} — retry in ${Math.round(delay / 1000)}s. ${this.setupHint()}`);
     clearTimeout(this.retry);
     this.retry = setTimeout(() => {

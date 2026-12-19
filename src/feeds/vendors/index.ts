@@ -124,7 +124,13 @@ export function vendorPickerSymbols(kind: string): Array<{ symbol: string; name:
   return v ? vendorPresets(v.vendor) : [];
 }
 
-export function createVendorFeed(kind: string, symbol: string, rowSizeHint: number, transport: VendorTransport | undefined = desktopVendorTransport()): MarketFeed | undefined {
+export function createVendorFeed(
+  kind: string,
+  symbol: string,
+  rowSizeHint: number,
+  transport: VendorTransport | undefined = desktopVendorTransport(),
+  opts: { primary?: boolean } = {},
+): MarketFeed | undefined {
   const v = vendorKind(kind);
   if (!v) return undefined;
   switch (v.vendor) {
@@ -137,7 +143,7 @@ export function createVendorFeed(kind: string, symbol: string, rowSizeHint: numb
     case 'dxfeed':
       return new DxFeedFeed(kind, v.label, symbol, rowSizeHint, transport);
     case 'rithmic':
-      return new RithmicFeed(symbol, rowSizeHint, transport);
+      return new RithmicFeed(symbol, rowSizeHint, transport, { primary: opts.primary });
     case 'databento':
       return new DatabentoFeed(kind, symbol, rowSizeHint, transport);
   }
@@ -148,5 +154,5 @@ export { testIb } from './ib';
 export { testIqFeed } from './iqfeed';
 export { testDxFeed } from './dxlink';
 export { testExante } from './exante';
-export { listRithmicSystems, testRithmic } from './rithmic';
+export { listRithmicSystems, rithmicSessionBusy, testRithmic } from './rithmic';
 export { testDatabento } from './databento';
