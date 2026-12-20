@@ -1,7 +1,7 @@
 // Sim trades (quick-scalp simulator): $ SL / $ TP → stop / target prices per sizing mode, tick rounding, R:R,
 // auto-close at TP / SL, prop guard and stats.
 import { describe, expect, it } from 'vitest';
-import { closeSim, defaultSimMode, simCsv, simGuard, simOnPrice, simPlan, simPnlAt, simSizeForRisk, simSpecFor, simStats, SimTrade } from '../src/exec/simTrades';
+import { closeSim, defaultSimMode, simBreakeven, simCsv, simGuard, simMove, simOnPrice, simOrderFor, simPartial, simPlan, simPnlAt, simRiskAt, simSizeForRisk, simSpecFor, simStats, simStep, simToBreakeven, SimTrade } from '../src/exec/simTrades';
 
 const tradeFrom = (over: Partial<SimTrade>): SimTrade => ({
   id: 'x',
@@ -200,5 +200,117 @@ describe('prop guard', () => {
     expect(g.floor).toBe(50_000);
     expect(g.roomDD).toBe(2000);
     expect(simGuard({ account: 0, dailyLimit: 500, maxDD: 0 }, [], 1e9, now).block).toBe(false);
+  });
+});
+
+describe('pro sim book: pending orders, dragging levels, break-even, trailing, partials', () => {
+  it('order type from the entry vs the price: a buy below is a limit, above a stop; at the price it is market', () => {
+    expect(simOrderFor('long', 17990, 18000, 0.25)).toBe('limit');
+    expect(simOrderFor('long', 18010, 18000, 0.25)).toBe('stop');
+    expect(simOrderFor('short', 18010, 18000, 0.25)).toBe('limit');
+    expect(simOrderFor('short', 17990, 18000, 0.25)).toBe('stop');
+    expect(simOrderFor('long', 18000.1, 18000, 0.25)).toBe('market');
+  });
+  it('a pending buy limit fills on a touch at its price, then runs like a market sim', () => {
+    const t = tradeFrom({ pending: true, order: 'limit', entry: 17990, stop: 17985, target: 18000, placedAt: 1000, risk: 100 });
+    const trades = [t];
+    expect(simStep(trades, 'NQZ6', 17995, 17995, 2000)).toEqual([]);
+    const ev = simStep(trades, 'NQZ6', 17989, 17989, 3000);
+    expect(ev.map((e) => e.kind)).toEqual(['fill']);
+    expect(t.pending).toBe(false);
+    expect(t.entry).toBe(17990); // a limit never fills worse than its price
+    expect(t.openedAt).toBe(3000);
+    expect(t.risk0).toBe(100);
+    expect(simOnPrice(trades, 'NQZ6', 18000, 18000, 4000)).toEqual([t]);
+    expect(t.reason).toBe('TP');
+    expect(t.pnl).toBe(200);
+    expect(t.r).toBe(2);
+  });
+  it('a buy stop fills at the worse of its price and the print, plus slippage', () => {
+    const t = tradeFrom({ pending: true, order: 'stop', entry: 18010, stop: 18005, target: 18030, slipTicks: 1 });
+    simStep([t], 'NQZ6', 18012, 18012, 2000);
+    expect(t.entry).toBe(18012.25);
+  });
+  it('dragging: a filled sim keeps its entry; the stop / target must stay on the right side of the price; risk follows the stop', () => {
+    const t = tradeFrom({});
+    expect(simMove(t, 'entry', 17000, 18001).ok).toBe(false);
+    expect(simMove(t, 'stop', 18002, 18001).ok).toBe(false);
+    expect(simMove(t, 'target', 18000.5, 18001).ok).toBe(false);
+    expect(simMove(t, 'stop', 17997.6, 18001)).toEqual({ ok: true });
+    expect(t.stop).toBe(17997.5); // snapped to the 0.25 tick
+    expect(t.risk).toBe(50);
+    expect(t.stopTag).toBe('manual');
+    expect(simMove(t, 'target', 18010, 18001).ok).toBe(true);
+    expect(t.target).toBe(18010);
+  });
+  it('dragging a pending order entry moves the whole bracket and its order type', () => {
+    const t = tradeFrom({ pending: true, order: 'limit', entry: 17990, stop: 17985, target: 18000 });
+    expect(simMove(t, 'entry', 18010, 18000).ok).toBe(true);
+    expect([t.entry, t.stop, t.target, t.order]).toEqual([18010, 18005, 18020, 'stop']);
+    expect(simMove(t, 'stop', 18011, 18000).ok).toBe(false); // above a buy's entry
+  });
+  it('break-even after fees, by hand and automatically at +R; hitting it exits as BE', () => {
+    const t = tradeFrom({ fees: 4 });
+    expect(simBreakeven(t)).toBe(18000.25); // $4 / $20 = 0.2 pt → rounded up to the tick
+    expect(simToBreakeven(t, 18000).ok).toBe(false);
+    const a = tradeFrom({ beR: 1, stop0: 17995, risk0: 100, target: 18020 });
+    const ev = simStep([a], 'NQZ6', 18005, 18005, 2000);
+    expect(ev.map((e) => e.kind)).toEqual(['be']);
+    expect(a.stop).toBe(18000);
+    expect(a.risk).toBe(0);
+    simStep([a], 'NQZ6', 17999, 17999, 3000);
+    expect(a.reason).toBe('BE');
+    expect(a.pnl).toBe(-20); // a print through the stop fills at the print (17999), as for any stop
+  });
+  it('the trailing stop follows the best price once in profit by the trail, never loosens, exits as TS', () => {
+    const t = tradeFrom({ trailTicks: 8, target: 18050 }); // 8 ticks = 2 pts
+    expect(simStep([t], 'NQZ6', 18001, 18001, 2000)).toEqual([]);
+    const ev = simStep([t], 'NQZ6', 18004, 18004, 3000);
+    expect(ev).toMatchObject([{ kind: 'trail', first: true }]);
+    expect(t.stop).toBe(18002);
+    simStep([t], 'NQZ6', 18003, 18003, 4000);
+    expect(t.stop).toBe(18002);
+    simStep([t], 'NQZ6', 18001.75, 18001.75, 5000);
+    expect(t.reason).toBe('TS');
+    expect(t.pnl).toBe(35);
+  });
+  it('partial take-profit at +R closes its share as its own sim and keeps the rest running', () => {
+    const t = tradeFrom({ size: 2, risk: 200, risk0: 200, fees: 8, partR: 1, partPct: 50, target: 18020 });
+    const trades = [t];
+    const ev = simStep(trades, 'NQZ6', 18005, 18005, 2000);
+    expect(ev.map((e) => e.kind)).toEqual(['part']);
+    expect(trades).toHaveLength(2);
+    const part = trades[1];
+    expect(part.parent).toBe('x');
+    expect(part.reason).toBe('TP1');
+    expect(part.size).toBe(1);
+    expect(part.pnl).toBe(96); // 5 pt × $20 − $4 fees
+    expect(part.r).toBeCloseTo(0.96, 9);
+    expect(t.size).toBe(1);
+    expect(t.fees).toBe(4);
+    expect(t.risk0).toBe(100);
+    expect(simStep(trades, 'NQZ6', 18006, 18006, 3000)).toEqual([]); // fires once
+  });
+  it('a manual half close splits fees and risk; stats track streaks, drawdown and the equity curve', () => {
+    const t = tradeFrom({ size: 2, fees: 8, risk: 200 });
+    const half = simPartial(t, 0.5, 18002, 2000);
+    expect([half.size, half.fees, half.pnl, t.size, t.risk]).toEqual([1, 4, 36, 1, 100]);
+    const mk = (pnl: number, at: number) => closeSim(tradeFrom({ openedAt: at - 10 }), 18000 + pnl / 20, at, 'manual');
+    const s = simStats([mk(100, 1), mk(-50, 2), mk(-150, 3), mk(40, 4), mk(60, 5)]);
+    expect(s.equity).toEqual([100, 50, -100, -60, 0]);
+    expect(s.maxDD).toBe(-200);
+    expect(s.streak).toBe(2);
+    expect(s.maxLossStreak).toBe(2);
+    expect(s.avgWin).toBeCloseTo(200 / 3, 9);
+    expect(s.avgLoss).toBe(-100);
+    expect([s.best, s.worst]).toEqual([100, -150]);
+  });
+  it('risk follows the stop with slippage; a stop past the entry locks profit and adds no guard risk', () => {
+    const t = tradeFrom({ slipTicks: 2 });
+    expect(simRiskAt(t, 17995)).toBe(110);
+    const locked = tradeFrom({ stop: 18001, risk: simRiskAt(tradeFrom({}), 18001) });
+    expect(locked.risk).toBe(-20);
+    const now = Date.now();
+    expect(simGuard({ account: 50_000, dailyLimit: 500, maxDD: 0 }, [locked], 0, now).openRisk).toBe(0);
   });
 });

@@ -246,7 +246,10 @@ export function simSizeForRisk(slUsd: number, stopDist: number, pv: number, step
 
 // ── Sim book ─────────────────────────────────────────────────────────────────
 
-export type SimExit = 'TP' | 'SL' | 'manual';
+/** TP / SL; BE = the stop moved to break-even was hit; TS = the trailing stop was hit; TP1 = the partial take-profit; manual = closed by hand. */
+export type SimExit = 'TP' | 'SL' | 'manual' | 'BE' | 'TS' | 'TP1';
+/** How a sim enters: at market now, or a pending limit / stop order that fills when the price touches it. */
+export type SimOrder = 'market' | 'limit' | 'stop';
 
 export interface SimTrade {
   id: string;
@@ -276,6 +279,192 @@ export interface SimTrade {
   reason?: SimExit;
   pnl?: number;
   r?: number;
+  // ── Pro features (all optional so older saved sims still load) ──
+  /** A pending limit / stop entry not filled yet: no P&L; it is cancelled, not closed. */
+  pending?: boolean;
+  order?: SimOrder;
+  placedAt?: number;
+  /** The stop when the sim filled and its $ loss: the 1R that R multiples, break-even and partials use. */
+  stop0?: number;
+  risk0?: number;
+  /** Management: stop to break-even at +beR R; trail the stop trailTicks behind the best price; take partPct % off at +partR R (0 / undefined = off). */
+  beR?: number;
+  trailTicks?: number;
+  partR?: number;
+  partPct?: number;
+  beDone?: boolean;
+  partDone?: boolean;
+  /** Who moved the stop last (sets the exit reason: BE / TS / SL). */
+  stopTag?: 'be' | 'trail' | 'manual';
+  /** A partial close points at the sim it came from. */
+  parent?: string;
+}
+
+const gOf = (t: Pick<SimTrade, 'side'>) => (t.side === 'long' ? 1 : -1);
+
+/** $ lost if the stop fills at `stop` (stop slippage included); negative = profit locked in. */
+export function simRiskAt(t: Pick<SimTrade, 'side' | 'entry' | 'size' | 'pv' | 'fees' | 'slipTicks' | 'tick'>, stop: number): number {
+  return r12(-simPnlAt(t, stop - gOf(t) * t.slipTicks * t.tick));
+}
+
+/** Which pending order an entry at `entry` is, with the market at `last`: a buy below the price is a limit, above it a stop. */
+export function simOrderFor(side: SimSide, entry: number, last: number | undefined, tick: number): SimOrder {
+  if (last === undefined || !(last > 0) || Math.abs(entry - last) < Math.max(tick, 1e-12) * 0.5) return 'market';
+  return (side === 'long') === entry < last ? 'limit' : 'stop';
+}
+
+/**
+ * Drag a level of a sim to `price` (snapped to the tick). A filled sim keeps its entry; a pending order (or a plan)
+ * moves its whole bracket when the entry moves. A stop / target that would sit on the wrong side of the market (or of
+ * the entry, for a pending order) is refused. The stop's $ loss (risk) follows the stop.
+ */
+export function simMove(t: SimTrade, which: 'entry' | 'stop' | 'target', price: number, last?: number): { ok: boolean; error?: string } {
+  const p = roundToTick(price, t.tick);
+  if (!(p > 0)) return { ok: false, error: 'Price must be above zero.' };
+  const g = gOf(t);
+  const side = t.side === 'long' ? 'buy' : 'sell';
+  const ref = t.pending || last === undefined ? t.entry : last;
+  if (which === 'entry') {
+    if (!t.pending) return { ok: false, error: 'Filled: the entry cannot move (drag the stop or the target).' };
+    const d = r12(p - t.entry);
+    t.entry = p;
+    t.stop = r12(t.stop + d);
+    t.target = r12(t.target + d);
+    t.best = t.worst = p;
+    if (!(t.stop > 0)) return { ok: false, error: 'The stop would go below zero.' };
+    t.order = simOrderFor(t.side, p, last, t.tick);
+  } else if (which === 'stop') {
+    if (g * (ref - p) <= 0) return { ok: false, error: `A ${side}'s stop must sit ${g > 0 ? 'below' : 'above'} ${t.pending ? 'the entry' : 'the price'}.` };
+    t.stop = p;
+    if (!t.pending) t.stopTag = 'manual';
+  } else {
+    if (g * (p - ref) <= 0) return { ok: false, error: `A ${side}'s target must sit ${g > 0 ? 'above' : 'below'} ${t.pending ? 'the entry' : 'the price'}.` };
+    t.target = p;
+  }
+  t.risk = simRiskAt(t, t.stop);
+  if (t.pending) {
+    t.risk0 = t.risk;
+    t.stop0 = t.stop;
+  }
+  return { ok: true };
+}
+
+/** Break-even after fees for a filled sim, rounded outward to the tick (the stop there loses nothing). */
+export function simBreakeven(t: Pick<SimTrade, 'side' | 'entry' | 'size' | 'pv' | 'fees' | 'slipTicks' | 'tick'>): number {
+  const g = gOf(t);
+  const k = t.size * t.pv;
+  const raw = t.entry + g * ((k > 0 ? t.fees / k : 0) + t.slipTicks * t.tick);
+  return t.tick > 0 ? r12((g > 0 ? Math.ceil(raw / t.tick - 1e-9) : Math.floor(raw / t.tick + 1e-9)) * t.tick) : raw;
+}
+
+/** Move the stop of a filled sim to break-even (refused while the price is not past it). */
+export function simToBreakeven(t: SimTrade, last: number): { ok: boolean; error?: string } {
+  if (t.pending) return { ok: false, error: 'Not filled yet.' };
+  const be = simBreakeven(t);
+  if (gOf(t) * (last - be) <= 0) return { ok: false, error: 'The price is not past break-even yet.' };
+  t.stop = be;
+  t.stopTag = 'be';
+  t.beDone = true;
+  t.risk = simRiskAt(t, be);
+  return { ok: true };
+}
+
+/**
+ * Close `frac` (0–1) of a filled sim at `price`: returns the closed part as its own sim (fees and risk split
+ * pro rata) and shrinks the open one. `frac` ≥ 1 (or a part too small) closes the whole sim.
+ */
+export function simPartial(t: SimTrade, frac: number, price: number, ts: number, reason: SimExit = 'manual'): SimTrade {
+  const part = r12(t.size * Math.min(1, Math.max(0, frac)));
+  if (!(part > 0) || !(t.size - part > 1e-12)) return closeSim(t, price, ts, reason);
+  const f = part / t.size;
+  const child: SimTrade = { ...t, id: `${t.id}.${Math.round(ts % 1e6).toString(36)}`, size: part, fees: r12(t.fees * f), risk: r12(t.risk * f), risk0: r12((t.risk0 ?? t.risk) * f), parent: t.id };
+  t.size = r12(t.size - part);
+  t.fees = r12(t.fees - child.fees);
+  t.risk = r12(t.risk - child.risk);
+  t.risk0 = r12((t.risk0 ?? t.risk) - (child.risk0 ?? 0));
+  return closeSim(child, price, ts, reason);
+}
+
+export interface SimEvent {
+  kind: 'fill' | 'be' | 'trail' | 'part' | 'close';
+  trade: SimTrade;
+  /** For 'trail': the first move of this sim's trailing stop. */
+  first?: boolean;
+}
+
+/**
+ * Feed one price range to the sims of `symbol` (a print: lo = hi = price; a bar: its low / high) and run the
+ * book: pending orders fill on a touch (limits at their price — never better, as a print stream passes through it — stops at the worse of the order and the print, plus
+ * slippage), filled sims stop out / take profit (as simOnPrice), the partial take-profit fires at +partR, and the
+ * break-even / trailing stop rules move the stop (after the exit checks, so a print never exits on a stop it moved
+ * itself). Closed partials are appended to `trades`. Returns what happened, in order.
+ */
+export function simStep(trades: SimTrade[], symbol: string, lo: number, hi: number, ts: number): SimEvent[] {
+  const ev: SimEvent[] = [];
+  if (!(lo > 0) || !(hi > 0)) return ev;
+  for (const t of trades.slice()) {
+    if (t.closedAt !== undefined || t.symbol !== symbol || ts < (t.placedAt ?? t.openedAt)) continue;
+    const long = t.side === 'long';
+    const g = long ? 1 : -1;
+    const slip = t.slipTicks * t.tick;
+    if (t.pending) {
+      const lim = t.order !== 'stop';
+      const hit = lim ? (long ? lo <= t.entry : hi >= t.entry) : long ? hi >= t.entry : lo <= t.entry;
+      if (!hit) continue;
+      const px = lim ? t.entry : long ? Math.max(t.entry, lo) + slip : Math.min(t.entry, hi) - slip;
+      t.entry = roundToTick(px, t.tick);
+      t.pending = false;
+      t.openedAt = ts;
+      t.best = t.worst = t.entry;
+      t.risk = t.risk0 = simRiskAt(t, t.stop);
+      t.stop0 = t.stop;
+      ev.push({ kind: 'fill', trade: t });
+    }
+    t.best = long ? Math.max(t.best, hi) : Math.min(t.best, lo);
+    t.worst = long ? Math.min(t.worst, lo) : Math.max(t.worst, hi);
+    if (long ? lo <= t.stop : hi >= t.stop) {
+      const px = long ? Math.min(lo, t.stop) - slip : Math.max(hi, t.stop) + slip;
+      ev.push({ kind: 'close', trade: closeSim(t, r12(px), ts, t.stopTag === 'trail' ? 'TS' : t.stopTag === 'be' ? 'BE' : 'SL') });
+      continue;
+    }
+    if (long ? hi >= t.target : lo <= t.target) {
+      ev.push({ kind: 'close', trade: closeSim(t, t.target, ts, 'TP') });
+      continue;
+    }
+    const rDist = Math.abs(t.entry - (t.stop0 ?? t.stop));
+    const fav = (t.best - t.entry) * g;
+    if (rDist > 0 && (t.partPct ?? 0) > 0 && (t.partR ?? 0) > 0 && !t.partDone) {
+      const at = r12(t.entry + g * (t.partR ?? 0) * rDist);
+      if (g * (t.target - at) > 0 && (long ? hi >= at : lo <= at)) {
+        t.partDone = true;
+        const part = simPartial(t, (t.partPct ?? 0) / 100, at, ts, 'TP1');
+        if (part !== t) trades.push(part);
+        ev.push({ kind: 'part', trade: part });
+        if (part === t) continue;
+      }
+    }
+    if (rDist > 0 && (t.beR ?? 0) > 0 && !t.beDone && fav >= (t.beR ?? 0) * rDist) {
+      const be = simBreakeven(t);
+      t.beDone = true;
+      if (g * (be - t.stop) > 0 && g * ((long ? hi : lo) - be) > 0) {
+        t.stop = be;
+        t.stopTag = 'be';
+        t.risk = simRiskAt(t, be);
+        ev.push({ kind: 'be', trade: t });
+      }
+    }
+    if ((t.trailTicks ?? 0) > 0 && fav >= (t.trailTicks ?? 0) * t.tick) {
+      const cand = roundToTick(t.best - g * (t.trailTicks ?? 0) * t.tick, t.tick);
+      if (g * (cand - t.stop) > 0 && g * (cand - t.entry) >= 0) {
+        const first = t.stopTag !== 'trail';
+        t.stop = cand;
+        t.stopTag = 'trail';
+        t.risk = simRiskAt(t, cand);
+        ev.push({ kind: 'trail', trade: t, first });
+      }
+    }
+  }
+  return ev;
 }
 
 /** Unrealised (or realised at `price`) $ P&L of a sim, fees included. */
@@ -296,7 +485,9 @@ export function closeSim(t: SimTrade, price: number, ts: number, reason: SimExit
   t.closedAt = ts;
   t.reason = reason;
   t.pnl = Number(simPnlAt(t, price).toFixed(2));
-  t.r = t.risk > 0 ? t.pnl / t.risk : 0;
+  const r1 = t.risk0 ?? t.risk;
+  t.r = r1 > 0 ? t.pnl / r1 : 0;
+  t.pending = false;
   return t;
 }
 
@@ -306,22 +497,9 @@ export function closeSim(t: SimTrade, price: number, ts: number, reason: SimExit
  * slippage ticks. When one range covers both levels the stop is taken (conservative). Returns the sims it closed.
  */
 export function simOnPrice(trades: SimTrade[], symbol: string, lo: number, hi: number, ts: number): SimTrade[] {
-  const out: SimTrade[] = [];
-  if (!(lo > 0) || !(hi > 0)) return out;
-  for (const t of trades) {
-    if (t.closedAt !== undefined || t.symbol !== symbol || ts < t.openedAt) continue;
-    const long = t.side === 'long';
-    t.best = long ? Math.max(t.best, hi) : Math.min(t.best, lo);
-    t.worst = long ? Math.min(t.worst, lo) : Math.max(t.worst, hi);
-    const slip = t.slipTicks * t.tick;
-    if (long ? lo <= t.stop : hi >= t.stop) {
-      const px = long ? Math.min(lo, t.stop) - slip : Math.max(hi, t.stop) + slip;
-      out.push(closeSim(t, r12(px), ts, 'SL'));
-    } else if (long ? hi >= t.target : lo <= t.target) {
-      out.push(closeSim(t, t.target, ts, 'TP'));
-    }
-  }
-  return out;
+  return simStep(trades, symbol, lo, hi, ts)
+    .filter((e) => e.kind === 'close' || e.kind === 'part')
+    .map((e) => e.trade);
 }
 
 export interface SimStats {
@@ -332,6 +510,18 @@ export interface SimStats {
   net: number;
   profitFactor: number;
   avgHoldMs: number;
+  avgWin: number;
+  avgLoss: number;
+  best: number;
+  worst: number;
+  /** Deepest fall of the closed-trade equity from its peak, $ (≤ 0). */
+  maxDD: number;
+  /** Current run: +n wins / −n losses in a row. */
+  streak: number;
+  maxWinStreak: number;
+  maxLossStreak: number;
+  /** Closed-trade equity after each sim, in close order. */
+  equity: number[];
 }
 
 export function simStats(closed: readonly SimTrade[]): SimStats {
@@ -348,7 +538,33 @@ export function simStats(closed: readonly SimTrade[]): SimStats {
     net: c.reduce((a, t) => a + (t.pnl ?? 0), 0),
     profitFactor: gl > 0 ? gw / gl : gw > 0 ? Infinity : 0,
     avgHoldMs: n ? c.reduce((a, t) => a + ((t.closedAt ?? t.openedAt) - t.openedAt), 0) / n : 0,
+    ...runStats(c),
   };
+}
+
+function runStats(c: readonly SimTrade[]) {
+  const s = c.slice().sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0));
+  const w = s.filter((t) => (t.pnl ?? 0) > 0).map((t) => t.pnl ?? 0);
+  const l = s.filter((t) => (t.pnl ?? 0) <= 0).map((t) => t.pnl ?? 0);
+  let eq = 0;
+  let peak = 0;
+  let maxDD = 0;
+  let streak = 0;
+  let maxWinStreak = 0;
+  let maxLossStreak = 0;
+  const equity: number[] = [];
+  for (const t of s) {
+    const p = t.pnl ?? 0;
+    eq = r12(eq + p);
+    equity.push(eq);
+    peak = Math.max(peak, eq);
+    maxDD = Math.min(maxDD, eq - peak);
+    streak = p > 0 ? (streak > 0 ? streak + 1 : 1) : streak < 0 ? streak - 1 : -1;
+    maxWinStreak = Math.max(maxWinStreak, streak);
+    maxLossStreak = Math.max(maxLossStreak, -streak);
+  }
+  const avg = (a: number[]) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+  return { avgWin: avg(w), avgLoss: avg(l), best: s.length ? Math.max(...s.map((t) => t.pnl ?? 0)) : 0, worst: s.length ? Math.min(...s.map((t) => t.pnl ?? 0)) : 0, maxDD: r12(maxDD), streak, maxWinStreak, maxLossStreak, equity };
 }
 
 // ── Prop-firm guard ──────────────────────────────────────────────────────────
@@ -389,7 +605,8 @@ export function simGuard(cfg: SimGuardCfg, trades: readonly SimTrade[], newRisk:
   }
   const floor = cfg.maxDD > 0 ? Math.min(peak - cfg.maxDD, cfg.account) : -Infinity;
   const todayPnl = closed.filter((t) => new Date(t.closedAt!).toDateString() === day).reduce((a, t) => a + (t.pnl ?? 0), 0);
-  const openRisk = trades.filter((t) => t.closedAt === undefined).reduce((a, t) => a + t.risk, 0);
+  // A stop moved past the entry locks profit in: it adds no risk.
+  const openRisk = trades.filter((t) => t.closedAt === undefined).reduce((a, t) => a + Math.max(0, t.risk), 0);
   const roomToday = cfg.dailyLimit > 0 ? cfg.dailyLimit + todayPnl - openRisk : Infinity;
   const roomDD = cfg.maxDD > 0 ? balance - floor - openRisk : Infinity;
   const room = Math.min(roomToday, roomDD);
