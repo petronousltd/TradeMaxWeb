@@ -87,4 +87,23 @@ describe('rally catcher', () => {
     const b = rallies(cut.y, cut.pts, rp).map((e) => [e.kind, e.i, e.side]);
     expect(a.slice(0, b.length)).toEqual(b);
   });
+
+  it("no delay: a signal on the newest closed bar shows at once (entry at its close); the old setup waits a bar", () => {
+    const { c, f } = quiet();
+    for (let k = 0; k < 30; k++) (c.push(c[c.length - 1] * 1.0015), f.push(14));
+    const all = world(c, f);
+    const sig = rallies(all.y, all.pts, rp).find((e) => e.i >= 200 && e.kind !== "trap")!;
+    expect(sig).toBeDefined();
+    // History that ends on the signal bar itself.
+    const I = sig.i;
+    const y = all.y.slice(0, I + 1);
+    const pts = all.pts.filter((p) => p.i <= I);
+    expect(rallies(y, pts, rp).some((e) => e.i === I)).toBe(false);
+    const fast = rallies(y, pts, { ...rp, noDelay: true }).find((e) => e.i === I)!;
+    expect([fast.kind, fast.side, fast.why]).toEqual([sig.kind, sig.side, "open"]);
+    expect(fast.entry).toBe(y[I].c);
+    expect(fast.side > 0 ? fast.stop! < fast.entry! : fast.stop! > fast.entry!).toBe(true);
+    // With later bars both setups give the same events (next-open fills).
+    expect(rallies(all.y, all.pts, { ...rp, noDelay: true })).toEqual(rallies(all.y, all.pts, rp));
+  });
 });

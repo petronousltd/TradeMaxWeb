@@ -990,6 +990,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
       </div>
       <div class="sa-note">${esc(verdict)} One trade per rally (${st.n} on ${d.y.length.toLocaleString()} bars, against ${r.st.n} in reversion mode). ${y} only${r.p.hedgeTradable ? `; ${x} is the signal, not a second trade` : ''}. Costs ${f(r.costBp, 1)} bp a round trip.</div>
       <div class="sa-grid" style="margin-top:4px">
+        <label title="On: a rally shows the moment its signal candle closes, entered at that close. Off: the old setup, which waits for the next candle (entry at its open)."><input type="checkbox" data-k="rallyNoDelay"${rp.noDelay ? ' checked' : ''}> No delay</label>
         <span title="Bars summed for a move">Move over ${num2('look', rp.look, '1', 44)} bars</span>
         <span title="A big move is larger than this share of earlier moves">Big move ${sel('r_pct', rp.pct, [[0.9, 'P90'], [0.95, 'P95'], [0.975, 'P97.5'], [0.99, 'P99']])}</span>
         <span title="Take profit after giving back this share of the best run">Give back ${num2('giveBack', rp.giveBack, '0.05')}</span>
@@ -1319,7 +1320,8 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
       }
   };
   setInterval(() => {
-    if (!bodies.size) return;
+    // Keep the chart marks current while the window is closed too.
+    if (!bodies.size && !S.onChart) return;
     tick();
     // Refresh after each bar close (+10 s for the venue to publish the candle).
     if (data && !busy && Date.now() > data.y[data.y.length - 1].t + 2 * S.tf + 10_000 && Date.now() - data.at > 30_000) reload();
@@ -1359,6 +1361,9 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
     }
     else if (k === 'mode') {
       S.mode = v === 'revert' ? 'revert' : 'rally';
+      app.dirty = true;
+    } else if (k === 'rallyNoDelay') {
+      S.rally.noDelay = Boolean(v);
       app.dirty = true;
     } else if (k.startsWith('r_')) {
       const n = Number(v);

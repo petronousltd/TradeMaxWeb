@@ -1113,6 +1113,9 @@ export interface RallyParams {
   trapBars: number;
   /** Bars to wait after an exit or a trap before the next event. */
   cooldown: number;
+  /** No delay: a signal on the last closed bar is shown at once, entered at that bar's close (≈ the forming bar's
+   *  open) instead of waiting for the next bar to close. Earlier bars are unchanged (next-open fills). Off = old setup. */
+  noDelay?: boolean;
 }
 
 export const RALLY_DEFAULTS: RallyParams = { look: 6, pct: 0.95, window: 400, lagShare: 0.35, confirmShare: 0.5, giveBack: 0.5, maxHold: 48, trapBars: 3, cooldown: 6 };
@@ -1163,7 +1166,9 @@ export function rallies(y: readonly SBar[], pts: readonly SaPoint[], rp: RallyPa
       hist.push(Math.abs(move));
       histL.push(Math.abs(lead));
     }
-    if (!w || !wl || !contiguous || cur.i <= busyUntil || cur.i + 1 >= y.length) continue;
+    // The newest closed bar has no next bar yet: only the no-delay setup signals on it (entry at its close).
+    const edge = cur.i + 1 >= y.length;
+    if (!w || !wl || !contiguous || cur.i <= busyUntil || (edge && !rp.noDelay)) continue;
     const thr = percentileLinear(w, rp.pct);
     const thrLead = percentileLinear(wl, rp.pct);
     if (!(thr > 0) || !(thrLead > 0)) continue;
@@ -1190,6 +1195,17 @@ export function rallies(y: readonly SBar[], pts: readonly SaPoint[], rp: RallyPa
     }
     // Enter at the next open; stop beyond the look-bar block's extreme against the trade, kept between ¾ and 2 big
     // moves from the entry (a flat block would put it inside one bar's noise, a wild one too far away).
+    if (edge) {
+      const entry = y[cur.i].c;
+      let ext = side > 0 ? Infinity : -Infinity;
+      for (let k = first.i; k <= cur.i; k++) ext = side > 0 ? Math.min(ext, y[k].l) : Math.max(ext, y[k].h);
+      const dist = Math.min(2 * thr, Math.max(0.75 * thr, side * bp(entry, ext)));
+      ev.entry = entry;
+      ev.stop = entry * Math.exp((-side * dist) / 1e4);
+      ev.why = 'open';
+      busyUntil = y.length;
+      continue;
+    }
     const e = cur.i + 1;
     const entry = y[e].o;
     let ext = side > 0 ? Infinity : -Infinity;
