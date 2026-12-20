@@ -1828,6 +1828,23 @@ export class DrawingTools {
       if (o) this.toolbarEl?.querySelector<HTMLElement>(`.rgroup [data-opt="${o.dataset.opt}"]`)?.click();
     });
     addEventListener('resize', place);
+    // The ribbon above changes height (tab switch, wrap on narrow screens, collapse): the chart area moves but a
+    // fixed dock does not, so follow the layout's box whenever it moves or resizes.
+    let lastBox = '';
+    const follow = () => {
+      if (!layout) return;
+      const r = layout.getBoundingClientRect();
+      const k = `${Math.round(r.top)}|${Math.round(r.left)}|${Math.round(r.width)}|${Math.round(r.height)}`;
+      if (k === lastBox) return;
+      lastBox = k;
+      place();
+    };
+    if (layout && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(follow);
+      ro.observe(layout);
+      for (const el of Array.from(document.body.children)) if (el instanceof HTMLElement && el !== layout && el !== dock) ro.observe(el);
+    }
+    setInterval(follow, 600);
     requestAnimationFrame(place);
     setTimeout(place, 600); // after the chart layout settles
   }

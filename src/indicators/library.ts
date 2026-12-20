@@ -94,7 +94,7 @@ export interface IndicatorDef {
   /** Special renderer. */
   draw?: 'linregChannel' | 'bsZones' | 'bayesSession' | 'liqDraw';
   /** Extra layer drawn AFTER the standard outputs (they are still drawn). */
-  drawAfter?: 'reversalStatus';
+  drawAfter?: 'reversalStatus' | 'confluence4';
   compute(d: Ohlcv, p: Inputs): SeriesOut;
 }
 
@@ -879,6 +879,95 @@ function accdist(d: Ohlcv): number[] {
 
 // ── The library ─────────────────────────────────────────────────────────────
 
+// ── Zero-Loop 4-in-1 Confluence Suite [Pineify] ──────────────────────────────────────────────────────────────────
+export interface Confluence4Opts {
+  emaFastLen: number;
+  emaSlowLen: number;
+  bbLen: number;
+  bbMult: number;
+  kcMult: number;
+  stAtrLen: number;
+  stFactor: number;
+  rsiLen: number;
+  rsiBullLvl: number;
+  rsiBearLvl: number;
+  volLen: number;
+  volMult: number;
+  minScore: number;
+  /** Pine "Trigger Signals on Confirmed Bar Close Only": no signal on the last (still forming) bar. */
+  confirmClose: boolean;
+}
+/**
+ * Line-for-line port of the Pine script: dual EMA ribbon, Bollinger bands with a Keltner squeeze (BB inside KC,
+ * KC = BB basis ± ATR(bbLen)·kcMult), ta.supertrend, RSI and relative volume, scored 0–4 each way. A signal fires on
+ * the bar the score first reaches minScore (state now, not on the previous bar).
+ */
+export function confluence4(d: Ohlcv, o: Confluence4Opts): SeriesOut {
+  const n = d.close.length;
+  const c = d.close;
+  const emaFast = ema(c, o.emaFastLen);
+  const emaSlow = ema(c, o.emaSlowLen);
+  const bbMid = sma(c, o.bbLen);
+  const dev = stdev(c, o.bbLen);
+  const bbUpper = bbMid.map((b, i) => b + o.bbMult * dev[i]);
+  const bbLower = bbMid.map((b, i) => b - o.bbMult * dev[i]);
+  const atrBb = atr(d, o.bbLen);
+  const st = supertrend(d, o.stFactor, o.stAtrLen);
+  const rsiVal = rsi(c, o.rsiLen);
+  const volSma = sma(d.volume, o.volLen);
+  const out: SeriesOut = {};
+  for (const k of ['stUp', 'stDn', 'bullSig', 'bearSig', 'bullScore', 'bearScore', 'squeeze', 'sqRelease', 'stFlip', 'emaCross', 'relVol', 'hasVol', 'emaState', 'stDir']) out[k] = NaNs(n);
+  let bullPrev = false;
+  let bearPrev = false;
+  let sqPrev = false;
+  let stBullPrev = false;
+  let stBearPrev = false;
+  for (let i = 0; i < n; i++) {
+    const emaBull = emaFast[i] > emaSlow[i] && c[i] > emaSlow[i];
+    const emaBear = emaFast[i] < emaSlow[i] && c[i] < emaSlow[i];
+    // ta.crossover / crossunder
+    const flipBull = i > 0 && emaFast[i] > emaSlow[i] && emaFast[i - 1] <= emaSlow[i - 1];
+    const flipBear = i > 0 && emaFast[i] < emaSlow[i] && emaFast[i - 1] >= emaSlow[i - 1];
+    const kcU = bbMid[i] + atrBb[i] * o.kcMult;
+    const kcL = bbMid[i] - atrBb[i] * o.kcMult;
+    const inSqueeze = bbUpper[i] < kcU && bbLower[i] > kcL;
+    // ta.supertrend direction: < 0 up (library dir 1), > 0 down (library dir −1), na while ATR warms up.
+    const stBull = st.dir[i] === 1;
+    const stBear = st.dir[i] === -1;
+    const vol = d.volume[i];
+    const hasVol = Number.isFinite(vol) && Number.isFinite(volSma[i]) && volSma[i] > 0;
+    const relVol = hasVol ? vol / volSma[i] : 1;
+    const volPass = !hasVol || relVol >= o.volMult;
+    const momBull = rsiVal[i] >= o.rsiBullLvl;
+    const momBear = rsiVal[i] <= o.rsiBearLvl;
+    const bullScore = (emaBull ? 1 : 0) + (stBull ? 1 : 0) + (momBull ? 1 : 0) + (volPass && c[i] > bbMid[i] ? 1 : 0);
+    const bearScore = (emaBear ? 1 : 0) + (stBear ? 1 : 0) + (momBear ? 1 : 0) + (volPass && c[i] < bbMid[i] ? 1 : 0);
+    const bullState = bullScore >= o.minScore;
+    const bearState = bearScore >= o.minScore;
+    const barReady = o.confirmClose ? i < n - 1 : true;
+    out.bullSig[i] = i > 0 && barReady && bullState && !bullPrev ? 1 : 0;
+    out.bearSig[i] = i > 0 && barReady && bearState && !bearPrev ? 1 : 0;
+    out.bullScore[i] = bullScore;
+    out.bearScore[i] = bearScore;
+    out.squeeze[i] = inSqueeze ? 1 : 0;
+    out.sqRelease[i] = i > 0 && !inSqueeze && sqPrev ? 1 : 0;
+    out.stFlip[i] = i > 0 && ((stBull && !stBullPrev) || (stBear && !stBearPrev)) ? (stBull ? 1 : -1) : 0;
+    out.emaCross[i] = flipBull ? 1 : flipBear ? -1 : 0;
+    out.relVol[i] = relVol;
+    out.hasVol[i] = hasVol ? 1 : 0;
+    out.emaState[i] = emaBull ? 1 : emaBear ? -1 : 0;
+    out.stDir[i] = stBull ? 1 : stBear ? -1 : 0;
+    out.stUp[i] = stBull ? st.up[i] : NaN;
+    out.stDn[i] = stBear ? st.dn[i] : NaN;
+    bullPrev = bullState;
+    bearPrev = bearState;
+    sqPrev = inSqueeze;
+    stBullPrev = stBull;
+    stBearPrev = stBear;
+  }
+  return { ...out, emaFast, emaSlow, bbMid, bbUpper, bbLower, rsi: rsiVal };
+}
+
 export const INDICATORS: IndicatorDef[] = [
   // ─── Trend / moving averages (overlay) ───
   maOverlay('sma', 'Moving Average Simple', 'SMA = Σ src[0..len−1] / len.', BLUE, (s, n) => sma(s, n)),
@@ -1415,6 +1504,81 @@ export const INDICATORS: IndicatorDef[] = [
     outputs: [line('roc', 'ROC', BLUE)],
     levels: [lvl(0, '#787B8680')],
     compute: (d, p) => ({ roc: roc(sourceOf(d, p.source), N(p, 'length')) }),
+  },
+  {
+    id: 'confluence4',
+    name: 'Zero-Loop 4-in-1 Confluence Suite [Pineify]',
+    short: '4-in-1 Confluence',
+    category: 'Trend',
+    placement: 'overlay',
+    doc: 'Dual EMA ribbon + Bollinger bands with Keltner squeeze + ATR trailing line (ta.supertrend) + RSI / relative volume, scored 0–4 each way. BULL / BEAR marks the bar the score first reaches the minimum (on closed bars when "confirmed bar close" is on). Squeeze = BB inside KC (BB basis ± ATR(BB length)·KC mult): amber channel fill. HUD shows the live state. Port of the Pine v6 script by Pineify (MPL-2.0).',
+    inputs: [
+      { id: 'showEma', label: 'Show EMA ribbon', type: 'bool', default: true },
+      int('emaFastLen', 'Fast EMA length', 21, 2, 200),
+      int('emaSlowLen', 'Slow EMA length', 55, 5, 500),
+      { id: 'showEmaFill', label: 'Fill EMA ribbon cloud', type: 'bool', default: true },
+      { id: 'showBb', label: 'Show Bollinger bands', type: 'bool', default: true },
+      int('bbLen', 'BB / KC length', 20, 5, 200),
+      flt('bbMult', 'BB stdDev multiplier', 2, 0.5, 5, 0.1),
+      flt('kcMult', 'Squeeze Keltner multiplier', 1.5, 0.5, 5, 0.1),
+      { id: 'showSt', label: 'Show ATR trailing line', type: 'bool', default: true },
+      int('stAtrLen', 'ATR period', 10, 2, 100),
+      flt('stFactor', 'ATR multiplier', 3, 0.5, 10, 0.1),
+      { id: 'showSignals', label: 'Show confluence signal markers', type: 'bool', default: true },
+      int('rsiLen', 'RSI length', 14, 2, 100),
+      int('rsiBullLvl', 'RSI bull threshold', 52, 40, 75),
+      int('rsiBearLvl', 'RSI bear threshold', 48, 25, 60),
+      int('volLen', 'Volume SMA length', 20, 5, 200),
+      flt('volMult', 'Relative volume threshold', 1, 0.2, 5, 0.1),
+      int('minScore', 'Minimum confluence score (1–4)', 3, 1, 4),
+      { id: 'confirmClose', label: 'Trigger signals on confirmed bar close only', type: 'bool', default: true },
+      { id: 'showHud', label: 'Show compact HUD table', type: 'bool', default: true },
+      { id: 'hudPos', label: 'HUD corner', type: 'select', default: 'Top Right', options: ['Top Right', 'Bottom Right', 'Top Left', 'Bottom Left'] },
+    ],
+    outputs: [
+      line('emaFast', 'Fast EMA', 'rgba(59,130,246,0.9)', 2),
+      line('emaSlow', 'Slow EMA', 'rgba(245,158,11,0.9)', 2),
+      line('bbUpper', 'BB upper', 'rgba(45,212,191,0.55)', 1),
+      line('bbMid', 'BB basis', 'rgba(148,163,184,0.4)', 1),
+      line('bbLower', 'BB lower', 'rgba(45,212,191,0.55)', 1),
+      line('stUp', 'ATR trailing support', 'rgb(16,185,129)', 2),
+      line('stDn', 'ATR trailing resistance', 'rgb(244,63,94)', 2),
+      // Edges of the ribbon cloud (drawn invisible): NaN when the ribbon or its fill is off, so the cloud goes too.
+      line('cloudA', 'Ribbon cloud edge (fast)', 'rgba(0,0,0,0)', 1),
+      line('cloudB', 'Ribbon cloud edge (slow)', 'rgba(0,0,0,0)', 1),
+      ...['bullSig', 'bearSig', 'bullScore', 'bearScore', 'squeeze', 'sqRelease', 'stFlip', 'emaCross', 'rsi', 'relVol'].map((id) => ({ ...line(id, id, GREY), hidden: true })),
+    ],
+    fills: [{ a: 'cloudA', b: 'cloudB', color: 'rgba(16,185,129,0.14)', colorDown: 'rgba(244,63,94,0.14)' }],
+    drawAfter: 'confluence4',
+    compute: (d, p) => {
+      const r = confluence4(d, {
+        emaFastLen: N(p, 'emaFastLen'),
+        emaSlowLen: N(p, 'emaSlowLen'),
+        bbLen: N(p, 'bbLen'),
+        bbMult: N(p, 'bbMult'),
+        kcMult: N(p, 'kcMult'),
+        stAtrLen: N(p, 'stAtrLen'),
+        stFactor: N(p, 'stFactor'),
+        rsiLen: N(p, 'rsiLen'),
+        rsiBullLvl: N(p, 'rsiBullLvl'),
+        rsiBearLvl: N(p, 'rsiBearLvl'),
+        volLen: N(p, 'volLen'),
+        volMult: N(p, 'volMult'),
+        minScore: N(p, 'minScore'),
+        confirmClose: p.confirmClose !== false,
+      });
+      const hide = (on: unknown, ids: string[]) => {
+        if (on === false) for (const k of ids) r[k] = r[k].map(() => NaN);
+      };
+      // Pine draws the cloud only when both the ribbon and its fill are on: the fill needs the lines.
+      const cloud = p.showEma !== false && p.showEmaFill !== false;
+      r.cloudA = cloud ? r.emaFast : NaNs(d.close.length);
+      r.cloudB = cloud ? r.emaSlow : NaNs(d.close.length);
+      hide(p.showEma, ['emaFast', 'emaSlow']);
+      hide(p.showBb, ['bbUpper', 'bbMid', 'bbLower']);
+      hide(p.showSt, ['stUp', 'stDn']);
+      return r;
+    },
   },
   {
     id: 'rocSignals',

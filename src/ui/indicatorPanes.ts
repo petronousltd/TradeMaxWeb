@@ -199,6 +199,139 @@ export function drawIndicator(a: DrawArgs): void {
   }
   g.lineWidth = 1;
   if (def.drawAfter === 'reversalStatus') drawReversalStatus(a);
+  if (def.drawAfter === 'confluence4') drawConfluence4(a);
+}
+
+/**
+ * 4-in-1 Confluence extras: the BB channel fill (amber while in a squeeze, teal otherwise), BULL / BEAR markers
+ * (below the low / above the high, as Pine's location.belowbar / abovebar) and the status HUD at the chosen corner.
+ */
+function drawConfluence4(a: DrawArgs): void {
+  const { g, out, data, x, y, first, last, inputs, style, barW } = a;
+  const n = data.close.length;
+  if (!n) return;
+  const i0 = Math.max(1, first);
+  const i1 = Math.min(n - 1, last);
+  const U = out.bbUpper;
+  const D = out.bbLower;
+  if (style.showFills && inputs.showBb !== false && U && D)
+    for (let i = i0; i <= i1; i++) {
+      if (![U[i - 1], U[i], D[i - 1], D[i]].every(Number.isFinite)) continue;
+      g.fillStyle = out.squeeze?.[i] ? 'rgba(251,191,36,0.12)' : 'rgba(45,212,191,0.06)';
+      g.beginPath();
+      g.moveTo(x(i - 1), y(U[i - 1]));
+      g.lineTo(x(i), y(U[i]));
+      g.lineTo(x(i), y(D[i]));
+      g.lineTo(x(i - 1), y(D[i - 1]));
+      g.closePath();
+      g.fill();
+    }
+  if (inputs.showSignals !== false) {
+    const s = Math.max(5, Math.min(9, barW * 0.45));
+    g.font = 'bold 9px system-ui, sans-serif';
+    g.textAlign = 'center';
+    for (let i = Math.max(0, first); i <= i1; i++) {
+      const bull = out.bullSig?.[i] === 1;
+      const bear = out.bearSig?.[i] === 1;
+      if (!bull && !bear) continue;
+      const xx = x(i);
+      if (bull) {
+        const yy = y(data.low[i]) + 6;
+        g.fillStyle = 'rgb(16,185,129)';
+        g.beginPath();
+        g.moveTo(xx, yy);
+        g.lineTo(xx - s, yy + s * 1.5);
+        g.lineTo(xx + s, yy + s * 1.5);
+        g.closePath();
+        g.fill();
+        tag(g, 'BULL', xx, yy + s * 1.5 + 9, 'rgb(16,185,129)');
+      }
+      if (bear) {
+        const yy = y(data.high[i]) - 6;
+        g.fillStyle = 'rgb(244,63,94)';
+        g.beginPath();
+        g.moveTo(xx, yy);
+        g.lineTo(xx - s, yy - s * 1.5);
+        g.lineTo(xx + s, yy - s * 1.5);
+        g.closePath();
+        g.fill();
+        tag(g, 'BEAR', xx, yy - s * 1.5 - 9, 'rgb(244,63,94)');
+      }
+    }
+  }
+  if (inputs.showHud === false) return;
+  const L = n - 1;
+  const bs = out.bullScore?.[L] ?? 0;
+  const br = out.bearScore?.[L] ?? 0;
+  const minScore = Number(inputs.minScore ?? 3);
+  const cBull = 'rgb(16,185,129)';
+  const cBear = 'rgb(244,63,94)';
+  const cNeut = 'rgb(148,163,184)';
+  const rsiV = out.rsi?.[L];
+  const bullLvl = Number(inputs.rsiBullLvl ?? 52);
+  const bearLvl = Number(inputs.rsiBearLvl ?? 48);
+  const relVol = out.relVol?.[L];
+  const hasVol = out.hasVol?.[L] === 1;
+  const volPass = !hasVol || relVol >= Number(inputs.volMult ?? 1);
+  const emaS = out.emaState?.[L] ?? 0;
+  const stD = out.stDir?.[L] ?? 0;
+  const stV = stD === 1 ? out.stUp?.[L] : out.stDn?.[L];
+  const sq = out.squeeze?.[L] === 1;
+  const fmt = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? 'na' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 1 ? v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '') : v.toPrecision(5));
+  const rows: Array<[string, string, string]> = [
+    ['4-in-1 Confluence', bs > br ? `Bullish (${bs}/4)` : br > bs ? `Bearish (${br}/4)` : `Neutral (${bs}/4)`, bs >= minScore ? cBull : br >= minScore ? cBear : cNeut],
+    ['EMA Ribbon', emaS > 0 ? 'Bullish' : emaS < 0 ? 'Bearish' : 'Mixed', emaS > 0 ? cBull : emaS < 0 ? cBear : cNeut],
+    ['ATR Trail', `${stD === 1 ? 'Support' : 'Resistance'} (${fmt(stV)})`, stD === 1 ? cBull : cBear],
+    ['BB Volatility', sq ? 'Squeeze' : 'Normal', sq ? 'rgb(251,191,36)' : cNeut],
+    [`RSI (${inputs.rsiLen ?? 14})`, Number.isFinite(rsiV) ? rsiV.toFixed(1) : 'na', rsiV >= bullLvl ? cBull : rsiV <= bearLvl ? cBear : cNeut],
+    ['Rel Volume', hasVol ? `${relVol.toFixed(2)}x` : 'N/A', volPass ? '#fff' : cNeut],
+  ];
+  g.font = '11px system-ui, sans-serif';
+  g.textBaseline = 'middle';
+  const w0 = Math.max(...rows.map((r) => g.measureText(r[0]).width));
+  const w1 = Math.max(...rows.map((r) => g.measureText(r[1]).width));
+  const rh = 18;
+  const W = w0 + w1 + 30;
+  const H = rows.length * rh;
+  const pos = String(inputs.hudPos ?? 'Top Right');
+  const plotH = a.zeroY !== undefined ? 0 : g.canvas.clientHeight;
+  const left = pos.includes('Left') ? a.left + 10 : a.right - W - 10;
+  const top = pos.includes('Bottom') ? Math.max(8, (plotH || 300) - H - 40) : 46; // below the chart's top-right buttons
+  g.fillStyle = 'rgba(15,23,42,0.86)';
+  g.fillRect(left, top, W, H);
+  g.fillStyle = 'rgba(30,41,59,0.9)';
+  g.fillRect(left, top, W, rh);
+  g.strokeStyle = 'rgba(71,85,105,0.65)';
+  g.lineWidth = 1;
+  g.strokeRect(left + 0.5, top + 0.5, W - 1, H - 1);
+  rows.forEach(([k, v, c], r) => {
+    const yy = top + r * rh + rh / 2;
+    if (r) {
+      g.strokeStyle = 'rgba(51,65,85,0.65)';
+      g.beginPath();
+      g.moveTo(left, top + r * rh + 0.5);
+      g.lineTo(left + W, top + r * rh + 0.5);
+      g.stroke();
+    }
+    g.textAlign = 'left';
+    g.fillStyle = r ? 'rgb(203,213,225)' : '#fff';
+    g.fillText(k, left + 8, yy);
+    g.textAlign = 'right';
+    g.fillStyle = c;
+    g.fillText(v, left + W - 8, yy);
+  });
+  g.textAlign = 'left';
+  g.textBaseline = 'alphabetic';
+}
+
+function tag(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, bg: string): void {
+  const w = g.measureText(text).width + 6;
+  g.fillStyle = bg;
+  g.fillRect(cx - w / 2, cy - 6, w, 12);
+  g.fillStyle = '#fff';
+  g.textBaseline = 'middle';
+  g.fillText(text, cx, cy);
+  g.textBaseline = 'alphabetic';
 }
 
 /**
