@@ -922,6 +922,8 @@ import './indicators/bayesSession';
 import './indicators/reversalPack';
 import './indicators/reversalTrade';
 import './indicators/platformPack';
+import './indicators/communityPack';
+import './indicators/communityStrategies';
 const indicatorsHandle = mountIndicators({ app, chart });
 import { mountSidePanelLayout } from './ui/sidePanelLayout';
 mountSidePanelLayout({ markDirty: () => (app.dirty = true) });
@@ -1112,6 +1114,7 @@ lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountStepNr4Scan({ app }
 lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountOfFibScan({ app }));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/signalScansMount')).then((m) => m.mountSignalScans({ app })));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/platformScanMount')).then((m) => m.mountPlatformScan({ app, manager: indicatorsHandle.manager })));
+lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/communityScanMount')).then((m) => m.mountCommunityScan({ app, manager: indicatorsHandle.manager })));
 lazyMount(() => import('./ui/crtIrlMount'), (m) => m.mountCrtIrl({ app, chart }));
 lazyMount(() => import('./ui/poiCisdMount'), (m) => m.mountPoiCisd({ app, chart }));
 lazyMount(() => import('./ui/boeMount'), (m) => m.mountBoe({ app, chart }));
