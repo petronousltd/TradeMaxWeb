@@ -35,7 +35,8 @@ const NEEDS: Record<string, Need> = {
 export function feedTradeQuality(kind: string, bridgeMode?: 'trade' | 'quote'): Quality {
   if (kind === 'synthetic') return 'sim';
   if (kind === 'deriv' || kind === 'weltrade') return 'none';
-  if (kind === 'finnhub' || kind === 'alpaca' || kind === 'oanda') return 'estimated';
+  // London Strategic Edge: ticks with bid / ask but no aggressor flag, and forex ticks carry no traded volume.
+  if (kind === 'finnhub' || kind === 'alpaca' || kind === 'oanda' || kind === 'lse') return 'estimated';
   if (kind === 'mt5') return bridgeMode === 'trade' ? 'real' : bridgeMode === 'quote' ? 'estimated' : 'unknown';
   if (kind === 'csv') return 'unknown';
   if (kind === 'atas' || kind.startsWith('atas:')) return 'real'; // ATAS (and its Rithmic/CQG… presets) sends the exchange aggressor side of every trade

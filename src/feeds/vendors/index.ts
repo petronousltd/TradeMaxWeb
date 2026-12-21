@@ -5,6 +5,7 @@ import { DxFeedFeed } from './dxlink';
 import { ExanteFeed } from './exante';
 import { IbFeed } from './ib';
 import { IqFeedFeed } from './iqfeed';
+import { LSE_PRESETS, LseFeed, lseRowSize } from './lse';
 import { RithmicFeed } from './rithmic';
 import { rootOfVendorSymbol, rootSpecs, VendorId, vendorPresets, vendorSymbol } from './vendorSymbols';
 
@@ -58,6 +59,13 @@ export const VENDOR_KINDS: VendorKind[] = [
     label: 'Databento — MBO (order by order, Stops Tracker exact)',
     group: 'data-vendor',
     notes: 'Databento Live `mbo` (market by order, with the resting-book snapshot): every add / modify / cancel / fill with its order id, so Stops Tracker classifies stop orders exactly; the book is rebuilt from the orders. Heavier and pricier than MBP-10; same key and CME license as Databento. Desktop app.',
+  },
+  {
+    kind: 'lse',
+    vendor: 'lse',
+    label: 'London Strategic Edge (forex, stocks, crypto, futures · your API key)',
+    group: 'data-vendor',
+    notes: 'London Strategic Edge v3: live ticks over its WebSocket (forex, US / UK / EU stocks, crypto, CME futures, indices, commodities) with bid / ask (side = quote rule, no depth), 1-minute candle history from its download API. Your own LSE key; the free plan allows 60 calls a minute. Data for your own use only (no redistribution). Desktop app or web server.',
   },
   {
     kind: 'iqfeed',
@@ -114,6 +122,7 @@ export const VENDOR_DEFAULT_SYMBOL = 'NQ';
 /** Auto footprint row size: the CME tick of the root inside the (vendor) symbol. */
 export function vendorRowSize(kind: string, symbol: string): number {
   const v = vendorKind(kind);
+  if (v?.vendor === 'lse') return lseRowSize(symbol);
   const root = v ? vendorSymbol(v.vendor, symbol).root ?? rootOfVendorSymbol(symbol) : undefined;
   return rootSpecs(root).tickSize ?? 0.25;
 }
@@ -121,6 +130,7 @@ export function vendorRowSize(kind: string, symbol: string): number {
 /** Symbol-picker entries for a vendor kind. */
 export function vendorPickerSymbols(kind: string): Array<{ symbol: string; name: string }> {
   const v = vendorKind(kind);
+  if (v?.vendor === 'lse') return LSE_PRESETS.slice();
   return v ? vendorPresets(v.vendor) : [];
 }
 
@@ -146,6 +156,8 @@ export function createVendorFeed(
       return new RithmicFeed(symbol, rowSizeHint, transport, { primary: opts.primary });
     case 'databento':
       return new DatabentoFeed(kind, symbol, rowSizeHint, transport);
+    case 'lse':
+      return new LseFeed(symbol, rowSizeHint, transport);
   }
 }
 
@@ -156,3 +168,4 @@ export { testDxFeed } from './dxlink';
 export { testExante } from './exante';
 export { listRithmicSystems, rithmicSessionBusy, testRithmic } from './rithmic';
 export { testDatabento } from './databento';
+export { testLse } from './lse';

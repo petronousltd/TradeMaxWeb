@@ -384,7 +384,8 @@ export function fallbackSymbols(kind: string): SymbolInfo[] {
   if (kind === 'tradingview') return TRADINGVIEW_POPULAR.map((x) => ({ ...x }));
   if (kind === 'apex') return APEX_PRODUCTS.map(([s, name, market]) => ({ symbol: s, base: s, quote: 'USD', name: `${s} · ${name}`, market }));
   // Brokers & data vendors: CME roots (front month resolved at connect) + vendor-format examples; any symbol can be typed.
-  if (isVendorKind(kind)) return vendorPickerSymbols(kind).map((x) => ({ symbol: x.symbol, base: x.symbol, quote: 'USD', name: x.name, market: 'futures' }));
+  if (isVendorKind(kind))
+    return vendorPickerSymbols(kind).map((x) => ({ symbol: x.symbol, base: x.symbol, quote: 'USD', name: x.name, market: kind === 'lse' ? (/forex|Gold|Silver/.test(x.name) ? 'forex' : /crypto/.test(x.name) ? 'crypto' : /futures/.test(x.name) ? 'futures' : 'stocks') : 'futures' }));
   const f = fmt[kind];
   if (!f) return [];
   return (kind === 'deribit' ? ['BTC', 'ETH'] : POPULAR).map(f);

@@ -13,6 +13,9 @@
 //     databento TCP to <dataset>.lsg.databento.com:13000 (Live API); the CRAM login is answered here with the stored
 //             key (databentoLive.cjs) and the renderer sees the DBN stream only after it succeeded; Historical API
 //             POSTs to hist.databento.com with Basic auth (key : '')
+//     lse     London Strategic Edge: WebSocket to wss://data-ws / london-ws.londonstrategicedge.com — the auth frame
+//             with the stored key is sent here on open, the renderer may only send subscribe / unsubscribe / ping;
+//             REST GETs to https://download.londonstrategicedge.com/v3/… with the X-API-Key header (fixed hosts)
 //   Every connection goes only to that vendor's configured endpoint / local gateway.
 // - Secret placeholders written by the renderer ({{token}}, {{login}}, {{password}}) are filled in here, only on
 //   that vendor's own connection. Nothing in this module logs; errors returned to the renderer never contain secrets.
@@ -74,6 +77,11 @@ const SCHEMA = {
   // databento.com (or loopback for local tests).
   databento: {
     fields: { dataset: 'GLBX.MDP3', depth: 'mbp-10', liveHost: '', livePort: 13000, histBase: 'https://hist.databento.com', histBars: 600, histTradeMinutes: 30 },
+    secrets: ['apiKey'],
+  },
+  // London Strategic Edge (londonstrategicedge.com): fixed hosts (no endpoint field, so the key can only go to LSE).
+  lse: {
+    fields: { histDays: 5 },
     secrets: ['apiKey'],
   },
   // Real-time US options for the Option tab (electron/optionsFeeds.cjs; REST only, keys used in the main process):
@@ -145,6 +153,7 @@ function validField(vendor, name, v) {
     }
   }
   if (vendor === 'schwab' && name === 'authorizedAt') return Number.isFinite(v) && v >= 0;
+  if (vendor === 'lse') return name === 'histDays' && Number.isInteger(v) && v >= 0 && v <= 30;
   if (vendor === 'databento') {
     switch (name) {
       case 'dataset':
@@ -279,9 +288,26 @@ function validSecret(vendor, name, v) {
   if (FIX_VENUES.includes(vendor) && (/[\u0000-\u001f\u007f]/.test(v) || /[^ -ÿ]/.test(v))) return false; // FIX: no SOH / control chars, latin-1
   if (vendor === 'exante' && name === 'appId' && v.includes(':')) return false; // Basic auth user part
   if (vendor === 'databento' && !/^[A-Za-z0-9_\-]{8,128}$/.test(v)) return false; // db-… keys; also Basic auth user part
+  if (vendor === 'lse' && !/^[A-Za-z0-9_\-.]{8,256}$/.test(v)) return false; // X-API-Key header / auth frame
   if ((vendor === 'tradier' || vendor === 'polygon') && !/^[A-Za-z0-9_\-.]{8,256}$/.test(v)) return false; // header / query token
   if (vendor === 'schwab' && (name === 'appKey' || name === 'appSecret') && v.includes(':')) return false; // Basic auth parts
   return true;
+}
+
+/** Page → LSE: only {"action":"subscribe"|"unsubscribe","symbol":…} or {"action":"ping"}, re-serialised. */
+function lseClientFrame(d) {
+  if (typeof d !== 'string' || d.length > 400) return undefined;
+  let j;
+  try {
+    j = JSON.parse(d);
+  } catch {
+    return undefined;
+  }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return undefined;
+  if (j.action === 'ping' && Object.keys(j).length === 1) return JSON.stringify({ action: 'ping' });
+  if ((j.action === 'subscribe' || j.action === 'unsubscribe') && Object.keys(j).length === 2 && typeof j.symbol === 'string' && /^[A-Za-z0-9._\/:\- ]{1,48}$/.test(j.symbol))
+    return JSON.stringify({ action: j.action, symbol: j.symbol });
+  return undefined;
 }
 
 /**
@@ -602,6 +628,61 @@ function createVendorNet(opts) {
     });
   }
 
+  // ── London Strategic Edge ──
+  const LSE_WS = { ws: 'wss://data-ws.londonstrategicedge.com', stream: 'wss://london-ws.londonstrategicedge.com' };
+  const LSE_REST = 'download.londonstrategicedge.com';
+  const LSE_PATH = /^\/v3\/(export|preview|estimate|markets|pairs)(\?[A-Za-z0-9_=&.%:+\-]{0,1500})?$/;
+  const redact = (text, key) => (key ? String(text).split(key).join('***') : String(text));
+  function openLse(id, channel) {
+    const key = secret('lse', 'apiKey');
+    if (!key) return { ok: false, error: 'London Strategic Edge API key not set (Tools → Connections)' };
+    const c = { vendor: 'lse', kind: 'ws', ws: undefined, closed: false };
+    conns.set(id, c);
+    let err = '';
+    c.ws = connectWebSocket(LSE_WS[channel], {
+      onOpen: () => {
+        // The key goes in LSE's own auth frame, written here; the page never sees it.
+        c.ws.send(JSON.stringify({ action: 'auth', api_key: key }));
+        state(id, 'open');
+      },
+      onMessage: (m) => {
+        if (typeof m === 'string' && m.length <= 2_000_000) data(id, redact(m, key));
+      },
+      onError: (e) => {
+        err = e && (e.code || e.message) ? String(e.code || e.message) : 'websocket error';
+      },
+      onClose: (code) => {
+        if (c.closed) return;
+        c.closed = true;
+        conns.delete(id);
+        state(id, err ? 'error' : 'closed', err || `closed (${code})`);
+      },
+    });
+    return { ok: true };
+  }
+  function lseRequest(p) {
+    return new Promise((resolve) => {
+      if (typeof p !== 'string' || !LSE_PATH.test(p) || /(^|[?&])(key|api_key|x-api-key)=/i.test(p)) return resolve({ status: 0, body: 'invalid London Strategic Edge path' });
+      const key = secret('lse', 'apiKey');
+      if (!key) return resolve({ status: 0, body: 'London Strategic Edge API key not set (Tools → Connections)' });
+      // No redirects are followed (a redirect anywhere else must not carry the key).
+      const r = https.request({ hostname: LSE_REST, port: 443, path: p, method: 'GET', headers: { 'X-API-Key': key, Accept: 'text/csv, application/json', 'User-Agent': 'TradeMax' }, timeout: 60000 });
+      r.on('timeout', () => r.destroy(new Error('timeout')));
+      r.on('response', (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (d) => {
+          size += d.length;
+          if (size <= 60_000_000) chunks.push(d);
+        });
+        res.on('end', () => resolve({ status: res.statusCode || 0, body: redact(Buffer.concat(chunks).toString('utf8'), key) }));
+        res.on('error', () => resolve({ status: res.statusCode || 0, body: '' }));
+      });
+      r.on('error', (er) => resolve({ status: 0, body: er && er.code ? er.code : 'network error' }));
+      r.end();
+    });
+  }
+
   function openWs(id, vendor) {
     const url = vendor === 'rithmic' ? entry(vendor).fields.gateway : entry(vendor).fields.endpoint;
     if (!url) return { ok: false, error: vendor === 'rithmic' ? 'no Rithmic gateway configured (Tools → Connections)' : 'no dxLink endpoint configured (Tools → Connections)' };
@@ -775,6 +856,7 @@ function createVendorNet(opts) {
       if (vendor === 'exante' && channel === 'stream') return openExanteStream(id, String((o && o.path) || ''));
       if (FIX_VENUES.includes(vendor) && channel === 'fix') return openFix(id, vendor);
       if (vendor === 'databento' && channel === 'stream') return openDatabento(id);
+      if (vendor === 'lse' && (channel === 'ws' || channel === 'stream')) return openLse(id, channel);
       if (BROKERS[vendor] && BROKERS[vendor].ws) return openBrokerWs(id, vendor, channel);
     } catch (e) {
       conns.delete(id);
@@ -863,6 +945,10 @@ function createVendorNet(opts) {
       if (out && infra !== undefined) c.rithmicInfra = infra;
       return out ? c.ws.sendBinary(out) : false;
     }
+    if (c.kind === 'ws' && c.vendor === 'lse') {
+      const out = lseClientFrame(d);
+      return out === undefined ? false : c.ws.send(out);
+    }
     if (c.kind === 'ws' && BROKERS[c.vendor] && typeof d === 'string' && d.length <= 1_000_000) {
       const bm = BROKERS[c.vendor];
       return c.ws.send(bm.fillWs ? bm.fillWs(d, brokerCtx(c.vendor)) : d);
@@ -894,6 +980,7 @@ function createVendorNet(opts) {
   function request(vendor, p) {
     return new Promise((resolve) => {
       if (vendor === 'databento') return resolve(databentoRequest(p));
+      if (vendor === 'lse') return resolve(lseRequest(p));
       if (vendor !== 'exante') return resolve({ status: 0, body: 'unsupported vendor' });
       if (typeof p !== 'string' || !EXANTE_REQUEST.test(p)) return resolve({ status: 0, body: 'invalid Exante path' });
       exanteRequest(
@@ -928,4 +1015,4 @@ function createVendorNet(opts) {
   return { view, save, open, write, close, closeAll, request, brokerRequest, credentials, connectionCount: () => conns.size };
 }
 
-module.exports = { createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES, RAW_SOCKET_VENDORS, isPrivateHost };
+module.exports = { lseClientFrame, createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES, RAW_SOCKET_VENDORS, isPrivateHost };

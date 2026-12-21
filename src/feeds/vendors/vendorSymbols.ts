@@ -90,7 +90,7 @@ export function parseFuturesInput(input: string, now = Date.now()): FuturesContr
 
 const DX_MIC: Record<string, string> = { CME: 'XCME', CBOT: 'XCBT', NYMEX: 'XNYM', COMEX: 'XCEC' };
 
-export type VendorId = 'ib' | 'iqfeed' | 'dxfeed' | 'exante' | 'rithmic' | 'databento';
+export type VendorId = 'ib' | 'iqfeed' | 'dxfeed' | 'exante' | 'rithmic' | 'databento' | 'lse';
 
 /** Vendor symbol for a contract. */
 export function contractSymbol(vendor: VendorId, c: FuturesContract): string {
@@ -113,6 +113,9 @@ export function contractSymbol(vendor: VendorId, c: FuturesContract): string {
       // GLBX.MDP3 raw symbol (one year digit) for a typed contract; otherwise Databento's volume-led continuous
       // front month (resolved and rolled by Databento itself, stype_in=continuous).
       return c.explicit ? `${c.root}${code}${c.year % 10}` : `${c.root}.v.0`;
+    case 'lse':
+      // London Strategic Edge futures / cme folders: CME contract with one year digit (ESZ6).
+      return `${c.root}${code}${c.year % 10}`;
   }
 }
 
@@ -163,6 +166,7 @@ export function vendorPresets(vendor: VendorId, now = Date.now()): Array<{ symbo
     exante: [],
     rithmic: [],
     databento: ['ES.c.0', 'NQ.c.0', 'CL.n.0', 'GC.n.0'],
+    lse: [],
   };
   for (const r of raw[vendor]) out.push({ symbol: r, name: `${r} (vendor symbol, verbatim)` });
   return out;

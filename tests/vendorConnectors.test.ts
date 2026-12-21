@@ -576,8 +576,9 @@ describe('contract specs and vendor symbols', () => {
       expect(f?.feedKind).toBe(v.kind);
       expect(f?.hasDepth).toBe(true);
       expect(catalogEntry(v.kind)).toMatchObject({ group: v.group, checkable: false });
-      expect(fallbackSymbols(v.kind).map((s) => s.symbol)).toContain('NQ');
-      expect(feedTradeQuality(v.kind)).toBe('real');
+      // London Strategic Edge is multi-asset (forex first, side by quote rule, no forex volume); the rest are CME vendors.
+      expect(fallbackSymbols(v.kind).map((s) => s.symbol)).toContain(v.kind === 'lse' ? 'EUR_USD' : 'NQ');
+      expect(feedTradeQuality(v.kind)).toBe(v.kind === 'lse' ? 'estimated' : 'real');
     }
     expect(feedQualityNote('ib')).toMatch(/quote rule/);
     expect(feedQualityNote('iqfeed')).toMatch(/quote rule/);

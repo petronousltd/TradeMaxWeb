@@ -1,5 +1,6 @@
 import { ATAS_PRESETS } from '../feeds/atasPresets';
-import { desktopVendorApi, desktopVendorTransport, listRithmicSystems, testDatabento, testDxFeed, testExante, testIb, testIqFeed, testRithmic, VENDOR_KINDS } from '../feeds/vendors';
+import { desktopVendorApi, desktopVendorTransport, listRithmicSystems, testDatabento, testDxFeed, testExante, testIb, testIqFeed, testLse, testRithmic, VENDOR_KINDS } from '../feeds/vendors';
+import { LSE_SETUP } from '../feeds/vendors/lse';
 import type { VendorKind } from '../feeds/vendors';
 import { IB_SETUP } from '../feeds/vendors/ib';
 import { IQFEED_SETUP } from '../feeds/vendors/iqfeed';
@@ -113,6 +114,11 @@ const RITHMIC_FIELDS: FieldDef[] = [
   { name: 'timeoutMs', label: 'Timeout (ms)', type: 'number', ph: '10000', adv: true },
   { name: 'appName', label: 'App name', ph: 'TradeMax', adv: true, hint: 'Name Rithmic approved at conformance' },
   { name: 'appVersion', label: 'App version', ph: '1.0', adv: true },
+];
+
+const LSE_FIELDS: FieldDef[] = [
+  { name: 'apiKey', label: 'API key', secret: true, ph: 'your LSE key', hint: 'Sent only to londonstrategicedge.com (X-API-Key / the socket\'s auth frame)' },
+  { name: 'histDays', label: 'History (days of 1m)', type: 'number', ph: '5', hint: '0–30; each day is about 1,440 rows of your plan\'s daily allowance' },
 ];
 
 const DATABENTO_FIELDS: FieldDef[] = [
@@ -426,6 +432,21 @@ export function mountVendorConnections(ctx: { anchorId?: string } = {}): { destr
           },
         ];
       }
+      case 'lse':
+        return [
+          {
+            group: 'multi',
+            cfgKey: 'lse',
+            feeds: v.kind,
+            name: 'London Strategic Edge',
+            gives: 'Forex, stocks, crypto, futures · live ticks + 1m history',
+            defs: LSE_FIELDS,
+            link: ['https://londonstrategicedge.com/', 'londonstrategicedge.com → your API key'],
+            notes: LSE_SETUP,
+            ready: (c) => hasAll(c, ['apiKey']),
+            test: () => testLse(transport),
+          },
+        ];
       case 'iqfeed':
         return [
           {

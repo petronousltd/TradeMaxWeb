@@ -85,6 +85,7 @@ const OTHER_DEFAULT_SYMBOL: Record<string, string> = {
   deriv: DEFAULT_SYMBOL.deriv,
   finnhub: DEFAULT_SYMBOL.finnhub,
   alpaca: DEFAULT_SYMBOL.alpaca,
+  lse: DEFAULT_SYMBOL.lse,
   oanda: DEFAULT_SYMBOL.oanda,
   energy: DEFAULT_SYMBOL.energy,
   // Vest Markets: stocks, indices (NQ / ES / YM / RTY), ETFs, commodities, forex and crypto perps.

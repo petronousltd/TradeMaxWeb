@@ -36,6 +36,7 @@ import { resolveTradingViewSymbol, TradingViewNoSourceFeed, TradingViewPresetFee
 
 /** Default symbol per kind that has a symbol picker. */
 export const DEFAULT_SYMBOL: Record<string, string> = {
+  lse: 'EUR_USD',
   weltrade: 'EURUSD_r',
   binance: 'BTCUSDT',
   bybit: 'BTCUSDT',

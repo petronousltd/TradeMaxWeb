@@ -45,7 +45,7 @@ export const MAX_CHOICES: Array<[number, string]> = [
  * FIX venues, and vendors that need your login or a paid plan for history (checked feed by feed, 2026-11-30).
  */
 const NOT_SCANNABLE = new Set(['synthetic', 'csv', 'venue-file', 'replay', 'multi', 'multi-open', 'spread', 'ninja', 'mt5', 'apex', 'rithmic', 'ib', 'iqfeed', 'exante', 'finnhub', 'alpaca', 'oanda']);
-const NOT_SCANNABLE_PREFIX = ['atas', 'fx-', 'dxfeed', 'databento'];
+const NOT_SCANNABLE_PREFIX = ['atas', 'fx-', 'dxfeed', 'databento', 'lse'];
 export const scannableFeed = (kind: string): boolean => !NOT_SCANNABLE.has(kind) && !NOT_SCANNABLE_PREFIX.some((p) => kind.startsWith(p));
 
 /** "Vest Markets — GC-PERP gold, CL oil …" → "Vest Markets". */
