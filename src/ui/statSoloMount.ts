@@ -14,7 +14,7 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import type { ExpBar } from '../indicators/expansion';
 import { alignOf, htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
 import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
-import { autoSwitch, bandBreakout, idxAt, metaLabel, ouBands, returnsBp, rollingRegime, sessionProfile, type Deal, type MetaSample, type Regime } from '../indicators/statStar';
+import { starSoloView } from '../indicators/statStarViews';
 import { STAR_CSS, starCardHtml, type StarView } from './starCard';
 import { SOLO_DEFAULTS, analyzeSolo, type SoloBar, type SoloParams, type SoloResult, type SoloStats } from '../indicators/statSolo';
 
@@ -85,35 +85,7 @@ export function mountStatSolo(ctx: { app: OrderflowApp; chart?: ChartView }, opt
   /** Stat Solo* only: regime auto-switch, calculated bands, ML filter and session drift on the chart's market. */
   let sv: StarView | undefined;
   const starUpdate = (r: SoloResult, tf: number) => {
-    const n = bars.length;
-    const name = app.feed?.symbol ?? '';
-    if (n < 400) {
-      sv = { names: [name], notes: ['Needs at least 400 closed bars.'] };
-      return;
-    }
-    const p = P();
-    const t = bars.map((b) => b.t);
-    const c = bars.map((b) => b.c);
-    const lp = c.map((v) => 1e4 * Math.log(v));
-    const rg = rollingRegime(lp);
-    const regAt = (ts: number): Regime => {
-      const k = idxAt(t, ts);
-      return k < 0 ? 'unclear' : rg.regime[k];
-    };
-    const fades: Deal[] = r.trades.filter((x) => x.kind === 'fade').map((x) => ({ t: x.t, side: x.side, bp: x.netBps }));
-    const brks = bandBreakout(c, r.z, t, { entry: p.entryZ, exit: 0.5, maxHold: p.maxHold, cost: p.costBps, from: p.N });
-    const ang = (ts: number) => (new Date(ts).getUTCHours() / 24) * 2 * Math.PI;
-    const fx = (i: number, trap: boolean) => [Math.abs(r.z[i] ?? 0), rg.z[i] ?? 0, Math.sin(ang(t[i])), Math.cos(ang(t[i])), trap ? 1 : 0, ((r.atr[i] ?? 0) / c[i]) * 1e4];
-    const samples: MetaSample[] = r.trades.map((x) => ({ t: x.t, bp: x.netBps, x: fx(x.i, x.kind === 'trap') }));
-    const liveX = r.signal ? fx(n - 1, r.signal.kind === 'trap') : undefined;
-    sv = {
-      names: [name],
-      regime: { now: rg.regime[n - 1], z: rg.z[n - 1], sw: autoSwitch(regAt, fades, brks), fade: 'stretch fade', brk: 'band breakout' },
-      bands: { b: ouBands(r.resid.map((v, i) => (v / c[i]) * 1e4), lp, t, { demean: false, cost: p.costBps, maxHold: p.maxHold }), unit: 'residual from fair price' },
-      meta: { m: metaLabel(samples, liveX), what: 'Stat Solo signal', live: !!liveX },
-      session: tf < 3_600_000 ? sessionProfile(t, returnsBp(c, t)) : undefined,
-      notes: ['Lead–lag, correlation break, copula and ratio extremes need a second market: they are in Stat Arb*.', `Costs: ${p.costBps} bp per round trip.`],
-    };
+    sv = starSoloView(app.feed?.symbol ?? '', bars, r, P(), tf);
   };
   const loadDaily = () => {
     const feed = app.feed;

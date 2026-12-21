@@ -19,7 +19,7 @@ import { prep } from './optionsCharts';
 import type { ExpBar } from '../indicators/expansion';
 import { htfBiasAt, htfReads, splitByBias, type Align, type AlignStats, type HtfContext } from '../indicators/htfContext';
 import { HTF_CSS, drawHtfLevels, htfCardHtml } from './htfCard';
-import { autoSwitch, copulaPairs, corrBreak, idxAt, leadLag, metaLabel, ouBands, ratioExtremes, rollingRegime, sessionProfile, type Deal, type MetaSample, type Regime } from '../indicators/statStar';
+import { starPairView } from '../indicators/statStarViews';
 import { STAR_CSS, starCardHtml, type StarView } from './starCard';
 import { orbit, surfaceChart } from './surface3d';
 import {
@@ -335,64 +335,7 @@ export function mountStatArb(ctx: { app: OrderflowApp; chart?: ChartView }, opt:
   /** Stat Arb* only: the extra models on the loaded pair (first hedge leg). */
   let sv: StarView | undefined;
   const starUpdate = (d: Loaded, r: Result) => {
-    const pts = r.pts.slice(-3000);
-    if (pts.length < 400 || !d.xs[0]) {
-      sv = { names: d.names.slice(0, 2), notes: ['Needs at least 400 bars of the pair: raise Bars or pick a shorter timeframe.'] };
-      return;
-    }
-    const t = pts.map((q) => q.t);
-    const A = pts.map((q) => d.y[q.i].c);
-    const B = pts.map((q) => d.xs[0][q.i].c);
-    let cum = 0;
-    const lvl = pts.map((q) => (cum += q.gap));
-    const pairCost = 2 * r.costBp;
-    const rg = rollingRegime(lvl);
-    const at = <T,>(arr: readonly T[], dflt: T) => (ts: number): T => {
-      const k = idxAt(t, ts);
-      return k < 0 ? dflt : arr[k];
-    };
-    const regAt = at<Regime>(rg.regime, 'unclear');
-    const zAt = at(rg.z, 0);
-    const notional = (x: SaTrade) => Math.abs(x.qtyY) * x.entryY * r.p.multY;
-    const done = r.trades.filter((x) => notional(x) > 0);
-    const fades: Deal[] = done.map((x) => ({ t: x.t, side: x.side, bp: (x.net / notional(x)) * 1e4 }));
-    const ev = r.ral.filter((e) => e.kind !== 'trap' && e.pnlBp !== undefined);
-    const brks: Deal[] = ev.map((e) => ({ t: e.t, side: e.side, bp: e.pnlBp as number }));
-    const ang = (ts: number) => (new Date(ts).getUTCHours() / 24) * 2 * Math.PI;
-    const last = pts[pts.length - 1];
-    let samples: MetaSample[];
-    let liveX: number[] | undefined;
-    let what: string;
-    if (S.mode === 'rally') {
-      what = 'rally signal';
-      const fx = (e: RallyEvent) => [Math.abs(e.move) / Math.max(1e-9, e.thr), Math.abs(e.lead) / Math.max(1e-9, e.thrLead), zAt(e.t), Math.sin(ang(e.t)), Math.cos(ang(e.t))];
-      samples = ev.map((e) => ({ t: e.t, bp: e.pnlBp as number, x: fx(e) }));
-      const le = r.ral.find((e) => e.kind !== 'trap' && e.t === last.t);
-      liveX = le ? fx(le) : undefined;
-    } else {
-      what = 'pair signal';
-      const fx = (q: SaPoint) => [Math.abs(q.z), q.r2, q.share, zAt(q.t), Math.sin(ang(q.t)), Math.cos(ang(q.t))];
-      samples = done.flatMap((x) => {
-        const k = idxAt(t, x.t);
-        return k < 0 ? [] : [{ t: x.t, bp: (x.net / notional(x)) * 1e4, x: fx(pts[k]) }];
-      });
-      liveX = last.signal ? fx(last) : undefined;
-    }
-    sv = {
-      names: [d.names[0], d.names[1]],
-      regime: { now: rg.regime[rg.regime.length - 1], z: rg.z[rg.z.length - 1], sw: autoSwitch(regAt, fades, brks), fade: 'pair reversion', brk: 'rally catcher' },
-      lead: leadLag(A, B, t, 8, r.costBp),
-      bands: { b: ouBands(lvl, lvl, t, { cost: pairCost }), unit: 'spread' },
-      meta: { m: metaLabel(samples, liveX), what, live: !!liveX },
-      corr: corrBreak(A, B, t, lvl),
-      copula: copulaPairs(A, B, t, { cost: pairCost }),
-      ratio: ratioExtremes(A, B, t, { cost: pairCost }),
-      session: S.tf < 3_600_000 ? sessionProfile(t, pts.map((q) => q.gap)) : undefined,
-      notes: [
-        ...(d.xs.length > 1 ? [`Models use ${d.names[0]} vs ${d.names[1]} (first hedge leg).`] : ['Basket (3 legs): pick e.g. Gold ~ Silver + DXY in the pair list.']),
-        `Costs: ${pairCost.toFixed(1)} bp per pair round trip.`,
-      ],
-    };
+    sv = starPairView({ names: d.names, y: d.y, xs: d.xs, pts: r.pts, trades: r.trades, ral: r.ral, costBp: r.costBp, multY: r.p.multY, mode: S.mode, tf: S.tf });
   };
   const htfUpdate = (d: Loaded, r: Result) => {
     const kind = kindOf(d.source);
@@ -1508,28 +1451,27 @@ ${HTF_CSS}${STAR_CSS}`;
     if (!data && !busy) reload();
   };
 
-  // 🔎 Stat Scanner → ⚖️: open the scanned pair (its source and timeframe); a scanner-only pair opens as Custom.
-  if (!star)
-    document.addEventListener('trademax:stat-arb-pair', (e) => {
-      const d = (e as CustomEvent<{ id?: string; kind?: string; syms?: string[]; tf?: number }>).detail ?? {};
-      S.ctx = 'indicators';
-      const pair = pairsFor('indicators').find((x) => x.id === d.id);
-      if (pair) {
-        S.pair = pair.id;
-        S.src = pair.sources.findIndex((s) => s.kind === d.kind);
-      } else if (d.kind && d.syms?.length) {
-        S.pair = CUSTOM_ID;
-        S.custom = { kind: d.kind, syms: d.syms.join(', ') };
-        S.src = -1;
-      }
-      if (d.tf) S.tf = d.tf;
-      data = undefined;
-      res = undefined;
-      save();
-      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
-      render();
-      if (!busy) reload();
-    });
+  // 🔎 Stat Scanner (★ → Stat Arb*) → ⚖️: open the scanned pair (its source and timeframe); a scanner-only pair opens as Custom.
+  document.addEventListener(star ? 'trademax:stat-arb-star-pair' : 'trademax:stat-arb-pair', (e) => {
+    const d = (e as CustomEvent<{ id?: string; kind?: string; syms?: string[]; tf?: number }>).detail ?? {};
+    S.ctx = 'indicators';
+    const pair = pairsFor('indicators').find((x) => x.id === d.id);
+    if (pair) {
+      S.pair = pair.id;
+      S.src = pair.sources.findIndex((s) => s.kind === d.kind);
+    } else if (d.kind && d.syms?.length) {
+      S.pair = CUSTOM_ID;
+      S.custom = { kind: d.kind, syms: d.syms.join(', ') };
+      S.src = -1;
+    }
+    if (d.tf) S.tf = d.tf;
+    data = undefined;
+    res = undefined;
+    save();
+    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
+    render();
+    if (!busy) reload();
+  });
 
   // Ribbon buttons: Indicators, Option and Coin (re-added if a tab rebuilds its ribbon).
   const addGroup = (pane: string, c: Ctx, cap: string, coinGroup: boolean) => {

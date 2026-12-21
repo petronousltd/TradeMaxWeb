@@ -18,7 +18,7 @@ import { autoScanDue, autoSelectHtml, autoText, ensureScanFeedsStyle, feedsPicke
 import { parseWatchlist } from '../indicators/iccScan';
 import type { SBar } from '../indicators/statArb';
 import type { SoloBar } from '../indicators/statSolo';
-import { newSignals, scanFilterOf, scanPair, scanPairs, scanShows, scanSolo, SCAN_FILTERS, SOLO_PRESETS, type PairScan, type ScanFilter, type ScanSig, type SoloScan } from '../indicators/statScan';
+import { newSignals, scanFilterOf, scanPair, scanPairs, scanShows, scanSolo, SCAN_FILTERS, SOLO_PRESETS, type PairScan, type ScanFilter, type ScanSig, type SoloScan, type StarSummary } from '../indicators/statScan';
 import { simCue } from './simSound';
 
 const KEY = 'trademax.statScan.v1';
@@ -68,6 +68,13 @@ const dp = (x: number) => (!Number.isFinite(x) ? 2 : x >= 1000 ? 2 : x >= 10 ? 3
 const pxf = (v: number | undefined, ref: number) => (v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(dp(ref)));
 const pct = (v: number) => (Number.isFinite(v) ? `${Math.round(v * 100)}%` : '—');
 
+function savedMode(key: string): 'rally' | 'revert' {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? '{}') as { mode?: string }).mode === 'revert' ? 'revert' : 'rally';
+  } catch {
+    return 'rally';
+  }
+}
 function savedP(key: string): Record<string, unknown> {
   try {
     return (JSON.parse(localStorage.getItem(key) ?? '{}') as { p?: Record<string, unknown> }).p ?? {};
@@ -75,19 +82,25 @@ function savedP(key: string): Record<string, unknown> {
     return {};
   }
 }
-function savedRally(): Record<string, unknown> {
+function savedRally(key: string): Record<string, unknown> {
   try {
-    return (JSON.parse(localStorage.getItem('trademax.statArb.v1') ?? '{}') as { rally?: Record<string, unknown> }).rally ?? {};
+    return (JSON.parse(localStorage.getItem(key) ?? '{}') as { rally?: Record<string, unknown> }).rally ?? {};
   } catch {
     return {};
   }
 }
 
-export function mountStatScan(ctx: { app: OrderflowApp }): void {
+/** `star`: the ★ copy — Stat Arb* / Stat Solo* settings and their extra models (own window, buttons and settings). */
+export function mountStatScan(ctx: { app: OrderflowApp }, opt: { star?: boolean } = {}): void {
   const { app } = ctx;
+  const star = opt.star === true;
+  const SKEY = star ? KEY + '.star' : KEY;
+  const MK = star ? 'stat-scan-star' : 'stat-scan';
+  const ARB_KEY = star ? 'trademax.statArb.v1.star' : 'trademax.statArb.v1';
+  const SOLO_KEY = star ? 'trademax.statSolo.v1.star' : 'trademax.statSolo.v1';
   const S: Settings = (() => {
     try {
-      const v = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>) };
+      const v = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(SKEY) ?? '{}') as Partial<Settings>) };
       v.filter = scanFilterOf(v.filter);
       if (!TFS.some(([t]) => t === v.tf)) v.tf = DEFAULTS.tf;
       return v;
@@ -97,7 +110,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
   })();
   const save = () => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(S));
+      localStorage.setItem(SKEY, JSON.stringify(S));
     } catch {
       /* storage unavailable */
     }
@@ -129,11 +142,13 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
 
   // ── rendering ──
   const chip = (s: ScanSig) => `<span class="sts-chip sts-s${s.strength} ${s.side > 0 ? 'sts-buy' : s.side < 0 ? 'sts-sell' : ''}" title="${esc(s.text)}${s.barsAgo ? ` · ${s.barsAgo} bar${s.barsAgo === 1 ? '' : 's'} ago` : ''}">${s.code}${s.side > 0 ? ' ▲' : s.side < 0 ? ' ▼' : ''}</span>`;
-  const sigCell = (sigs: readonly ScanSig[] | undefined, err?: string) => {
+  const starLine = (st: StarSummary | undefined) =>
+    st ? `<div class="sts-star">★ <span class="${st.regime === 'revert' ? 'ebs-buy' : st.regime === 'trend' ? 'sts-hot' : ''}">${st.regime}</span> → ${esc(st.use)}${st.mlP !== undefined ? ` · ML <b class="${st.mlP >= 0.5 ? 'ebs-buy' : 'ebs-sell'}">${Math.round(st.mlP * 100)}% → ${st.mlP >= 0.5 ? 'take' : 'skip'}</b>` : ''}${st.corrBreaking ? ' · <span class="ebs-sell">corr breaking</span>' : ''}${st.note && !st.note.startsWith('regime ') ? ` · ${esc(st.note)}` : ''}</div>` : '';
+  const sigCell = (sigs: readonly ScanSig[] | undefined, err?: string, st?: StarSummary) => {
     if (err) return `<span class="ebs-muted">${esc(err)}</span>`;
     if (!sigs) return '<span class="ebs-muted">…</span>';
-    if (!sigs.length) return '<span class="ebs-muted">no signal</span>';
-    return `${sigs.map(chip).join(' ')}<div class="ebs-muted">${esc(sigs[0].text)}</div>`;
+    if (!sigs.length) return `<span class="ebs-muted">no signal</span>${starLine(st)}`;
+    return `${sigs.map(chip).join(' ')}<div class="ebs-muted">${esc(sigs[0].text)}</div>${starLine(st)}`;
   };
   const head = () => `<div class="ebs-bar"><div class="sts-tabs"><button data-sts="mode" data-v="pairs" class="${S.mode === 'pairs' ? 'on' : ''}">⚖️ Pairs</button><button data-sts="mode" data-v="solo" class="${S.mode === 'solo' ? 'on' : ''}">◎ Single asset</button></div>
       <label>TF <select data-sts="tf">${TFS.map(([v, l]) => `<option value="${v}"${v === S.tf ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -143,10 +158,15 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
     <div class="ebs-bar"><label>Auto refresh ${autoSelectHtml('sts', S.auto)}</label>
       <label><input type="checkbox" data-sts="alerts"${S.alerts ? ' checked' : ''}> Alerts</label><label><input type="checkbox" data-sts="sound"${S.sound ? ' checked' : ''}> Sound</label>
       ${lastScan[S.mode] ? `<span class="ebs-muted">last scan ${fmtTime(lastScan[S.mode])}</span>` : ''}</div>`;
+  const starLegend = () =>
+    star
+      ? `<div class="ebs-note sts-star">★ extra models (${S.mode === 'pairs' ? 'Stat Arb*' : 'Stat Solo*'} settings): <b>BANDS</b> calculated entry bands · ${S.mode === 'pairs' ? '<b>COPULA</b> copula mispricing · <b>RATIO</b> ratio at a 5 % / 95 % extreme · <b>LEAD</b> the leader moved big, the follower is next · <b>CORRBRK</b> correlation breaking (warning) · ' : ''}regime auto-switch and ML filter raise or lower the rank (fades in a trend regime and ML &lt; 50 % sink). A ★ model shows only when its own unseen record has an edge (strong) or too few trades to tell (watch).</div>`
+      : '';
   const legend = () =>
-    S.mode === 'pairs'
+    starLegend() +
+    (S.mode === 'pairs'
       ? '<div class="ebs-note"><b>ENTRY</b> gap beyond its threshold (pair reversion) · <b>BREAKOUT</b> leader confirmed, target follows · <b>EARLY</b> target moving before the leader confirms · <b>TRAP</b> a rally that failed fast · <b>STRETCH</b> gap z ≥ 2, no entry yet · <b>WEAK</b> R² &lt; 0.2, the legs are not moving together. ▲ buy / ▼ sell the first (target) leg. Uses your Stat Arb settings; free sources only (futures pairs need the chart feed: open them in Stat Arb).</div>'
-      : '<div class="ebs-note"><b>FADE</b> stretched from fair price in a non-trending regime · <b>TRAP</b> stop run that reversed · <b>SWEEP</b> a stop pool just taken · <b>ABSORB</b> heavy volume, small range: buyers / sellers defending · <b>POOL</b> untouched stops within 1 ATR · <b>STRETCH</b> |z| near the entry level. Uses your Stat Solo settings. Fades in a trending regime are ranked lower.</div>';
+      : '<div class="ebs-note"><b>FADE</b> stretched from fair price in a non-trending regime · <b>TRAP</b> stop run that reversed · <b>SWEEP</b> a stop pool just taken · <b>ABSORB</b> heavy volume, small range: buyers / sellers defending · <b>POOL</b> untouched stops within 1 ATR · <b>STRETCH</b> |z| near the entry level. Uses your Stat Solo settings. Fades in a trending regime are ranked lower.</div>');
 
   const pairsHtml = () => {
     const shown = [...pairRows].sort((a, b) => (b.hit?.score ?? -99) - (a.hit?.score ?? -99)).filter((r) => (r.hit ? scanShows(r.hit.sigs, S.filter) : S.filter === 'all' || (!r.err && !!running)));
@@ -156,7 +176,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
           ? shown
               .map((r) => {
                 const h = r.hit;
-                return `<tr><td><b>${esc(r.label)}</b><div class="ebs-muted">${esc(r.source ?? '')}</div></td><td>${sigCell(h?.sigs, r.err)}</td>
+                return `<tr><td><b>${esc(r.label)}</b><div class="ebs-muted">${esc(r.source ?? '')}</div></td><td>${sigCell(h?.sigs, r.err, h?.star)}</td>
                 <td>${h ? `z <b class="${Math.abs(h.z) >= 2 ? 'sts-hot' : ''}">${h.z.toFixed(2)}</b> · ${h.gap.toFixed(1)} bp<div class="ebs-muted">thr ${h.thr.toFixed(1)} bp · R² ${h.r2.toFixed(2)} · β ${h.beta.map((b) => b.toFixed(2)).join(' / ')}</div>` : '—'}</td>
                 <td>${h ? `revert ${h.revert.n} · ${pct(h.revert.win)} won<div class="ebs-muted">rally ${h.rally.n} · ${pct(h.rally.win)} won · ${h.rally.netBp >= 0 ? '+' : ''}${h.rally.netBp.toFixed(0)} bp · ${h.rally.traps} traps</div>` : '—'}</td>
                 <td>${h ? `<button data-sts="openPair" data-id="${esc(r.id)}" title="Open in Stat Arb">⚖️</button>` : ''}</td></tr>`;
@@ -179,7 +199,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
               .map((r) => {
                 const h = r.hit;
                 const pl = h?.plan;
-                return `<tr><td><b>${esc(r.sym)}</b>${r.name ? `<div class="ebs-muted">${esc(r.name)}</div>` : ''}${multi ? `<div class="ebs-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${sigCell(h?.sigs, r.err)}</td>
+                return `<tr><td><b>${esc(r.sym)}</b>${r.name ? `<div class="ebs-muted">${esc(r.name)}</div>` : ''}${multi ? `<div class="ebs-muted">${esc(feedName(r.kind))}</div>` : ''}</td><td>${sigCell(h?.sigs, r.err, h?.star)}</td>
                 <td>${h ? `${pxf(h.price, h.price)} · fair ${pxf(h.fair, h.price)}<div class="ebs-muted">z <b class="${Math.abs(h.z) >= 1.5 ? 'sts-hot' : ''}">${h.z.toFixed(2)}</b> · <span class="${h.premium === 'premium' ? 'ebs-sell' : h.premium === 'discount' ? 'ebs-buy' : ''}">${h.premium}</span> · ${h.regime}${Number.isFinite(h.halfLife) ? ` · half-life ${h.halfLife.toFixed(0)}` : ''}</div>` : '—'}</td>
                 <td>${pl ? `Entry ${pxf(pl.entry, pl.entry)} · SL ${pxf(pl.stop, pl.entry)}<div>TP ${pxf(pl.target1, pl.entry)}${pl.target2 !== undefined ? ` / ${pxf(pl.target2, pl.entry)}` : ''}</div>` : '<span class="ebs-muted">—</span>'}</td>
                 <td>${h && h.record.n ? `${h.record.n} trades · ${pct(h.record.hit)} hit<div class="ebs-muted">${h.record.avgBps >= 0 ? '+' : ''}${h.record.avgBps.toFixed(1)} bp avg · PF ${Number.isFinite(h.record.pf) ? h.record.pf.toFixed(2) : '∞'}</div>` : '<span class="ebs-muted">—</span>'}</td>
@@ -205,7 +225,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
   const alert = (mode: Mode, items: Array<{ key: string; sig: ScanSig }>, label: (key: string) => string) => {
     if (!S.alerts || app.replaying || !items.length) return;
     for (const { key, sig } of items) {
-      app.pushEvent({ ts: Date.now(), level: 'signal', text: `Stat Scanner · ${mode === 'pairs' ? 'Pairs' : 'Single asset'} · ${label(key)} ${tfLabel(S.tf)} · ${sig.code}${sig.side > 0 ? ' BUY' : sig.side < 0 ? ' SELL' : ''} · ${sig.text}` });
+      app.pushEvent({ ts: Date.now(), level: 'signal', text: `Stat Scanner${star ? '★' : ''} · ${mode === 'pairs' ? 'Pairs' : 'Single asset'} · ${label(key)} ${tfLabel(S.tf)} · ${sig.code}${sig.side > 0 ? ' BUY' : sig.side < 0 ? ' SELL' : ''} · ${sig.text}` });
     }
     if (S.sound) simCue('warn', { sound: true, voice: true, vol: 0.7 }, `${items.length} new stat signal${items.length === 1 ? '' : 's'}`);
   };
@@ -214,8 +234,9 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
     const pairs = scanPairs();
     const prev = new Map(pairRows.map((r) => [r.id, r]));
     pairRows = pairs.map((p) => (auto ? (prev.get(p.id) ?? { id: p.id, label: p.label, names: p.names }) : { id: p.id, label: p.label, names: p.names }));
-    const sp = savedP('trademax.statArb.v1');
-    const rp = savedRally();
+    const sp = savedP(ARB_KEY);
+    const rp = savedRally(ARB_KEY);
+    const mode = savedMode(ARB_KEY);
     let done = 0;
     let next = 0;
     const worker = async () => {
@@ -234,6 +255,8 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
               legs.filter((l) => l.length > 0),
               { ...sp, costBps: src.costBps ?? Number(sp.costBps ?? 0) },
               rp,
+              2,
+              star ? { names: pair.names, mode, tf: S.tf } : undefined,
             );
             if (!hit) throw new Error('not enough shared bars');
             Object.assign(row, { hit, source: src.label, kind: src.kind, syms: src.syms });
@@ -271,7 +294,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
     const k = (r: { kind: string; sym: string }) => `${r.kind}|${r.sym}`;
     const prev = new Map(soloRows.map((r) => [k(r), r]));
     soloRows = markets.map((m) => (auto ? (prev.get(k(m)) ?? { ...m }) : { ...m }));
-    const sp = savedP('trademax.statSolo.v1');
+    const sp = savedP(SOLO_KEY);
     let done = 0;
     let next = 0;
     const worker = async () => {
@@ -281,7 +304,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
         const row: SoloRow = { ...m };
         try {
           const bars = (await closedBars(m.kind, m.sym, ac.signal)).map(toSolo);
-          const hit = scanSolo(bars, sp);
+          const hit = scanSolo(bars, sp, 3, star ? { name: m.sym, tf: S.tf } : undefined);
           if (!hit) throw new Error(`not enough history (${bars.length} bars)`);
           row.hit = hit;
         } catch (e) {
@@ -355,12 +378,12 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
       if (app.feed) document.getElementById('stop')?.click();
       document.getElementById('start')?.click();
     }
-    document.dispatchEvent(new CustomEvent('trademax:stat-solo-open'));
+    document.dispatchEvent(new CustomEvent(star ? 'trademax:stat-solo-star-open' : 'trademax:stat-solo-open'));
   };
   const openPair = (id: string) => {
     const r = pairRows.find((x) => x.id === id);
     if (!r) return;
-    document.dispatchEvent(new CustomEvent('trademax:stat-arb-pair', { detail: { id, kind: r.kind, syms: r.syms, tf: S.tf } }));
+    document.dispatchEvent(new CustomEvent(star ? 'trademax:stat-arb-star-pair' : 'trademax:stat-arb-pair', { detail: { id, kind: r.kind, syms: r.syms, tf: S.tf } }));
   };
 
   const onWin = (e: Event) => {
@@ -441,7 +464,7 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
 .sts-chip{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:700;border:1px solid rgba(255,255,255,.2);margin:1px 0}
 .sts-s3{background:rgba(245,179,1,.18)}.sts-s2{background:rgba(255,255,255,.07)}.sts-s1{opacity:.75}
 .sts-buy{color:#26a69a;border-color:rgba(38,166,154,.6)}.sts-sell{color:#ef5350;border-color:rgba(239,83,80,.6)}
-.sts-hot{color:#f5b301}
+.sts-hot{color:#f5b301}.sts-star{font-size:11px;color:#e8c46a;margin-top:2px}
 @media (max-width:640px){.ebs-table{display:block;overflow-x:auto}}`;
     document.head.append(st);
   }
@@ -449,8 +472,8 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
-        key: 'stat-scan',
-        title: '🔎 Stat Scanner — Pairs (Stat Arb) · Single asset (Stat Solo)',
+        key: MK,
+        title: star ? '🔎 Stat Scanner★ — Pairs (Stat Arb*) · Single asset (Stat Solo*)' : '🔎 Stat Scanner — Pairs (Stat Arb) · Single asset (Stat Solo)',
         build: (body: HTMLElement) => {
           bodies.add(body);
           render();
@@ -475,32 +498,33 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
       progress = '';
       save();
     }
-    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'stat-scan' } }));
+    document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
     render();
     const rows = mode === 'pairs' ? pairRows : soloRows;
     if (!rows.length && !running) void scan();
   };
-  document.addEventListener('trademax:stat-scan-open', (e) => open((e as CustomEvent<{ mode?: Mode }>).detail?.mode === 'solo' ? 'solo' : 'pairs'));
+  document.addEventListener(star ? 'trademax:stat-scan-star-open' : 'trademax:stat-scan-open', (e) => open((e as CustomEvent<{ mode?: Mode }>).detail?.mode === 'solo' ? 'solo' : 'pairs'));
 
   // ── Ribbon: a 🔎 Scan button in the Stat Arb "Pairs" and Stat Solo "Single asset" groups (Indicators tab) ──
+  const sfx = star ? '*' : '';
   const ensure = () => {
-    const pairsBtn = document.querySelector<HTMLElement>('[data-sa-btn="indicators"]');
-    if (pairsBtn && !document.querySelector('[data-sts-btn="pairs"]')) {
+    const pairsBtn = document.querySelector<HTMLElement>(`[data-sa-btn="indicators${star ? '*' : ''}"]`);
+    if (pairsBtn && !document.querySelector(`[data-sts-btn="pairs${sfx}"]`)) {
       const b = document.createElement('button');
       b.className = 'rbig';
-      b.dataset.stsBtn = 'pairs';
-      b.title = 'Stat Scanner · Pairs: every Stat Arb pair (and more) at once — ENTRY, BREAKOUT, EARLY, TRAP, STRETCH — sorted by strength';
-      b.innerHTML = '<span>🔎</span>Scan';
+      b.dataset.stsBtn = `pairs${sfx}`;
+      b.title = star ? 'Stat Scanner★ · Pairs: every pair with Stat Arb* settings plus the extra models (bands, copula, ratio, lead–lag, regime switch, ML filter)' : 'Stat Scanner · Pairs: every Stat Arb pair (and more) at once — ENTRY, BREAKOUT, EARLY, TRAP, STRETCH — sorted by strength';
+      b.innerHTML = `<span>🔎</span>Scan${sfx}`;
       b.addEventListener('click', () => open('pairs'));
       pairsBtn.after(b);
     }
-    const soloBtn = document.querySelector<HTMLElement>('[data-ss-btn=""]');
-    if (soloBtn && !document.querySelector('[data-sts-btn="solo"]')) {
+    const soloBtn = document.querySelector<HTMLElement>(star ? '[data-ss-btn="star"]' : '[data-ss-btn=""]');
+    if (soloBtn && !document.querySelector(`[data-sts-btn="solo${sfx}"]`)) {
       const b = document.createElement('button');
       b.className = 'rbig';
-      b.dataset.stsBtn = 'solo';
-      b.title = 'Stat Scanner · Single asset: Stat Solo on many markets — FADE, TRAP, SWEEP, ABSORB, POOL, STRETCH — sorted by strength';
-      b.innerHTML = '<span>🔎</span>Scan';
+      b.dataset.stsBtn = `solo${sfx}`;
+      b.title = star ? 'Stat Scanner★ · Single asset: Stat Solo* settings plus the extra models (calculated bands, regime switch, ML filter) on many markets' : 'Stat Scanner · Single asset: Stat Solo on many markets — FADE, TRAP, SWEEP, ABSORB, POOL, STRETCH — sorted by strength';
+      b.innerHTML = `<span>🔎</span>Scan${sfx}`;
       b.addEventListener('click', () => open('solo'));
       soloBtn.after(b);
     }
@@ -510,6 +534,6 @@ export function mountStatScan(ctx: { app: OrderflowApp }): void {
   let tries = 0;
   const iv = setInterval(() => {
     ensure();
-    if ((document.querySelector('[data-sts-btn="pairs"]') && document.querySelector('[data-sts-btn="solo"]')) || ++tries > 60) clearInterval(iv);
+    if ((document.querySelector(`[data-sts-btn="pairs${sfx}"]`) && document.querySelector(`[data-sts-btn="solo${sfx}"]`)) || ++tries > 60) clearInterval(iv);
   }, 1000);
 }

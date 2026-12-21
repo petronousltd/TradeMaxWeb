@@ -1080,6 +1080,7 @@ lazyMounts.push(afterCore(import('./ui/statArbMount')).then((m) => m.mountStatAr
 lazyMounts.push(afterCore(import('./ui/statSoloMount')).then((m) => m.mountStatSolo({ app, chart }, { star: true })));
 // 🔎 Stat Scanner: Stat Arb (Pairs) and Stat Solo (Single asset) on many markets at once.
 lazyMounts.push(afterCore(import('./ui/statScanMount')).then((m) => m.mountStatScan({ app })));
+lazyMounts.push(afterCore(import('./ui/statScanMount')).then((m) => m.mountStatScan({ app }, { star: true })));
 // Trade tab → Rally Plan: Stat Arb's Gold 30m BREAKOUT traded on 1m with a staged pyramid (simulated, with backtest).
 lazyMounts.push(afterCore(import('./ui/rallyPlanMount')).then((m) => m.mountRallyPlan({ app, chart })));
 // Trade tab → Vest Pass: Vest Capital evaluation planner, live rule guard and one signal sized for all accounts (same side).

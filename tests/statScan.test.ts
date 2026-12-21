@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SA_PAIRS, type SBar } from '../src/indicators/statArb';
 import type { SoloBar } from '../src/indicators/statSolo';
-import { newSignals, scanFilterOf, scanPair, scanPairs, scanShows, scanSolo, scoreOf, SCAN_EXTRA_PAIRS, SOLO_PRESETS, type ScanSig } from '../src/indicators/statScan';
+import { newSignals, scanFilterOf, scanPair, scanPairs, scanShows, scanSolo, scoreOf, SCAN_EXTRA_PAIRS, SOLO_PRESETS, starSignals, type ScanSig } from '../src/indicators/statScan';
+import type { StarView } from '../src/ui/starCard';
 
 function rng(seed: number) {
   let s = seed >>> 0;
@@ -138,4 +139,36 @@ describe('statScan', () => {
       expect(p.syms.length).toBeGreaterThanOrEqual(10);
     }
   });
+it('★ pairs: the extra models run and give a regime summary', () => {
+    const h = scanPair(pair(1200), {}, {}, 2, { names: ['Y', 'X'], mode: 'revert', tf: 300_000 })!;
+    expect(h.star).toBeDefined();
+    expect(['revert', 'trend', 'unclear']).toContain(h.star!.regime);
+    expect(h.star!.use).toBeTruthy();
+    // The plain scan has no ★ summary.
+    expect(scanPair(pair(1200))!.star).toBeUndefined();
+  });
+
+  it('★ single asset: the extra models run', () => {
+    const h = scanSolo(ou(800, 5, 6), {}, 3, { name: 'X', tf: 60_000 })!;
+    expect(h.star).toBeDefined();
+    expect(scanSolo(ou(800, 5))!.star).toBeUndefined();
+  });
+
+  it('★ regime switch and ML filter move the rank; bands become a signal', () => {
+    const rec = (n: number, avg: number) => ({ n, hit: 0.5, avg, sum: n * avg });
+    const v = (now: 'revert' | 'trend', p?: number): StarView => ({
+      names: ['A', 'B'],
+      regime: { now, z: 0, sw: { auto: rec(0, 0), fade: rec(0, 0), brk: rec(0, 0), skipped: 0 }, fade: 'pair reversion', brk: 'rally catcher' },
+      bands: { b: { entry: 2, exit: 0, ins: rec(20, 3), oos: rec(10, 2), list: [], z: -2.5, side: 1 }, unit: 'spread' },
+      meta: { m: { taken: rec(0, 0), skipped: rec(0, 0), all: rec(0, 0), p, rated: 40 }, what: 'pair signal', live: p !== undefined },
+    });
+    const fade = [sig('ENTRY', 1)];
+    expect(starSignals(v('trend'), fade).star!.adj).toBeLessThan(0);
+    expect(starSignals(v('revert'), fade).star!.adj).toBeGreaterThan(0);
+    expect(starSignals(v('revert', 0.3), fade).star!.adj).toBeLessThan(starSignals(v('revert', 0.7), fade).star!.adj);
+    const b = starSignals(v('revert'), fade).sigs.find((s) => s.code === 'BANDS')!;
+    expect(b.side).toBe(1);
+    expect(b.strength).toBe(3);
+  });
 });
+
