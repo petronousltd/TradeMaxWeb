@@ -1080,6 +1080,8 @@ lazyMounts.push(afterCore(import('./ui/statArbMount')).then((m) => m.mountStatAr
 lazyMounts.push(afterCore(import('./ui/statSoloMount')).then((m) => m.mountStatSolo({ app, chart }, { star: true })));
 // Trade tab → Rally Plan: Stat Arb's Gold 30m BREAKOUT traded on 1m with a staged pyramid (simulated, with backtest).
 lazyMounts.push(afterCore(import('./ui/rallyPlanMount')).then((m) => m.mountRallyPlan({ app, chart })));
+// Trade tab → Vest Pass: Vest Capital evaluation planner, live rule guard and one signal sized for all accounts (same side).
+lazyMounts.push(afterCore(import('./ui/vestPassMount')).then((m) => m.mountVestPass({ app })));
 lazyMount(() => import('./ui/szsModelMount'), (m) => m.mountSzsModel({ app, chart }));
 lazyMount(() => import('./ui/clcModelMount'), (m) => m.mountClcModel({ app, chart }));
 lazyMount(() => import('./ui/driftVwapMount'), (m) => m.mountDriftVwap({ app, chart }));

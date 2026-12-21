@@ -25,6 +25,7 @@ import type { FootprintBar } from '../core/types';
 import type { InstrumentKind } from '../exec/tradeCalc';
 import { closeSim, defaultSimMode, roundToTick, SIM_KEY, simBreakeven, simCsv, SimEvent, simExcursions, SimGuardCfg, simGuard, SimMode, simMove, simOrderFor, simPartial, simPlan, SimPlan, simPnlAt, simRiskAt, SimSide, simSizeForRisk, SimSpec, simSpecFor, simStats, simStep, simToBreakeven, SimTrade } from '../exec/simTrades';
 import { simCue, spokenUsd, unlockSimAudio } from './simSound';
+import { VEST_PASS_KEY, vestSimBlock } from '../exec/vestPass';
 import { instrumentKindFor } from './tradeCalcMount';
 import { cachedSymbol, symbolLimits } from '../feeds/symbols';
 import { registerChartLayer } from './chartLayers';
@@ -252,6 +253,11 @@ export function mountSimTrades(ctx: { app: OrderflowApp; chart: ChartView }): vo
       simCue('warn', sndCfg());
       return say(`⚠ ${pl.error ?? 'Cannot size this trade.'}`);
     }
+    const vb = vestSimBlock(localStorage.getItem(VEST_PASS_KEY));
+    if (vb) {
+      simCue('warn', sndCfg(), 'Blocked by the Vest Pass guard');
+      return say(`⛔ ${vb}`);
+    }
     const g = simGuard(S.guard, store.trades, pl.lossAtStop);
     if (g.block) {
       simCue('warn', sndCfg(), 'Blocked by the prop guard');
@@ -298,6 +304,11 @@ export function mountSimTrades(ctx: { app: OrderflowApp; chart: ChartView }): vo
     if (p.symbol !== symbol()) {
       plan = undefined;
       return say('The chart changed symbol: plan dropped.');
+    }
+    const vb = vestSimBlock(localStorage.getItem(VEST_PASS_KEY));
+    if (vb) {
+      simCue('warn', sndCfg(), 'Blocked by the Vest Pass guard');
+      return say(`⛔ ${vb}`);
     }
     const g = simGuard(S.guard, store.trades, Math.max(0, p.risk));
     if (g.block) {
