@@ -1508,6 +1508,29 @@ ${HTF_CSS}${STAR_CSS}`;
     if (!data && !busy) reload();
   };
 
+  // 🔎 Stat Scanner → ⚖️: open the scanned pair (its source and timeframe); a scanner-only pair opens as Custom.
+  if (!star)
+    document.addEventListener('trademax:stat-arb-pair', (e) => {
+      const d = (e as CustomEvent<{ id?: string; kind?: string; syms?: string[]; tf?: number }>).detail ?? {};
+      S.ctx = 'indicators';
+      const pair = pairsFor('indicators').find((x) => x.id === d.id);
+      if (pair) {
+        S.pair = pair.id;
+        S.src = pair.sources.findIndex((s) => s.kind === d.kind);
+      } else if (d.kind && d.syms?.length) {
+        S.pair = CUSTOM_ID;
+        S.custom = { kind: d.kind, syms: d.syms.join(', ') };
+        S.src = -1;
+      }
+      if (d.tf) S.tf = d.tf;
+      data = undefined;
+      res = undefined;
+      save();
+      document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: MK } }));
+      render();
+      if (!busy) reload();
+    });
+
   // Ribbon buttons: Indicators, Option and Coin (re-added if a tab rebuilds its ribbon).
   const addGroup = (pane: string, c: Ctx, cap: string, coinGroup: boolean) => {
     const ensure = () => {
