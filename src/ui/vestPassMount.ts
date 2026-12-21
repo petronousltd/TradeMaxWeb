@@ -19,7 +19,7 @@ import { publicFetch } from '../feeds/publicRest';
 import { IS_WEB } from '../web/flags';
 import { SIM_KEY } from '../exec/simTrades';
 import { simCue } from './simSound';
-import { atrOf, VEST_HEDGE_CLAUSE, vestHedgePlan, newVestAcct, parseNewsTimes, rollDay, VEST_DDS, VEST_PASS_KEY, VEST_SIZES, VEST_TARGETS, vestGuard, vestPassOdds, vestPlan, vestRules, vestTwinPlan, type GuardLevel, type VestAcct } from '../exec/vestPass';
+import { atrOf, VEST_HEDGE_CLAUSE, vestHedgePlan, vestTicket, newVestAcct, parseNewsTimes, rollDay, VEST_DDS, VEST_PASS_KEY, VEST_SIZES, VEST_TARGETS, vestGuard, vestPassOdds, vestPlan, vestRules, vestTwinPlan, type GuardLevel, type VestAcct } from '../exec/vestPass';
 
 const TFS = [60_000, 300_000, 900_000, 3_600_000];
 const lbl = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000}h` : `${ms / 60_000}m`);
@@ -48,6 +48,8 @@ interface Store {
   hedgeShort: string;
   hedgeLev: number;
   hedgeBuf: number;
+  /** Leverage you set on Vest's ticket (0 = the lowest that fits). */
+  tickLev: number;
   lastPrice?: number;
 }
 
@@ -60,7 +62,7 @@ const DEF = (): Store => ({
   stopAtr: 1.5,
   rr: 2,
   divisor: 5,
-  feePct: 0,
+  feePct: 0.01,
   step: 0,
   winRate: 0.5,
   useSim: true,
@@ -73,6 +75,7 @@ const DEF = (): Store => ({
   hedgeShort: 'b',
   hedgeLev: 1,
   hedgeBuf: 3,
+  tickLev: 0,
 });
 
 function load(): Store {
@@ -194,6 +197,39 @@ export function mountVestPass(ctx: { app: OrderflowApp }): void {
     </div>`;
   };
 
+  /** Vest's Market order form, filled in: what to type for this side, size and TP / SL on the selected asset. */
+  const tickets = new Map<string, string>();
+  const ticketHtml = (key: string, title: string, side: 'long' | 'short', qty: number, equity: number, tp: number, sl: number, d: number) => {
+    if (!(qty > 0) || !Number.isFinite(price)) return '';
+    const t = vestTicket({ side, qty, price, equity, tp, sl, maxLev: maxLev(), mmPct: mkt()?.mmPct ?? 0, feePct: S.feePct, leverage: S.tickLev });
+    const sym = mkt()?.display ?? S.market;
+    const px = (v: number) => (Number.isFinite(v) ? v.toFixed(d) : 'N/A');
+    const sgn = (v: number) => (v >= 0 ? '+' : '') + usd(v);
+    const lines = [
+      `Vest · ${sym} · Market · ${side === 'long' ? 'LONG' : 'SHORT'}`,
+      `Leverage: ${t.leverage}x`,
+      `Amount (USD): ${t.amountUsd.toFixed(2)}  (= ${qf(t.units)} ${sym})`,
+      `Slider: ${pc(t.pctOfPower, 1)} of trading power ${usd(t.tradingPower)}`,
+      `TP/SL: on · TIF IOC · Reduce Only off`,
+      `Take Profit: at price ${px(t.tp.price)} · in $ ${t.tp.usd.toFixed(2)} · in % ${(t.tp.pct * 100).toFixed(2)}`,
+      `Stop Loss: at price ${px(t.sl.price)} · in $ ${t.sl.usd.toFixed(2)} · in % ${(t.sl.pct * 100).toFixed(2)}`,
+    ];
+    tickets.set(key, lines.join('\n'));
+    return `<div class="vp-tk"><div class="vp-tk-h"><b class="${side === 'long' ? 'vp-up' : 'vp-dn'}">${esc(title)}</b><span class="vp-sp"></span><button data-act="copy" data-k="${esc(key)}" title="Copy these values">Copy</button></div>
+      <div class="vp-tk-g">
+        <span>Leverage</span><b>${t.leverage}x${t.overCap ? ' <span class="vp-dn">over the cap</span>' : ''}</b>
+        <span>Amount (USD)</span><b>${t.amountUsd.toFixed(2)} <span class="vp-mut">⇅ ${qf(t.units)} ${esc(sym)}</span></b>
+        <span>Slider</span><b>${pc(t.pctOfPower, 1)} <span class="vp-mut">of ${usd(t.tradingPower)} trading power</span></b>
+        <span>Side</span><b class="${side === 'long' ? 'vp-up' : 'vp-dn'}">${side === 'long' ? 'Long / Buy' : 'Short / Sell'}</b>
+        <span>Take Profit</span><b class="vp-up">${px(t.tp.price)} <span class="vp-mut">· ${sgn(t.tp.usd)} · ${(t.tp.pct * 100).toFixed(2)}%</span></b>
+        <span>Stop Loss</span><b class="vp-dn">${px(t.sl.price)} <span class="vp-mut">· ${sgn(t.sl.usd)} · ${(t.sl.pct * 100).toFixed(2)}%</span></b>
+        <span>TIF · Reduce Only</span><b>IOC · off</b>
+        <span>Fee</span><b>${usd(t.fee)} / ${S.feePct}%</b>
+        <span>Order Value</span><b>${usd(t.amountUsd)} <span class="vp-mut">· margin ${usd(t.margin)}</span></b>
+        <span>Est. Liq. Price</span><b>${px(t.liq)}</b>
+      </div></div>`;
+  };
+
   const hedgeHtml = (d: number) => {
     const L = S.accts.find((a) => a.id === S.hedgeLong) ?? S.accts[0];
     const Sh = S.accts.find((a) => a.id === S.hedgeShort) ?? S.accts.find((a) => a.id !== L.id) ?? S.accts[0];
@@ -208,7 +244,8 @@ export function mountVestPass(ctx: { app: OrderflowApp }): void {
         <span class="vp-mut">on ${esc(mkt()?.display ?? S.market)} (pick BTC above for 24/7)</span></div>
       ${hp.errors.length ? `<ul class="vp-msgs vp-err">${hp.errors.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
       ${hp.qty > 0 ? `<div class="vp-kpis">${kpi('Quantity (each account)', `<b>${qf(hp.qty)}</b>`)}${kpi('Notional each', usd(hp.notional))}${kpi(`${esc(L.name)} LONG · TP / SL`, `<span class="vp-up">${px(hp.longTp)}</span> / <span class="vp-dn">${px(hp.longSl)}</span>`)}${kpi(`${esc(Sh.name)} SHORT · TP / SL`, `<span class="vp-up">${px(hp.shortTp)}</span> / <span class="vp-dn">${px(hp.shortSl)}</span>`)}${kpi('Fees (both, round trip)', usd(hp.fees))}</div>
-      <table class="vp-t"><thead><tr><th>If price moves</th><th>Winner</th><th>Loser</th></tr></thead><tbody>${oc(hp.up, 'Up')}${oc(hp.down, 'Down')}</tbody></table>` : ''}
+      <table class="vp-t"><thead><tr><th>If price moves</th><th>Winner</th><th>Loser</th></tr></thead><tbody>${oc(hp.up, 'Up')}${oc(hp.down, 'Down')}</tbody></table>
+      <div class="vp-tks">${ticketHtml('hL', `${L.name} · LONG ticket`, 'long', hp.qty, L.balance, hp.longTp, hp.longSl, d)}${ticketHtml('hS', `${Sh.name} · SHORT ticket`, 'short', hp.qty, Sh.balance, hp.shortTp, hp.shortSl, d)}</div>` : ''}
       ${hp.warnings.length ? `<ul class="vp-msgs">${hp.warnings.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''}
       <div class="vp-note">${esc(VEST_HEDGE_CLAUSE)} Payouts on a funded account that came from a pair can be reviewed under that clause.</div>`;
   };
@@ -235,7 +272,8 @@ export function mountVestPass(ctx: { app: OrderflowApp }): void {
         <button data-act="side" data-v="long" class="${S.side === 'long' ? 'on' : ''}">Long</button><button data-act="side" data-v="short" class="${S.side === 'short' ? 'on' : ''}">Short</button></div>
       <div class="vp-row"><span>Stop × ATR ${g('stopAtr', S.stopAtr, 50, '0.1')}</span><span>Reward : risk ${g('rr', S.rr, 50, '0.1')}</span>
         <span title="Risk per trade = room to the floor ÷ N. Bigger N = smaller risk, more losses survived.">Room ÷ N ${g('divisor', S.divisor, 45, '1')}</span>
-        <span>Fee % / side ${g('feePct', S.feePct, 55, '0.001')}</span><span title="0 = automatic from the price">Qty step ${g('step', S.step, 65)}</span></div>`;
+        <span>Fee % / side ${g('feePct', S.feePct, 55, '0.001')}</span><span title="0 = automatic from the price">Qty step ${g('step', S.step, 65)}</span>
+        <span title="The leverage you set on Vest's ticket. 0 = the lowest whole number that fits the order (Vest's cap for this asset: ${maxLev() || '—'}×).">Ticket leverage ${g('tickLev', S.tickLev, 45, '1')}×</span></div>`;
     if (pl.error) h += `<div class="vp-err">${esc(pl.error)}</div>`;
     else {
       h += `<div class="vp-kpis">
@@ -249,7 +287,8 @@ export function mountVestPass(ctx: { app: OrderflowApp }): void {
         ${kpi('Floor breached at', Number.isFinite(pl.breachPrice) ? pl.breachPrice.toFixed(d) : '—', 'vp-dn')}
         ${kpi('Wins to target', Number.isFinite(pl.winsToTarget) ? String(pl.winsToTarget) : '—')}
         ${kpi('Losses in a row survived', String(pl.lossesToFail))}
-      </div>`;
+      </div>
+      <div class="vp-tks">${ticketHtml('plan', `${a.name} · ${S.side === 'long' ? 'LONG' : 'SHORT'} ticket`, S.side, pl.qty, pl.equity, pl.target, pl.stop, d)}</div>`;
     }
     h += `<div class="vp-row"><span>Pass odds from ${od.source === 'sim' ? `your <b>${od.n}</b> closed Sim trades` : '<b>the win-rate model</b>'}</span>
         <label><input type="checkbox" data-g="useSim"${S.useSim ? ' checked' : ''}> use Sim trades (10+ needed)</label>
@@ -348,6 +387,7 @@ ${hedgeHtml(d)}
       else if (gk === 'hedgeShort') S.hedgeShort = el.value;
       else if (gk === 'hedgeLev' && v > 0) S.hedgeLev = Math.min(100, v);
       else if (gk === 'hedgeBuf' && v >= 0) S.hedgeBuf = v;
+      else if (gk === 'tickLev' && v >= 0) S.tickLev = Math.round(v);
       if (gk === 'market' || gk === 'marketTyped' || gk === 'tf') {
         price = NaN;
         atr = NaN;
@@ -368,6 +408,11 @@ ${hedgeHtml(d)}
     if (!b || b.tagName === 'INPUT') return;
     const act = b.dataset.act;
     if (act === 'reload') return void reload();
+    if (act === 'copy') {
+      const txt = tickets.get(b.dataset.k ?? '');
+      if (txt) void navigator.clipboard?.writeText(txt).then(() => (b.textContent = 'Copied'), () => (b.textContent = 'Copy failed'));
+      return;
+    }
     if (act === 'side') S.side = b.dataset.v === 'short' ? 'short' : 'long';
     else if (act === 'add' && S.accts.length < 6) {
       let i = S.accts.length + 1;
@@ -406,6 +451,10 @@ ${hedgeHtml(d)}
 .vp-msgs{margin:0;padding-left:16px;font-size:11px}
 .vp-t{width:100%;border-collapse:collapse;font-size:11px}.vp-t th{text-align:left;color:var(--muted,#8a93a6);font-weight:600;padding:3px 5px;border-bottom:1px solid rgba(255,255,255,.08)}.vp-t td{padding:3px 5px;border-bottom:1px solid rgba(255,255,255,.04)}
 .vp-blk{opacity:.6}
+.vp-tks{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:6px}
+.vp-tk{border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:7px;background:rgba(255,255,255,.025)}
+.vp-tk-h{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+.vp-tk-g{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:11.5px}.vp-tk-g>span{color:var(--muted,#8a93a6)}
 .vp-up{color:#26a69a}.vp-dn{color:#ef5350}.vp-mut{color:var(--muted,#8a93a6)}.vp-err{color:#ef5350}.vp-note{font-size:10.5px;color:var(--muted,#8a93a6)}
 .vp-win input,.vp-win select{max-width:100%}
 @media (max-width:600px){.vp-kpis{grid-template-columns:repeat(2,1fr)}.vp-t{display:block;overflow-x:auto}}`;

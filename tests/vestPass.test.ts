@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atrOf, vestHedgePlan, VEST_HEDGE_CLAUSE, newVestAcct, parseNewsTimes, rollDay, VEST_PASS_KEY, vestDayKey, vestGuard, vestPassOdds, vestPlan, vestRules, vestSimBlock, vestTwinPlan, type VestAcct } from '../src/exec/vestPass';
+import { atrOf, vestTicket, vestHedgePlan, VEST_HEDGE_CLAUSE, newVestAcct, parseNewsTimes, rollDay, VEST_PASS_KEY, vestDayKey, vestGuard, vestPassOdds, vestPlan, vestRules, vestSimBlock, vestTwinPlan, type VestAcct } from '../src/exec/vestPass';
 
 const NOW = Date.UTC(2026, 11, 21, 15, 0); // 10:00 New York
 const acct = (o: Partial<VestAcct> = {}): VestAcct => ({ ...newVestAcct('a', 'A', NOW), ...o });
@@ -205,5 +205,37 @@ describe('vestHedgePlan (the video: two evals, long + short, TP = the other\'s s
     const capped = vestHedgePlan({ long: A(), short: B(), ...base, leverage: 200 });
     expect(capped.warnings.join(' ')).toMatch(/cap/);
     expect(capped.notional).toBeCloseTo(50_000);
+  });
+});
+
+describe('vestTicket (Vest Market order form values)', () => {
+  it('hedge leg at 1×: amount, slider, TP / SL in price, $ and %, fee, liq', () => {
+    const t = vestTicket({ side: 'long', qty: 0.01, price: 100_000, equity: 1000, tp: 105_000, sl: 95_000, maxLev: 50, mmPct: 1, feePct: 0.01 });
+    expect(t.leverage).toBe(1);
+    expect(t.amountUsd).toBeCloseTo(1000);
+    expect(t.tradingPower).toBeCloseTo(1000);
+    expect(t.pctOfPower).toBeCloseTo(1);
+    expect(t.tp.pct).toBeCloseTo(0.05);
+    expect(t.tp.usd).toBeCloseTo(50 - 0.105);
+    expect(t.sl.usd).toBeCloseTo(-50 - 0.095);
+    expect(t.fee).toBeCloseTo(0.1);
+    // 1× long on cross margin: the liquidation price works out at 0 → no liquidation (Vest shows N/A).
+    expect(t.liq).toBeNaN();
+    expect(t.overCap).toBe(false);
+  });
+
+  it('a gold short above 1×: leverage rounds up, the cap is honoured, liq above entry', () => {
+    const t = vestTicket({ side: 'short', qty: 2.762, price: 3657.9, equity: 1000, tp: 3649.2, sl: 3662.24, maxLev: 25, mmPct: 2, feePct: 0.01 });
+    expect(t.leverage).toBe(11);
+    expect(t.pctOfPower).toBeCloseTo(t.amountUsd / 11_000);
+    expect(t.tp.usd).toBeGreaterThan(0);
+    expect(t.sl.usd).toBeLessThan(0);
+    expect(t.liq).toBeGreaterThan(3657.9);
+    const set = vestTicket({ side: 'short', qty: 2.762, price: 3657.9, equity: 1000, tp: 3649.2, sl: 3662.24, maxLev: 25, mmPct: 2, feePct: 0.01, leverage: 25 });
+    expect(set.leverage).toBe(25);
+    expect(set.pctOfPower).toBeCloseTo(set.amountUsd / 25_000);
+    const over = vestTicket({ side: 'long', qty: 10, price: 3657.9, equity: 1000, tp: 1, sl: 1, maxLev: 25, mmPct: 2, feePct: 0 });
+    expect(over.overCap).toBe(true);
+    expect(over.leverage).toBe(25);
   });
 });

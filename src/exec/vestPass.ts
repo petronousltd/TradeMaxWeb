@@ -559,3 +559,76 @@ export function vestHedgePlan(x: VestHedgeInput): VestHedgePlan {
   out.ok = errors.length === 0;
   return out;
 }
+
+// ── Vest order ticket: the numbers to type into Vest's Market order form ──
+export interface VestTicketInput {
+  side: 'long' | 'short';
+  qty: number;
+  price: number;
+  /** The account's balance (Vest's trading power = balance × leverage). */
+  equity: number;
+  tp: number;
+  sl: number;
+  /** Vest's leverage cap for the market and its maintenance margin % (cross margin). */
+  maxLev: number;
+  mmPct: number;
+  /** Fee % per side (Vest's ticket shows 0.01 %). */
+  feePct: number;
+  /** Leverage you set on Vest; 0 = the lowest whole number that fits the order. */
+  leverage?: number;
+}
+
+export interface VestTicket {
+  /** Leverage to set on the ticket (Vest's 25× button). */
+  leverage: number;
+  /** Amount (USD) = the order value Vest shows. */
+  amountUsd: number;
+  /** Units, for the ⇅ toggle. */
+  units: number;
+  tradingPower: number;
+  /** Where to put the % slider (order value ÷ trading power). */
+  pctOfPower: number;
+  margin: number;
+  tp: { price: number; usd: number; pct: number; roePct: number };
+  sl: { price: number; usd: number; pct: number; roePct: number };
+  /** Fee $ to open (the ticket's "Fee"). */
+  fee: number;
+  /** Estimated liquidation price (cross margin: equity falls to the maintenance margin). */
+  liq: number;
+  /** The leverage needed is above the market's cap. */
+  overCap: boolean;
+}
+
+export function vestTicket(x: VestTicketInput): VestTicket {
+  const g = x.side === 'long' ? 1 : -1;
+  const notional = Math.max(0, x.qty) * x.price;
+  const need = x.equity > 0 ? notional / x.equity : Infinity;
+  const cap = x.maxLev > 0 ? x.maxLev : 100;
+  const lev = x.leverage && x.leverage > 0 ? Math.min(cap, x.leverage) : Math.min(cap, Math.max(1, Math.ceil(need - 1e-9)));
+  const power = Math.max(0, x.equity) * lev;
+  const fee = Math.max(0, fin(x.feePct)) / 100;
+  const margin = notional / lev;
+  const leg = (px: number) => {
+    const usd = g * (px - x.price) * x.qty - fee * x.qty * px;
+    return { price: px, usd, pct: x.price > 0 ? (g * (px - x.price)) / x.price : NaN, roePct: margin > 0 ? usd / margin : NaN };
+  };
+  const mm = Math.max(0, fin(x.mmPct)) / 100;
+  // Cross margin: equity + g·q·(P − E) = mm·q·P → P = (g·q·E − equity) / (g·q − mm·q).
+  const q = x.qty;
+  const den = g * q - mm * q;
+  const liqRaw = q > 0 && den !== 0 ? (g * q * x.price - x.equity) / den : NaN;
+  const liq = Number.isFinite(liqRaw) && liqRaw > 0 ? liqRaw : NaN;
+  return {
+    leverage: lev,
+    amountUsd: notional,
+    units: x.qty,
+    tradingPower: power,
+    pctOfPower: power > 0 ? notional / power : NaN,
+    margin,
+    tp: leg(x.tp),
+    sl: leg(x.sl),
+    fee: fee * notional,
+    liq,
+    overCap: need > cap + 1e-9,
+  };
+}
