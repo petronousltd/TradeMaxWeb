@@ -10,6 +10,8 @@ import { isCalendarTf, TF_WEEK } from '../core/timeframes';
  *   {t:'rates', id, symbol, tf:<s>, from?, to?, max?}  → rates-res    rows [t, o, h, l, c, v]   (open time, UTC ms)
  *   {t:'ticks', id, symbol, from?, to?, max?}          → ticks-res    rows [ts, price, size, dir(1 buy | -1 sell)]
  *   {t:'subscribe' | 'unsubscribe', symbols:'A,B'}     → live trade / book messages tagged with "sym"
+ *   {t:'spec', id, symbol}                             → spec-res     one Mt5Spec: bid / ask, swap, margin, stop-out and
+ *                                                          your average commission per lot from the account's own deals
  * Replies come in chunks with the request id; the last one has done:true (or an error). Everything here is
  * read-only: it never places, changes or cancels an order.
  */
@@ -35,6 +37,63 @@ interface DataApi {
   onMt5(cb: (line: string) => void): () => void;
   mt5Send?(line: string): Promise<boolean>;
   mt5Status?(): Promise<{ active?: { hello?: string } }>;
+}
+
+/** Trading conditions of one symbol on the connected MT5 account (EA "spec", read-only). Money is in `currency`. */
+export interface Mt5Spec {
+  symbol: string;
+  ts: number;
+  bid: number;
+  ask: number;
+  digits: number;
+  point: number;
+  tickSize: number;
+  tickValue: number;
+  contractSize: number;
+  volMin: number;
+  volStep: number;
+  volMax: number;
+  swapLong: number;
+  swapShort: number;
+  swapMode: number;
+  /** Weekday (0 = Sunday) the swap is charged three times. */
+  swap3Day: number;
+  /** One lot, one night, in the deposit currency (negative = you pay). */
+  swapLongMoney: number;
+  swapShortMoney: number;
+  /** Margin of one lot. */
+  marginBuy: number;
+  marginSell: number;
+  /** Commission per lot per side from your own deals on this symbol (null = no deals in the last 180 days). */
+  commPerLotSide: number | null;
+  commDeals: number;
+  leverage: number;
+  soCall: number;
+  soStop: number;
+  soMode: 'percent' | 'money';
+  currency: string;
+  balance: number;
+  equity: number;
+  server: string;
+  company: string;
+  login: string;
+  demo: boolean;
+}
+
+/** One spec-res row → Mt5Spec (undefined when the quote is missing). */
+export function parseMt5Spec(r: unknown): Mt5Spec | undefined {
+  const o = r as Record<string, unknown>;
+  const n = (k: string) => Number(o?.[k]);
+  if (!o || typeof o.symbol !== 'string' || !(n('bid') > 0) || !(n('ask') > 0)) return undefined;
+  const c = o.commPerLotSide;
+  return {
+    symbol: o.symbol, ts: n('ts'), bid: n('bid'), ask: n('ask'), digits: n('digits'), point: n('point'), tickSize: n('tickSize'), tickValue: n('tickValue'), contractSize: n('contractSize'),
+    volMin: n('volMin'), volStep: n('volStep'), volMax: n('volMax'), swapLong: n('swapLong'), swapShort: n('swapShort'), swapMode: n('swapMode'), swap3Day: n('swap3Day'),
+    swapLongMoney: n('swapLongMoney'), swapShortMoney: n('swapShortMoney'), marginBuy: n('marginBuy'), marginSell: n('marginSell'),
+    commPerLotSide: c === null || c === undefined || !Number.isFinite(Number(c)) ? null : Number(c), commDeals: n('commDeals') || 0,
+    leverage: n('leverage'), soCall: n('soCall'), soStop: n('soStop'), soMode: o.soMode === 'money' ? 'money' : 'percent', currency: String(o.currency ?? ''),
+    balance: n('balance'), equity: n('equity'), server: String(o.server ?? ''), company: String(o.company ?? ''), login: String(o.login ?? ''), demo: o.demo === true,
+  };
 }
 
 export class Mt5DataError extends Error {}
@@ -182,7 +241,7 @@ export class Mt5DataClient {
     if (this.version < 3) throw new Mt5DataError(MT5_REINSTALL);
   }
 
-  async request(t: 'symbols' | 'rates' | 'ticks', params: Record<string, string | number> = {}, idleMs = this.opts.idleTimeoutMs ?? 25_000): Promise<{ rows: unknown[]; meta: Record<string, unknown> }> {
+  async request(t: 'symbols' | 'rates' | 'ticks' | 'spec', params: Record<string, string | number> = {}, idleMs = this.opts.idleTimeoutMs ?? 25_000): Promise<{ rows: unknown[]; meta: Record<string, unknown> }> {
     await this.ready();
     const id = `${this.prefix}${++this.seq}`;
     const line = JSON.stringify({ t, id, ...params });
@@ -237,6 +296,16 @@ export class Mt5DataClient {
     }
     trades.sort((a, b) => a.ts - b.ts);
     return { trades, mode: meta.mode === 'quote' ? 'quote' : 'trade' };
+  }
+
+  /** Trading conditions of one symbol on this account (an EA without "spec" answers nothing: reinstall it). */
+  async spec(symbol: string): Promise<Mt5Spec> {
+    const { rows } = await this.request('spec', { symbol }, 8000).catch((e: Error) => {
+      throw /did not answer/.test(e.message) ? new Mt5DataError(`${e.message} — an EA older than this app has no "spec" command: ${MT5_REINSTALL}`) : e;
+    });
+    const s = parseMt5Spec(rows[0]);
+    if (!s) throw new Mt5DataError(`MT5 sent no quote for ${symbol}`);
+    return s;
   }
 
   /** Live ticks / depth for extra symbols (refresh at least every 60 s; the EA drops them after 90 s). */
@@ -301,4 +370,5 @@ function need(): Mt5DataClient {
 
 export const mt5Symbols = () => need().symbols();
 export const mt5Rates = (symbol: string, tfMs: number, o?: { from?: number; to?: number; max?: number }) => need().rates(symbol, tfMs, o);
+export const mt5Spec = (symbol: string) => need().spec(symbol);
 export const mt5Ticks = (symbol: string, o?: { from?: number; to?: number; max?: number }) => need().ticks(symbol, o);

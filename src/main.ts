@@ -1087,6 +1087,7 @@ lazyMounts.push(afterCore(import('./ui/statScanMount')).then((m) => m.mountStatS
 lazyMounts.push(afterCore(import('./ui/rallyPlanMount')).then((m) => m.mountRallyPlan({ app, chart })));
 // Trade tab → Vest Pass: Vest Capital evaluation planner, live rule guard and one signal sized for all accounts (same side).
 lazyMounts.push(afterCore(import('./ui/vestPassMount')).then((m) => m.mountVestPass({ app })));
+lazyMounts.push(afterCore(import('./ui/brokerHedgeMount')).then((m) => m.mountBrokerHedge({ app })));
 lazyMount(() => import('./ui/szsModelMount'), (m) => m.mountSzsModel({ app, chart }));
 lazyMount(() => import('./ui/clcModelMount'), (m) => m.mountClcModel({ app, chart }));
 lazyMount(() => import('./ui/driftVwapMount'), (m) => m.mountDriftVwap({ app, chart }));

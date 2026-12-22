@@ -24,6 +24,8 @@
 //|  rates   -> rates-res   (candles, any symbol / timeframe / range)   |
 //|  ticks   -> ticks-res   (tick history, any symbol / range)          |
 //|  subscribe / unsubscribe -> live trade/book messages with "sym"     |
+//|  spec    -> spec-res    (bid/ask, swap, margin, stop-out, your     |
+//|              average commission per lot from this account's deals) |
 //| All timestamps are sent as UTC ms (server time - server offset).   |
 //|                                                                   |
 //| Real aggressor flags (TICK_FLAG_BUY/SELL) exist only on exchange   |
@@ -209,6 +211,74 @@ bool UseSymbol(string sym)
    bool custom = false;
    if(!SymbolExist(sym, custom)) return false;
    return SymbolSelect(sym, true);
+}
+
+// Swap of 1 lot for one night in the deposit currency (negative = you pay), from the symbol's swap mode.
+double SwapMoney(string sym, double swap, double price)
+{
+   double tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   double tsz = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   double pt = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double cs = SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE);
+   if(tsz <= 0) tsz = pt;
+   if(tsz <= 0) return 0;
+   double perPrice = tv / tsz;                 // deposit money per 1.0 price move per lot
+   double prof2dep = cs > 0 ? perPrice / cs : 1; // profit currency -> deposit currency
+   switch((int)SymbolInfoInteger(sym, SYMBOL_SWAP_MODE))
+   {
+      case SYMBOL_SWAP_MODE_POINTS:           return swap * pt * perPrice;
+      case SYMBOL_SWAP_MODE_CURRENCY_DEPOSIT: return swap;
+      case SYMBOL_SWAP_MODE_CURRENCY_PROFIT:  return swap * prof2dep;
+      case SYMBOL_SWAP_MODE_CURRENCY_SYMBOL:
+      case SYMBOL_SWAP_MODE_CURRENCY_MARGIN:  return swap * price * prof2dep;
+      case SYMBOL_SWAP_MODE_INTEREST_CURRENT:
+      case SYMBOL_SWAP_MODE_INTEREST_OPEN:    return price * perPrice * swap / 100.0 / 360.0;
+      default:                                return 0;
+   }
+}
+
+// Read-only trading conditions of one symbol on this account: {t:"spec", id, symbol}.
+void DoSpec(string line, string id)
+{
+   string sym = JStr(line, "symbol");
+   if(!UseSymbol(sym)) { DataError("spec", id, "unknown symbol " + sym); return; }
+   MqlTick tk;
+   if(!SymbolInfoTick(sym, tk) || tk.bid <= 0) { DataError("spec", id, "no quote for " + sym + " yet - is the market open?"); return; }
+   double mBuy = 0, mSell = 0;
+   if(!OrderCalcMargin(ORDER_TYPE_BUY, sym, 1.0, tk.ask, mBuy)) mBuy = 0;
+   if(!OrderCalcMargin(ORDER_TYPE_SELL, sym, 1.0, tk.bid, mSell)) mSell = 0;
+   // Your real commission: everything this account paid on this symbol in the last 180 days / lots traded (in + out).
+   double comm = 0, vol = 0;
+   int deals = 0;
+   if(HistorySelect(TimeCurrent() - 180 * 86400, TimeCurrent() + 86400))
+   {
+      for(int i = HistoryDealsTotal() - 1; i >= 0 && deals < 2000; i--)
+      {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0 || HistoryDealGetString(d, DEAL_SYMBOL) != sym) continue;
+         comm += HistoryDealGetDouble(d, DEAL_COMMISSION);
+         vol += HistoryDealGetDouble(d, DEAL_VOLUME);
+         deals++;
+      }
+   }
+   double tsz = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   if(tsz <= 0) tsz = SymbolInfoDouble(sym, SYMBOL_POINT);
+   string row = StringFormat("{\"symbol\":\"%s\",\"ts\":%I64d,\"bid\":%s,\"ask\":%s,\"digits\":%d,\"point\":%s,\"tickSize\":%s,\"tickValue\":%s,\"contractSize\":%s,"
+                             + "\"volMin\":%s,\"volStep\":%s,\"volMax\":%s,\"swapLong\":%s,\"swapShort\":%s,\"swapMode\":%d,\"swap3Day\":%d,"
+                             + "\"swapLongMoney\":%s,\"swapShortMoney\":%s,\"marginBuy\":%s,\"marginSell\":%s,\"commPerLotSide\":%s,\"commDeals\":%d,",
+                             Esc(sym), UtcMsL((long)tk.time_msc), D(tk.bid), D(tk.ask), (int)SymbolInfoInteger(sym, SYMBOL_DIGITS), D(SymbolInfoDouble(sym, SYMBOL_POINT)), D(tsz),
+                             D(SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE)), D(SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE)),
+                             D(SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN)), D(SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP)), D(SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX)),
+                             D(SymbolInfoDouble(sym, SYMBOL_SWAP_LONG)), D(SymbolInfoDouble(sym, SYMBOL_SWAP_SHORT)), (int)SymbolInfoInteger(sym, SYMBOL_SWAP_MODE), (int)SymbolInfoInteger(sym, SYMBOL_SWAP_ROLLOVER3DAYS),
+                             D(SwapMoney(sym, SymbolInfoDouble(sym, SYMBOL_SWAP_LONG), tk.ask)), D(SwapMoney(sym, SymbolInfoDouble(sym, SYMBOL_SWAP_SHORT), tk.bid)), D(mBuy), D(mSell),
+                             vol > 0 ? D(MathAbs(comm) / vol) : "null", deals);
+   row += StringFormat("\"leverage\":%I64d,\"soCall\":%s,\"soStop\":%s,\"soMode\":\"%s\",\"currency\":\"%s\",\"balance\":%s,\"equity\":%s,\"server\":\"%s\",\"company\":\"%s\",\"login\":\"%s\",\"demo\":%s}",
+                       AccountInfoInteger(ACCOUNT_LEVERAGE), D(AccountInfoDouble(ACCOUNT_MARGIN_SO_CALL)), D(AccountInfoDouble(ACCOUNT_MARGIN_SO_SO)),
+                       AccountInfoInteger(ACCOUNT_MARGIN_SO_MODE) == ACCOUNT_STOPOUT_MODE_MONEY ? "money" : "percent",
+                       Esc(AccountInfoString(ACCOUNT_CURRENCY)), D(AccountInfoDouble(ACCOUNT_BALANCE)), D(AccountInfoDouble(ACCOUNT_EQUITY)),
+                       Esc(AccountInfoString(ACCOUNT_SERVER)), Esc(AccountInfoString(ACCOUNT_COMPANY)), AccountId(),
+                       AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "true" : "false");
+   SendLine("{\"t\":\"spec-res\",\"id\":\"" + Esc(id) + "\",\"d\":[" + row + "],\"done\":true}");
 }
 
 void DoSymbols(string id)
@@ -791,6 +861,7 @@ void HandleCommand(string line)
    if(t == "symbols") { DoSymbols(JStr(line, "id")); return; }
    if(t == "rates") { DoRates(line, JStr(line, "id")); return; }
    if(t == "ticks") { DoTicks(line, JStr(line, "id")); return; }
+   if(t == "spec") { DoSpec(line, JStr(line, "id")); return; }
    if(t == "subscribe") { DoSubscribe(line, true); return; }
    if(t == "unsubscribe") { DoSubscribe(line, false); return; }
    if(t != "order" && t != "modify" && t != "cancel" && t != "flatten") return;
