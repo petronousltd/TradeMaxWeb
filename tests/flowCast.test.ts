@@ -129,3 +129,18 @@ describe('FlowCast institutional target', () => {
     expect(Math.max(...wicks) / Math.min(...wicks)).toBeGreaterThan(2);
   });
 });
+
+describe('FlowCast 12 (classic)', () => {
+  it('keeps the original 12-candle cone view: no ghost candles, no target path', async () => {
+    const { FLOWCAST_CLASSIC } = await import('../src/indicators/flowCast');
+    const d = market(2500, 1, 4);
+    const inp = Object.fromEntries(FLOWCAST_CLASSIC.inputs.map((x) => [x.id, x.default])) as Record<string, string | number | boolean>;
+    expect(inp.horizon).toBe(12);
+    expect('ghost' in inp || 'path' in inp).toBe(false);
+    const out = FLOWCAST_CLASSIC.compute(d, inp);
+    expect(out._cone50).toHaveLength(13);
+    expect(out._meta[11]).toBe(12);
+    expect(out._meta[13]).toBe(0);
+    expect(out._gC ?? out._path ?? out._tgt).toBeUndefined();
+  });
+});

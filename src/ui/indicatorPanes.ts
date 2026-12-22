@@ -312,7 +312,8 @@ function drawFlowCast(a: DrawArgs): void {
   g.font = '11px system-ui, sans-serif';
   const w = Math.max(...lines.map((t) => g.measureText(t).width)) + 16;
   const bx = a.left + 10;
-  const by = 34;
+  // Classic FlowCast's card sits below the main one, so both can be on together.
+  const by = a.def.id === 'flowcast12c' ? 130 : 34;
   g.fillStyle = 'rgba(14,18,28,0.88)';
   g.strokeStyle = edge ? 'rgba(38,166,154,.7)' : 'rgba(245,179,1,.6)';
   g.lineWidth = 1;

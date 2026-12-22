@@ -331,38 +331,104 @@ function predict(f: Model, x: number[]): { p: number; mu: number } {
 
 const sliceFrom = (d: Ohlcv, cut: number): Ohlcv => (cut ? (Object.fromEntries(Object.entries(d).map(([k, arr]) => [k, (arr as number[]).slice(cut)])) as unknown as Ohlcv) : d);
 const coneOf = (f: Fit, close: number, a: number, mu: number, H: number) => QS.map((_, k) => Array.from({ length: H + 1 }, (_, hh) => close + a * ((mu * hh) / H + (hh ? f.q[k][hh] : 0))));
-let memo: { key: string; out: FlowCastOut } | undefined;
+/** One cache per settings, so several FlowCast instances (e.g. classic + 50-bar) each keep their fast live path. */
+const memos = new Map<string, { key: string; out: FlowCastOut }>();
+const keep = (ok: string, v: { key: string; out: FlowCastOut }) => {
+  memos.delete(ok);
+  memos.set(ok, v);
+  if (memos.size > 6) memos.delete(memos.keys().next().value!);
+};
+
+/** Today's bars on the last fits: arrays stretched / cut to today's length, the live bar's forecast refreshed. */
+function liveFrom(base: FlowCastOut, full: Ohlcv, o: FlowCastOpts): FlowCastOut {
+  const n = full.close.length;
+  const L = n - 1;
+  const H = Math.max(1, Math.round(o.horizon));
+  const fit = (arr: number[]) => {
+    const s = arr.slice(0, n);
+    while (s.length < n) s.push(NaN);
+    return s;
+  };
+  const out: FlowCastOut = { ...base, p: fit(base.p), mu: fit(base.mu), liqUp: fit(base.liqUp), liqDn: fit(base.liqDn), fair: fit(base.fair) };
+  if (!base.lastFit || n < 2) return out;
+  const tailN = Math.min(n, 2500);
+  const ff = flowFeatures(sliceFrom(full, n - tailN), tailN - 1);
+  const x = ff.X[tailN - 1];
+  out.liqUp[L] = ff.liqUp[tailN - 1];
+  out.liqDn[L] = ff.liqDn[tailN - 1];
+  out.fair[L] = ff.fair[tailN - 1];
+  if (x) {
+    const r = predict(base.lastFit, x);
+    out.p[L] = r.p;
+    out.mu[L] = r.mu;
+    out.cone = coneOf(base.lastFit, full.close[L], ff.a[tailN - 1], r.mu, H);
+  }
+  return out;
+}
+
+function emptyOut(n: number, H: number): FlowCastOut {
+  return {
+    p: NaNs(n),
+    mu: NaNs(n),
+    liqUp: NaNs(n),
+    liqDn: NaNs(n),
+    fair: NaNs(n),
+    cone: QS.map(() => new Array<number>(H + 1).fill(NaN)),
+    stats: { n: 0, hits: 0, hitRate: NaN, z: NaN, nEff: 0, confN: 0, confHits: 0, brier: NaN, baseBrier: NaN, coverage80: NaN, tgtN: 0, tgtHits: 0, oppHits: 0, realDelta: false },
+  };
+}
+
+// Full refits run in a worker (src/workers/flowCast.worker.ts) so the chart never waits on them; without workers
+// (tests, old browsers) they run inline. `pending` holds the closed-bar key being fitted per settings.
+let worker: Worker | null | undefined;
+const pending = new Map<string, string>();
+function flowWorker(): Worker | null {
+  if (worker !== undefined) return worker;
+  try {
+    worker = typeof Worker === 'undefined' || typeof window === 'undefined' ? null : new Worker(new URL('../workers/flowCast.worker.ts', import.meta.url), { type: 'module' });
+  } catch {
+    worker = null;
+  }
+  worker?.addEventListener('message', (e: MessageEvent<{ id: string; out?: FlowCastOut; err?: string }>) => {
+    const [ok, key] = e.data.id.split('\n');
+    if (pending.get(ok) === key) pending.delete(ok);
+    if (e.data.out) keep(ok, { key, out: e.data.out });
+    window.dispatchEvent(new Event('trademax:flowcast-ready'));
+  });
+  worker?.addEventListener('error', () => {
+    // A worker that cannot start (e.g. blocked) falls back to inline fits.
+    worker = null;
+    pending.clear();
+  });
+  return worker;
+}
 
 /**
- * Cached entry point for the chart. A new closed bar recomputes everything; while only the forming bar changes,
- * the model fits are reused and only that bar's features, forecast and cone are refreshed (≈ milliseconds).
+ * Cached entry point for the chart. While only the forming bar changes, the model fits are reused and only that
+ * bar's features, forecast and cone are refreshed (≈ milliseconds). A new closed bar starts a full refit in the
+ * worker; until it lands, the last fits keep forecasting on today's bars.
  */
 export function flowCastLive(full: Ohlcv, o: FlowCastOpts): FlowCastOut {
   const n = full.close.length;
-  const key = `${JSON.stringify(o)}|${n}|${full.time[n - 2]}|${full.close[n - 2]}|${full.time[n - 1]}`;
-  const m = memo;
-  if (m && m.key === key && m.out.lastFit && n > 1) {
-    const H = Math.max(1, Math.round(o.horizon));
-    const tailN = Math.min(n, 2500);
-    const ff = flowFeatures(sliceFrom(full, n - tailN), tailN - 1);
-    const x = ff.X[tailN - 1];
-    const L = n - 1;
-    const out: FlowCastOut = { ...m.out, p: m.out.p.slice(), mu: m.out.mu.slice(), liqUp: m.out.liqUp.slice(), liqDn: m.out.liqDn.slice(), fair: m.out.fair.slice() };
-    out.liqUp[L] = ff.liqUp[tailN - 1];
-    out.liqDn[L] = ff.liqDn[tailN - 1];
-    out.fair[L] = ff.fair[tailN - 1];
-    if (x) {
-      const r = predict(m.out.lastFit, x);
-      out.p[L] = r.p;
-      out.mu[L] = r.mu;
-      out.cone = coneOf(m.out.lastFit, full.close[L], ff.a[tailN - 1], r.mu, H);
-    }
-    memo = { key, out };
+  const key = `${n}|${full.time[n - 2]}|${full.close[n - 2]}|${full.time[n - 1]}`;
+  const ok = JSON.stringify(o);
+  const m = memos.get(ok);
+  if (m && m.key === key) {
+    const out = liveFrom(m.out, full, o);
+    keep(ok, { key, out });
     return out;
   }
-  const out = flowCast(full, o);
-  memo = { key, out };
-  return out;
+  const w = flowWorker();
+  if (!w) {
+    const out = flowCast(full, o);
+    keep(ok, { key, out });
+    return out;
+  }
+  if (pending.get(ok) !== key) {
+    pending.set(ok, key);
+    w.postMessage({ id: `${ok}\n${key}`, d: full, o });
+  }
+  return m ? liveFrom(m.out, full, o) : emptyOut(n, Math.max(1, Math.round(o.horizon)));
 }
 
 export function flowCast(full: Ohlcv, o: FlowCastOpts): FlowCastOut {
@@ -677,4 +743,24 @@ export const FLOWCAST: IndicatorDef = {
   },
 };
 
-registerIndicators([FLOWCAST]);
+/**
+ * FlowCast 12 (classic): the first version's view kept as its own indicator — a 12-candle probability cone with
+ * the dotted model-median path and the scorecard; no ghost candles, no institutional-target path. Same engine
+ * (out-of-sample fits, overlap-corrected z, calibrated defaults) as FlowCast.
+ */
+export const FLOWCAST_CLASSIC: IndicatorDef = {
+  ...FLOWCAST,
+  id: 'flowcast12c',
+  name: 'FlowCast 12 (classic) — order-flow forecast cone of the next 12 candles',
+  short: 'FlowCast 12c',
+  inputs: FLOWCAST.inputs
+    .filter((x) => x.id !== 'ghost' && x.id !== 'path')
+    .map((x) => (x.id === 'horizon' ? { ...x, label: 'Candles ahead', default: 12, max: 48 } : x)),
+  compute(d, q) {
+    const out = FLOWCAST.compute(d, { ...q, ghost: false, path: 'Model median' });
+    for (const k of ['_path', '_tgt', '_gO', '_gH', '_gL', '_gC', '_gFrom']) delete out[k];
+    return out;
+  },
+};
+
+registerIndicators([FLOWCAST, FLOWCAST_CLASSIC]);
