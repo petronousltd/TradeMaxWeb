@@ -1,0 +1,541 @@
+/**
+ * FlowCast 12 — a walk-forward, out-of-sample forecast of the next H candles (default 12) from order flow and
+ * liquidity, drawn as a probability cone to the right of the live bar.
+ *
+ * What it reads at every bar (only that bar and earlier — nothing from the future):
+ *  - Order flow: CVD slope (Σdelta / Σvolume over 20 bars), CVD–price divergence, absorption (strong delta that
+ *    does not move price). Uses the feed's real bid/ask delta; when the feed has none, delta is estimated from
+ *    where the bar closed inside its range (flagged "est." on the chart).
+ *  - Where size wants to trade: distance from the session VWAP (institutional fair value, in σ) and the pull of the
+ *    rolling volume-profile POC (the price with the most volume in the last 100 bars).
+ *  - Liquidity: the nearest unswept swing highs / lows above and below (resting stops = buy-side / sell-side
+ *    liquidity), weighted by how many equal highs / lows sit there and how close they are.
+ *  - Stop hunts: a wick through a pool that closes back inside (sweep), decaying over the next bars.
+ *  - Context: 12-bar momentum, trend efficiency, relative volume, volatility squeeze.
+ *
+ * The model: every `refit` bars, a logistic regression (P(close in H bars > close now)) and a ridge regression
+ * (expected move in ATR) are fit on the last `window` bars whose H-bar outcome had already closed, then used
+ * unchanged on the following bars. Every forecast on the chart was therefore made without its own outcome.
+ * The cone is the 10/25/50/75/90 % quantiles of the model's past errors at each horizon 1..H (conformal).
+ *
+ * Honesty built in: the chart prints the out-of-sample hit rate, its z-score against a coin flip, the Brier score
+ * against the base rate, and how often the 80 % cone really held. When z < 2 it says "no proven edge" — a forecast
+ * is only as good as those numbers on this symbol and timeframe.
+ */
+import { atr, type IndicatorDef, type Inputs, type Ohlcv, registerIndicators, sessionVwap } from './library';
+import { bool, clock, flt, int, N, NaNs } from './communityCore';
+
+export const FC_FEATURES = ['cvdSlope', 'cvdDiv', 'absorb', 'vwapZ', 'pocPull', 'liqPull', 'sweep', 'mom', 'eff', 'relVol', 'squeeze'] as const;
+const F = FC_FEATURES.length;
+const QS = [0.1, 0.25, 0.5, 0.75, 0.9];
+
+export interface FlowCastOpts {
+  horizon: number;
+  window: number;
+  refit: number;
+  evalBars: number;
+  lambda: number;
+}
+export interface FlowCastStats {
+  /** Out-of-sample forecasts whose outcome is known. */
+  n: number;
+  hits: number;
+  hitRate: number;
+  /**
+   * Hit rate vs a coin flip in standard errors, on the effective sample n / H: forecasts a bar apart share H − 1
+   * of their H future candles, so they are not independent. ≥ 2 ≈ 95 % sure the calls beat a coin flip.
+   */
+  z: number;
+  /** Independent samples behind z (n / H). */
+  nEff: number;
+  /** Forecasts with P ≥ 0.6 or ≤ 0.4, and how many were right. */
+  confN: number;
+  confHits: number;
+  brier: number;
+  baseBrier: number;
+  /** Share of outcomes inside the 80 % cone at horizon H. */
+  coverage80: number;
+  realDelta: boolean;
+}
+export interface FlowCastOut {
+  p: number[];
+  mu: number[];
+  liqUp: number[];
+  liqDn: number[];
+  fair: number[];
+  /** Cone for the last bar: cone[q][h] price, q over QS, h = 0..H. */
+  cone: number[][];
+  stats: FlowCastStats;
+  /** The model that made the last bar's forecast (reused while only the forming bar changes). */
+  lastFit?: Fit;
+  lastA?: number;
+}
+
+const clip = (x: number, a: number) => (x > a ? a : x < -a ? -a : x);
+const fin = (x: number) => Number.isFinite(x);
+
+/** Solve A x = b (Gaussian elimination with partial pivoting; A and b are overwritten). */
+function solve(A: number[][], b: number[]): number[] {
+  const n = b.length;
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
+    [A[c], A[piv]] = [A[piv], A[c]];
+    [b[c], b[piv]] = [b[piv], b[c]];
+    const d = A[c][c] || 1e-12;
+    for (let r = c + 1; r < n; r++) {
+      const f = A[r][c] / d;
+      if (!f) continue;
+      for (let k = c; k < n; k++) A[r][k] -= f * A[c][k];
+      b[r] -= f * b[c];
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) {
+    let s = b[r];
+    for (let k = r + 1; k < n; k++) s -= A[r][k] * x[k];
+    x[r] = s / (A[r][r] || 1e-12);
+  }
+  return x;
+}
+
+function quantile(sorted: number[], q: number): number {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
+/** Per-bar features (rows of length F; undefined before there is enough history or before `from`). */
+export function flowFeatures(d: Ohlcv, from = 0): { X: Array<number[] | undefined>; a: number[]; liqUp: number[]; liqDn: number[]; fair: number[]; realDelta: boolean } {
+  const n = d.close.length;
+  const { high: h, low: l, close: c, volume: v } = d;
+  const realDelta = d.delta.some((x) => x !== 0);
+  const dl = realDelta ? d.delta : c.map((x, i) => (h[i] > l[i] ? (v[i] * (x - l[i] - (h[i] - x))) / (h[i] - l[i]) : 0));
+  const a14 = atr(d, 14);
+  const a5 = atr(d, 5);
+  const a50 = atr(d, 50);
+  const a = a14.map((x, i) => (fin(x) && x > 0 ? x : Math.max(1e-12, h[i] - l[i])));
+  const ck = clock(d.time, 'New York');
+  const vw = sessionVwap(
+    c.map((x, i) => (h[i] + l[i] + x) / 3),
+    v,
+    ck.day,
+    1,
+  );
+  const fair = vw.vwap.map((x) => (fin(x) ? x : NaN));
+  const liqUp = NaNs(n);
+  const liqDn = NaNs(n);
+  const X: Array<number[] | undefined> = new Array(n);
+  const PIV = 3;
+  const LOOK = 300;
+  const highs: Array<{ p: number; i: number }> = [];
+  const lows: Array<{ p: number; i: number }> = [];
+  let sweepVal = 0;
+  let sweepAge = 99;
+  const rs = (arr: readonly number[], i: number, len: number) => {
+    let s = 0;
+    for (let k = Math.max(0, i - len + 1); k <= i; k++) s += arr[k];
+    return s;
+  };
+  const start = Math.max(0, from - LOOK);
+  for (let i = start; i < n; i++) {
+    // Confirm the pivot PIV bars back (it needs PIV later bars, all ≤ i).
+    const pv = i - PIV;
+    if (pv >= PIV) {
+      let isH = true;
+      let isL = true;
+      for (let k = pv - PIV; k <= pv + PIV; k++) {
+        if (k === pv) continue;
+        if (h[k] >= h[pv]) isH = false;
+        if (l[k] <= l[pv]) isL = false;
+      }
+      if (isH) highs.push({ p: h[pv], i: pv });
+      if (isL) lows.push({ p: l[pv], i: pv });
+    }
+    // Sweeps: a wick through a pool that closes back inside; a pool traded through is gone.
+    let swept = 0;
+    for (let k = highs.length - 1; k >= 0; k--) {
+      const q = highs[k];
+      if (i - q.i > LOOK) highs.splice(k, 1);
+      else if (h[i] > q.p && q.i < i - PIV) {
+        if (c[i] < q.p) swept = -1;
+        highs.splice(k, 1);
+      }
+    }
+    for (let k = lows.length - 1; k >= 0; k--) {
+      const q = lows[k];
+      if (i - q.i > LOOK) lows.splice(k, 1);
+      else if (l[i] < q.p && q.i < i - PIV) {
+        if (c[i] > q.p) swept = 1;
+        lows.splice(k, 1);
+      }
+    }
+    if (swept) {
+      sweepVal = swept;
+      sweepAge = 0;
+    } else sweepAge++;
+    // Nearest pools and their size (equal highs / lows within 0.15 ATR).
+    const ai = a[i];
+    let up = Infinity;
+    let dn = -Infinity;
+    for (const q of highs) if (q.p > c[i] && q.p < up) up = q.p;
+    for (const q of lows) if (q.p < c[i] && q.p > dn) dn = q.p;
+    const cntNear = (arr: typeof highs, p: number) => arr.reduce((s, q) => s + (Math.abs(q.p - p) <= 0.15 * ai ? 1 : 0), 0);
+    let liq = 0;
+    if (fin(up)) {
+      liqUp[i] = up;
+      liq += (1 + 0.5 * (cntNear(highs, up) - 1)) / (1 + (up - c[i]) / ai);
+    }
+    if (fin(dn)) {
+      liqDn[i] = dn;
+      liq -= (1 + 0.5 * (cntNear(lows, dn) - 1)) / (1 + (c[i] - dn) / ai);
+    }
+    if (i < from || i < 60) continue;
+    // Order flow.
+    const sv20 = rs(v, i, 20);
+    const sd20 = rs(dl, i, 20);
+    const sv5 = rs(v, i, 5);
+    const sd5 = rs(dl, i, 5);
+    const cvdSlope = sv20 > 0 ? sd20 / sv20 : 0;
+    const ret = (k: number) => (c[i] - c[i - k]) / ai;
+    const cvdDiv = cvdSlope - Math.tanh(ret(20) / Math.sqrt(20));
+    const absorb = (sv5 > 0 ? sd5 / sv5 : 0) * (1 - Math.min(1, Math.abs(ret(5)) / Math.sqrt(5)));
+    // Fair value.
+    const sdv = vw.sd[i];
+    const vwapZ = fin(fair[i]) ? clip((c[i] - fair[i]) / Math.max(fin(sdv) ? sdv : 0, 0.25 * ai), 4) : 0;
+    // Rolling volume-profile POC (bins of 0.25 ATR, last 100 bars).
+    const bin = 0.25 * ai;
+    const prof = new Map<number, number>();
+    let best = 0;
+    let poc = c[i];
+    for (let k = Math.max(0, i - 99); k <= i; k++) {
+      const key = Math.round((h[k] + l[k] + c[k]) / 3 / bin);
+      const s = (prof.get(key) ?? 0) + v[k];
+      prof.set(key, s);
+      if (s > best) {
+        best = s;
+        poc = key * bin;
+      }
+    }
+    const pocPull = best > 0 ? clip((poc - c[i]) / ai, 5) : 0;
+    // Context.
+    let path = 0;
+    for (let k = i - 19; k <= i; k++) path += Math.abs(c[k] - c[k - 1]);
+    const eff = path > 0 ? (c[i] - c[i - 20]) / path : 0;
+    const va = rs(v, i, 50) / 50;
+    const relVol = va > 0 ? clip(Math.log((v[i] + 1e-9) / va), 3) : 0;
+    const squeeze = fin(a5[i]) && fin(a50[i]) && a50[i] > 0 ? clip(a5[i] / a50[i] - 1, 3) : 0;
+    X[i] = [cvdSlope, cvdDiv, absorb, vwapZ, pocPull, clip(liq, 3), sweepVal * Math.exp(-sweepAge / 3), Math.tanh(ret(12) / Math.sqrt(12)), eff, relVol, squeeze];
+  }
+  return { X, a, liqUp, liqDn, fair, realDelta };
+}
+
+interface Model {
+  mean: number[];
+  sd: number[];
+  wLog: number[];
+  wLin: number[];
+  base: number;
+}
+export interface Fit extends Model {
+  /** q[k][h]: error quantile QS[k] at horizon h (ATR units), h = 0..H. */
+  q: number[][];
+}
+
+function fitModel(rows: number[][], up: number[], y: number[], lambda: number, warm?: Model): Model {
+  const m = rows.length;
+  const mean = new Array<number>(F).fill(0);
+  const sd = new Array<number>(F).fill(0);
+  for (const r of rows) for (let k = 0; k < F; k++) mean[k] += r[k] / m;
+  for (const r of rows) for (let k = 0; k < F; k++) sd[k] += (r[k] - mean[k]) ** 2 / m;
+  for (let k = 0; k < F; k++) sd[k] = Math.sqrt(sd[k]) || 1;
+  const D = F + 1;
+  const Zf = new Float64Array(m * D);
+  rows.forEach((r, t) => {
+    Zf[t * D] = 1;
+    for (let k = 0; k < F; k++) Zf[t * D + k + 1] = (r[k] - mean[k]) / sd[k];
+  });
+  // Ridge regression for the expected move.
+  const A = Array.from({ length: D }, () => new Array<number>(D).fill(0));
+  const bl = new Array<number>(D).fill(0);
+  for (let t = 0; t < m; t++) {
+    const o = t * D;
+    for (let r = 0; r < D; r++) {
+      const zr = Zf[o + r];
+      bl[r] += zr * y[t];
+      const Ar = A[r];
+      for (let k = r; k < D; k++) Ar[k] += zr * Zf[o + k];
+    }
+  }
+  for (let r = 0; r < D; r++) for (let k = 0; k < r; k++) A[r][k] = A[k][r];
+  for (let r = 1; r < D; r++) A[r][r] += lambda;
+  const wLin = solve(A, bl);
+  // Logistic regression, L2, Newton steps.
+  const base = up.reduce((s, x) => s + x, 0) / m;
+  // Warm start from the previous fit (features standardised alike over overlapping windows): 3 Newton steps suffice.
+  let w = warm ? warm.wLog.slice() : new Array<number>(D).fill(0);
+  if (!warm) w[0] = Math.log(Math.max(1e-6, base) / Math.max(1e-6, 1 - base));
+  for (let it = 0; it < (warm ? 3 : 6); it++) {
+    const Hm = Array.from({ length: D }, () => new Array<number>(D).fill(0));
+    const g = new Array<number>(D).fill(0);
+    for (let t = 0; t < m; t++) {
+      const o = t * D;
+      let s = 0;
+      for (let k = 0; k < D; k++) s += w[k] * Zf[o + k];
+      const p = 1 / (1 + Math.exp(-clip(s, 30)));
+      const ww = Math.max(1e-6, p * (1 - p));
+      const res = up[t] - p;
+      for (let r = 0; r < D; r++) {
+        const zr = Zf[o + r];
+        g[r] += zr * res;
+        const wz = ww * zr;
+        const Hr = Hm[r];
+        for (let k = r; k < D; k++) Hr[k] += wz * Zf[o + k];
+      }
+    }
+    for (let r = 0; r < D; r++) for (let k = 0; k < r; k++) Hm[r][k] = Hm[k][r];
+    for (let r = 1; r < D; r++) {
+      Hm[r][r] += lambda;
+      g[r] -= lambda * w[r];
+    }
+    const step = solve(Hm, g);
+    w = w.map((x, k) => x + step[k]);
+  }
+  return { mean, sd, wLog: w, wLin, base };
+}
+
+function predict(f: Model, x: number[]): { p: number; mu: number } {
+  let s = f.wLog[0];
+  let m = f.wLin[0];
+  for (let k = 0; k < F; k++) {
+    const z = (x[k] - f.mean[k]) / f.sd[k];
+    s += f.wLog[k + 1] * z;
+    m += f.wLin[k + 1] * z;
+  }
+  return { p: 1 / (1 + Math.exp(-clip(s, 30))), mu: m };
+}
+
+const sliceFrom = (d: Ohlcv, cut: number): Ohlcv => (cut ? (Object.fromEntries(Object.entries(d).map(([k, arr]) => [k, (arr as number[]).slice(cut)])) as unknown as Ohlcv) : d);
+const coneOf = (f: Fit, close: number, a: number, mu: number, H: number) => QS.map((_, k) => Array.from({ length: H + 1 }, (_, hh) => close + a * ((mu * hh) / H + (hh ? f.q[k][hh] : 0))));
+let memo: { key: string; out: FlowCastOut } | undefined;
+
+/**
+ * Cached entry point for the chart. A new closed bar recomputes everything; while only the forming bar changes,
+ * the model fits are reused and only that bar's features, forecast and cone are refreshed (≈ milliseconds).
+ */
+export function flowCastLive(full: Ohlcv, o: FlowCastOpts): FlowCastOut {
+  const n = full.close.length;
+  const key = `${JSON.stringify(o)}|${n}|${full.time[n - 2]}|${full.close[n - 2]}|${full.time[n - 1]}`;
+  const m = memo;
+  if (m && m.key === key && m.out.lastFit && n > 1) {
+    const H = Math.max(1, Math.round(o.horizon));
+    const tailN = Math.min(n, 2500);
+    const ff = flowFeatures(sliceFrom(full, n - tailN), tailN - 1);
+    const x = ff.X[tailN - 1];
+    const L = n - 1;
+    const out: FlowCastOut = { ...m.out, p: m.out.p.slice(), mu: m.out.mu.slice(), liqUp: m.out.liqUp.slice(), liqDn: m.out.liqDn.slice(), fair: m.out.fair.slice() };
+    out.liqUp[L] = ff.liqUp[tailN - 1];
+    out.liqDn[L] = ff.liqDn[tailN - 1];
+    out.fair[L] = ff.fair[tailN - 1];
+    if (x) {
+      const r = predict(m.out.lastFit, x);
+      out.p[L] = r.p;
+      out.mu[L] = r.mu;
+      out.cone = coneOf(m.out.lastFit, full.close[L], ff.a[tailN - 1], r.mu, H);
+    }
+    memo = { key, out };
+    return out;
+  }
+  const out = flowCast(full, o);
+  memo = { key, out };
+  return out;
+}
+
+export function flowCast(full: Ohlcv, o: FlowCastOpts): FlowCastOut {
+  // Only the recent bars matter (forecast range + training window + warm-up): slice once, pad back at the end.
+  const nAll = full.close.length;
+  const need = Math.round(o.evalBars) + Math.max(100, Math.round(o.window)) + Math.round(o.horizon) + 2000;
+  const cut = Math.max(0, nAll - need);
+  const d = sliceFrom(full, cut);
+  const r = flowCastCore(d, o);
+  if (!cut) return r;
+  const pad = (s: number[]) => NaNs(cut).concat(s);
+  return { ...r, p: pad(r.p), mu: pad(r.mu), liqUp: pad(r.liqUp), liqDn: pad(r.liqDn), fair: pad(r.fair) };
+}
+
+function flowCastCore(d: Ohlcv, o: FlowCastOpts): FlowCastOut {
+  const n = d.close.length;
+  const H = Math.max(1, Math.round(o.horizon));
+  const win = Math.max(100, Math.round(o.window));
+  const refit = Math.max(1, Math.round(o.refit));
+  const s0 = Math.max(0, n - Math.round(o.evalBars));
+  const from = Math.max(0, s0 - win - H - 1);
+  const { X, a, liqUp, liqDn, fair, realDelta } = flowFeatures(d, from);
+  const c = d.close;
+  const p = NaNs(n);
+  const mu = NaNs(n);
+  const fitAt = new Array<Fit | undefined>(n);
+  let fit: Fit | undefined;
+  let lastFit = -Infinity;
+  const moveH = (j: number, hh: number) => clip((c[j + hh] - c[j]) / a[j], 8);
+  for (let i = s0; i < n; i++) {
+    if (i - lastFit >= refit || !fit) {
+      // Training rows: bars whose H-bar outcome had closed by bar i − 1.
+      const rows: number[][] = [];
+      const ups: number[] = [];
+      const ys: number[] = [];
+      const idx: number[] = [];
+      for (let j = Math.max(from, i - 1 - H - win); j <= i - 1 - H; j++) {
+        const x = X[j];
+        if (!x) continue;
+        const yv = moveH(j, H);
+        rows.push(x);
+        ys.push(yv);
+        ups.push(yv > 0 ? 1 : 0);
+        idx.push(j);
+      }
+      if (rows.length >= Math.min(200, win)) {
+        const m = fitModel(rows, ups, ys, o.lambda, fit);
+        const muFit = idx.map((j) => predict(m, X[j]!).mu);
+        // Error quantiles per horizon (move − scaled expected move), from closed outcomes only.
+        const q = QS.map(() => new Array<number>(H + 1).fill(0));
+        for (let hh = 1; hh <= H; hh++) {
+          const errs: number[] = [];
+          idx.forEach((j, t) => {
+            if (j + hh <= i - 1) errs.push(moveH(j, hh) - (muFit[t] * hh) / H);
+          });
+          errs.sort((x1, x2) => x1 - x2);
+          QS.forEach((qq, k) => (q[k][hh] = quantile(errs, qq)));
+        }
+        fit = { ...m, q };
+        lastFit = i;
+      }
+    }
+    const x = X[i];
+    if (!fit || !x) continue;
+    const r = predict(fit, x);
+    p[i] = r.p;
+    mu[i] = r.mu;
+    fitAt[i] = fit;
+  }
+  // Out-of-sample scoring.
+  let nT = 0;
+  let hits = 0;
+  let confN = 0;
+  let confHits = 0;
+  let brier = 0;
+  let baseBrier = 0;
+  let inCone = 0;
+  for (let i = s0; i + H < n; i++) {
+    const f = fitAt[i];
+    if (!f || !fin(p[i])) continue;
+    const yv = moveH(i, H);
+    if (yv === 0) continue;
+    const upv = yv > 0 ? 1 : 0;
+    nT++;
+    const call = p[i] >= 0.5 ? 1 : 0;
+    if (call === upv) hits++;
+    if (p[i] >= 0.6 || p[i] <= 0.4) {
+      confN++;
+      if (call === upv) confHits++;
+    }
+    brier += (p[i] - upv) ** 2;
+    baseBrier += (f.base - upv) ** 2;
+    const e = yv - mu[i];
+    if (e >= f.q[0][H] && e <= f.q[4][H]) inCone++;
+  }
+  const L = n - 1;
+  const lf = L >= 0 ? fitAt[L] : undefined;
+  const cone = lf && fin(mu[L]) ? coneOf(lf, c[L], a[L], mu[L], H) : QS.map(() => new Array<number>(H + 1).fill(NaN));
+  return {
+    p,
+    mu,
+    liqUp,
+    liqDn,
+    fair,
+    cone,
+    lastFit: lf,
+    lastA: L >= 0 ? a[L] : undefined,
+    stats: {
+      n: nT,
+      hits,
+      hitRate: nT ? hits / nT : NaN,
+      z: nT ? (hits / nT - 0.5) * 2 * Math.sqrt(nT / H) : NaN,
+      nEff: Math.floor(nT / H),
+      confN,
+      confHits,
+      brier: nT ? brier / nT : NaN,
+      baseBrier: nT ? baseBrier / nT : NaN,
+      coverage80: nT ? inCone / nT : NaN,
+      realDelta,
+    },
+  };
+}
+
+const optsOf = (q: Inputs): FlowCastOpts => ({ horizon: N(q, 'horizon'), window: N(q, 'window'), refit: N(q, 'refit'), evalBars: N(q, 'evalBars'), lambda: N(q, 'lambda') });
+
+export const FLOWCAST: IndicatorDef = {
+  id: 'flowcast12',
+  name: 'FlowCast 12 — order-flow forecast of the next candles',
+  short: 'FlowCast',
+  category: 'Order flow',
+  placement: 'overlay',
+  doc:
+    'Forecasts the next H candles (default 12) from order flow (CVD slope, delta divergence, absorption), institutional fair value (session VWAP, volume-profile POC), resting liquidity (unswept equal highs / lows) and stop-hunt sweeps. ' +
+    'A logistic + ridge model is refit every few bars on past bars whose outcome had already closed, so every forecast is out-of-sample. The cone is the 10–90 % range of the model’s own past errors. ' +
+    'The chart prints the hit rate, its z-score vs a coin flip and the real cone coverage: z ≥ 2 means a statistically significant edge on this symbol / timeframe; below 2 there is no proven edge. Not financial advice.',
+  inputs: [
+    int('horizon', 'Candles ahead', 12, 2, 48),
+    int('window', 'Training window (bars)', 2000, 200, 5000),
+    int('refit', 'Refit every (bars)', 50, 1, 500),
+    int('evalBars', 'Bars to forecast and score', 2500, 300, 20000),
+    flt('lambda', 'Regularisation (higher = calmer, better-calibrated odds)', 300, 0, 2000, 10),
+    flt('pThr', 'Signal when P(up) or P(down) ≥', 0.62, 0.5, 0.95, 0.01),
+    bool('showLiq', 'Show liquidity pools', true),
+  ],
+  outputs: [
+    { id: 'liqUp', title: 'Buy-side liquidity (stops above)', kind: 'step', color: '#ef5350', width: 1 },
+    { id: 'liqDn', title: 'Sell-side liquidity (stops below)', kind: 'step', color: '#26a69a', width: 1 },
+    { id: 'fair', title: 'Session VWAP (fair value)', kind: 'line', color: '#f5b301', width: 1 },
+    { id: 'bull', title: 'Forecast up (P ≥ threshold)', kind: 'dots', color: '#26a69a', width: 3 },
+    { id: 'bear', title: 'Forecast down (P ≥ threshold)', kind: 'dots', color: '#ef5350', width: 3 },
+    { id: 'prob', title: 'P(up in H bars) %', kind: 'line', color: '#90caf9', width: 1, hidden: true },
+  ],
+  drawAfter: 'flowCast',
+  compute(d, q) {
+    const r = flowCastLive(d, optsOf(q));
+    const n = d.close.length;
+    const thr = N(q, 'pThr');
+    const showLiq = q.showLiq === true || q.showLiq === 'true';
+    const bull = NaNs(n);
+    const bear = NaNs(n);
+    for (let i = 1; i < n; i++) {
+      const pi = r.p[i];
+      const pp = r.p[i - 1];
+      if (!Number.isFinite(pi)) continue;
+      if (pi >= thr && !(pp >= thr)) bull[i] = d.low[i] - 0.3 * (d.high[i] - d.low[i]);
+      if (1 - pi >= thr && !(1 - pp >= thr)) bear[i] = d.high[i] + 0.3 * (d.high[i] - d.low[i]);
+    }
+    const s = r.stats;
+    const L = n - 1;
+    return {
+      liqUp: showLiq ? r.liqUp : NaNs(n),
+      liqDn: showLiq ? r.liqDn : NaNs(n),
+      fair: r.fair,
+      bull,
+      bear,
+      prob: r.p.map((x) => x * 100),
+      // Read by the chart's FlowCast layer (not plotted as series).
+      _cone10: r.cone[0],
+      _cone25: r.cone[1],
+      _cone50: r.cone[2],
+      _cone75: r.cone[3],
+      _cone90: r.cone[4],
+      _meta: [L >= 0 ? r.p[L] : NaN, L >= 0 ? r.mu[L] : NaN, s.n, s.hits, s.z, s.confN, s.confHits, s.brier, s.baseBrier, s.coverage80, s.realDelta ? 1 : 0, Math.round(N(q, 'horizon')), s.nEff],
+    };
+  },
+};
+
+registerIndicators([FLOWCAST]);

@@ -923,6 +923,7 @@ import './indicators/reversalPack';
 import './indicators/reversalTrade';
 import './indicators/platformPack';
 import './indicators/communityPack';
+import './indicators/flowCast';
 import './indicators/communityStrategies';
 const indicatorsHandle = mountIndicators({ app, chart });
 import { mountSidePanelLayout } from './ui/sidePanelLayout';

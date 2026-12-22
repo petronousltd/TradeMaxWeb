@@ -200,12 +200,84 @@ export function drawIndicator(a: DrawArgs): void {
   g.lineWidth = 1;
   if (def.drawAfter === 'reversalStatus') drawReversalStatus(a);
   if (def.drawAfter === 'confluence4') drawConfluence4(a);
+  if (def.drawAfter === 'flowCast') drawFlowCast(a);
 }
 
 /**
  * 4-in-1 Confluence extras: the BB channel fill (amber while in a squeeze, teal otherwise), BULL / BEAR markers
  * (below the low / above the high, as Pine's location.belowbar / abovebar) and the status HUD at the chosen corner.
  */
+/** FlowCast 12: the forecast cone right of the live bar and the out-of-sample scorecard (src/indicators/flowCast.ts). */
+function drawFlowCast(a: DrawArgs): void {
+  const { g, out, data, x, y } = a;
+  const L = data.close.length - 1;
+  const m = out._meta;
+  if (L < 0 || !m) return;
+  const [p, mu, nT, hits, z, confN, confHits, brier, baseBrier, cov, real, H, nEff] = m;
+  const q = [out._cone10, out._cone25, out._cone50, out._cone75, out._cone90];
+  const up = p >= 0.5;
+  const col = up ? '38,166,154' : '239,83,80';
+  if (q.every((s) => s && Number.isFinite(s[H]))) {
+    const band = (lo: number[], hi: number[], alpha: number) => {
+      g.beginPath();
+      for (let h = 0; h <= H; h++) (h ? g.lineTo : g.moveTo).call(g, x(L + h), y(hi[h]));
+      for (let h = H; h >= 0; h--) g.lineTo(x(L + h), y(lo[h]));
+      g.closePath();
+      g.fillStyle = `rgba(${col},${alpha})`;
+      g.fill();
+    };
+    band(q[0], q[4], 0.1);
+    band(q[1], q[3], 0.2);
+    g.strokeStyle = `rgba(${col},0.95)`;
+    g.lineWidth = 2;
+    g.setLineDash([5, 3]);
+    g.beginPath();
+    for (let h = 0; h <= H; h++) (h ? g.lineTo : g.moveTo).call(g, x(L + h), y(q[2][h]));
+    g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = `rgba(${col},1)`;
+    for (let h = 1; h <= H; h++) {
+      g.beginPath();
+      g.arc(x(L + h), y(q[2][h]), 2, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.font = 'bold 10px system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(5));
+    g.fillText(`${fmt(q[2][H])}  ${up ? '▲' : '▼'} ${Math.round((up ? p : 1 - p) * 100)}%`, x(L + H) + 6, y(q[2][H]));
+    g.font = '9px system-ui, sans-serif';
+    g.fillStyle = 'rgba(200,200,200,.8)';
+    g.fillText(`90% ${fmt(q[4][H])}`, x(L + H) + 6, y(q[4][H]));
+    g.fillText(`10% ${fmt(q[0][H])}`, x(L + H) + 6, y(q[0][H]));
+  }
+  // Scorecard.
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const edge = Number.isFinite(z) && z >= 2;
+  const lines = [
+    Number.isFinite(p) ? `FlowCast · next ${H} bars: ${up ? 'UP' : 'DOWN'} ${Math.round((up ? p : 1 - p) * 100)}% · move ${mu >= 0 ? '+' : ''}${mu.toFixed(2)} ATR` : 'FlowCast · learning (needs more history)',
+    nT ? `Out-of-sample: ${pct(hits / nT)} right of ${nT.toLocaleString()} (${(nEff ?? 0).toLocaleString()} independent) · z ${z.toFixed(1)} ${edge ? '✓ significant edge' : '· no proven edge'}` : 'Out-of-sample: no scored forecasts yet',
+    nT ? `Confident calls ${confN ? pct(confHits / confN) : '—'} of ${confN} · 80% cone held ${pct(cov)} · Brier ${brier.toFixed(3)} vs ${baseBrier.toFixed(3)}` : '',
+    `Delta: ${real ? 'real bid/ask' : 'est. from candles'} · forecasts only, not advice`,
+  ].filter(Boolean);
+  g.font = '11px system-ui, sans-serif';
+  const w = Math.max(...lines.map((t) => g.measureText(t).width)) + 16;
+  const bx = a.left + 10;
+  const by = 34;
+  g.fillStyle = 'rgba(14,18,28,0.88)';
+  g.strokeStyle = edge ? 'rgba(38,166,154,.7)' : 'rgba(245,179,1,.6)';
+  g.lineWidth = 1;
+  g.fillRect(bx, by, w, lines.length * 15 + 8);
+  g.strokeRect(bx + 0.5, by + 0.5, w - 1, lines.length * 15 + 7);
+  g.textAlign = 'left';
+  g.textBaseline = 'middle';
+  lines.forEach((t, k) => {
+    g.fillStyle = k === 0 ? (Number.isFinite(p) ? `rgb(${col})` : '#ddd') : k === 1 ? (edge ? '#26a69a' : '#f5b301') : '#c8ccd6';
+    g.font = k === 0 ? 'bold 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
+    g.fillText(t, bx + 8, by + 11 + k * 15);
+  });
+}
+
 function drawConfluence4(a: DrawArgs): void {
   const { g, out, data, x, y, first, last, inputs, style, barW } = a;
   const n = data.close.length;
