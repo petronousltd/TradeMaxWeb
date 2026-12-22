@@ -23,7 +23,7 @@
  * is only as good as those numbers on this symbol and timeframe.
  */
 import { atr, type IndicatorDef, type Inputs, type Ohlcv, registerIndicators, sessionVwap } from './library';
-import { bool, clock, flt, int, N, NaNs } from './communityCore';
+import { bool, clock, flt, int, N, NaNs, sel } from './communityCore';
 
 export const FC_FEATURES = ['cvdSlope', 'cvdDiv', 'absorb', 'vwapZ', 'pocPull', 'liqPull', 'sweep', 'mom', 'eff', 'relVol', 'squeeze'] as const;
 const F = FC_FEATURES.length;
@@ -55,6 +55,14 @@ export interface FlowCastStats {
   baseBrier: number;
   /** Share of outcomes inside the 80 % cone at horizon H. */
   coverage80: number;
+  /**
+   * Institutional target test: at each scored bar, the pool the flow points at (buy-side liquidity above when
+   * P(up) ≥ 0.5, sell-side below otherwise). tgtHits = it was traded through within H bars; oppHits = the opposite
+   * pool was. tgtHits well above oppHits means following the flow to the pool has worked on this chart.
+   */
+  tgtN: number;
+  tgtHits: number;
+  oppHits: number;
   realDelta: boolean;
 }
 export interface FlowCastOut {
@@ -250,12 +258,16 @@ function fitModel(rows: number[][], up: number[], y: number[], lambda: number, w
   const sd = new Array<number>(F).fill(0);
   for (const r of rows) for (let k = 0; k < F; k++) mean[k] += r[k] / m;
   for (const r of rows) for (let k = 0; k < F; k++) sd[k] += (r[k] - mean[k]) ** 2 / m;
-  for (let k = 0; k < F; k++) sd[k] = Math.sqrt(sd[k]) || 1;
+  // A feature that barely moved in training (e.g. no volume on this feed) must not blow up when it does move.
+  for (let k = 0; k < F; k++) {
+    const v = Math.sqrt(sd[k]);
+    sd[k] = v > 1e-6 * (1 + Math.abs(mean[k])) ? v : 1;
+  }
   const D = F + 1;
   const Zf = new Float64Array(m * D);
   rows.forEach((r, t) => {
     Zf[t * D] = 1;
-    for (let k = 0; k < F; k++) Zf[t * D + k + 1] = (r[k] - mean[k]) / sd[k];
+    for (let k = 0; k < F; k++) Zf[t * D + k + 1] = clip((r[k] - mean[k]) / sd[k], 8);
   });
   // Ridge regression for the expected move.
   const A = Array.from({ length: D }, () => new Array<number>(D).fill(0));
@@ -310,11 +322,11 @@ function predict(f: Model, x: number[]): { p: number; mu: number } {
   let s = f.wLog[0];
   let m = f.wLin[0];
   for (let k = 0; k < F; k++) {
-    const z = (x[k] - f.mean[k]) / f.sd[k];
+    const z = clip((x[k] - f.mean[k]) / f.sd[k], 8);
     s += f.wLog[k + 1] * z;
     m += f.wLin[k + 1] * z;
   }
-  return { p: 1 / (1 + Math.exp(-clip(s, 30))), mu: m };
+  return { p: 1 / (1 + Math.exp(-clip(s, 30))), mu: clip(m, 8) };
 }
 
 const sliceFrom = (d: Ohlcv, cut: number): Ohlcv => (cut ? (Object.fromEntries(Object.entries(d).map(([k, arr]) => [k, (arr as number[]).slice(cut)])) as unknown as Ohlcv) : d);
@@ -428,6 +440,13 @@ function flowCastCore(d: Ohlcv, o: FlowCastOpts): FlowCastOut {
   let brier = 0;
   let baseBrier = 0;
   let inCone = 0;
+  let tgtN = 0;
+  let tgtHits = 0;
+  let oppHits = 0;
+  const reached = (i: number, level: number, above: boolean) => {
+    for (let k = i + 1; k <= i + H; k++) if (above ? d.high[k] >= level : d.low[k] <= level) return true;
+    return false;
+  };
   for (let i = s0; i + H < n; i++) {
     const f = fitAt[i];
     if (!f || !fin(p[i])) continue;
@@ -445,6 +464,12 @@ function flowCastCore(d: Ohlcv, o: FlowCastOpts): FlowCastOut {
     baseBrier += (f.base - upv) ** 2;
     const e = yv - mu[i];
     if (e >= f.q[0][H] && e <= f.q[4][H]) inCone++;
+    if (fin(liqUp[i]) && fin(liqDn[i])) {
+      const up = p[i] >= 0.5;
+      tgtN++;
+      if (reached(i, up ? liqUp[i] : liqDn[i], up)) tgtHits++;
+      if (reached(i, up ? liqDn[i] : liqUp[i], !up)) oppHits++;
+    }
   }
   const L = n - 1;
   const lf = L >= 0 ? fitAt[L] : undefined;
@@ -469,9 +494,116 @@ function flowCastCore(d: Ohlcv, o: FlowCastOpts): FlowCastOut {
       brier: nT ? brier / nT : NaN,
       baseBrier: nT ? baseBrier / nT : NaN,
       coverage80: nT ? inCone / nT : NaN,
+      tgtN,
+      tgtHits,
+      oppHits,
       realDelta,
     },
   };
+}
+
+/**
+ * Where the flow says size is pushing: the buy-side pool above when P(up) ≥ 0.5, else the sell-side pool below
+ * (falls back to the cone's 75 % / 25 % level when there is no pool). Returns [target, direction ±1].
+ */
+function instTarget(d: Ohlcv, r: FlowCastOut): [number, number] {
+  const L = d.close.length - 1;
+  const up = !(r.p[L] < 0.5);
+  const H = r.cone[0].length - 1;
+  const pool = up ? r.liqUp[L] : r.liqDn[L];
+  const fb = up ? r.cone[3][H] : r.cone[1][H];
+  return [Number.isFinite(pool) ? pool : fb, up ? 1 : -1];
+}
+
+/**
+ * Ghost path to the institutional target: an S-curve from the last close to the pool, arriving after the bars a
+ * typical move of that size takes (from the cone's own spread), then holding there. A scenario of where the flow
+ * points, not a promise — the scorecard's "pool reached" line says how often that has happened.
+ */
+function institutionalPath(d: Ohlcv, r: FlowCastOut, H: number): number[] {
+  const L = d.close.length - 1;
+  const c0 = d.close[L];
+  const [tgt] = instTarget(d, r);
+  const spread = Math.abs(r.cone[4][H] - r.cone[0][H]) / 2.56 || 1e-9; // ≈ 1 σ at horizon H
+  const dist = Math.abs(tgt - c0);
+  // A random walk covers k σ in about k² × H bars: arrival bar, clamped to the window.
+  const arrive = Math.max(3, Math.min(H, Math.round(H * Math.min(1, (dist / spread) ** 2))));
+  return Array.from({ length: H + 1 }, (_, h) => {
+    const t = Math.min(1, h / arrive);
+    const ease = t * t * (3 - 2 * t);
+    return c0 + (tgt - c0) * ease;
+  });
+}
+
+/**
+ * Real candle shapes for the ghost projection: the past bar j whose last 20 closes (in ATR) best match the last 20
+ * now; the H candles that followed j are replayed relative to c[j], their own drift removed, rescaled to today's
+ * ATR and laid onto `path` with their own swings kept (faded at both ends) — real bodies, wicks and red / green
+ * mix, still ending on the path's target.
+ * Returns open / high / low / close per step (index 0 unused) and the matched bar's time.
+ */
+export function analogGhost(d: Ohlcv, path: number[], evalBars: number): { o: number[]; h: number[]; l: number[]; c: number[]; from: number } | undefined {
+  const n = d.close.length;
+  const H = path.length - 1;
+  const M = 20;
+  const L = n - 1;
+  if (n < M + H + 50) return undefined;
+  const a = atr(d, 14);
+  const aL = a[L];
+  if (!(aL > 0)) return undefined;
+  const cur: number[] = [];
+  for (let k = 1; k <= M; k++) cur.push((d.close[L - M + k] - d.close[L - M + k - 1]) / aL);
+  let best = -1;
+  let bestD = Infinity;
+  for (let j = Math.max(M + 15, n - Math.max(evalBars, 500) - H); j <= L - H - 1; j++) {
+    const aj = a[j];
+    if (!(aj > 0)) continue;
+    let dist = 0;
+    for (let k = 1; k <= M && dist < bestD; k++) {
+      const r = (d.close[j - M + k] - d.close[j - M + k - 1]) / aj - cur[k - 1];
+      dist += r * r * (0.5 + k / M); // recent bars count more
+    }
+    if (dist < bestD) {
+      bestD = dist;
+      best = j;
+    }
+  }
+  if (best < 0) return undefined;
+  const j = best;
+  const sc = aL / a[j];
+  const c0 = d.close[j];
+  const drift = d.close[j + H] - c0;
+  const o = [NaN];
+  const h = [NaN];
+  const l = [NaN];
+  const c = [NaN];
+  for (let k = 1; k <= H; k++) {
+    const base = (v: number, kk: number) => (v - c0 - (drift * kk) / H) * sc;
+    // Each candle keeps its shape and the analog's own swings around the path (so ghosts alternate red / green as
+    // real candles do); the swings fade in over the first bars and out over the last, so the path still ends on target.
+    const cc = base(d.close[j + k], k);
+    const taper = Math.min(1, (4 * k) / H, (4 * (H - k)) / H);
+    const shift = path[k] + cc * taper - cc;
+    // The open joins the previous ghost close, as on a real chart.
+    const oo = k === 1 ? path[0] : c[k - 1];
+    const cl = cc + shift;
+    const hi = Math.max(base(d.high[j + k], k) + shift, oo, cl);
+    const lo = Math.min(base(d.low[j + k], k) + shift, oo, cl);
+    o.push(oo);
+    c.push(cl);
+    h.push(hi);
+    l.push(lo);
+  }
+  return { o, h, l, c, from: d.time[j] };
+}
+
+/** Median high − low of the last 100 bars: the size of a ghost candle. */
+function typicalRange(d: Ohlcv): number {
+  const n = d.close.length;
+  const r: number[] = [];
+  for (let i = Math.max(0, n - 100); i < n; i++) r.push(d.high[i] - d.low[i]);
+  r.sort((a, b) => a - b);
+  return r.length ? r[Math.floor(r.length / 2)] : 0;
 }
 
 const optsOf = (q: Inputs): FlowCastOpts => ({ horizon: N(q, 'horizon'), window: N(q, 'window'), refit: N(q, 'refit'), evalBars: N(q, 'evalBars'), lambda: N(q, 'lambda') });
@@ -487,13 +619,15 @@ export const FLOWCAST: IndicatorDef = {
     'A logistic + ridge model is refit every few bars on past bars whose outcome had already closed, so every forecast is out-of-sample. The cone is the 10–90 % range of the model’s own past errors. ' +
     'The chart prints the hit rate, its z-score vs a coin flip and the real cone coverage: z ≥ 2 means a statistically significant edge on this symbol / timeframe; below 2 there is no proven edge. Not financial advice.',
   inputs: [
-    int('horizon', 'Candles ahead', 12, 2, 48),
+    int('horizon', 'Candles ahead (ghost projection)', 50, 2, 100),
     int('window', 'Training window (bars)', 2000, 200, 5000),
     int('refit', 'Refit every (bars)', 50, 1, 500),
     int('evalBars', 'Bars to forecast and score', 2500, 300, 20000),
     flt('lambda', 'Regularisation (higher = calmer, better-calibrated odds)', 300, 0, 2000, 10),
     flt('pThr', 'Signal when P(up) or P(down) ≥', 0.62, 0.5, 0.95, 0.01),
     bool('showLiq', 'Show liquidity pools', true),
+    bool('ghost', 'Ghost candles on the forecast path', true),
+    sel('path', 'Ghost path', 'Institutional target', ['Institutional target', 'Model median']),
   ],
   outputs: [
     { id: 'liqUp', title: 'Buy-side liquidity (stops above)', kind: 'step', color: '#ef5350', width: 1 },
@@ -520,6 +654,8 @@ export const FLOWCAST: IndicatorDef = {
     }
     const s = r.stats;
     const L = n - 1;
+    const path = String(q.path) === 'Model median' ? r.cone[2] : institutionalPath(d, r, Math.round(N(q, 'horizon')));
+    const ghostC = q.ghost === false || q.ghost === 'false' || !path.every(Number.isFinite) ? undefined : analogGhost(d, path, N(q, 'evalBars'));
     return {
       liqUp: showLiq ? r.liqUp : NaNs(n),
       liqDn: showLiq ? r.liqDn : NaNs(n),
@@ -533,7 +669,10 @@ export const FLOWCAST: IndicatorDef = {
       _cone50: r.cone[2],
       _cone75: r.cone[3],
       _cone90: r.cone[4],
-      _meta: [L >= 0 ? r.p[L] : NaN, L >= 0 ? r.mu[L] : NaN, s.n, s.hits, s.z, s.confN, s.confHits, s.brier, s.baseBrier, s.coverage80, s.realDelta ? 1 : 0, Math.round(N(q, 'horizon')), s.nEff],
+      _path: path,
+      ...(ghostC ? { _gO: ghostC.o, _gH: ghostC.h, _gL: ghostC.l, _gC: ghostC.c, _gFrom: [ghostC.from] } : {}),
+      _tgt: [s.tgtN, s.tgtHits, s.oppHits, ...instTarget(d, r)],
+      _meta: [L >= 0 ? r.p[L] : NaN, L >= 0 ? r.mu[L] : NaN, s.n, s.hits, s.z, s.confN, s.confHits, s.brier, s.baseBrier, s.coverage80, s.realDelta ? 1 : 0, Math.round(N(q, 'horizon')), s.nEff, q.ghost === false || q.ghost === 'false' ? 0 : typicalRange(d)],
     };
   },
 };

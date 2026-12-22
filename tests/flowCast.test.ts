@@ -99,3 +99,33 @@ describe('FlowCast live updates', () => {
     expect(ms).toBeLessThan(150);
   });
 });
+
+describe('FlowCast institutional target', () => {
+  it('scores how often the pool the flow points at is reached, and draws a path ending there', async () => {
+    const { FLOWCAST } = await import('../src/indicators/flowCast');
+    const r = flowCast(market(3000, 1, 7), OPTS);
+    expect(r.stats.tgtN).toBeGreaterThan(500);
+    expect(r.stats.tgtHits).toBeGreaterThan(r.stats.oppHits);
+    const d = market(3000, 1, 7);
+    const inp = Object.fromEntries(FLOWCAST.inputs.map((x) => [x.id, x.default])) as Record<string, string | number | boolean>;
+    const out = FLOWCAST.compute(d, { ...inp, horizon: 50 });
+    const L = d.close.length - 1;
+    expect(out._path).toHaveLength(51);
+    expect(out._path[0]).toBeCloseTo(d.close[L], 9);
+    expect(out._path[50]).toBeCloseTo(out._tgt[3], 9);
+    expect(out._tgt[4] > 0 ? out._tgt[3] > d.close[L] : out._tgt[3] < d.close[L]).toBe(true);
+    // Ghost candles: real shapes around the path, ending on it; opens join the previous close; wicks contain the body.
+    expect(out._gC).toHaveLength(51);
+    expect(out._gC[50]).toBeCloseTo(out._path[50], 9);
+    const ups = out._gC.slice(1).filter((x: number, k: number) => x > out._gO[k + 1]).length;
+    expect(ups).toBeGreaterThan(5);
+    expect(ups).toBeLessThan(45);
+    for (let h = 1; h <= 50; h++) {
+      expect(out._gO[h]).toBeCloseTo(h === 1 ? d.close[L] : out._gC[h - 1], 9);
+      expect(out._gH[h]).toBeGreaterThanOrEqual(Math.max(out._gO[h], out._gC[h]));
+      expect(out._gL[h]).toBeLessThanOrEqual(Math.min(out._gO[h], out._gC[h]));
+    }
+    const wicks = out._gH.slice(1).map((x: number, k: number) => x - out._gL[k + 1]);
+    expect(Math.max(...wicks) / Math.min(...wicks)).toBeGreaterThan(2);
+  });
+});

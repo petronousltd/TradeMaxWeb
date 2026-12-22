@@ -213,8 +213,9 @@ function drawFlowCast(a: DrawArgs): void {
   const L = data.close.length - 1;
   const m = out._meta;
   if (L < 0 || !m) return;
-  const [p, mu, nT, hits, z, confN, confHits, brier, baseBrier, cov, real, H, nEff] = m;
+  const [p, mu, nT, hits, z, confN, confHits, brier, baseBrier, cov, real, H, nEff, ghostRange] = m;
   const q = [out._cone10, out._cone25, out._cone50, out._cone75, out._cone90];
+  const tg = out._tgt;
   const up = p >= 0.5;
   const col = up ? '38,166,154' : '239,83,80';
   if (q.every((s) => s && Number.isFinite(s[H]))) {
@@ -226,26 +227,73 @@ function drawFlowCast(a: DrawArgs): void {
       g.fillStyle = `rgba(${col},${alpha})`;
       g.fill();
     };
-    band(q[0], q[4], 0.1);
-    band(q[1], q[3], 0.2);
+    band(q[0], q[4], 0.05);
+    band(q[1], q[3], 0.09);
     g.strokeStyle = `rgba(${col},0.95)`;
     g.lineWidth = 2;
+    const path = out._path && Number.isFinite(out._path[H]) ? out._path : q[2];
     g.setLineDash([5, 3]);
     g.beginPath();
-    for (let h = 0; h <= H; h++) (h ? g.lineTo : g.moveTo).call(g, x(L + h), y(q[2][h]));
+    for (let h = 0; h <= H; h++) (h ? g.lineTo : g.moveTo).call(g, x(L + h), y(path[h]));
     g.stroke();
     g.setLineDash([]);
-    g.fillStyle = `rgba(${col},1)`;
-    for (let h = 1; h <= H; h++) {
+    if (tg && Number.isFinite(tg[3])) {
+      // The institutional target: the pool the flow points at.
+      const ty = y(tg[3]);
+      g.strokeStyle = tg[4] > 0 ? 'rgba(38,166,154,.9)' : 'rgba(239,83,80,.9)';
+      g.setLineDash([2, 3]);
       g.beginPath();
-      g.arc(x(L + h), y(q[2][h]), 2, 0, Math.PI * 2);
-      g.fill();
+      g.moveTo(x(L), ty);
+      g.lineTo(x(L + H), ty);
+      g.stroke();
+      g.setLineDash([]);
+      g.font = 'bold 10px system-ui, sans-serif';
+      g.fillStyle = g.strokeStyle;
+      g.textAlign = 'left';
+      g.fillText(`🎯 ${tg[4] > 0 ? 'buy-side' : 'sell-side'} liquidity ${Math.abs(tg[3]) >= 1000 ? tg[3].toFixed(1) : tg[3].toPrecision(6)}`, x(L) + 4, ty + (tg[4] > 0 ? -7 : 9));
+    }
+    if (ghostRange > 0) {
+      // Ghost candles: body from one median step to the next, wicks to a typical candle's size.
+      const bw = Math.max(1, Math.min(a.barW * 0.6, a.barW - 1));
+      // Solid chart colours, slightly see-through so a ghost never passes for a real candle.
+      g.globalAlpha = 0.85;
+      const G = out._gC && out._gC.length === H + 1 ? out : undefined;
+      for (let h = 1; h <= H; h++) {
+        // Real candle shapes from the best-matching past stretch when available, else a typical-size candle.
+        const o = G ? G._gO[h] : path[h - 1];
+        const c = G ? G._gC[h] : path[h];
+        const wick = Math.max(0, ghostRange - Math.abs(c - o)) / 2;
+        // Wicks copied from the past stretch are capped at 1.5 × a typical candle (no replayed bad ticks).
+        const cap = 1.5 * ghostRange;
+        const hi = G ? Math.min(G._gH[h], Math.max(o, c) + cap) : Math.max(o, c) + wick;
+        const lo = G ? Math.max(G._gL[h], Math.min(o, c) - cap) : Math.min(o, c) - wick;
+        const gc = c >= o ? '#26a69a' : '#ef5350';
+        const xx = x(L + h);
+        g.strokeStyle = gc;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(xx, y(hi));
+        g.lineTo(xx, y(lo));
+        g.stroke();
+        const yt = y(Math.max(o, c));
+        g.fillStyle = gc;
+        g.fillRect(xx - bw / 2, yt, bw, Math.max(1, y(Math.min(o, c)) - yt));
+        g.strokeRect(xx - bw / 2 + 0.5, yt + 0.5, bw - 1, Math.max(1, y(Math.min(o, c)) - yt) - 1);
+      }
+      g.globalAlpha = 1;
+    } else {
+      g.fillStyle = `rgba(${col},1)`;
+      for (let h = 1; h <= H; h++) {
+        g.beginPath();
+        g.arc(x(L + h), y(path[h]), 2, 0, Math.PI * 2);
+        g.fill();
+      }
     }
     g.font = 'bold 10px system-ui, sans-serif';
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(1) : Math.abs(v) >= 10 ? v.toFixed(2) : v.toFixed(5));
-    g.fillText(`${fmt(q[2][H])}  ${up ? '▲' : '▼'} ${Math.round((up ? p : 1 - p) * 100)}%`, x(L + H) + 6, y(q[2][H]));
+    g.fillText(`${fmt(path[H])}  ${up ? '▲' : '▼'} ${Math.round((up ? p : 1 - p) * 100)}%`, x(L + H) + 6, y(path[H]));
     g.font = '9px system-ui, sans-serif';
     g.fillStyle = 'rgba(200,200,200,.8)';
     g.fillText(`90% ${fmt(q[4][H])}`, x(L + H) + 6, y(q[4][H]));
@@ -257,8 +305,9 @@ function drawFlowCast(a: DrawArgs): void {
   const lines = [
     Number.isFinite(p) ? `FlowCast · next ${H} bars: ${up ? 'UP' : 'DOWN'} ${Math.round((up ? p : 1 - p) * 100)}% · move ${mu >= 0 ? '+' : ''}${mu.toFixed(2)} ATR` : 'FlowCast · learning (needs more history)',
     nT ? `Out-of-sample: ${pct(hits / nT)} right of ${nT.toLocaleString()} (${(nEff ?? 0).toLocaleString()} independent) · z ${z.toFixed(1)} ${edge ? '✓ significant edge' : '· no proven edge'}` : 'Out-of-sample: no scored forecasts yet',
+    tg && tg[0] ? `Flow → pool reached in ${H} bars: ${pct(tg[1] / tg[0])} vs opposite pool ${pct(tg[2] / tg[0])}` : '',
     nT ? `Confident calls ${confN ? pct(confHits / confN) : '—'} of ${confN} · 80% cone held ${pct(cov)} · Brier ${brier.toFixed(3)} vs ${baseBrier.toFixed(3)}` : '',
-    `Delta: ${real ? 'real bid/ask' : 'est. from candles'} · forecasts only, not advice`,
+    `Delta: ${real ? 'real bid/ask' : 'est. from candles'}${out._gFrom ? ` · ghost shapes from ${new Date(out._gFrom[0]).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''} · not advice`,
   ].filter(Boolean);
   g.font = '11px system-ui, sans-serif';
   const w = Math.max(...lines.map((t) => g.measureText(t).width)) + 16;

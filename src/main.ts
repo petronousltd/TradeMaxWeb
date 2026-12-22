@@ -973,6 +973,7 @@ lazyMount(() => import('./ui/creamerMount'), (m) => m.mountCreamer({ app, chart 
 if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app, chart, indicators: indicatorsHandle, drawings: drawingHandle.tools };
 
 import { mountHvnProfile } from './ui/hvnProfileMount';
+import { mountFlowCast } from './ui/flowCastMount';
 mountHvnProfile({ app, chart });
 import { mountPulseV2 } from './ui/pulseV2Mount';
 mountPulseV2({ app, chart });
@@ -1020,6 +1021,7 @@ lazyMount(() => import('./ui/drtHhLlMount'), (m) => m.mountDrtHhLl({ app, chart 
 lazyMount(() => import('./ui/drtPredictorMount'), (m) => m.mountDrtPredictor({ app, chart }));
 import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
+mountFlowCast({ app, chart, indicators: indicatorsHandle.manager });
 // Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing — the pane + BUY / SELL with Entry / SL / TP.
 lazyMount(() => import('./ui/doubleRsiMount'), (m) => m.mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager }));
 lazyMount(() => import('./ui/optionTacticsMount'), (m) => m.mountOptionTactics({ app, chart }));
