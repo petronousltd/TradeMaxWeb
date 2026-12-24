@@ -338,6 +338,73 @@ export function oneAtATime(trades: PPTrade[]): PPTrade[] {
   return out;
 }
 
+/** Trade direction: 0 = with the setup, 1 = opposite with the same risk and R:R, 2 = opposite mirror (stop at the old target, target at the old stop). */
+export type PPDir = 0 | 1 | 2;
+export const DIR_NAME = ['With the setup', 'Opposite, same R:R', 'Opposite, mirror (stop at old target)'];
+
+/** Takes the other side of each trade at the same entry and bar, then walks it forward again on the real bars. */
+export function flipTrades(d: Ohlcv, trades: PPTrade[], maxBars: number, mirror: boolean): PPTrade[] {
+  return trades.map((t) => {
+    const side: 'long' | 'short' = t.side === 'long' ? 'short' : 'long';
+    const L = side === 'long';
+    const risk = Math.abs(t.entry - t.stop);
+    const stop = mirror ? t.target : L ? t.entry - risk : t.entry + risk;
+    const target = mirror ? t.stop : L ? t.entry + t.rr * risk : t.entry - t.rr * risk;
+    const rr = mirror ? 1 / t.rr : t.rr;
+    return { ...t, side, stop, target, rr, ...runBox(d, side, t.at, t.entry, stop, target, maxBars) };
+  });
+}
+
+/** R of one closed trade after a cost per trade in price (spread + fees): win = rr, loss = −1, both minus cost ÷ risk. */
+export function tradeR(t: PPTrade, cost = 0): number {
+  const risk = Math.abs(t.entry - t.stop);
+  const c = risk > 0 ? cost / risk : 0;
+  return (t.result === 'win' ? t.rr : -1) - c;
+}
+
+export interface PPPerf {
+  n: number;
+  wins: number;
+  sumR: number;
+  sumR2: number;
+  grossWin: number;
+  grossLoss: number;
+  maxDD: number;
+  longN: number;
+  longW: number;
+  shortN: number;
+  shortW: number;
+  /** Cumulative R after each closed trade. */
+  equity: number[];
+}
+/** Account-style record of closed trades (open ones left out), in R after cost. */
+export function perfOf(trades: PPTrade[], cost = 0): PPPerf {
+  const p: PPPerf = { n: 0, wins: 0, sumR: 0, sumR2: 0, grossWin: 0, grossLoss: 0, maxDD: 0, longN: 0, longW: 0, shortN: 0, shortW: 0, equity: [] };
+  let peak = 0;
+  for (const t of trades) {
+    if (t.result === 'open') continue;
+    const r = tradeR(t, cost);
+    const w = t.result === 'win';
+    p.n++;
+    if (w) p.wins++;
+    p.sumR += r;
+    p.sumR2 += r * r;
+    if (r > 0) p.grossWin += r;
+    else p.grossLoss -= r;
+    if (t.side === 'long') {
+      p.longN++;
+      if (w) p.longW++;
+    } else {
+      p.shortN++;
+      if (w) p.shortW++;
+    }
+    p.equity.push(p.sumR);
+    peak = Math.max(peak, p.sumR);
+    p.maxDD = Math.max(p.maxDD, peak - p.sumR);
+  }
+  return p;
+}
+
 export interface PPSetupStats {
   n: number;
   wins: number;
@@ -345,11 +412,11 @@ export interface PPSetupStats {
   sumR2: number;
 }
 /** Closed trades of one kind in R: n, wins, ΣR, ΣR² (for the t-value of the mean). */
-export function setupStats(trades: PPTrade[], kind: PPKind): PPSetupStats {
+export function setupStats(trades: PPTrade[], kind: PPKind, cost = 0): PPSetupStats {
   const st: PPSetupStats = { n: 0, wins: 0, sumR: 0, sumR2: 0 };
   for (const t of trades) {
     if (t.kind !== kind || t.result === 'open') continue;
-    const r = t.result === 'win' ? t.rr : -1;
+    const r = tradeR(t, cost);
     st.n++;
     if (t.result === 'win') st.wins++;
     st.sumR += r;
@@ -775,6 +842,9 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     flt('stopAtr', 'Box stop beyond the band × ATR', 0.1, 0, 2, 0.05),
     int('boxBars', 'Box closes as a loss after (bars)', 120, 10, 2000),
     int('maxBoxes', 'Draw only the last N boxes', 20, 1, 500),
+    sel('direction', 'Trade direction', DIR_NAME[0], DIR_NAME),
+    flt('cost', 'Cost per trade (spread + fees, in price)', 0, 0, 1000, 0.01),
+    bool('perf', 'Performance panel', true),
   ],
   outputs: [
     { id: 'defLong', title: 'Defended (buyers stepped in)', kind: 'dots', color: '#5b9bd5' },
@@ -810,15 +880,25 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     if (p.setBreak !== false) tr.push(...breakTrades(d, st.events, a, sAtr, boxBars, Math.max(0.1, N(p, 'breakMinRr') || 1)));
     // Earliest first; on the same bar breaks, then POC, then band. Then one position at a time, as an account would trade.
     tr.sort((x, y) => x.at - y.at || [1, 2, 0][x.kind] - [1, 2, 0][y.kind]);
-    const kept = oneAtATime(tr);
+    // Every direction is walked on the real bars and kept one at a time on its own, so the three records compare fairly.
+    const cost = Math.max(0, N(p, 'cost') || 0);
+    const dirIdx = Math.max(0, DIR_NAME.indexOf(String(p.direction ?? DIR_NAME[0]))) as PPDir;
+    const byDir = [oneAtATime(tr), oneAtATime(flipTrades(d, tr, boxBars, false)), oneAtATime(flipTrades(d, tr, boxBars, true))];
+    out._perf = [];
+    byDir.forEach((list, k) => {
+      const pf = perfOf(list, cost);
+      out._perf.push(pf.n, pf.wins, pf.sumR, pf.sumR2, pf.grossWin, pf.grossLoss, pf.maxDD, pf.longN, pf.longW, pf.shortN, pf.shortW);
+      out['_eq' + k] = pf.equity;
+    });
+    out._perf.push(dirIdx, cost);
+    const base = boxBaseline(d, byDir[0].filter((t) => t.kind === 0), Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
     tr.length = 0;
-    tr.push(...kept);
-    const base = boxBaseline(d, tr.filter((t) => t.kind === 0), Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
+    tr.push(...byDir[dirIdx]);
     out._boxes = [];
     for (const t of tr) out._boxes.push(t.side === 'long' ? 1 : -1, t.at, t.entry, t.stop, t.target, t.end, t.result === 'win' ? 1 : t.result === 'loss' ? -1 : 0, t.kind, t.rr);
     out._setStats = [];
     for (const k of [0, 1, 2] as PPKind[]) {
-      const ss = setupStats(tr, k);
+      const ss = setupStats(tr, k, cost);
       out._setStats.push(ss.n, ss.wins, ss.sumR, ss.sumR2);
     }
     out._setStats.push(base.n, base.wins, rr);

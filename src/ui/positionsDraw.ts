@@ -6,7 +6,7 @@
  */
 import type { DrawArgs } from './indicatorPanes';
 import { panelPos } from './panelDrag';
-import { BREAK_MIN_RISK_ATR, EV_NAME, KIND_NAME, setupVerdict, type PPSetupStats, positionsNow, twoPropZ, wilson, activeContexts, nodeState, optsOf, profileAt, rangeStart, type PPContext, type PPProfile } from '../indicators/positionsProfile';
+import { BREAK_MIN_RISK_ATR, DIR_NAME, EV_NAME, KIND_NAME, setupVerdict, type PPSetupStats, positionsNow, twoPropZ, wilson, activeContexts, nodeState, optsOf, profileAt, rangeStart, type PPContext, type PPProfile } from '../indicators/positionsProfile';
 
 const BLUE = '91,155,213';
 const ORANGE = '245,166,35';
@@ -52,6 +52,9 @@ export function drawPositions(a: DrawArgs): void {
   const verdict = [0, 1, 2].map((k) => setupVerdict(sstat(k)));
   const kindOn = [inputs.setPoc !== false, inputs.setDef !== false, inputs.setBreak !== false];
   const KSHORT = ['POC', 'BAND', 'BREAK'];
+  const pf = out._perf ?? [];
+  const dirIdx = pf.length >= 35 ? pf[33] : 0;
+  let dashBottom = 34;
 
   g.save();
   // ── Trade setup boxes (long / short): red = risk, teal = reward; label = side, setup, result ──
@@ -324,7 +327,7 @@ export function drawPositions(a: DrawArgs): void {
       lines.push([`${brk} breaks · ${pc(runs / Math.max(1, brk))} ran to next node${runs ? ` (avg ${(runAtr / runs).toFixed(1)} ATR in ${Math.round(runBars / runs)} bars)` : ''}`, '210,210,215']);
     } else lines.push(['History: no tests measured yet', '160,160,165']);
     if (inputs.boxes !== false && ssArr.length >= 15) {
-      const rr = ssArr[14];
+      const rr = dirIdx === 2 ? +(1 / ssArr[14]).toFixed(2) : ssArr[14];
       const VTXT = { proven: '✓ proven edge', positive: '~ positive, not proven', losing: '✗ losing', none: 'no closed trades' };
       for (const k of [0, 1, 2]) {
         if (!kindOn[k]) continue;
@@ -353,6 +356,7 @@ export function drawPositions(a: DrawArgs): void {
     g.fillRect(bx, by, w, lines.length * 17 + 8);
     g.strokeRect(bx + 0.5, by + 0.5, w - 1, lines.length * 17 + 7);
     lines.forEach(([s, rgb], i) => text(s, bx + 8, by + 13 + i * 17, rgb, 12, 'left', i === 0));
+    dashBottom = by + lines.length * 17 + 8;
   }
   // ── Watch now: where each setup would trigger next from the live profile, plus open trades ──
   if (inputs.boxes !== false && inputs.dash !== false) {
@@ -361,6 +365,8 @@ export function drawPositions(a: DrawArgs): void {
     const minRr = Number(inputs.breakMinRr ?? 1);
     const VT = { proven: '✓ proven', positive: '~ not proven', losing: '✗ losing record', none: 'no record yet' };
     const wl: Array<[string, string]> = [['Watch now (rules, not advice) — trigger · stop · target · that setup\'s record', '230,230,235']];
+    if (dirIdx > 0)
+      wl.push([`Direction: ${DIR_NAME[dirIdx]} — on each trigger below take the OTHER side (${dirIdx === 1 ? 'same stop distance and R:R, flipped' : 'stop where its target was, target where its stop was'}); the records are for that`, '245,179,1']);
     for (const cx of [cs.below, cs.above]) {
       if (!cx) continue;
       const L = cx.side === 'long';
@@ -386,7 +392,7 @@ export function drawPositions(a: DrawArgs): void {
       if (inputs.onlyProven === true && verdict[bx[k + 7]] !== 'proven') continue;
       wl.push([`OPEN ${bx[k] > 0 ? 'LONG' : 'SHORT'} ${KIND_NAME[bx[k + 7]]}: entry ${f(bx[k + 2])} · stop ${f(bx[k + 3])} · target ${f(bx[k + 4])}`, '230,230,235']);
     }
-    if (wl.length > 1) {
+    if (wl.length > (dirIdx > 0 ? 2 : 1)) {
       g.font = '11px system-ui, sans-serif';
       const ww = Math.max(...wl.map(([t]) => g.measureText(t).width)) + 18;
       const wh = wl.length * 15 + 8;
@@ -398,6 +404,76 @@ export function drawPositions(a: DrawArgs): void {
       g.strokeRect(wx + 0.5, wy + 0.5, ww - 1, wh - 1);
       wl.forEach(([t, rgb], i) => text(t, wx + 8, wy + 12 + i * 15, rgb, 11, 'left', i === 0));
     }
+  }
+  // ── Performance: one trade at a time, every direction walked on the real bars, after the set cost ──
+  if (inputs.boxes !== false && inputs.perf !== false && pf.length >= 35) {
+    const cost = pf[34];
+    const COL = ['160,160,165', '91,155,213', '245,179,1'];
+    const pc = (v: number) => `${Math.round(v * 100)}%`;
+    const sg = (v: number, d = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(d)}`;
+    const pl: Array<[string, string, boolean]> = [[`Performance — one trade at a time · out of sample · cost ${cost > 0 ? f(cost) : '0 (set "Cost per trade")'}`, '230,230,235', true]];
+    for (const k of [0, 1, 2]) {
+      const b = k * 11;
+      const [n, w, sR, sR2, gw, gl, dd] = pf.slice(b, b + 7);
+      const mean = n ? sR / n : 0;
+      const sd = Math.sqrt(Math.max(0, (n ? sR2 / n : 0) - mean * mean));
+      const t = sd > 0 ? (mean / sd) * Math.sqrt(n) : 0;
+      const v = !n ? 'no trades' : mean > 0 && n >= 30 && t >= 2 ? '✓ proven' : mean > 0 ? '~ not proven' : '✗ losing';
+      pl.push([
+        `${k === dirIdx ? '▶ ' : '   '}${DIR_NAME[k]}: ${n} trades · win ${n ? pc(w / n) : '–'} · net ${sg(sR)}R · ${sg(mean, 2)}R/trade · PF ${gl > 0 ? (gw / gl).toFixed(2) : '–'} · max DD ${dd.toFixed(1)}R · t ${t.toFixed(1)} · ${v}`,
+        COL[k],
+        k === dirIdx,
+      ]);
+    }
+    const c = dirIdx * 11;
+    pl.push([`Chosen: longs ${pf[c + 7]} (win ${pf[c + 7] ? pc(pf[c + 8] / pf[c + 7]) : '–'}) · shorts ${pf[c + 9]} (win ${pf[c + 9] ? pc(pf[c + 10] / pf[c + 9]) : '–'})`, '210,210,215', false]);
+    pl.push(['Past results on this data only — a flipped loser is not automatically a winner (stops, timeouts and cost hit both sides) · not advice', '150,150,155', false]);
+    g.font = '11px system-ui, sans-serif';
+    const pw = Math.max(300, ...pl.map(([t]) => g.measureText(t).width)) + 18;
+    const chartH = 70;
+    const ph = pl.length * 15 + chartH + 16;
+    const { x: px, y: py } = panelPos('ind:positionsPerf', Math.max(a.left + 8, a.right - pw - 10), dashBottom + 8, pw, ph);
+    g.fillStyle = 'rgba(12,14,20,0.88)';
+    g.strokeStyle = 'rgba(245,179,1,0.5)';
+    g.lineWidth = 1;
+    g.fillRect(px, py, pw, ph);
+    g.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+    pl.forEach(([t, rgb, bold], i) => text(t, px + 8, py + 12 + i * 15, rgb, 11, 'left', bold));
+    // Equity in R after each closed trade, all three directions on one scale; the chosen one drawn thicker.
+    const eqs = [0, 1, 2].map((k) => out['_eq' + k] ?? []);
+    const cy0 = py + pl.length * 15 + 6;
+    const cw = pw - 16;
+    let lo = 0;
+    let hi = 0;
+    let len = 1;
+    for (const e of eqs) {
+      for (const v of e) {
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+      }
+      len = Math.max(len, e.length);
+    }
+    const span = Math.max(1e-9, hi - lo);
+    const yv = (v: number) => cy0 + chartH - ((v - lo) / span) * chartH;
+    g.strokeStyle = 'rgba(255,255,255,0.18)';
+    g.setLineDash([3, 3]);
+    g.beginPath();
+    g.moveTo(px + 8, yv(0));
+    g.lineTo(px + 8 + cw, yv(0));
+    g.stroke();
+    g.setLineDash([]);
+    for (const k of [0, 1, 2].sort((p, q) => (p === dirIdx ? 1 : 0) - (q === dirIdx ? 1 : 0))) {
+      const e = eqs[k];
+      if (!e.length) continue;
+      g.strokeStyle = `rgba(${COL[k]},${k === dirIdx ? 1 : 0.55})`;
+      g.lineWidth = k === dirIdx ? 2 : 1;
+      g.beginPath();
+      g.moveTo(px + 8, yv(0));
+      e.forEach((v, j) => g.lineTo(px + 8 + ((j + 1) / len) * cw, yv(v)));
+      g.stroke();
+    }
+    text(`${sg(hi)}R`, px + pw - 8, cy0 + 9, '150,150,155', 10, 'right', false);
+    text(`${sg(lo)}R`, px + pw - 8, cy0 + chartH, '150,150,155', 10, 'right', false);
   }
   g.restore();
 }

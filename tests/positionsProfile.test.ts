@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSITIONS_PROFILE, boxTrades, oneAtATime, breakTrades, setupStats, setupVerdict, type PPTrade, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
+import { POSITIONS_PROFILE, boxTrades, oneAtATime, flipTrades, perfOf, tradeR, breakTrades, setupStats, setupVerdict, type PPTrade, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
 import type { Ohlcv } from '../src/indicators/library';
 
 const NODE_OPTS = { smooth: 1, hvnPct: 0.5, lvnPct: 0.25, mergeRows: 1 };
@@ -243,5 +243,31 @@ describe('Positions Profile one trade at a time', () => {
   it('drops trades that start before the previous one ended', () => {
     const t = (at: number, end: number): PPTrade => ({ side: 'long', at, entry: 1, stop: 0, target: 2, end, result: 'win', kind: 1, rr: 1.5 });
     expect(oneAtATime([t(0, 5), t(3, 8), t(5, 9), t(6, 7), t(10, 12)]).map((x) => x.at)).toEqual([0, 6, 10]);
+  });
+});
+
+describe('Positions Profile opposite side + performance', () => {
+  // o/h/l/c rows: entry bar 0 at 100, then price falls to 98 (a long with stop 99 loses; the flip wins).
+  const d: Ohlcv = { time: [0, 1, 2, 3], open: [100, 100, 99.5, 98.6], high: [100.1, 100.2, 99.6, 98.7], low: [99.9, 99.4, 98.5, 98], close: [100, 99.5, 98.6, 98.1], volume: [1, 1, 1, 1], delta: [0, 0, 0, 0] };
+  const long: PPTrade = { side: 'long', at: 0, entry: 100, stop: 99, target: 101.5, end: 2, result: 'loss', kind: 0, rr: 1.5 };
+  it('opposite, same R:R: short with stop 101 and target 98.5, walked on the bars', () => {
+    const [t] = flipTrades(d, [long], 50, false);
+    expect([t.side, t.stop, t.target, t.rr, t.result]).toEqual(['short', 101, 98.5, 1.5, 'win']);
+  });
+  it('mirror: stop at the old target, target at the old stop, R:R inverted', () => {
+    const [t] = flipTrades(d, [long], 50, true);
+    expect([t.side, t.stop, t.target, t.result]).toEqual(['short', 101.5, 99, 'win']);
+    expect(t.rr).toBeCloseTo(1 / 1.5);
+  });
+  it('perfOf: net R after cost, profit factor parts, drawdown, long/short split', () => {
+    const w: PPTrade = { ...long, result: 'win' };
+    const p = perfOf([long, long, w, { ...long, result: 'open' }], 0.1);
+    expect(p.n).toBe(3);
+    expect(p.wins).toBe(1);
+    expect(p.sumR).toBeCloseTo(-1.1 - 1.1 + 1.4);
+    expect(p.maxDD).toBeCloseTo(2.2);
+    expect(p.equity.length).toBe(3);
+    expect([p.longN, p.longW, p.shortN]).toEqual([3, 1, 0]);
+    expect(tradeR(w, 0)).toBe(1.5);
   });
 });

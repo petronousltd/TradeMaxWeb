@@ -58,15 +58,42 @@ export function mountPositionsChartType(ctx: { app: OrderflowApp; chart: ChartVi
     const i = inst();
     if (!i) return;
     mgr.update(i.id, { inputs: { ...i.inputs, boxes: !boxesOn() } });
-    paint();
+    paintAll();
     app.dirty = true;
   });
-  mgr.onChange(paint);
+  // Trade direction: with the setup / opposite (same R:R) / opposite mirror — cycles on click.
+  const dir = document.createElement('button');
+  dir.type = 'button';
+  dir.id = 'ppDir';
+  dir.className = 'rbig';
+  dir.title = 'Positions: trade with the setup, or take the opposite side (same R:R, or mirror: stop at the old target). The Performance panel compares all three.';
+  btn.after(dir);
+  const DIRS = ['With the setup', 'Opposite, same R:R', 'Opposite, mirror (stop at old target)'];
+  const SHORTD = ['With', 'Opposite', 'Mirror'];
+  const paintDir = () => {
+    const k = Math.max(0, DIRS.indexOf(String(inst()?.inputs.direction ?? DIRS[0])));
+    dir.hidden = !radio.checked || !boxesOn();
+    dir.innerHTML = `<span>${k ? '⇄' : '→'}</span>${SHORTD[k]}`;
+    dir.classList.toggle('active', k > 0);
+  };
+  dir.addEventListener('click', () => {
+    const i = inst();
+    if (!i) return;
+    const k = Math.max(0, DIRS.indexOf(String(i.inputs.direction ?? DIRS[0])));
+    mgr.update(i.id, { inputs: { ...i.inputs, direction: DIRS[(k + 1) % 3] } });
+    paintDir();
+    app.dirty = true;
+  });
+  const paintAll = () => {
+    paint();
+    paintDir();
+  };
+  mgr.onChange(paintAll);
   for (const r of document.querySelectorAll<HTMLInputElement>('input[name="mode"]'))
     r.addEventListener('change', () => {
       sync();
-      paint();
+      paintAll();
     });
   sync();
-  paint();
+  paintAll();
 }
