@@ -1,4 +1,4 @@
-import { panelFrame } from './panelDrag';
+import { panelDecorate, panelFrame } from './panelDrag';
 import { setChartEmpty } from './chartEmptyState';
 import { OrderflowApp } from '../app';
 import { barPoc, barSpecLabel } from '../core/footprint';
@@ -1229,6 +1229,7 @@ export class ChartView {
     if (!this.hideOverlays) this.overlay?.(g, this.transform!);
     // Every queued label (chart + overlays) is laid out and painted once, on top.
     board.flush(g);
+    panelDecorate(g);
     this.prevColumn = board.shownColumn;
     this.prevInline = board.shownInline;
     // Next frame reserves a gutter for the label column (hysteresis so bars don't jitter).

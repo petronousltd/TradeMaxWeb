@@ -6,7 +6,7 @@
  */
 import type { DrawArgs } from './indicatorPanes';
 import { panelPos } from './panelDrag';
-import { EV_NAME, positionsNow, twoPropZ, wilson, activeContexts, nodeState, optsOf, profileAt, rangeStart, type PPContext, type PPProfile } from '../indicators/positionsProfile';
+import { BREAK_MIN_RISK_ATR, EV_NAME, KIND_NAME, setupVerdict, type PPSetupStats, positionsNow, twoPropZ, wilson, activeContexts, nodeState, optsOf, profileAt, rangeStart, type PPContext, type PPProfile } from '../indicators/positionsProfile';
 
 const BLUE = '91,155,213';
 const ORANGE = '245,166,35';
@@ -46,11 +46,19 @@ export function drawPositions(a: DrawArgs): void {
   const dec = Math.max(0, Math.min(6, Math.ceil(-Math.log10(pr.step)) + 1));
   const f = (v: number) => v.toFixed(dec);
 
+  // Each setup kind's out-of-sample record (n, wins, ΣR, ΣR²) and verdict.
+  const ssArr = out._setStats ?? [];
+  const sstat = (k: number): PPSetupStats => ({ n: ssArr[k * 4] ?? 0, wins: ssArr[k * 4 + 1] ?? 0, sumR: ssArr[k * 4 + 2] ?? 0, sumR2: ssArr[k * 4 + 3] ?? 0 });
+  const verdict = [0, 1, 2].map((k) => setupVerdict(sstat(k)));
+  const kindOn = [inputs.setPoc !== false, inputs.setDef !== false, inputs.setBreak !== false];
+  const KSHORT = ['POC', 'BAND', 'BREAK'];
+
   g.save();
-  // ── Trade boxes (long / short) on defended nodes: red = risk, teal = reward ──
+  // ── Trade setup boxes (long / short): red = risk, teal = reward; label = side, setup, result ──
   const bx = out._boxes;
   if (inputs.boxes !== false && bx && bx.length) {
-    for (let k = 0; k + 6 < bx.length; k += 7) {
+    for (let k = 0; k + 8 < bx.length; k += 9) {
+      if (inputs.onlyProven === true && verdict[bx[k + 7]] !== 'proven') continue;
       const at = bx[k + 1];
       const endAt = bx[k + 5];
       if (endAt < a.first || at > a.last) continue;
@@ -75,7 +83,7 @@ export function drawPositions(a: DrawArgs): void {
         g.textAlign = 'left';
         g.textBaseline = 'middle';
         g.fillStyle = 'rgba(230,230,235,.85)';
-        g.fillText(`${bx[k] > 0 ? 'LONG' : 'SHORT'}${res === 1 ? ' ✓' : res === -1 ? ' ✗' : ''}`, xa + 3, (ye + yt) / 2);
+        g.fillText(`${bx[k] > 0 ? 'LONG' : 'SHORT'} ${KSHORT[bx[k + 7]] ?? ''}${res === 1 ? ' ✓' : res === -1 ? ' ✗' : ' (open)'}`, xa + 3, (ye + yt) / 2);
       }
     }
   }
@@ -115,8 +123,10 @@ export function drawPositions(a: DrawArgs): void {
     hline(outEdge, RED, 0.95 * al);
     const sz = main ? 14 : 11;
     const off = main ? 11 : 9;
-    text('they step in', a.left + 10, y(stepEdge) + (isLong ? -off : off), BLUE, sz);
-    text('they have to get out', a.left + 10, y(outEdge) + (isLong ? off : -off), RED, sz);
+    // Who: a node below price is held by buyers (long), one above by sellers (short).
+    const who = isLong ? 'buyers (longs)' : 'sellers (shorts)';
+    text(`${who} step in ${f(cx.stepIn[0])}–${f(cx.stepIn[1])}`, a.left + 10, y(stepEdge) + (isLong ? -off : off), BLUE, sz);
+    text(`${who} have to get out ${isLong ? 'below' : 'above'} ${f(outEdge)}`, a.left + 10, y(outEdge) + (isLong ? off : -off), RED, sz);
     // Air pocket to the next node.
     if (Number.isFinite(cx.next)) {
       const y1 = y(outEdge);
@@ -211,7 +221,27 @@ export function drawPositions(a: DrawArgs): void {
     let wide = 0;
     for (let r = nd.r0; r <= nd.r1; r++) wide = Math.max(wide, pr.vol[r]);
     const lx = x0 + (wide / pr.max) * maxW + 6;
-    if (lx + 90 < a.right) text('a lot of positions', lx, y(nd.poc), GREY, 10, 'left', false);
+    // Who holds the busiest row (long = buyers, short = sellers), how much, and the node's average entries.
+    const rp = Math.max(nd.r0, Math.min(nd.r1, Math.floor((nd.poc - pr.lo) / pr.step)));
+    const rb = pr.buy[rp] || 0;
+    const rs = pr.sell[rp] || 0;
+    const kv = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${(v / 1e3).toFixed(0)}k` : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : v.toFixed(0));
+    const longRow = rb >= rs;
+    const share = rb + rs > 0 ? Math.round((100 * (longRow ? rb : rs)) / (rb + rs)) : 50;
+    const l1 = `a lot of positions @ ${f(nd.poc)} · ${share}% ${longRow ? 'LONG (buyers)' : 'SHORT (sellers)'}`;
+    const l2 = `vol ${kv(rb + rs)}: long ${kv(rb)} / short ${kv(rs)} · avg entry long ${Number.isFinite(nd.avgBuy) ? f(nd.avgBuy) : '–'} / short ${Number.isFinite(nd.avgSell) ? f(nd.avgSell) : '–'}`;
+    g.font = '600 10px system-ui, sans-serif';
+    const tw = Math.max(g.measureText(l1).width, g.measureText(l2).width * 0.92);
+    // Right of the people when it fits, otherwise over them on a dark backing.
+    const tx = Math.max(x0 + 2, Math.min(lx, a.right - tw - 6));
+    if (tx + 60 < a.right) {
+      if (tx < lx) {
+        g.fillStyle = 'rgba(13,17,23,0.82)';
+        g.fillRect(tx - 3, y(nd.poc) - 12, Math.min(tw + 6, a.right - tx), 25);
+      }
+      text(l1, tx, y(nd.poc) - 5, longRow ? BLUE : ORANGE, 10, 'left', true);
+      text(l2, tx, y(nd.poc) + 7, '190,190,198', 9, 'left', false);
+    }
   }
   const labelled = new Set(shown.map((c) => c.gap));
   for (const gp of pr.gaps) if (gp.thin && !labelled.has(gp) && Math.abs(y(gp.top) - y(gp.bot)) > 14) text('almost nobody', x0 + 6, (y(gp.top) + y(gp.bot)) / 2, GREY, 10, 'left', false);
@@ -287,18 +317,25 @@ export function drawPositions(a: DrawArgs): void {
       ]);
       lines.push([`${brk} breaks · ${pc(runs / Math.max(1, brk))} ran to next node${runs ? ` (avg ${(runAtr / runs).toFixed(1)} ATR in ${Math.round(runBars / runs)} bars)` : ''}`, '210,210,215']);
     } else lines.push(['History: no tests measured yet', '160,160,165']);
-    const bs = out._boxStats;
-    if (inputs.boxes !== false && bs && bs.length === 5) {
-      const [bw, bl, rr, bn, bbw] = bs;
-      const nT = bw + bl;
-      const be = 1 / (1 + rr);
-      const exp = nT ? (bw * rr - bl) / nT : 0;
-      lines.push([
-        nT
-          ? `Boxes 1:${rr}${inputs.boxFrom === 'A lot of positions (POC)' ? ' at POC' : ''}: ${nT} trades · win ${pc(bw / nT)} (need ${pc(be)}) · ${exp >= 0 ? '+' : ''}${exp.toFixed(2)} R/trade · same box every ${o.step} bars: ${bn ? pc(bbw / bn) : '–'}${nT < 30 ? ' · too few trades to judge' : ''}`
-          : `Boxes 1:${rr}: no closed trades yet`,
-        nT && exp > 0 && nT >= 30 ? '38,166,154' : '245,179,1',
-      ]);
+    if (inputs.boxes !== false && ssArr.length >= 15) {
+      const rr = ssArr[14];
+      const VTXT = { proven: '✓ proven edge', positive: '~ positive, not proven', losing: '✗ losing', none: 'no closed trades' };
+      for (const k of [0, 1, 2]) {
+        if (!kindOn[k]) continue;
+        const st = sstat(k);
+        const v = verdict[k];
+        const mean = st.n ? st.sumR / st.n : 0;
+        const avgRr = k === 2 && st.wins ? (st.sumR + (st.n - st.wins)) / st.wins : rr;
+        const need = 1 / (1 + avgRr);
+        lines.push([
+          st.n
+            ? `${KIND_NAME[k]}${k === 2 ? ' (to next node)' : ` 1:${rr}`}: ${st.n} trades · win ${pc(st.wins / st.n)} (need ${pc(need)}) · ${mean >= 0 ? '+' : ''}${mean.toFixed(2)} R/trade · ${VTXT[v]}`
+            : `${KIND_NAME[k]}: no closed trades yet`,
+          v === 'proven' ? '38,166,154' : v === 'losing' ? '239,83,80' : '245,179,1',
+        ]);
+      }
+      const bn = ssArr[12];
+      if (bn) lines.push([`Control: the POC box taken every ${o.step} bars wins ${pc(ssArr[13] / bn)} of ${bn}`, '160,160,165']);
     }
     lines.push([`Buy/sell split: ${pr.realDelta ? 'real delta' : 'estimated from closes'} · context, not a prediction · not advice`, '150,150,155']);
     g.font = '12px system-ui, sans-serif';
@@ -310,6 +347,51 @@ export function drawPositions(a: DrawArgs): void {
     g.fillRect(bx, by, w, lines.length * 17 + 8);
     g.strokeRect(bx + 0.5, by + 0.5, w - 1, lines.length * 17 + 7);
     lines.forEach(([s, rgb], i) => text(s, bx + 8, by + 13 + i * 17, rgb, 12, 'left', i === 0));
+  }
+  // ── Watch now: where each setup would trigger next from the live profile, plus open trades ──
+  if (inputs.boxes !== false && inputs.dash !== false) {
+    const rr = Number(inputs.rr ?? 1.5);
+    const buf = Number(inputs.stopAtr ?? 0.1) * (atrNow > 0 ? atrNow : 0);
+    const minRr = Number(inputs.breakMinRr ?? 1);
+    const VT = { proven: '✓ proven', positive: '~ not proven', losing: '✗ losing record', none: 'no record yet' };
+    const wl: Array<[string, string]> = [['Watch now (rules, not advice) — trigger · stop · target · that setup\'s record', '230,230,235']];
+    for (const cx of [cs.below, cs.above]) {
+      if (!cx) continue;
+      const L = cx.side === 'long';
+      const S = L ? 'LONG' : 'SHORT';
+      const col = L ? BLUE : ORANGE;
+      if (kindOn[0] && !(inputs.onlyProven === true && verdict[0] !== 'proven'))
+        wl.push([`${S} POC bounce: price ${L ? 'dips to' : 'rises to'} ${f(cx.node.poc)} and closes back ${L ? 'above' : 'below'} · stop past that wick ${L ? '−' : '+'}${f(buf)} · target ${rr}R · ${VT[verdict[0]]}`, col]);
+      if (kindOn[1] && !(inputs.onlyProven === true && verdict[1] !== 'proven'))
+        wl.push([`${S} band bounce: test of ${f(cx.stepIn[0])}–${f(cx.stepIn[1])}, close back ${L ? 'above ' + f(cx.stepIn[1]) : 'below ' + f(cx.stepIn[0])} · stop ${f(L ? cx.stepIn[0] - buf : cx.stepIn[1] + buf)} · target ${rr}R · ${VT[verdict[1]]}`, col]);
+      if (kindOn[2] && Number.isFinite(cx.next) && !(inputs.onlyProven === true && verdict[2] !== 'proven')) {
+        // The break goes against this node's holders: a node below breaking down → SHORT, above breaking up → LONG.
+        const edge = L ? cx.node.bot : cx.node.top;
+        const fl = BREAK_MIN_RISK_ATR * (atrNow > 0 ? atrNow : 0);
+        const stop = L ? Math.max(cx.getOut[1] + buf, edge + fl) : Math.min(cx.getOut[0] - buf, edge - fl);
+        const rNext = Math.abs(cx.next - edge) / Math.max(1e-9, Math.abs(stop - edge));
+        if (rNext >= minRr)
+          wl.push([`${L ? 'SHORT' : 'LONG'} air-pocket break: close ${L ? 'below' : 'above'} ${f(edge)} · stop ${f(stop)} · target next node ${f(cx.next)} (≈${rNext.toFixed(1)}R) · ${VT[verdict[2]]}`, L ? ORANGE : BLUE]);
+      }
+    }
+    // Open trades (still running on the last bar).
+    if (bx) for (let k = 0; k + 8 < bx.length; k += 9) {
+      if (bx[k + 6] !== 0) continue;
+      if (inputs.onlyProven === true && verdict[bx[k + 7]] !== 'proven') continue;
+      wl.push([`OPEN ${bx[k] > 0 ? 'LONG' : 'SHORT'} ${KIND_NAME[bx[k + 7]]}: entry ${f(bx[k + 2])} · stop ${f(bx[k + 3])} · target ${f(bx[k + 4])}`, '230,230,235']);
+    }
+    if (wl.length > 1) {
+      g.font = '11px system-ui, sans-serif';
+      const ww = Math.max(...wl.map(([t]) => g.measureText(t).width)) + 18;
+      const wh = wl.length * 15 + 8;
+      const { x: wx, y: wy } = panelPos('ind:positionsSetups', a.left + 8, Math.max(40, (g.canvas as HTMLCanvasElement).clientHeight - wh - 56), ww, wh);
+      g.fillStyle = 'rgba(12,14,20,0.86)';
+      g.strokeStyle = 'rgba(38,166,154,0.55)';
+      g.lineWidth = 1;
+      g.fillRect(wx, wy, ww, wh);
+      g.strokeRect(wx + 0.5, wy + 0.5, ww - 1, wh - 1);
+      wl.forEach(([t, rgb], i) => text(t, wx + 8, wy + 12 + i * 15, rgb, 11, 'left', i === 0));
+    }
   }
   g.restore();
 }

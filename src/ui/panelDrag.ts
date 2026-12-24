@@ -3,8 +3,12 @@
  * for where to draw itself: it gets its default spot plus the user's drag offset, and the box is registered for this
  * frame so it can be grabbed. Drag a panel to move it; double-click it to put it back. Offsets persist per panel key
  * (localStorage `tm.panelOffsets`, CSS px). The chart calls `panelFrame` at the start of every render.
+ * Hover a panel for its ✕ to close it; the ribbon's "Panels" button hides all of them or brings every one back
+ * (localStorage `tm.panelHidden`). A hidden panel is drawn off-screen and not registered, so nothing else changes.
  */
 const STORE = 'tm.panelOffsets';
+const HIDDEN = 'tm.panelHidden';
+const X_SIZE = 14;
 
 interface Rect {
   key: string;
@@ -21,10 +25,14 @@ interface PanelState {
   frame: number;
   bounds: { w: number; h: number };
   rects: Map<string, Rect>;
+  closed: Set<string>;
+  hideAll: boolean;
+  hover?: string;
+  listeners: Set<() => void>;
 }
 const G = globalThis as unknown as { __tmPanels?: PanelState };
 const fresh = !G.__tmPanels;
-const ST: PanelState = (G.__tmPanels ??= { offsets: {}, frame: 0, bounds: { w: Infinity, h: Infinity }, rects: new Map() });
+const ST: PanelState = (G.__tmPanels ??= { offsets: {}, frame: 0, bounds: { w: Infinity, h: Infinity }, rects: new Map(), closed: new Set(), hideAll: false, listeners: new Set() });
 let offsets = ST.offsets;
 if (fresh) try {
   const raw = JSON.parse(localStorage.getItem(STORE) || '{}');
@@ -32,7 +40,22 @@ if (fresh) try {
 } catch {
   /* corrupt storage: start with default positions */
 }
+if (fresh) try {
+  const h = JSON.parse(localStorage.getItem(HIDDEN) || '{}');
+  if (Array.isArray(h?.closed)) for (const k of h.closed) if (typeof k === 'string') ST.closed.add(k);
+  ST.hideAll = h?.all === true;
+} catch {
+  /* corrupt storage: every panel shown */
+}
 ST.offsets = offsets;
+const saveHidden = () => {
+  try {
+    localStorage.setItem(HIDDEN, JSON.stringify({ all: ST.hideAll, closed: [...ST.closed] }));
+  } catch {
+    /* storage blocked: lasts for this session */
+  }
+  for (const fn of ST.listeners) fn();
+};
 const save = () => {
   try {
     localStorage.setItem(STORE, JSON.stringify(offsets));
@@ -54,6 +77,7 @@ export function panelFrame(w: number, h: number): void {
  * chart, so a panel can never be lost off-screen. Later calls in a frame are on top (and grabbed first).
  */
 export function panelPos(key: string, x: number, y: number, w: number, h: number): { x: number; y: number } {
+  if (ST.hideAll || ST.closed.has(key)) return { x: -1e5, y: -1e5 };
   const o = offsets[key];
   let nx = x + (o?.[0] ?? 0);
   let ny = y + (o?.[1] ?? 0);
@@ -80,6 +104,52 @@ export function resetPanel(key: string): void {
   save();
 }
 
+/** The ✕ of a panel (top-right corner). */
+function closeBox(r: Rect): { x: number; y: number; s: number } {
+  return { x: r.x + r.w - X_SIZE - 3, y: r.y + 3, s: X_SIZE };
+}
+function onClose(r: Rect, x: number, y: number): boolean {
+  const b = closeBox(r);
+  return x >= b.x && x <= b.x + b.s && y >= b.y && y <= b.y + b.s;
+}
+
+/** Drawn last by the chart: the ✕ on the panel under the mouse. */
+export function panelDecorate(g: CanvasRenderingContext2D): void {
+  const r = ST.hover ? rects.get(ST.hover) : undefined;
+  if (!r || r.frame !== ST.frame) return;
+  const b = closeBox(r);
+  g.save();
+  g.fillStyle = 'rgba(239,83,80,0.9)';
+  g.beginPath();
+  g.roundRect?.(b.x, b.y, b.s, b.s, 3);
+  g.fill();
+  g.strokeStyle = '#fff';
+  g.lineWidth = 1.6;
+  g.beginPath();
+  g.moveTo(b.x + 4, b.y + 4);
+  g.lineTo(b.x + b.s - 4, b.y + b.s - 4);
+  g.moveTo(b.x + b.s - 4, b.y + 4);
+  g.lineTo(b.x + 4, b.y + b.s - 4);
+  g.stroke();
+  g.restore();
+}
+
+export function closePanel(key: string): void {
+  ST.closed.add(key);
+  if (ST.hover === key) ST.hover = undefined;
+  saveHidden();
+}
+/** Hide every panel (true) or show every panel again, including ones closed one by one (false). */
+export function setAllPanelsHidden(on: boolean): void {
+  ST.hideAll = on;
+  if (!on) ST.closed.clear();
+  ST.hover = undefined;
+  saveHidden();
+}
+export function panelsHidden(): { all: boolean; closed: number } {
+  return { all: ST.hideAll, closed: ST.closed.size };
+}
+
 /** For tests. */
 export function _panelState(): { offsets: Record<string, [number, number]>; frame: number } {
   return { offsets, frame: ST.frame };
@@ -104,6 +174,14 @@ export function mountPanelDrag(canvas: HTMLCanvasElement, redraw: () => void): v
       const p = local(e);
       const key = panelAt(p.x, p.y);
       if (!key) return;
+      const rr = rects.get(key);
+      if (rr && onClose(rr, p.x, p.y)) {
+        closePanel(key);
+        canvas.style.cursor = '';
+        redraw();
+        swallow(e);
+        return;
+      }
       const o = offsets[key] ?? [0, 0];
       drag = { key, sx: p.x, sy: p.y, ox: o[0], oy: o[1], id: e.pointerId };
       try {
@@ -129,9 +207,15 @@ export function mountPanelDrag(canvas: HTMLCanvasElement, redraw: () => void): v
       }
       if (e.target !== canvas) return;
       const p = local(e);
-      const over = !!panelAt(p.x, p.y);
+      const key = panelAt(p.x, p.y);
+      const over = !!key;
+      if (key !== ST.hover) {
+        ST.hover = key;
+        redraw();
+      }
       if (over) {
-        canvas.style.cursor = 'move';
+        const rr = rects.get(key);
+        canvas.style.cursor = rr && onClose(rr, p.x, p.y) ? 'pointer' : 'move';
         hoverCursor = true;
         e.stopImmediatePropagation(); // no crosshair / hover tooltips through a panel
       } else if (hoverCursor) {
@@ -148,6 +232,12 @@ export function mountPanelDrag(canvas: HTMLCanvasElement, redraw: () => void): v
     canvas.style.cursor = 'move';
     swallow(e);
   };
+  canvas.addEventListener('pointerleave', () => {
+    if (ST.hover) {
+      ST.hover = undefined;
+      redraw();
+    }
+  });
   window.addEventListener('pointerup', end, true);
   window.addEventListener('pointercancel', end, true);
   // The chart pans on mousedown / mouseup / click: a press on a panel must not reach those either.
@@ -168,4 +258,33 @@ export function mountPanelDrag(canvas: HTMLCanvasElement, redraw: () => void): v
       },
       { capture: true, passive: false },
     );
+  // Ribbon button: hide every panel / show them all again. The ribbon group it sits in is built later in start-up.
+  let tries = 0;
+  const addButton = () => {
+    const anchor = document.getElementById('hideOverlays');
+    if (!anchor) {
+      if (tries++ < 40) setTimeout(addButton, 250);
+      return;
+    }
+    if (document.getElementById('panelsToggle')) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'panelsToggle';
+    btn.className = 'rbig';
+    btn.title = 'Rule checkers, dashboards and performance panels on the chart: hide them all, or show every one again (also ones closed with their ✕). Hover a panel for its ✕ to close just that one.';
+    const paint = () => {
+      const s = panelsHidden();
+      btn.innerHTML = `<span>▤</span>${s.all ? 'Panels hidden' : s.closed ? `Panels (${s.closed} closed)` : 'Panels on'}`;
+      btn.classList.toggle('active', !s.all && !s.closed);
+    };
+    btn.addEventListener('click', () => {
+      const s = panelsHidden();
+      setAllPanelsHidden(!(s.all || s.closed > 0));
+      redraw();
+    });
+    ST.listeners.add(paint);
+    anchor.after(btn);
+    paint();
+  };
+  addButton();
 }

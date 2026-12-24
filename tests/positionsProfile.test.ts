@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSITIONS_PROFILE, boxTrades, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
+import { POSITIONS_PROFILE, boxTrades, breakTrades, setupStats, setupVerdict, type PPTrade, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
 import type { Ohlcv } from '../src/indicators/library';
 
 const NODE_OPTS = { smooth: 1, hvnPct: 0.5, lvnPct: 0.25, mergeRows: 1 };
@@ -201,5 +201,40 @@ describe('Positions Profile POC boxes', () => {
     expect(e?.band?.[0]).toBeCloseTo(99.9);
     // Nothing before the profile could see it (no lookahead): every event is after the lookback.
     expect(ev.every((x) => x.at > 340)).toBe(true);
+  });
+});
+
+describe('Positions Profile break setups and verdicts', () => {
+  const mk = (rows: Array<[number, number, number, number]>): Ohlcv => ({
+    time: rows.map((_, i) => i * 60_000),
+    open: rows.map((r) => r[0]),
+    high: rows.map((r) => r[1]),
+    low: rows.map((r) => r[2]),
+    close: rows.map((r) => r[3]),
+    volume: rows.map(() => 10),
+    delta: rows.map(() => NaN),
+  });
+  it('a node below price breaking down is a SHORT to the next node, stop back inside the get-out band', () => {
+    // node bottom 103, get-out band 103–103.4, next node top 101; break close 102.8
+    const d = mk([
+      [103.2, 103.3, 102.7, 102.8],
+      [102.8, 102.9, 101.8, 101.9],
+      [101.9, 102, 100.9, 101],
+    ]);
+    const [t] = breakTrades(d, [{ type: 'BREAK_GET_OUT', at: 0, side: 'long', band: [103, 103.4], next: 101 }], [1, 1, 1], 0, 50, 1);
+    expect(t).toMatchObject({ side: 'short', kind: 2, stop: 103.4, target: 101, result: 'win', end: 2 });
+    expect(t.rr).toBeCloseTo(1.8 / 0.6);
+    // Too close a next node (reward < minRr × risk) is skipped.
+    expect(breakTrades(d, [{ type: 'BREAK_GET_OUT', at: 0, side: 'long', band: [103, 103.4], next: 102.6 }], [1, 1, 1], 0, 50, 1)).toHaveLength(0);
+  });
+  it('verdict: proven needs ≥ 30 trades and t ≥ 2; few or negative trades are not proven', () => {
+    const mkT = (w: number, l: number, rr = 1.5): PPTrade[] => [
+      ...Array.from({ length: w }, (_, i) => ({ side: 'long' as const, at: i, entry: 1, stop: 0, target: 2, end: i, result: 'win' as const, kind: 0 as const, rr })),
+      ...Array.from({ length: l }, (_, i) => ({ side: 'long' as const, at: i, entry: 1, stop: 0, target: 2, end: i, result: 'loss' as const, kind: 0 as const, rr })),
+    ];
+    expect(setupVerdict(setupStats(mkT(40, 30), 0))).toBe('proven'); // 57% at 1:1.5, +0.43 R, n 70
+    expect(setupVerdict(setupStats(mkT(5, 3), 0))).toBe('positive'); // positive but only 8 trades
+    expect(setupVerdict(setupStats(mkT(30, 45), 0))).toBe('losing'); // 40% at 1:1.5 → 0 R
+    expect(setupVerdict(setupStats(mkT(10, 10), 1))).toBe('none'); // other kind
   });
 });

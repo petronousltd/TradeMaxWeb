@@ -245,9 +245,15 @@ export interface PPEvent {
   side: 'long' | 'short';
   /** AIR_POCKET_RUN: bars from the break. */
   bars?: number;
-  /** DEFENDED: the step-in band that was defended (for the trade box stop). */
+  /** DEFENDED: the step-in band that was defended; BREAK_GET_OUT: the get-out band that broke (for the box stop). */
   band?: [number, number];
+  /** BREAK_GET_OUT: the next node's near edge across the air pocket (the break box target). */
+  next?: number;
 }
+
+/** Setup kinds: 0 = bounce at "a lot of positions" (POC), 1 = bounce at the step-in band, 2 = break into the air pocket. */
+export type PPKind = 0 | 1 | 2;
+export const KIND_NAME = ['POC bounce', 'Step-in bounce', 'Air-pocket break'];
 
 export interface PPTrade {
   side: 'long' | 'short';
@@ -258,6 +264,9 @@ export interface PPTrade {
   /** Bar the trade ended on (stop or target), or the last bar while it is still open. */
   end: number;
   result: 'win' | 'loss' | 'open';
+  kind: PPKind;
+  /** Reward : risk of this box (fixed for bounces, to the next node for breaks). */
+  rr: number;
 }
 
 /** Walks one box forward from the bar after entry. A bar that touches both stop and target counts as a loss. */
@@ -275,7 +284,7 @@ function runBox(d: Ohlcv, side: 'long' | 'short', at: number, _entry: number, st
  * Trade boxes on DEFENDED events: entry at that bar's close, stop `stopAtr` × ATR beyond the far side of the
  * defended step-in band, target `rr` × the risk. A box not resolved within `maxBars` is closed as a loss.
  */
-export function boxTrades(d: Ohlcv, events: PPEvent[], a: number[], rr: number, stopAtr: number, maxBars: number): PPTrade[] {
+export function boxTrades(d: Ohlcv, events: PPEvent[], a: number[], rr: number, stopAtr: number, maxBars: number, kind: PPKind = 1): PPTrade[] {
   const out: PPTrade[] = [];
   for (const e of events) {
     if (e.type !== 'DEFENDED' || !e.band) continue;
@@ -286,9 +295,64 @@ export function boxTrades(d: Ohlcv, events: PPEvent[], a: number[], rr: number, 
     const risk = L ? entry - stop : stop - entry;
     if (!(risk > 0)) continue;
     const target = L ? entry + rr * risk : entry - rr * risk;
-    out.push({ side: e.side, at: e.at, entry, stop, target, ...runBox(d, e.side, e.at, entry, stop, target, maxBars) });
+    out.push({ side: e.side, at: e.at, entry, stop, target, kind, rr, ...runBox(d, e.side, e.at, entry, stop, target, maxBars) });
   }
   return out;
+}
+
+/**
+ * Break boxes: a close through the far edge of a node (BREAK_GET_OUT) is traded WITH the break, toward the next node
+ * across the air pocket. A node below price that breaks gives a SHORT; a node above that breaks gives a LONG. Stop
+ * `stopAtr` × ATR back inside the get-out band (never closer than BREAK_MIN_RISK_ATR × ATR to the entry, so a
+ * hair-thin band cannot fake a 20R target), target the next node's near edge; skipped when that is < `minRr`.
+ */
+export const BREAK_MIN_RISK_ATR = 0.25;
+export function breakTrades(d: Ohlcv, events: PPEvent[], a: number[], stopAtr: number, maxBars: number, minRr: number): PPTrade[] {
+  const out: PPTrade[] = [];
+  for (const e of events) {
+    if (e.type !== 'BREAK_GET_OUT' || !e.band || !Number.isFinite(e.next)) continue;
+    const side: 'long' | 'short' = e.side === 'long' ? 'short' : 'long';
+    const L = side === 'long';
+    const entry = d.close[e.at];
+    const buf = stopAtr * (a[e.at] || 0);
+    const floor = BREAK_MIN_RISK_ATR * (a[e.at] || 0);
+    const stop = L ? Math.min(e.band[0] - buf, entry - floor) : Math.max(e.band[1] + buf, entry + floor);
+    const target = e.next as number;
+    const risk = L ? entry - stop : stop - entry;
+    const reward = L ? target - entry : entry - target;
+    if (!(risk > 0) || !(reward >= minRr * risk)) continue;
+    out.push({ side, at: e.at, entry, stop, target, kind: 2, rr: reward / risk, ...runBox(d, side, e.at, entry, stop, target, maxBars) });
+  }
+  return out;
+}
+
+export interface PPSetupStats {
+  n: number;
+  wins: number;
+  sumR: number;
+  sumR2: number;
+}
+/** Closed trades of one kind in R: n, wins, ΣR, ΣR² (for the t-value of the mean). */
+export function setupStats(trades: PPTrade[], kind: PPKind): PPSetupStats {
+  const st: PPSetupStats = { n: 0, wins: 0, sumR: 0, sumR2: 0 };
+  for (const t of trades) {
+    if (t.kind !== kind || t.result === 'open') continue;
+    const r = t.result === 'win' ? t.rr : -1;
+    st.n++;
+    if (t.result === 'win') st.wins++;
+    st.sumR += r;
+    st.sumR2 += r * r;
+  }
+  return st;
+}
+/** 'proven' needs ≥ 30 closed trades and a mean R with t ≥ 2; 'positive' is above 0 without that; else 'losing' / 'none'. */
+export function setupVerdict(st: PPSetupStats): 'proven' | 'positive' | 'losing' | 'none' {
+  if (!st.n) return 'none';
+  const mean = st.sumR / st.n;
+  const sd = Math.sqrt(Math.max(0, st.sumR2 / st.n - mean * mean));
+  const t = sd > 0 ? (mean / sd) * Math.sqrt(st.n) : 0;
+  if (mean > 0 && st.n >= 30 && t >= 2) return 'proven';
+  return mean > 0 ? 'positive' : 'losing';
 }
 
 /**
@@ -596,7 +660,7 @@ export function walkHistory(d: Ohlcv, o: PPOpts, a: number[]): PPStats {
         const key = `${e.type}|${e.at}|${e.side}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        st.events.push(e.type === 'DEFENDED' ? { ...e, band: [cx.stepIn[0], cx.stepIn[1]] } : e);
+        st.events.push(e.type === 'DEFENDED' ? { ...e, band: [cx.stepIn[0], cx.stepIn[1]] } : e.type === 'BREAK_GET_OUT' ? { ...e, band: [cx.getOut[0], cx.getOut[1]], next: cx.next } : e);
         if (e.type === 'TEST_STEP_IN') st.tests++;
         else if (e.type === 'DEFENDED') st.defended++;
         else if (e.type === 'BREAK_GET_OUT') {
@@ -689,9 +753,13 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     bool('showAbove', 'Also show the node above price', true),
     bool('arrows', 'Projection paths (bounce / break)', true),
     bool('dash', 'Dashboard', true),
-    bool('boxes', 'Trade boxes (long / short) on defended nodes', true),
-    sel('boxFrom', 'Boxes from', 'A lot of positions (POC)', ['Defended node', 'A lot of positions (POC)']),
-    flt('rr', 'Box reward : risk', 1.5, 0.5, 5, 0.1),
+    bool('boxes', 'Trade setups (long / short boxes)', true),
+    bool('setPoc', 'Setup: bounce at "a lot of positions" (POC)', true),
+    bool('setDef', 'Setup: bounce at the step-in band', true),
+    bool('setBreak', 'Setup: break into the air pocket', true),
+    bool('onlyProven', 'Only draw setups with a proven record', false),
+    flt('rr', 'Bounce reward : risk', 1.5, 0.5, 5, 0.1),
+    flt('breakMinRr', 'Break: skip when the next node is < R away', 1, 0.3, 5, 0.1),
     flt('stopAtr', 'Box stop beyond the band × ATR', 0.1, 0, 2, 0.05),
     int('boxBars', 'Box closes as a loss after (bars)', 120, 10, 2000),
   ],
@@ -718,21 +786,25 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     out._stats = [st.tests, st.defended, st.breaks, st.runs, st.runBarsSum, st.runAtrSum, st.ctrlTests, st.ctrlDefended];
     out._last = last ? [EV_CODE[last.type], last.at, last.side === 'long' ? 1 : -1] : [];
     out._atr = [a[n - 2] ?? NaN];
-    // Trade boxes and their out-of-sample record vs the same box taken at regular bars.
+    // Trade setups (bounce at POC, bounce at the step-in band, break into the air pocket), each with its own
+    // out-of-sample record, plus the POC box taken every `step` bars as a control.
     const rr = Math.max(0.1, N(p, 'rr') || 1.5);
     const boxBars = Math.max(1, N(p, 'boxBars') || 120);
-    const fromPoc = S(p, 'boxFrom') === 'A lot of positions (POC)';
-    const tr = boxTrades(d, fromPoc ? pocEvents(d, o, a) : st.events, a, rr, Math.max(0, N(p, 'stopAtr') || 0), boxBars);
-    const base = boxBaseline(d, tr, Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
-    let wins = 0;
-    let losses = 0;
+    const sAtr = Math.max(0, N(p, 'stopAtr') || 0);
+    const tr: PPTrade[] = [];
+    if (p.setPoc !== false) tr.push(...boxTrades(d, pocEvents(d, o, a), a, rr, sAtr, boxBars, 0));
+    if (p.setDef !== false) tr.push(...boxTrades(d, st.events, a, rr, sAtr, boxBars, 1));
+    if (p.setBreak !== false) tr.push(...breakTrades(d, st.events, a, sAtr, boxBars, Math.max(0.1, N(p, 'breakMinRr') || 1)));
+    tr.sort((x, y) => x.at - y.at);
+    const base = boxBaseline(d, tr.filter((t) => t.kind === 0), Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
     out._boxes = [];
-    for (const t of tr) {
-      if (t.result === 'win') wins++;
-      else if (t.result === 'loss') losses++;
-      out._boxes.push(t.side === 'long' ? 1 : -1, t.at, t.entry, t.stop, t.target, t.end, t.result === 'win' ? 1 : t.result === 'loss' ? -1 : 0);
+    for (const t of tr) out._boxes.push(t.side === 'long' ? 1 : -1, t.at, t.entry, t.stop, t.target, t.end, t.result === 'win' ? 1 : t.result === 'loss' ? -1 : 0, t.kind, t.rr);
+    out._setStats = [];
+    for (const k of [0, 1, 2] as PPKind[]) {
+      const ss = setupStats(tr, k);
+      out._setStats.push(ss.n, ss.wins, ss.sumR, ss.sumR2);
     }
-    out._boxStats = [wins, losses, rr, base.n, base.wins];
+    out._setStats.push(base.n, base.wins, rr);
     return out;
   },
 };
