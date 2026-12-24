@@ -57,8 +57,12 @@ export function drawPositions(a: DrawArgs): void {
   // ── Trade setup boxes (long / short): red = risk, teal = reward; label = side, setup, result ──
   const bx = out._boxes;
   if (inputs.boxes !== false && bx && bx.length) {
-    for (let k = 0; k + 8 < bx.length; k += 9) {
-      if (inputs.onlyProven === true && verdict[bx[k + 7]] !== 'proven') continue;
+    // Only the newest N boxes in view; labels skip spots another label already took.
+    const maxB = Math.max(1, Number(inputs.maxBoxes ?? 20));
+    const idx: number[] = [];
+    for (let k = bx.length - 9; k >= 0 && idx.length < maxB; k -= 9) if (bx[k + 5] >= a.first && bx[k + 1] <= a.last && !(inputs.onlyProven === true && verdict[bx[k + 7]] !== 'proven')) idx.push(k);
+    const labelsAt: Array<[number, number]> = [];
+    for (const k of idx.reverse()) {
       const at = bx[k + 1];
       const endAt = bx[k + 5];
       if (endAt < a.first || at > a.last) continue;
@@ -68,9 +72,9 @@ export function drawPositions(a: DrawArgs): void {
       const ys = y(bx[k + 3]);
       const yt = y(bx[k + 4]);
       const res = bx[k + 6];
-      g.fillStyle = res === -1 ? 'rgba(239,83,80,.24)' : 'rgba(239,83,80,.13)';
+      g.fillStyle = res === -1 ? 'rgba(239,83,80,.18)' : 'rgba(239,83,80,.09)';
       g.fillRect(xa, Math.min(ye, ys), xb - xa, Math.abs(ys - ye));
-      g.fillStyle = res === 1 ? 'rgba(38,166,154,.28)' : 'rgba(38,166,154,.13)';
+      g.fillStyle = res === 1 ? 'rgba(38,166,154,.2)' : 'rgba(38,166,154,.09)';
       g.fillRect(xa, Math.min(ye, yt), xb - xa, Math.abs(yt - ye));
       g.strokeStyle = bx[k] > 0 ? 'rgba(91,155,213,.9)' : 'rgba(245,166,35,.9)';
       g.lineWidth = 1;
@@ -78,7 +82,9 @@ export function drawPositions(a: DrawArgs): void {
       g.moveTo(xa, ye);
       g.lineTo(xb, ye);
       g.stroke();
-      if (xb - xa > 26) {
+      const ly = (ye + yt) / 2;
+      if (xb - xa > 26 && !labelsAt.some(([lx, lyy]) => Math.abs(lx - xa) < 70 && Math.abs(lyy - ly) < 12)) {
+        labelsAt.push([xa, ly]);
         g.font = '9px system-ui, sans-serif';
         g.textAlign = 'left';
         g.textBaseline = 'middle';

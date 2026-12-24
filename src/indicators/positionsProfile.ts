@@ -326,6 +326,18 @@ export function breakTrades(d: Ohlcv, events: PPEvent[], a: number[], stopAtr: n
   return out;
 }
 
+/** One position at a time: drops every trade that starts before the previous kept trade has ended. Input sorted by `at`. */
+export function oneAtATime(trades: PPTrade[]): PPTrade[] {
+  const out: PPTrade[] = [];
+  let busyUntil = -1;
+  for (const t of trades) {
+    if (t.at <= busyUntil) continue;
+    out.push(t);
+    busyUntil = t.end;
+  }
+  return out;
+}
+
 export interface PPSetupStats {
   n: number;
   wins: number;
@@ -762,6 +774,7 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     flt('breakMinRr', 'Break: skip when the next node is < R away', 1, 0.3, 5, 0.1),
     flt('stopAtr', 'Box stop beyond the band × ATR', 0.1, 0, 2, 0.05),
     int('boxBars', 'Box closes as a loss after (bars)', 120, 10, 2000),
+    int('maxBoxes', 'Draw only the last N boxes', 20, 1, 500),
   ],
   outputs: [
     { id: 'defLong', title: 'Defended (buyers stepped in)', kind: 'dots', color: '#5b9bd5' },
@@ -795,7 +808,11 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     if (p.setPoc !== false) tr.push(...boxTrades(d, pocEvents(d, o, a), a, rr, sAtr, boxBars, 0));
     if (p.setDef !== false) tr.push(...boxTrades(d, st.events, a, rr, sAtr, boxBars, 1));
     if (p.setBreak !== false) tr.push(...breakTrades(d, st.events, a, sAtr, boxBars, Math.max(0.1, N(p, 'breakMinRr') || 1)));
-    tr.sort((x, y) => x.at - y.at);
+    // Earliest first; on the same bar breaks, then POC, then band. Then one position at a time, as an account would trade.
+    tr.sort((x, y) => x.at - y.at || [1, 2, 0][x.kind] - [1, 2, 0][y.kind]);
+    const kept = oneAtATime(tr);
+    tr.length = 0;
+    tr.push(...kept);
     const base = boxBaseline(d, tr.filter((t) => t.kind === 0), Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
     out._boxes = [];
     for (const t of tr) out._boxes.push(t.side === 'long' ? 1 : -1, t.at, t.entry, t.stop, t.target, t.end, t.result === 'win' ? 1 : t.result === 'loss' ? -1 : 0, t.kind, t.rr);

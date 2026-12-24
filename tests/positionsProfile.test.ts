@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSITIONS_PROFILE, boxTrades, breakTrades, setupStats, setupVerdict, type PPTrade, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
+import { POSITIONS_PROFILE, boxTrades, oneAtATime, breakTrades, setupStats, setupVerdict, type PPTrade, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
 import type { Ohlcv } from '../src/indicators/library';
 
 const NODE_OPTS = { smooth: 1, hvnPct: 0.5, lvnPct: 0.25, mergeRows: 1 };
@@ -236,5 +236,12 @@ describe('Positions Profile break setups and verdicts', () => {
     expect(setupVerdict(setupStats(mkT(5, 3), 0))).toBe('positive'); // positive but only 8 trades
     expect(setupVerdict(setupStats(mkT(30, 45), 0))).toBe('losing'); // 40% at 1:1.5 → 0 R
     expect(setupVerdict(setupStats(mkT(10, 10), 1))).toBe('none'); // other kind
+  });
+});
+
+describe('Positions Profile one trade at a time', () => {
+  it('drops trades that start before the previous one ended', () => {
+    const t = (at: number, end: number): PPTrade => ({ side: 'long', at, entry: 1, stop: 0, target: 2, end, result: 'win', kind: 1, rr: 1.5 });
+    expect(oneAtATime([t(0, 5), t(3, 8), t(5, 9), t(6, 7), t(10, 12)]).map((x) => x.at)).toEqual([0, 6, 10]);
   });
 });
