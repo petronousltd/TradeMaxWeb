@@ -10,6 +10,7 @@
 import { chartColors, type ChartTransform } from './chart';
 import { bookLiquiditySplit, getLatestBook } from '../indicators/liveBook';
 import { IndicatorDef, Ohlcv, SeriesOut } from '../indicators/library';
+import { drawPositions } from './positionsDraw';
 import { IndicatorInstance, IndicatorManager, InstanceStyle } from '../indicators/manager';
 
 const AXIS_FONT = '10px system-ui, sans-serif';
@@ -201,6 +202,7 @@ export function drawIndicator(a: DrawArgs): void {
   if (def.drawAfter === 'reversalStatus') drawReversalStatus(a);
   if (def.drawAfter === 'confluence4') drawConfluence4(a);
   if (def.drawAfter === 'flowCast') drawFlowCast(a);
+  if (def.drawAfter === 'positions') drawPositions(a);
 }
 
 /**

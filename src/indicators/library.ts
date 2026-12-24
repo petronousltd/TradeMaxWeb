@@ -94,7 +94,7 @@ export interface IndicatorDef {
   /** Special renderer. */
   draw?: 'linregChannel' | 'bsZones' | 'bayesSession' | 'liqDraw';
   /** Extra layer drawn AFTER the standard outputs (they are still drawn). */
-  drawAfter?: 'reversalStatus' | 'confluence4' | 'flowCast';
+  drawAfter?: 'reversalStatus' | 'confluence4' | 'flowCast' | 'positions';
   compute(d: Ohlcv, p: Inputs): SeriesOut;
 }
 

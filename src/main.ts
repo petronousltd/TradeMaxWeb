@@ -384,7 +384,8 @@ function rowFor(symbol: string, kind = $<HTMLSelectElement>('feed').value): numb
 
 function readViewOpts() {
   return {
-    mode: (document.querySelector('input[name="mode"]:checked') as HTMLInputElement).value as 'footprint' | 'candles',
+    // 'positions' is candles + the Positions Profile layer (src/ui/positionsMount.ts).
+    mode: ((document.querySelector('input[name="mode"]:checked') as HTMLInputElement).value === 'footprint' ? 'footprint' : 'candles') as 'footprint' | 'candles',
     heatmap: $<HTMLInputElement>('heatmap').checked,
     nodes: $<HTMLInputElement>('nodes').checked,
     cvd: $<HTMLInputElement>('cvd').checked,
@@ -924,6 +925,7 @@ import './indicators/reversalTrade';
 import './indicators/platformPack';
 import './indicators/communityPack';
 import './indicators/flowCast';
+import './indicators/positionsProfile';
 import './indicators/communityStrategies';
 const indicatorsHandle = mountIndicators({ app, chart });
 import { mountSidePanelLayout } from './ui/sidePanelLayout';
@@ -974,6 +976,7 @@ if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app,
 
 import { mountHvnProfile } from './ui/hvnProfileMount';
 import { mountFlowCast } from './ui/flowCastMount';
+import { mountPositionsChartType } from './ui/positionsMount';
 mountHvnProfile({ app, chart });
 import { mountPulseV2 } from './ui/pulseV2Mount';
 mountPulseV2({ app, chart });
@@ -1022,6 +1025,7 @@ lazyMount(() => import('./ui/drtPredictorMount'), (m) => m.mountDrtPredictor({ a
 import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
 mountFlowCast({ app, chart, indicators: indicatorsHandle.manager });
+mountPositionsChartType({ app, chart, indicators: indicatorsHandle.manager });
 // Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing — the pane + BUY / SELL with Entry / SL / TP.
 lazyMount(() => import('./ui/doubleRsiMount'), (m) => m.mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager }));
 lazyMount(() => import('./ui/optionTacticsMount'), (m) => m.mountOptionTactics({ app, chart }));

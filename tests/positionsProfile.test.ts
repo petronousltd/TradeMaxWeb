@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import { POSITIONS_PROFILE, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
+import type { Ohlcv } from '../src/indicators/library';
+
+const NODE_OPTS = { smooth: 1, hvnPct: 0.5, lvnPct: 0.25, mergeRows: 1 };
+// Rows of 1 point from 100: 10 at 100–101, 2 + 2 at 101–103 (thin), 12 + 12 at 103–105.
+const rows: PPRows = { lo: 100, step: 1, vol: [10, 2, 2, 12, 12], buy: [5, 1, 1, 6, 6], sell: [5, 1, 1, 6, 6], realDelta: false };
+
+const bars = (closes: number[], lows?: number[]): Ohlcv => ({
+  time: closes.map((_, i) => i * 60000),
+  open: closes.map((c, i) => (i ? closes[i - 1] : c)),
+  high: closes.map((c, i) => Math.max(c, i ? closes[i - 1] : c) + 0.05),
+  low: closes.map((c, i) => lows?.[i] ?? Math.min(c, i ? closes[i - 1] : c) - 0.05),
+  close: closes,
+  volume: closes.map(() => 100),
+  delta: closes.map(() => 0),
+});
+
+describe('Positions Profile', () => {
+  const pr = findNodes(rows, NODE_OPTS);
+  it('finds the two wide nodes and the thin gap between them', () => {
+    expect(pr.nodes.map((n) => [n.bot, n.top])).toEqual([
+      [100, 101],
+      [103, 105],
+    ]);
+    expect(pr.gaps).toHaveLength(1);
+    expect(pr.gaps[0]).toMatchObject({ bot: 101, top: 103, thin: true });
+  });
+  it('colours by who is winning: above / inside / below', () => {
+    const b = pr.nodes[1];
+    expect(nodeState(b, 106)).toBe('above');
+    expect(nodeState(b, 104)).toBe('inside');
+    expect(nodeState(b, 102)).toBe('below');
+  });
+  it('step-in 104.6–105.0, get-out 103.0–103.4, air pocket to 101', () => {
+    const cx = contextFor(pr, 1, 'long', 0.2 * 2);
+    expect(cx.stepIn[0]).toBeCloseTo(104.6, 9);
+    expect(cx.stepIn[1]).toBeCloseTo(105, 9);
+    expect(cx.getOut[0]).toBeCloseTo(103, 9);
+    expect(cx.getOut[1]).toBeCloseTo(103.4, 9);
+    expect(cx.next).toBe(101);
+  });
+  it('DEFENDED after a test, BREAK_GET_OUT on a close below the node, then the air-pocket run', () => {
+    const cx = contextFor(pr, 1, 'long', 0.4);
+    const def = scanEvents(bars([106, 104.8, 105.3]), 1, 2, cx, 3, 50);
+    expect(def.map((e) => e.type)).toEqual(['TEST_STEP_IN', 'DEFENDED']);
+    const brk = scanEvents(bars([106, 104.8, 102.9, 102, 100.9]), 1, 4, cx, 3, 50);
+    expect(brk.map((e) => e.type)).toEqual(['TEST_STEP_IN', 'BREAK_GET_OUT', 'AIR_POCKET_RUN']);
+    expect(brk[2]).toMatchObject({ at: 4, bars: 2 });
+  });
+  it('price-action confirmation: a down candle back above the band is not a defence under "Candle"', () => {
+    const cx = contextFor(pr, 1, 'long', 0.4);
+    const d = bars([106, 104.8, 105.3]);
+    d.open[2] = 105.6; // closes above the band but as a red candle
+    expect(scanEvents(d, 1, 2, cx, 3, 50, 'Close back').map((e) => e.type)).toContain('DEFENDED');
+    expect(scanEvents(d, 1, 2, cx, 3, 50, 'Candle').map((e) => e.type)).not.toContain('DEFENDED');
+  });
+  it('drops a test still undecided when the data ends', () => {
+    const cx = contextFor(pr, 1, 'long', 0.4);
+    expect(scanEvents(bars([106, 104.8]), 1, 1, cx, 3, 50)).toEqual([]);
+  });
+  it('statistics: Wilson interval and two-proportion z', () => {
+    const [lo, hi] = wilson(80, 100);
+    expect(lo).toBeCloseTo(0.711, 3);
+    expect(hi).toBeCloseTo(0.867, 3);
+    expect(twoPropZ(80, 100, 50, 100)).toBeCloseTo(4.45, 2);
+    expect(twoPropZ(50, 100, 50, 100)).toBe(0);
+  });
+  it('spreads each bar over its rows and splits buyers / sellers by real delta', () => {
+    const d: Ohlcv = { time: [0], open: [100], high: [104], low: [100], close: [103], volume: [80], delta: [40] };
+    const r = buildRows(d, 0, 0, 4)!;
+    expect(r.vol.map((v) => +v.toFixed(6))).toEqual([20, 20, 20, 20]);
+    expect(r.buy[0]).toBeCloseTo(15, 9); // (80 + 40) / 2 = 60 buy → 75 %
+    expect(r.realDelta).toBe(true);
+  });
+  it('history never looks ahead: a prefix reports the same events', () => {
+    let s = 7;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647) - 0.5;
+    const cl: number[] = [];
+    let p = 100;
+    for (let i = 0; i < 1500; i++) cl.push(100 + 6 * Math.sin(i / 45) + (p += rnd() * 0.6) - 100);
+    const d = bars(cl);
+    d.volume = cl.map(() => 50 + Math.abs(rnd()) * 100);
+    const o: PPOpts = { ...NODE_OPTS, smooth: 3, mode: 'Fixed lookback', lookback: 200, rows: 40, depthPct: 20, depthAtr: 0, defendBars: 3, runBars: 50, evalBars: 100000, confirm: 'Close back', step: 10, swingLen: 10 };
+    const atr = cl.map(() => 1);
+    const full = walkHistory(d, o, atr);
+    const m = 1100;
+    const pre = walkHistory({ ...Object.fromEntries(Object.entries(d).map(([k, v]) => [k, (v as number[]).slice(0, m)])) } as unknown as Ohlcv, o, atr);
+    const key = (e: { type: string; at: number; side: string }) => `${e.type}${e.at}${e.side}`;
+    expect(full.tests).toBeGreaterThan(5);
+    // The prefix drops tests still undecided at its end, so compare up to a few bars before it.
+    expect(pre.events.filter((e) => e.at < m - 10).map(key)).toEqual(full.events.filter((e) => e.at < m - 10).map(key));
+    expect(full.ctrlTests).toBeGreaterThan(0);
+  });
+  it('the indicator runs on a chart-sized series', () => {
+    const cl = Array.from({ length: 3000 }, (_, i) => 100 + 5 * Math.sin(i / 60) + (i % 7) * 0.1);
+    const inp = Object.fromEntries(POSITIONS_PROFILE.inputs.map((x) => [x.id, x.default])) as Record<string, string | number | boolean>;
+    const t = performance.now();
+    const out = POSITIONS_PROFILE.compute(bars(cl), inp);
+    expect(performance.now() - t).toBeLessThan(1500);
+    expect(out._stats).toHaveLength(8);
+    expect(out.defLong).toHaveLength(3000);
+  });
+});
+
+describe('Positions now (live estimate)', () => {
+  it('counts buyers above price as trapped and selling below their entry as possible exits', async () => {
+    const { positionsNow } = await import('../src/indicators/positionsProfile');
+    const r: PPRows = { lo: 100, step: 1, vol: [10, 10, 10, 10], buy: [5, 5, 8, 8], sell: [5, 5, 2, 2], realDelta: false };
+    // Live close 101.5: buyers in rows 102–104 (16 of 26) are underwater; sellers in row 100 (5 of 14) too.
+    const d = bars([103, 102, 101.5]);
+    d.delta = [0, -40, -40]; // the last two bars are mostly selling
+    const nw = positionsNow(d, r, 0, 2);
+    expect(nw.trappedBuy).toBeCloseTo(16 / 26, 9);
+    expect(nw.trappedSell).toBeCloseTo(5 / 14, 9);
+    expect(nw.trappedBuyAt).toBeCloseTo((8 * 102.5 + 8 * 103.5) / 16, 9);
+    expect(nw.newBuyShare).toBeCloseTo(0.3, 9); // (100 − 40) / 2 / 100
+    expect(nw.exitLong).toBeGreaterThan(0);
+  });
+});
