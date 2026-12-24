@@ -16,6 +16,7 @@ import { DEFAULT_CREAMER, type CreamerConfig, type CreamerEngine, type CreamerMa
 import { replayCreamer, type CreamerReplay } from '../strategy/creamerReplay';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.creamerChart.v1';
 /** Bars replayed at most (the newest), so a long chart stays fast. */
@@ -237,8 +238,7 @@ export function mountCreamer(ctx: { app: OrderflowApp; chart: ChartView }): void
       ];
       g.font = '600 10px system-ui, sans-serif';
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 12;
-      const x = 8;
-      const y = top + 60;
+      const { x, y } = panelPos('creamerMount:card', 8, top + 60, w, lines.length * 13 + 8);
       g.fillStyle = 'rgba(13,17,23,0.82)';
       g.fillRect(x, y, w, lines.length * 13 + 8);
       g.strokeStyle = '#00bcd4';

@@ -13,6 +13,7 @@
  * Usage (main.ts): mountMsnr({ app, chart });
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
 import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrMssSignal, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
@@ -798,9 +799,11 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const lineH = 15;
       const H = (perf.rows.length + 3) * lineH + 8;
       // Top left, under the chart's legend (the right edge holds the price labels, the bottom left the dashboard).
-      const x0 = 8, y0 = top + 24;
-      perfRect = { x: x0, y: y0, w: W, h: H };
-      tr.labels?.reserve(perfRect);
+      // Dragged by the body only: the header holds the ✕ button.
+      const at = panelPos('msnrMount:performance', 8, top + 24 + 20, W, H - 20);
+      const x0 = at.x, y0 = at.y - 20;
+      perfRect = { x: 8, y: top + 24, w: W, h: H }; // its default spot: the dashboard keeps clear of this
+      tr.labels?.reserve({ x: x0, y: y0, w: W, h: H });
       g.save();
       g.fillStyle = rgba('#0d1117', 0.9);
       g.fillRect(x0, y0, W, H);
@@ -863,10 +866,11 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 16;
       // Bottom left of the price pane (the top left holds the chart's legend); its box is reserved on the label board.
       const h = lines.length * 16 + 6;
-      let x0 = 8;
-      const y0 = Math.max(top + 8, tr.priceBottom - h - 8);
+      let defX = 8;
+      const defY = Math.max(top + 8, tr.priceBottom - h - 8);
       // A short price pane: beside the performance panel instead of on top of it.
-      if (perfRect && y0 < perfRect.y + perfRect.h + 4) x0 = perfRect.x + perfRect.w + 8;
+      if (perfRect && defY < perfRect.y + perfRect.h + 4) defX = perfRect.x + perfRect.w + 8;
+      const { x: x0, y: y0 } = panelPos('msnrMount:dashboard', defX, defY, w, h);
       tr.labels?.reserve({ x: x0, y: y0, w, h });
       g.fillStyle = rgba('#0d1117', 0.88);
       g.fillRect(x0, y0, w, h);

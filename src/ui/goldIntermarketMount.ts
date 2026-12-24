@@ -7,6 +7,7 @@
  * Settings: `trademax.goldIntermarket.v1`.
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import { PriceGrid, type FootprintBar } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { autoRowSize, createFeed, normalizeSymbol } from '../feeds/registry';
@@ -311,14 +312,13 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
       });
     if (S.showPanel && S.p.mode === 'overnight' && res.nightly) {
       const nt = res.nightly;
-      const x = 8;
-      const y = (tr.priceTop ?? 0) + 22;
       const open = res.trades.find((q) => q.outcome === 'open');
       const lines = [
         `GOLD OVERNIGHT  ${open ? (open.dir === 1 ? 'IN LONG' : 'IN SHORT') : nt.trendNow === 1 ? 'LONG TONIGHT' : nt.trendNow === -1 ? (S.p.onShortDown ? 'SHORT TONIGHT' : 'STAND ASIDE') : 'NO TREND DATA'}`,
         `${String(S.p.onEntryH).padStart(2, '0')}:00 → ${String(S.p.onExitH).padStart(2, '0')}:00 New York · ${S.p.onTrendDays}-day trend ${nt.trendNow === 1 ? 'up' : nt.trendNow === -1 ? 'down' : '—'}`,
         `${nt.n} nights · ${Number.isFinite(nt.meanPct) ? nt.meanPct.toFixed(3) : '—'} %/night · Sharpe ${Number.isFinite(nt.sharpe) ? nt.sharpe.toFixed(2) : '—'} · t ${Number.isFinite(nt.t) ? nt.t.toFixed(1) : '—'}`,
       ];
+      const { x, y } = panelPos('goldIntermarketMount:overnight', 8, (tr.priceTop ?? 0) + 22, 270, 14 + lines.length * 14);
       g.fillStyle = 'rgba(20,23,31,.82)';
       g.fillRect(x, y, 270, 14 + lines.length * 14);
       lines.forEach((l, k) => {
@@ -344,9 +344,10 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
               ['Gold/Silver', p.ratio],
               ['Gold trend', p.trend],
             ];
-        const x = 8;
-        let y = (tr.priceTop ?? 0) + 22; // below the chart legend line
         const w = cm ? 250 : 196;
+        const at = panelPos('goldIntermarketMount:factors', 8, (tr.priceTop ?? 0) + 22, w, 16 + rows.length * 14 + 16); // below the chart legend line
+        const x = at.x;
+        let y = at.y;
         g.fillStyle = 'rgba(20,23,31,.82)';
         g.fillRect(x, y, w, 16 + rows.length * 14 + 16);
         g.fillStyle = GOLD;

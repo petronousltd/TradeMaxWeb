@@ -14,6 +14,7 @@
  * Usage (main.ts): mountOptionTactics({ app, chart });
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import type { FootprintBar } from '../core/types';
 import { ewAnalyze, ewFmt, EwResult, ewTenorText } from '../indicators/elliottOptions';
 import { pvOptionPlan, PvResult, runPristine } from '../indicators/pristineOptions';
@@ -321,8 +322,8 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
         g.save();
         g.font = '600 10px system-ui, sans-serif';
         // Clear of the floating drawing toolbar on the left; long rows wrap (never squeezed).
-        const x0 = 56, y0 = top + 70;
-        const maxW = Math.max(200, Math.min(xR - x0 - 12, 640)) - 16;
+        const defX = 56, defY = top + 70;
+        const maxW = Math.max(200, Math.min(xR - defX - 12, 640)) - 16;
         const wrapped: Array<[string, string]> = [];
         for (const [t, c] of rows) {
           const indent = t.startsWith('   ') ? '      ' : '';
@@ -340,6 +341,7 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
         rows.push(...wrapped);
         const w = Math.min(maxW, Math.max(...rows.map(([t]) => g.measureText(t).width))) + 16;
         const h = rows.length * 13 + 8;
+        const { x: x0, y: y0 } = panelPos('optionTacticsMount:planCard', defX, defY, w, h);
         tr.labels?.reserve({ x: x0, y: y0, w, h });
         g.fillStyle = rgba('#0d1117', 0.9);
         g.fillRect(x0, y0, w, h);

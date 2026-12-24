@@ -17,6 +17,7 @@ import { DRSI_DEFAULTS, DrsiBar, drsiParamsFromInputs, DrsiParams, DrsiResult, r
 import type { IndicatorManager } from '../indicators/manager';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const ID = 'doubleRsi';
 const KEY = 'trademax.doubleRsi.v1';
@@ -224,7 +225,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
       g.font = '600 11px system-ui, sans-serif';
       const txt = parts.join('  |  ');
       const w = g.measureText(txt).width + 16;
-      const x0 = Math.max(8, (xR - w) / 2), y0 = top + 48;
+      const { x: x0, y: y0 } = panelPos('doubleRsiMount:status', Math.max(8, (xR - w) / 2), top + 48, w, 18);
       tr.labels?.reserve({ x: x0, y: y0, w, h: 18 });
       g.fillStyle = rgba('#0d1117', 0.88);
       g.fillRect(x0, y0, w, 18);

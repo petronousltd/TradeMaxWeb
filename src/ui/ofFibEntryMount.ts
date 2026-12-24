@@ -9,6 +9,7 @@
  * engine, manual zones, results and variant comparison) and alerts for each stage. Signals only.
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import type { FootprintBar } from '../core/types';
 import { FUT_SPECS, calcFutRoot } from '../exec/sizeCalc';
 import { perfStats } from '../indicators/perfStats';
@@ -626,8 +627,8 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     g.font = '11px Inter, system-ui, sans-serif';
     const w = Math.min(580, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
     const h = (lines.length + 1) * 14 + 10;
-    const x = Math.max(4, tr.plotRight - w - 8);
-    const y = checklistTop(g.canvas, tr.priceTop ?? 0, h);
+    const defX = Math.max(4, tr.plotRight - w - 8);
+    const { x, y } = panelPos('ofFibEntryMount:dashboard', defX, checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
     g.fillStyle = 'rgba(19,23,34,.86)';
     g.beginPath();
     g.roundRect?.(x, y, w, h, 6);

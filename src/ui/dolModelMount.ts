@@ -23,6 +23,7 @@ import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.dolModel.v1';
 export interface DolModelUi {
@@ -441,8 +442,7 @@ export function mountDolModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
       const txt = `DOL MODEL · ${res.tfWarning ?? res.stage}`;
       g.font = '600 11px Inter, system-ui, sans-serif';
       const w = Math.min(right - 8, g.measureText(txt).width + 16);
-      const x = Math.max(4, right / 2 - w / 2);
-      const y = top + 6;
+      const { x, y } = panelPos('dolModelMount:stage', Math.max(4, right / 2 - w / 2), top + 6, w, 18);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
       g.roundRect?.(x, y, w, 18, 9);
@@ -534,8 +534,7 @@ export function mountDolModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
     g.font = '11px Inter, system-ui, sans-serif';
     const w = Math.min(560, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
     const h = (lines.length + 1) * 14 + 10;
-    const x = Math.max(4, tr.plotRight - w - 8);
-    const y = checklistTop(g.canvas, tr.priceTop ?? 0, h);
+    const { x, y } = panelPos('dolModelMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
     g.fillStyle = 'rgba(19,23,34,.86)';
     g.beginPath();
     g.roundRect?.(x, y, w, h, 6);

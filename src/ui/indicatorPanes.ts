@@ -11,6 +11,7 @@ import { chartColors, type ChartTransform } from './chart';
 import { bookLiquiditySplit, getLatestBook } from '../indicators/liveBook';
 import { IndicatorDef, Ohlcv, SeriesOut } from '../indicators/library';
 import { drawPositions } from './positionsDraw';
+import { panelPos } from './panelDrag';
 import { IndicatorInstance, IndicatorManager, InstanceStyle } from '../indicators/manager';
 
 const AXIS_FONT = '10px system-ui, sans-serif';
@@ -313,9 +314,9 @@ function drawFlowCast(a: DrawArgs): void {
   ].filter(Boolean);
   g.font = '11px system-ui, sans-serif';
   const w = Math.max(...lines.map((t) => g.measureText(t).width)) + 16;
-  const bx = a.left + 10;
+  const bx0 = a.left + 10;
   // Classic FlowCast's card sits below the main one, so both can be on together.
-  const by = a.def.id === 'flowcast12c' ? 130 : 34;
+  const { x: bx, y: by } = panelPos(`ind:${a.def.id}`, bx0, a.def.id === 'flowcast12c' ? 130 : 34, w, lines.length * 15 + 8);
   g.fillStyle = 'rgba(14,18,28,0.88)';
   g.strokeStyle = edge ? 'rgba(38,166,154,.7)' : 'rgba(245,179,1,.6)';
   g.lineWidth = 1;
@@ -419,8 +420,10 @@ function drawConfluence4(a: DrawArgs): void {
   const H = rows.length * rh;
   const pos = String(inputs.hudPos ?? 'Top Right');
   const plotH = a.zeroY !== undefined ? 0 : g.canvas.clientHeight;
-  const left = pos.includes('Left') ? a.left + 10 : a.right - W - 10;
-  const top = pos.includes('Bottom') ? Math.max(8, (plotH || 300) - H - 40) : 46; // below the chart's top-right buttons
+  const defLeft = pos.includes('Left') ? a.left + 10 : a.right - W - 10;
+  const defTop = pos.includes('Bottom') ? Math.max(8, (plotH || 300) - H - 40) : 46; // below the chart's top-right buttons
+  // Movable on the main chart only (a sub-pane has its own canvas).
+  const { x: left, y: top } = a.zeroY === undefined ? panelPos('indicatorPanes:confluence4', defLeft, defTop, W, H) : { x: defLeft, y: defTop };
   g.fillStyle = 'rgba(15,23,42,0.86)';
   g.fillRect(left, top, W, H);
   g.fillStyle = 'rgba(30,41,59,0.9)';
@@ -492,13 +495,14 @@ function drawReversalStatus(a: DrawArgs): void {
   }
   g.font = 'bold 11px system-ui, sans-serif';
   const w = g.measureText(text).width + 14;
-  const x = a.right - w - 10;
+  const defX = a.right - w - 10;
+  const at = a.zeroY === undefined ? panelPos('indicatorPanes:reversalStatus', defX, 8, w, 20) : { x: defX, y: 8 };
   g.fillStyle = bg;
-  g.fillRect(x, 8, w, 20);
+  g.fillRect(at.x, at.y, w, 20);
   g.fillStyle = '#fff';
   g.textAlign = 'left';
   g.textBaseline = 'middle';
-  g.fillText(text, x + 7, 18);
+  g.fillText(text, at.x + 7, at.y + 10);
 }
 
 function nextFinite(s: number[], i: number): number {

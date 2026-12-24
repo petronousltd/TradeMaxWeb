@@ -18,6 +18,7 @@ import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.driftVwap.v1';
 export interface DriftVwapUi {
@@ -348,8 +349,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
       const txt = `Drift VWAP · ${res.stage}`;
       g.font = '600 11px Inter, system-ui, sans-serif';
       const w = Math.min(right - 8, g.measureText(txt).width + 16);
-      const x = Math.max(4, right / 2 - w / 2);
-      const y = top + 6;
+      const { x, y } = panelPos('driftVwapMount:stage', Math.max(4, right / 2 - w / 2), top + 6, w, 18);
       const col = colOf(res.now.dir);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
@@ -433,8 +433,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
     g.font = '11px Inter, system-ui, sans-serif';
     const w = Math.min(560, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
     const h = (lines.length + 1) * 14 + 10;
-    const x = Math.max(4, tr.plotRight - w - 8);
-    const y = checklistTop(g.canvas, tr.priceTop ?? 0, h);
+    const { x, y } = panelPos('driftVwapMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
     g.fillStyle = 'rgba(19,23,34,.86)';
     g.beginPath();
     g.roundRect?.(x, y, w, h, 6);

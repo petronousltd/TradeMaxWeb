@@ -19,6 +19,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { panelPos } from './panelDrag';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.szsModel.v1';
@@ -433,8 +434,7 @@ export function mountSzsModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
     g.font = '11px Inter, system-ui, sans-serif';
     const w = Math.min(560, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
     const h = (lines.length + 1) * 14 + 10;
-    const x = Math.max(4, tr.plotRight - w - 8);
-    const y = checklistTop(g.canvas, tr.priceTop ?? 0, h);
+    const { x, y } = panelPos('szsModelMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
     g.fillStyle = 'rgba(19,23,34,.86)';
     g.beginPath();
     g.roundRect?.(x, y, w, h, 6);

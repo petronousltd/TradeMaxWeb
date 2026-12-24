@@ -12,6 +12,7 @@
  * Usage (main.ts): mountHaDoji({ app, chart });
  */
 import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
+import { panelPos } from './panelDrag';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -192,9 +193,9 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
       g.font = 'bold 11px Inter, system-ui, sans-serif';
       const w = Math.min(640, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
+      const defX = Math.max(4, tr.plotRight - w - 8);
       publishRules('1m HA Doji Scalper', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('haDojiMount:rules', defX, checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

@@ -15,6 +15,7 @@ import { liveSignals, type LiveSignalState, RECENT_BARS, signalLine } from '../n
 import { MARKET_LABEL, marketState } from '../stats/microlab';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const STORAGE_KEY = 'trademax.rangeDetector.v1';
 /** Bars analysed (the most recent ones). */
@@ -320,15 +321,15 @@ export function mountRangeDetector(ctx: { app: OrderflowApp; chart: ChartView })
       g.font = '11px Inter, system-ui, sans-serif';
       const wCard = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
       const hCard = lines.length * 15 + 8;
-      const yC = bottom - hCard - 8;
+      const { x: xC, y: yC } = panelPos('rangeDetectorMount:card', 8, bottom - hCard - 8, wCard, hCard);
       g.fillStyle = 'rgba(12,16,24,0.85)';
-      g.fillRect(8, yC, wCard, hCard);
+      g.fillRect(xC, yC, wCard, hCard);
       g.strokeStyle = `${BOX}0.6)`;
-      g.strokeRect(8.5, yC + 0.5, wCard - 1, hCard - 1);
+      g.strokeRect(xC + 0.5, yC + 0.5, wCard - 1, hCard - 1);
       g.fillStyle = '#e3f2fd';
       g.textBaseline = 'top';
       g.textAlign = 'left';
-      lines.forEach((l, k) => g.fillText(l, 15, yC + 5 + k * 15));
+      lines.forEach((l, k) => g.fillText(l, xC + 7, yC + 5 + k * 15));
       g.restore();
     }
   };

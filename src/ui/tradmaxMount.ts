@@ -25,6 +25,7 @@ import { loadTmParams, tfName, tmKey } from '../report/strategiesTradmax';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { checklistTop, drawPerfPanel, registerPerfPanel } from './perfPanel';
+import { panelPos } from './panelDrag';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged, settingsChanged } from './settingsBus';
 
@@ -267,9 +268,8 @@ export function mountTradmax(ctx: { app: OrderflowApp; chart: ChartView }): void
       g.font = 'bold 11px Inter, system-ui, sans-serif';
       const w = Math.min(660, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
       publishRules('TradMax', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('tradmaxMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.9)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

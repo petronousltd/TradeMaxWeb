@@ -12,6 +12,7 @@
  * Usage (main.ts): mountOrb930({ app, chart });
  */
 import { liveSignals, LiveSignalState, publishRules, RECENT_BARS, signalLine } from '../notify/rules';
+import { panelPos } from './panelDrag';
 import type { OrderflowApp } from '../app';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fetchHistoryBars } from '../feeds/history';
@@ -233,9 +234,9 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
       g.font = 'bold 11px Inter, system-ui, sans-serif';
       const w = Math.min(520, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
+      const defX = Math.max(4, tr.plotRight - w - 8);
       publishRules('9.30 Opening Range', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('orb930Mount:rules', defX, checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

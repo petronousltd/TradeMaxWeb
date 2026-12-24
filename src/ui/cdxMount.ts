@@ -24,6 +24,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 import { cdxScanShows, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
+import { panelPos } from './panelDrag';
 
 /** v2 = the CDX Channel rebuild: v1 settings carry over except the engine (its default changed to CDX Channel). */
 const KEY = 'trademax.cdx.v2';
@@ -856,7 +857,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
 
     // Dashboards (outside the clip, over the plot).
     const bgA = S.opacity / 100;
-    const table = (pos: Pos, rows: Array<Array<{ t: string; c: string; b?: boolean; big?: boolean; right?: boolean }>>, px: number, cols: number) => {
+    const table = (key: string, pos: Pos, rows: Array<Array<{ t: string; c: string; b?: boolean; big?: boolean; right?: boolean }>>, px: number, cols: number) => {
       g.save();
       const fontOf = (c: { b?: boolean; big?: boolean }) => `${c.b ? '700 ' : ''}${c.big ? px + 3 : px}px ui-monospace, Consolas, monospace`;
       const colW = new Array<number>(cols).fill(0);
@@ -869,8 +870,9 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const W = colW.reduce((a, b) => a + b, 0);
       const H = rows.length * rowH + 3;
       const pad = 8;
-      const left = pos.endsWith('Left') ? pad : pos.endsWith('Right') ? xR - W - pad : (xR - W) / 2;
-      const topY = pos.startsWith('Top') ? top + pad : pos.startsWith('Bottom') ? tr.priceBottom - H - pad : (top + tr.priceBottom - H) / 2;
+      const left0 = pos.endsWith('Left') ? pad : pos.endsWith('Right') ? xR - W - pad : (xR - W) / 2;
+      const top0 = pos.startsWith('Top') ? top + pad : pos.startsWith('Bottom') ? tr.priceBottom - H - pad : (top + tr.priceBottom - H) / 2;
+      const { x: left, y: topY } = panelPos(key, left0, top0, W, H);
       g.fillStyle = rgba(C.panel, bgA);
       g.fillRect(left, topY, W, H);
       g.fillStyle = rgba(C.head, bgA);
@@ -903,6 +905,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       };
       const u = (k: keyof CdxSettings) => !!S[k];
       table(
+        'cdxMount:htf',
         S.htfPos,
         [
           [{ t: 'CDX', c: C.accent, b: true }, { t: 'HTF BIAS', c: C.muted }, { t: '', c: C.muted }, { t: app.feed?.symbol ?? '', c: C.text, right: true }],
@@ -920,6 +923,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const st = cdxStats(res.trades, bars); // the script's panel: whole history
       const px = fontPx(S.statsSize);
       table(
+        'cdxMount:stats',
         S.statsPos,
         [
           [{ t: 'CDX', c: C.accent, b: true }, { t: 'PERFORMANCE', c: C.muted, right: true }],

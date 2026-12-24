@@ -12,6 +12,7 @@ import { RADAR_DEFAULTS, runRadar, type RadarOptions, type RadarResult, type RrB
 import { liveSignals, type LiveSignalState, RECENT_BARS, signalLine } from '../notify/rules';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const STORAGE_KEY = 'trademax.reversalRadar.v1';
 const MAX_BARS = 5000;
@@ -207,8 +208,7 @@ export function mountReversalRadar(ctx: { app: OrderflowApp; chart: ChartView })
     g.font = '11px Inter, system-ui, sans-serif';
     const wCard = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
     const hCard = lines.length * 15 + 8;
-    const xC = Math.max(8, right - wCard - 8);
-    const yC = top + 30;
+    const { x: xC, y: yC } = panelPos('reversalRadarMount:card', Math.max(8, right - wCard - 8), top + 30, wCard, hCard);
     g.fillStyle = 'rgba(12,16,24,0.85)';
     g.fillRect(xC, yC, wCard, hCard);
     g.strokeStyle = 'rgba(255,202,40,0.6)';

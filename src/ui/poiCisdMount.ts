@@ -7,6 +7,7 @@
  * PC_LEG, PC_MITIGATED, PC_SWEEP, PC_CISD, PC_FILLED, PC_TP, PC_SL. Signals only.
  */
 import { publishRules } from '../notify/rules';
+import { panelPos } from './panelDrag';
 import type { OrderflowApp } from '../app';
 import { DAY, HOUR } from '../core/timeframes';
 import type { FootprintBar } from '../core/types';
@@ -355,9 +356,9 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
       const lines = rows.map(([s, ok]) => `${ok ? '✓' : '○'} ${s}`);
       const w = Math.min(480, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
+      const defX = Math.max(4, tr.plotRight - w - 8);
       publishRules('POI·CISD', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('poiCisdMount:checklist', defX, checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

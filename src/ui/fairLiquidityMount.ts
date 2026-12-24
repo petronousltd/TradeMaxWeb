@@ -11,6 +11,7 @@ import type { FootprintBar } from '../core/types';
 import { FAIR_DEFAULTS, runFairLiquidity, type FairOptions, type FairResult, type FlBar, type LiqLevel } from '../indicators/fairLiquidity';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const STORAGE_KEY = 'trademax.fairLiquidity.v1';
 const MAX_BARS = 5000;
@@ -190,8 +191,7 @@ export function mountFairLiquidity(ctx: { app: OrderflowApp; chart: ChartView })
     g.font = '11px Inter, system-ui, sans-serif';
     const wCard = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
     const hCard = lines.length * 15 + 8;
-    const xC = Math.max(8, right - wCard - 8);
-    const yC = top + 92;
+    const { x: xC, y: yC } = panelPos('fairLiquidityMount:card', Math.max(8, right - wCard - 8), top + 92, wCard, hCard);
     g.fillStyle = 'rgba(12,16,24,0.85)';
     g.fillRect(xC, yC, wCard, hCard);
     g.strokeStyle = 'rgba(206,147,216,0.6)';

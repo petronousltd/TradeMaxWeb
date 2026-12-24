@@ -13,6 +13,7 @@
  * Usage (main.ts, before mountRibbonDropdowns): mountPressureFlip({ app, chart });
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import { DEFAULT_PF, PfBar, PfParams, PfResult, runPressureFlip } from '../indicators/pressureFlip';
 import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
@@ -282,8 +283,7 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
       g.font = '600 10px system-ui, sans-serif';
       const w = 172;
       const rh = 15;
-      const x0 = 10;
-      const y0 = top + 26;
+      const { x: x0, y: y0 } = panelPos('pressureFlipMount:dashboard', 10, top + 26, w, rows.length * rh + 4);
       g.fillStyle = 'rgba(14,10,9,0.88)';
       g.fillRect(x0, y0, w, rows.length * rh + 4);
       g.strokeStyle = 'rgba(242,183,5,0.45)';

@@ -977,6 +977,7 @@ if (import.meta.env.DEV) (window as unknown as { __tm?: unknown }).__tm = { app,
 import { mountHvnProfile } from './ui/hvnProfileMount';
 import { mountFlowCast } from './ui/flowCastMount';
 import { mountPositionsChartType } from './ui/positionsMount';
+import { mountPanelDrag } from './ui/panelDrag';
 mountHvnProfile({ app, chart });
 import { mountPulseV2 } from './ui/pulseV2Mount';
 mountPulseV2({ app, chart });
@@ -1026,6 +1027,10 @@ import { mountRocSignalsButton } from './ui/rocSignalsButton';
 mountRocSignalsButton({ app, indicators: indicatorsHandle.manager });
 mountFlowCast({ app, chart, indicators: indicatorsHandle.manager });
 mountPositionsChartType({ app, chart, indicators: indicatorsHandle.manager });
+// Every dashboard / rule-checker panel drawn on the chart can be dragged (double-click puts it back).
+mountPanelDrag($<HTMLCanvasElement>('chart'), () => {
+  app.dirty = true;
+});
 // Double RSI (Pack 13): yellow RSI 14 = direction, red RSI 8 = timing — the pane + BUY / SELL with Entry / SL / TP.
 lazyMount(() => import('./ui/doubleRsiMount'), (m) => m.mountDoubleRsi({ app, chart, indicators: indicatorsHandle.manager }));
 lazyMount(() => import('./ui/optionTacticsMount'), (m) => m.mountOptionTactics({ app, chart }));

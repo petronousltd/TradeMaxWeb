@@ -15,6 +15,7 @@ import { runStopPro, STOP_PRO_DEFAULTS, type SpBar, type StopProOptions, type St
 import { liveSignals, type LiveSignalState, RECENT_BARS, signalLine } from '../notify/rules';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 
 const STORAGE_KEY = 'trademax.stopTrackerPro.v1';
 const MAX_BARS = 5000;
@@ -234,8 +235,7 @@ export function mountStopTrackerPro(ctx: { app: OrderflowApp; chart: ChartView }
     g.font = '11px Inter, system-ui, sans-serif';
     const wCard = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
     const hCard = lines.length * 15 + 8;
-    const xC = Math.max(8, right - wCard - 8);
-    const yC = bottom - hCard - 8;
+    const { x: xC, y: yC } = panelPos('stopTrackerProMount:card', Math.max(8, right - wCard - 8), bottom - hCard - 8, wCard, hCard);
     g.fillStyle = 'rgba(12,16,24,0.85)';
     g.fillRect(xC, yC, wCard, hCard);
     g.strokeStyle = 'rgba(255,112,67,0.6)';

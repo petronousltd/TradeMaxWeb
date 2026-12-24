@@ -13,6 +13,7 @@
  *    CHALLENGE_PASSED / FAILED with the JSON payload. Signals only — no orders are sent.
  * Real venue history (1H → NY 4H, 1D, the M5 timeframe) is loaded for the higher-timeframe models; closed candles only.
  */
+import { panelPos } from './panelDrag';
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
@@ -338,8 +339,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
     lines.push(`This chart: ${a.trades} trades${a.trades ? ` · ${a.winRate.toFixed(0)}% win · ${a.totalR >= 0 ? '+' : ''}${a.totalR.toFixed(1)}R` : ''} (M5 ${r.byModel.M5.trades} · M3 ${r.byModel.M3.trades} · M4 ${r.byModel.M4.trades}) · candles ${Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(' · ')}`);
     g.font = '600 10px system-ui, sans-serif';
     const w = Math.min(tr.plotRight - 16, Math.max(...lines.map((l) => g.measureText(l).width)) + 14);
-    const x = tr.plotRight - w - 8;
-    const y = (tr.priceTop ?? 0) + 8;
+    const { x, y } = panelPos('ebp:dashboard', tr.plotRight - w - 8, (tr.priceTop ?? 0) + 8, w, lines.length * 13 + 8);
     g.fillStyle = 'rgba(13,17,23,0.86)';
     g.fillRect(x, y, w, lines.length * 13 + 8);
     g.strokeStyle = TEAL;

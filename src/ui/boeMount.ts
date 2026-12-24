@@ -20,6 +20,7 @@ import { registerChartLayer } from './chartLayers';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { tfShort } from './poiCisdMount';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 export const BOE_KEY = 'trademax.boe.v1';
 export interface BoeUi {
@@ -252,9 +253,8 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       g.font = '600 11px Inter, system-ui, sans-serif';
       const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
       publishRules('BOE scalp', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('boeMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);
@@ -466,9 +466,8 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const lines = rows.map(([s, ok]) => `${ok ? '✓' : '○'} ${s}`);
       const w = Math.min(500, Math.max(g.measureText(head).width, ...lines.map((s) => g.measureText(s).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
       publishRules('BOE scalp', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('boeMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

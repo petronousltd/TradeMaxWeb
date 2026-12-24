@@ -23,6 +23,7 @@ import { runSessionIfvg, SLI_DEFAULTS, SliBar, sliChecklist, SliDay, SliParams }
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { panelPos } from './panelDrag';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
 
@@ -214,9 +215,8 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
       g.font = 'bold 11px Inter, system-ui, sans-serif';
       const w = Math.min(640, Math.max(g.measureText(head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
       publishRules('Session Liquidity IFVG', head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('sessionIfvgMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

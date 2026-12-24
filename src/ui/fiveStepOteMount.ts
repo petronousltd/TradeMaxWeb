@@ -25,6 +25,7 @@ import { registerChartLayer } from './chartLayers';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 export const OTE5_KEY = 'trademax.ote5.v1';
 export interface Ote5Ui {
@@ -237,9 +238,8 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
       const lines = ck.checks.map((x) => `${x.mark} ${x.text}`);
       const w = Math.min(620, Math.max(g.measureText(ck.head).width, ...lines.map((x) => g.measureText(x).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
       publishRules('5-Step OTE', ck.head, lines); // the rules checker goes with its Telegram / WhatsApp alerts
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('fiveStepOteMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.88)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

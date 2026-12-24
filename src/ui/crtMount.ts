@@ -19,6 +19,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import { CRT_DEFAULTS, CrtBar, CrtEntry, CrtModel, CrtParams, CrtSetup, crtOrders, crtState, CrtTfResult, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 import { barAfter, tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.crt.v1';
@@ -457,10 +458,10 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
 
     // Live status rows (bottom right).
     if (S.showStatus && runs.length) {
-      let y = tr.priceBottom - 14;
       g.save();
       g.textBaseline = 'middle';
-      for (const run of [...runs].reverse()) {
+      g.font = '600 10px system-ui, sans-serif';
+      const status = [...runs].reverse().map((run) => {
         const st = crtState(run.res, nowT);
         const col = st.state === 'SL' ? C.bear : st.state === 'Waiting' ? '#8a8f9c' : st.state === 'Unconfirmed' ? '#ffb74d' : C.bull;
         const side = st.dir === 1 ? 'BULL' : st.dir === -1 ? 'BEAR' : '';
@@ -468,13 +469,21 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
         // Reference rows: `30m Waiting ○`, `1H BULL ●` (confirmed), `1H TP1 ✔ ●`; the unconfirmed row keeps its side.
         const word = st.state === 'Confirmed' ? side : st.state === 'Unconfirmed' ? `${side} Unconfirmed` : st.state;
         const label = `${tfName(run.tf)} ${word}${tick} ${st.state === 'Waiting' ? '○' : '●'}`;
-        g.font = '600 10px system-ui, sans-serif';
-        const w = g.measureText(label).width + 16;
+        return { col, label, w: g.measureText(label).width + 16 };
+      });
+      // Rows are right-aligned and stacked upward from the bottom; they move together.
+      const boxW = Math.max(...status.map((s) => s.w));
+      const boxH = (status.length - 1) * 22 + 18;
+      const bx0 = xR - 8 - boxW, by0 = tr.priceBottom - 14 - 9 - (status.length - 1) * 22;
+      const at = panelPos('crtMount:status', bx0, by0, boxW, boxH);
+      let y = tr.priceBottom - 14 + at.y - by0;
+      const right = xR + at.x - bx0;
+      for (const { col, label, w } of status) {
         g.fillStyle = 'rgba(19,23,34,0.92)';
-        g.fillRect(xR - 8 - w, y - 9, w, 18);
+        g.fillRect(right - 8 - w, y - 9, w, 18);
         g.fillStyle = col;
         g.textAlign = 'left';
-        g.fillText(label, xR - w, y + 0.5);
+        g.fillText(label, right - w, y + 0.5);
         y -= 22;
       }
       g.restore();
@@ -500,7 +509,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       const W = Math.max(tableW, ...[title, foot, cap].map((l) => g.measureText(l).width)) + 16;
       const rowH = 16;
       const H = rowH * (rows.length + 2) + 36;
-      const x0 = 8, y0 = tr.priceBottom - H - 8;
+      const { x: x0, y: y0 } = panelPos('crtMount:rates', 8, tr.priceBottom - H - 8, W, H);
       g.fillStyle = 'rgba(250,250,252,0.96)';
       g.fillRect(x0, y0, W, H);
       g.strokeStyle = '#c9ccd4';

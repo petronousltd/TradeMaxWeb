@@ -14,6 +14,7 @@
  *  - clicking the header title folds the panel to its header row (click again to unfold).
  */
 import { fmtPF, fmtR, PerfStats } from '../indicators/perfStats';
+import { panelPos } from './panelDrag';
 import type { ChartTransform } from './chart';
 
 export type PerfPos = 'Top Left' | 'Top Center' | 'Top Right' | 'Middle Left' | 'Middle Right' | 'Bottom Left' | 'Bottom Center' | 'Bottom Right';
@@ -284,9 +285,13 @@ export function drawPerfPanel(g: CanvasRenderingContext2D, tr: ChartTransform, i
   const used = cornerUse(g.canvas, pos);
   const shift = used.w;
   used.w += W + 6;
-  const left = pos.endsWith('Left') ? pad + shift : pos.endsWith('Right') ? xR - W - pad - shift : (xR - W) / 2 + shift;
+  const defLeft = pos.endsWith('Left') ? pad + shift : pos.endsWith('Right') ? xR - W - pad - shift : (xR - W) / 2 + shift;
   // Top corners start under the chart's symbol / OHLC legend line so the header stays clickable.
-  const topY = pos.startsWith('Top') ? top + 26 : pos.startsWith('Bottom') ? tr.priceBottom - H - pad : (top + tr.priceBottom - H) / 2;
+  const defTop = pos.startsWith('Top') ? top + 26 : pos.startsWith('Bottom') ? tr.priceBottom - H - pad : (top + tr.priceBottom - H) / 2;
+  // Dragged by the body only: the header keeps its own clicks (fold / ×).
+  const at = panelPos(`perfPanel:${id}`, defLeft, defTop + rowH, W, H - rowH);
+  const left = at.x;
+  const topY = Math.max(0, at.y - rowH);
   g.fillStyle = C.panel;
   g.fillRect(left, topY, W, H);
   g.fillStyle = C.head;

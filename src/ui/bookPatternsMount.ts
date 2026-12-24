@@ -25,6 +25,7 @@ import { bsActiveZones, BsResult, runBsTrading, BS_TYPE_NAMES } from '../indicat
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.bookPatterns.v1';
 
@@ -248,7 +249,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     g.beginPath();
     g.rect(0, top, xR, bottom - top);
     g.clip();
-    const cards: Array<{ rows: Array<[string, string]>; edge: string }> = [];
+    const cards: Array<{ key: string; rows: Array<[string, string]>; edge: string }> = [];
 
     // ── GUNNER24 (drawn first: the grid sits under the other layers) ──
     const gr = cs.g;
@@ -324,7 +325,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
         else if (now) rows.push([`   Now: square ${now.col}/${now.row} · ${now.arc} · ${now.above11 ? 'bull' : 'bear'} side of 1×1${now.timeLine ? ' · ON A TIME LINE (turn possible)' : ''}`, '#c9d1d9']);
         if (last) rows.push([`   Last: ${last.text} · entry ${f2(last.entry)} · stop ${f2(last.stop)} · target ${f2(last.target)}${last.outcome ? ` · ${last.outcome.r >= 0 ? '+' : ''}${last.outcome.r.toFixed(2)}R` : ''}`, '#e6e6e6']);
         rows.push([`   Stop of the setup = the starting point ${f2(s.op)} · main targets: the 3rd / 5th double arc on the 1×1`, GOLD]);
-        cards.push({ rows, edge: GOLD });
+        cards.push({ key: 'gunner', rows, edge: GOLD });
       }
     }
 
@@ -380,7 +381,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
           if (cur.entry !== undefined) rows.push([`   ${cur.dir === 1 ? 'BUY' : 'SELL'} ${f2(cur.entry)} · stop ${f2(cur.stop!)} · T1 ${f2(cur.t1!)} (.382 AD) · T2 ${f2(cur.t2!)} (.618 AD)${cur.outcome ? ` · ${cur.outcome.r >= 0 ? '+' : ''}${cur.outcome.r.toFixed(2)}R` : ''}`, '#e6e6e6']);
           else rows.push(['   Entry: the first reversal-bar close inside the PRZ (bullish: close > open and > the prior high)', GOLD]);
         } else rows.push(['🦋 Harmonics: no pattern within ±3 % at this swing size — try a smaller swing size in Settings', '#9aa4b2']);
-        cards.push({ rows, edge: VIOLET });
+        cards.push({ key: 'harmonics', rows, edge: VIOLET });
       }
     }
 
@@ -420,7 +421,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
         } else rows.push(['⚖ BS Trading: no live supply / demand zone that left at 2× its width — try a higher timeframe', '#9aa4b2']);
         const done = bsr.trades.filter((t) => t.outcome);
         if (done.length) rows.push([`   Trades on this chart: ${done.length} · win ${Math.round((done.filter((t) => t.outcome!.r > 0).length / done.length) * 100)}% · avg ${(done.reduce((s, t) => s + t.outcome!.r, 0) / done.length).toFixed(2)}R`, '#c9d1d9']);
-        cards.push({ rows, edge: '#26a69a' });
+        cards.push({ key: 'bs', rows, edge: '#26a69a' });
       }
     }
 
@@ -471,7 +472,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
           ],
         ];
         if (per.length) rows.push([`   Results on this chart (avg R; half at 1R, rest at 2R): ${per.join(' · ')}`, '#c9d1d9']);
-        cards.push({ rows, edge: BUY });
+        cards.push({ key: 'seven', rows, edge: BUY });
       }
     }
     g.restore();
@@ -499,19 +500,20 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
         }
         const w = Math.min(maxW, Math.max(...rows.map(([t]) => g.measureText(t).width))) + 16;
         const h = rows.length * 13 + 8;
-        const y0 = yBottom - h;
-        tr.labels?.reserve({ x: x0, y: y0, w, h });
+        const yDef = yBottom - h;
+        const { x: bx, y: y0 } = panelPos(`bookPatternsMount:${card.key}`, x0, yDef, w, h);
+        tr.labels?.reserve({ x: bx, y: y0, w, h });
         g.fillStyle = rgba('#0d1117', 0.9);
-        g.fillRect(x0, y0, w, h);
+        g.fillRect(bx, y0, w, h);
         g.strokeStyle = rgba(card.edge, 0.6);
-        g.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1);
+        g.strokeRect(bx + 0.5, y0 + 0.5, w - 1, h - 1);
         g.textAlign = 'left';
         g.textBaseline = 'middle';
         rows.forEach(([t, c], k) => {
           g.fillStyle = c;
-          g.fillText(t, x0 + 8, y0 + 10 + k * 13);
+          g.fillText(t, bx + 8, y0 + 10 + k * 13);
         });
-        yBottom = y0 - 6;
+        yBottom = yDef - 6; // stacking follows the default spot, not the dragged one
       }
       g.restore();
     }

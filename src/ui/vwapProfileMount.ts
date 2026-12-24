@@ -22,6 +22,7 @@ import type { FootprintBar } from '../core/types';
 import { perfStats } from '../indicators/perfStats';
 import { publishRules, signalLine } from '../notify/rules';
 import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { panelPos } from './panelDrag';
 import {
   resolveBox,
   rrScan,
@@ -599,8 +600,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
       const w = Math.min(460, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
       const h = (lines.length + 1) * 14 + 10;
       const top = tr.priceTop ?? 0;
-      const x = Math.max(4, tr.plotRight - w - 8);
-      const y = checklistTop(g.canvas, top, h);
+      const { x, y } = panelPos('vwapProfileMount:checker', Math.max(4, tr.plotRight - w - 8), checklistTop(g.canvas, top, h), w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

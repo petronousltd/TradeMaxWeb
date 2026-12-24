@@ -6,6 +6,7 @@
  * Signals only; nothing places orders.
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import type { FootprintBar } from '../core/types';
 import { blackoutWindows, fetchCalendar, filterEvents } from '../analysis/calendar';
 import { ICC_DEFAULTS, iccSession, IccParams, IccResult, IccSetup, runIcc } from '../indicators/icc';
@@ -234,16 +235,16 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
       `${r.stats.trades} trades · win ${fx(r.stats.winRate, 0)} % · avg ${fR(r.stats.avgR)} · total ${fR(r.stats.totalR)} · ${sess === 'newYork' ? 'New York session' : sess === 'london' ? 'London session' : 'Asia (no entries)'}`,
     ];
     const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
-    const cy = top + 10;
+    const { x: bx, y: by } = panelPos('iccMount:card', 10, top + 10, w, lines.length * 14 + 8);
     g.fillStyle = 'rgba(10,12,19,.84)';
     g.strokeStyle = 'rgba(242,169,59,.55)';
     g.beginPath();
-    g.roundRect?.(10, cy, w, lines.length * 14 + 8, 6);
+    g.roundRect?.(bx, by, w, lines.length * 14 + 8, 6);
     g.fill();
     g.stroke();
     lines.forEach((l, i) => {
       g.fillStyle = i === 0 ? '#eef1f6' : '#cfd6e4';
-      g.fillText(l, 17, cy + 15 + i * 14);
+      g.fillText(l, bx + 7, by + 15 + i * 14);
     });
     g.restore();
     // Performance panel (shared; × hides it, the title folds it).

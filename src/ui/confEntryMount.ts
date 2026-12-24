@@ -21,6 +21,7 @@ import { fetchHistoryBars } from '../feeds/history';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LP } from './labelBoard';
+import { panelPos } from './panelDrag';
 import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.confEntry.v1';
@@ -667,7 +668,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
       g.font = '600 11px system-ui, sans-serif';
       const txt = parts.join('  |  ');
       const w = g.measureText(txt).width + 16;
-      const x0 = Math.max(8, (xR - w) / 2), y0 = top + 26;
+      const { x: x0, y: y0 } = panelPos('confEntryMount:status', Math.max(8, (xR - w) / 2), top + 26, w, 18);
       tr.labels?.reserve({ x: x0, y: y0, w, h: 18 });
       g.fillStyle = rgba('#0d1117', 0.88);
       g.fillRect(x0, y0, w, 18);

@@ -16,6 +16,7 @@ import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
 import { perfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { panelPos } from './panelDrag';
 import { TIMEFRAMES } from '../core/timeframes';
 
 const KEY = 'trademax.alchemy.v1';
@@ -197,9 +198,10 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
     g.stroke();
     g.setLineDash([]);
   };
-  const card = (g: CanvasRenderingContext2D, x: number, y: number, lines: string[], accent: string) => {
+  const card = (g: CanvasRenderingContext2D, key: string, x0: number, y0: number, lines: string[], accent: string) => {
     const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
     const h = lines.length * 14 + 8;
+    const { x, y } = panelPos(key, x0, y0, w, h);
     g.fillStyle = 'rgba(10,12,19,.84)';
     g.strokeStyle = accent;
     g.beginPath();
@@ -210,7 +212,7 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
       g.fillStyle = i === 0 ? '#eef1f6' : '#cfd6e4';
       g.fillText(l, x + 7, y + 15 + i * 14);
     });
-    return y + h + 6;
+    return y0 + h + 6; // stacking follows the default spot, not the dragged one
   };
   const tri = (g: CanvasRenderingContext2D, x: number, y: number, dir: 1 | -1, col: string) => {
     g.fillStyle = col;
@@ -245,6 +247,7 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
     const pend = r.pending.filter((o) => o.type !== 'exit').map((o) => `${o.dir === 1 ? 'buy' : 'sell'} ${o.type}${o.price !== undefined ? ` ${fx(o.price, 5)}` : ''}`);
     return card(
       g,
+      'alchemyMount:alchemy',
       10,
       cardY,
       [`Alchemy · ${f.name}${f.grade === 'B' ? ' (approx.)' : ''}`, pend.length ? `Working: ${pend.slice(0, 2).join(' · ')}` : 'No working order'],
@@ -317,6 +320,7 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
     const zone = Number.isFinite(mid) ? (((app.fp?.bars ?? []).slice(-1)[0]?.close ?? mid) < mid ? 'discount' : 'premium') : '–';
     card(
       g,
+      'alchemyMount:smc',
       10,
       cardY,
       [

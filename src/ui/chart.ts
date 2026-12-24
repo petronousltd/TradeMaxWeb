@@ -1,3 +1,4 @@
+import { panelFrame } from './panelDrag';
 import { setChartEmpty } from './chartEmptyState';
 import { OrderflowApp } from '../app';
 import { barPoc, barSpecLabel } from '../core/footprint';
@@ -594,6 +595,7 @@ export class ChartView {
     }
     const g = this.ctx;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    panelFrame(W, H);
     g.fillStyle = C.bg;
     g.fillRect(0, 0, W, H);
     // Glass: a faint top highlight fading into a slightly deeper floor.

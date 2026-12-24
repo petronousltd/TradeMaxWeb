@@ -18,6 +18,7 @@ import type { IndicatorManager } from '../indicators/manager';
 import { FACTOR_NOTES, FactorRow, factors151, FactorSeries, run151, S151Bars, S151Params, S151Result, S151Rule, S151_DEFAULTS, S151_RULES } from '../indicators/strategies151';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { panelPos } from './panelDrag';
 import { TIMEFRAMES } from '../core/timeframes';
 import { FACTOR_SCAN_SHOW, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 
@@ -165,7 +166,12 @@ export function mountResearch(ctx: { app: OrderflowApp; chart: ChartView; indica
     const name = S151_RULES.find((r) => r.id === S.rule)?.name ?? S.rule;
     const lines = [`151 Strategies · ${name}`, `${st.trades} trades · win ${fx(st.winRate, 0)} % · avg ${pc(st.avg)}`, `total ${pc(st.total)} · max DD ${fx(st.maxDD, 1)} % · in market ${fx(st.exposure, 0)} %`, 'gross, no costs'];
     const w = Math.max(...lines.map((l) => g.measureText(l).width)) + 14;
-    const cx = 10, cy = top + 10;
+    const { x: cx, y: cy } = panelPos('researchMount:card151', 10, top + 10, w, lines.length * 14 + 8);
+    // Leave the price-pane clip so the card can be dragged anywhere on the chart.
+    const { font, textAlign, textBaseline } = g;
+    g.restore();
+    g.save();
+    Object.assign(g, { font, textAlign, textBaseline });
     g.fillStyle = 'rgba(10,12,19,.82)';
     g.strokeStyle = 'rgba(255,255,255,.12)';
     g.beginPath();

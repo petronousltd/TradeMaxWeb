@@ -13,6 +13,7 @@
  *    alerts) and the shared performance panel. Alerts: "OF Models · SYM · BUY @ … · SL … · TP …". Signals only.
  */
 import type { OrderflowApp } from '../app';
+import { panelPos } from './panelDrag';
 import type { FootprintBar } from '../core/types';
 import { OF_DEFAULTS, OF_MODEL_LABEL, psychLevels, runOfModels, type OfModel, type OfParams, type OfResult, type OfSetup } from '../indicators/orderflowModels';
 import { perfStats } from '../indicators/perfStats';
@@ -413,8 +414,8 @@ export function mountOfModels(ctx: { app: OrderflowApp; chart: ChartView }): voi
     g.font = '11px Inter, system-ui, sans-serif';
     const w = Math.min(540, Math.max(g.measureText(head).width + 6, ...lines.map((l) => g.measureText(l.t).width)) + 18);
     const h = (lines.length + 1) * 14 + 10;
-    const x = Math.max(4, tr.plotRight - w - 8);
-    const y = checklistTop(g.canvas, tr.priceTop ?? 0, h);
+    const defX = Math.max(4, tr.plotRight - w - 8);
+    const { x, y } = panelPos('ofModelsMount:rules', defX, checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
     g.fillStyle = 'rgba(19,23,34,.86)';
     g.beginPath();
     g.roundRect?.(x, y, w, h, 6);

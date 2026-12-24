@@ -5,6 +5,7 @@
  * pocket to the next node, bounce / break projection paths and a dashboard. Called from indicatorPanes.drawIndicator.
  */
 import type { DrawArgs } from './indicatorPanes';
+import { panelPos } from './panelDrag';
 import { EV_NAME, positionsNow, twoPropZ, wilson, activeContexts, nodeState, optsOf, profileAt, rangeStart, type PPContext, type PPProfile } from '../indicators/positionsProfile';
 
 const BLUE = '91,155,213';
@@ -257,8 +258,7 @@ export function drawPositions(a: DrawArgs): void {
     lines.push([`Buy/sell split: ${pr.realDelta ? 'real delta' : 'estimated from closes'} · context, not a prediction · not advice`, '150,150,155']);
     g.font = '12px system-ui, sans-serif';
     const w = Math.max(...lines.map(([s]) => g.measureText(s).width)) + 20;
-    const bx = Math.max(a.left + 8, a.right - w - 10);
-    const by = 34;
+    const { x: bx, y: by } = panelPos('ind:positionsprofile', Math.max(a.left + 8, a.right - w - 10), 34, w, lines.length * 17 + 8);
     g.fillStyle = 'rgba(12,14,20,0.82)';
     g.strokeStyle = `rgba(${BLUE},0.5)`;
     g.lineWidth = 1;

@@ -31,6 +31,7 @@ import {
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.dayCycle.v1';
 export type DcMode = 'both' | 'day' | '4h';
@@ -436,8 +437,7 @@ export function mountDayCycle(ctx: { app: OrderflowApp; chart: ChartView }): voi
         );
       const w = Math.min(470, Math.max(...rows.map(([s]) => g.measureText(s).width)) + 16);
       const h = rows.length * 14 + 10;
-      const x = Math.max(4, tr.plotRight - w - 8);
-      const y = top + 36;
+      const { x, y } = panelPos('dayCycleMount:now', Math.max(4, tr.plotRight - w - 8), top + 36, w, h);
       g.fillStyle = 'rgba(19,23,34,.86)';
       g.beginPath();
       g.roundRect?.(x, y, w, h, 6);

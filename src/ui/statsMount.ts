@@ -24,6 +24,7 @@ import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { enableSectionWindows } from './sectionWindows';
 import { popOutTab } from './tabPopout';
+import { panelPos } from './panelDrag';
 import { alertLevel, pairStats, surpriseIndex, ratePath, meetingOdds, FUT_MONTH_CODE, type SurpriseObs, detectTrap, TRAP_LABEL, type Trap, type TrapMode, corrMatrix, volCone, seasonality, dailySigma, tradeSetup, type TradeSetup, type HorizonRow, sessionLevels, type ProfileLevels, fingerprint, HORIZON_LABEL, horizonOutlook, type Evidence, type HorizonId, type MarketState as MkState, flowByTier, fmtNum, MARKET_LABEL, MARKET_PLAY, MODEL_LABEL, ML_DEFAULTS, runLab, TIER_LABEL, type Fingerprint, type LabResult, type MarketState, type MlBar, type MlConfig, type Print, type TierFlow } from '../stats/microlab';
 
 const KEY = 'trademax.stats.v1';
@@ -1676,8 +1677,7 @@ ${past.length ? `<div class="stx-tw stx-short" style="margin-top:8px"><table cla
       const lh = 15;
       const w = Math.min(tr.plotRight - 20, Math.max(...lines.map((l) => l.reduce((a, [t]) => a + g.measureText(t).width, 0))) + 16);
       const h = lines.length * lh + 10;
-      const x0 = 10;
-      const y0 = bot - h - 10;
+      const { x: x0, y: y0 } = panelPos('statsMount:panel', 10, bot - h - 10, w, h);
       g.fillStyle = 'rgba(14,10,9,0.82)';
       g.strokeStyle = 'rgba(242,183,5,0.45)';
       g.fillRect(x0, y0, w, h);

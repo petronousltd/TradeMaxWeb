@@ -23,6 +23,7 @@ import { onSettingsChanged } from './settingsBus';
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, orbScanShows, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
+import { panelPos } from './panelDrag';
 
 const KEY = 'trademax.nyOrb.v1';
 interface S {
@@ -99,11 +100,13 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       const msg = `9:00 FVG scalp · ${nextRange()}${tf > 300_000 ? ' · use a 1-minute chart' : ''}`;
       g.save();
       g.font = '11px system-ui, sans-serif';
+      const mw = g.measureText(msg).width + 10;
+      const { x: mx, y: my } = panelPos('casperMount:status', 8, (tr.priceTop ?? 0) + 24, mw, 16);
       g.fillStyle = 'rgba(14,10,9,0.85)';
-      g.fillRect(8, (tr.priceTop ?? 0) + 24, g.measureText(msg).width + 10, 16);
+      g.fillRect(mx, my, mw, 16);
       g.fillStyle = '#a8957d';
       g.textBaseline = 'middle';
-      g.fillText(msg, 13, (tr.priceTop ?? 0) + 32);
+      g.fillText(msg, mx + 5, my + 8);
       g.restore();
       return;
     }
