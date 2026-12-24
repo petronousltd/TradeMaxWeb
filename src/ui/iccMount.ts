@@ -13,7 +13,7 @@ import { ICC_DEFAULTS, iccSession, IccParams, IccResult, IccSetup, runIcc } from
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 import { TIMEFRAMES } from '../core/timeframes';
 
@@ -195,6 +195,10 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
         g.fillText('shift', tr.tsToX(t[s.iShift]) - 8, s.dir === 1 ? yL + 22 : yL - 16);
       }
       if (s.iEntry !== undefined && s.entry !== undefined && s.stop !== undefined && s.target !== undefined && s.half !== undefined) {
+        if (dirFlipped('icc')) {
+          mark(s.iEntry, 'C²');
+          continue;
+        }
         const xe = tr.tsToX(t[s.iEntry]);
         const ye = tr.pToY(s.entry), ys = tr.pToY(s.stop), yt = tr.pToY(s.target), yh = tr.pToY(s.half);
         const w = Math.max(2, xEnd - xe);
@@ -249,7 +253,7 @@ export function mountIcc(ctx: { app: OrderflowApp; chart: ChartView }): void {
     g.restore();
     // Performance panel (shared; × hides it, the title folds it).
     const closed = r.setups.filter((x) => (x.phase === 'win' || x.phase === 'loss' || x.phase === 'timeout') && x.r !== undefined);
-    drawPerfPanel(g, tr, 'icc', 'ICC', perfStats(closed.map((x) => ({ dir: x.dir, r: x.r }))), { visible: () => S.on, extra: [['SETUPS', String(r.stats.setups)]] });
+    drawPerfPanel(g, tr, 'icc', 'ICC', perfStats(closed.map((x) => ({ dir: x.dir, r: x.r }))), { dir: { bars: app.fp?.bars, t: t, trades: () => r.setups.map((x) => dirTrade(x.dir, x.iEntry, x.entry, x.stop, x.target, x.iExit, x.phase === 'timeout')) }, visible: () => S.on, extra: [['SETUPS', String(r.stats.setups)]] });
   };
 
   // ── Settings / results window ──

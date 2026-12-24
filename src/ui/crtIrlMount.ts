@@ -13,7 +13,7 @@ import { perfStats, PerfTrade } from '../indicators/perfStats';
 import { CiSetup, CRT_IRL_DEFAULTS, CrtIrlAlert, crtIrlAlertJson, CrtIrlParams, CrtIrlResult, runCrtIrl } from '../indicators/crtIrl';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.crtIrl.v1';
@@ -337,7 +337,7 @@ export function mountCrtIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
         }
       }
       const t0 = s.trade;
-      if (!S.showTrades || !t0 || t0.entry === undefined || t0.sl === undefined || t0.iArm === undefined || t0.status === 'skipped') continue;
+      if (dirFlipped('crt-irl') || !S.showTrades || !t0 || t0.entry === undefined || t0.sl === undefined || t0.iArm === undefined || t0.status === 'skipped') continue;
       const a = xI(t0.iFill ?? t0.iArm) - half;
       const b =
         t0.iExit !== undefined ? xI(t0.iExit) + half : t0.status === 'open' || t0.status === 'pending' ? Math.min(right, Math.max(xI(li) + step, a + 6 * step)) : a + 4 * step;
@@ -366,6 +366,7 @@ export function mountCrtIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
     g.restore();
     const st = r.stats;
     drawPerfPanel(g, tr, 'crt-irl', 'CRT · IRL/ERL', perfStats(crtIrlPerfTrades(r.setups)), {
+      dir: { bars: app.fp?.bars, t: c.t, trades: () => r.setups.map((s) => s.trade && dirTrade(s.dir, s.trade.iFill, s.trade.entry, s.trade.sl, s.tp2 ?? s.tp1, s.trade.iExit, s.trade.how === 'timeout')) },
       visible: () => S.on,
       empty: 'No closed CRT·IRL trades yet',
       extra: [

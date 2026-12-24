@@ -19,9 +19,11 @@ import { fetchHistoryBars } from '../feeds/history';
 import { PriceGrid } from '../core/types';
 import { createFeed } from '../feeds/registry';
 import { fetchSymbols, SymbolInfo } from '../feeds/symbols';
-import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, CdxResult, cdxStats, CdxStatus, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
+import { CDX_DEFAULTS, CdxBar, cdxBias, CdxEngine, CdxMode, CdxParams, cdxRealised, CdxResult, cdxStats, CdxStatus, cdxStatus, htfBiasAt, runCdx } from '../indicators/cdx';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 import { cdxScanShows, loadShow, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { panelPos } from './panelDrag';
@@ -553,7 +555,9 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const sym = app.feed?.symbol ?? '';
     const px = fmtP(bars[bars.length - 1].c);
     const a = res.alerts;
-    const say = (text: string) => app.pushEvent({ ts: Date.now(), level: 'signal', text });
+    const fresh = res.trades.find((x) => x.i === bars.length - 1 && x.res !== 0);
+    const flip = dirSuffix(dirOf('cdx'), fresh && { dir: fresh.dir, entry: fresh.entry, stop: fresh.stop, target: fresh.entry + fresh.dir * S.targetR * fresh.risk });
+    const say = (text: string) => app.pushEvent({ ts: Date.now(), level: 'signal', text: /^CDX (LONG|SHORT)/.test(text) ? text + flip : text });
     if (a.buy) say(`CDX LONG on ${sym} @ ${px}`);
     if (a.sell) say(`CDX SHORT on ${sym} @ ${px}`);
     if (a.cfL) say(`CDX LONG confluence entry on ${sym} @ ${px}`);
@@ -624,6 +628,12 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const cs = state();
     if (!cs) return;
     draw(g, tr, cs.res, cs.bars);
+    const { res, bars } = cs;
+    drawPerfPanel(g, tr, 'cdx', 'CDX', perfOf(res, () => res.trades.flatMap((x) => { const e = cdxRealised(x, bars, S.targetR); return e ? [{ dir: x.dir, r: e.r }] : []; })), {
+      dir: { bars: app.fp?.bars, t: bars, trades: () => res.trades.map((x) => (x.res === 0 ? undefined : dirTrade(x.dir, x.i, x.entry, x.stop, x.entry + x.dir * S.targetR * x.risk, x.exitI))) },
+      visible: () => S.enabled,
+      extra: [['EXITS', `stop or ${S.targetR}R target`]],
+    });
   };
 
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, res: CdxResult, bars: CdxBar[]) => {
@@ -726,7 +736,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       // The script's boxes span at least 3 bars (a void: bars +1 … +3 after its fill candle).
       const x0 = xL(t.i + 1), x1 = xL(Math.max(end, t.i + 3) + 1);
       const alpha = 1 - S.boxTransp / 100;
-      if (S.posBox) {
+      if (S.posBox && !dirFlipped('cdx')) {
         const yE = yOf(t.entry), yS = yOf(t.stop), yB = yOf(t.best);
         g.fillStyle = rgba(S.cRisk, alpha);
         g.fillRect(x0, Math.min(yE, yS), x1 - x0, Math.abs(yS - yE));
@@ -759,7 +769,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
           g.fillText('SL', x1 + 2, yOf(t.stop));
         }
       }
-      if (S.showLvls && t.exitI === undefined) {
+      if (S.showLvls && t.exitI === undefined && !dirFlipped('cdx')) {
         // The open trade: entry / SL / TP1 / TP2 lines with price tags.
         const isOte = S.mode === 'Signals + OTE';
         const xe = xL(lastI + 12);
@@ -772,7 +782,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
         tag(xe + 2, t.t1, 'TP1', S.cTgt);
         tag(xe + 2, t.t2, 'TP2', S.cTgt);
       }
-      if (S.showSize) {
+      if (S.showSize && !dirFlipped('cdx')) {
         const pv = pointValue();
         const dist = Math.abs(t.entry - t.stop);
         const qty = S.riskUsd / (dist * pv);
@@ -969,6 +979,7 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
       `<div class="cdx-win"><div class="cdx-top"><button data-cdx-act="toggle" class="${S.enabled ? 'cdx-on' : ''}">${S.enabled ? '● CDX on chart' : '○ CDX off'}</button>` +
       '<button data-cdx-act="reset">Reset to defaults</button></div>' +
       "<div class=\"cdx-note\">R = best move in your favour ÷ risk (the script's live R). A trade ends at its stop, when it stalls (closes against the 3-bar HA average), on the runner trail once it reaches the runner R, or at the next entry: win = best R ≥ Target, loss = closed below it, void = the fill candle traded through the stop (−1R, not in the win rate). Stats cover the whole history. Closed bars only; nothing is traded.</div>" +
+      perfPanelSettingsHtml('cdx') +
       FORM.map(([grp, fs]) => `<details class="cdx-grp"${grp === 'Engine' || grp === 'Entry mode / OTE' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
@@ -1302,5 +1313,6 @@ export function mountCdx(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#cdxScanBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'cdx-scan' } })));
   }
   setEnabled(S.enabled);
+  registerPerfPanel('cdx', { label: 'CDX', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('cdx', { label: 'CDX', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

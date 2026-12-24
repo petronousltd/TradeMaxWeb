@@ -20,6 +20,8 @@ import { ewAnalyze, ewFmt, EwResult, ewTenorText } from '../indicators/elliottOp
 import { pvOptionPlan, PvResult, runPristine } from '../indicators/pristineOptions';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.optionTactics.v1';
@@ -103,7 +105,7 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     for (const s of cs.pv?.signals ?? []) {
       if (s.i !== li) continue;
       const plan = pvOptionPlan(s, tf, S.strikeStep);
-      app.pushEvent({ ts: Date.now(), level: 'signal', text: `Pristine · ${plan.title} · ${sym} · ${s.run} ${s.dir === 1 ? 'red' : 'green'} bars + ${s.trigger} · ${plan.lines[2]}` });
+      app.pushEvent({ ts: Date.now(), level: 'signal', text: `Pristine · ${plan.title} · ${sym} · ${s.run} ${s.dir === 1 ? 'red' : 'green'} bars + ${s.trigger} · ${plan.lines[2]}${dirSuffix(dirOf('pristine'), { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2 })}` });
     }
     const st = cs.ew?.setup;
     const stage = st ? `${st.stage}${st.dir}` : '';
@@ -117,7 +119,15 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     prevO?.(g, tr);
     if ((!S.pristine && !S.elliott) || tr.priceBased) return;
     const cs = state();
-    if (cs) draw(g, tr, cs);
+    if (!cs) return;
+    draw(g, tr, cs);
+    const { pv, bars } = cs;
+    if (!S.pristine || !pv) return;
+    const list = pv.signals.filter((s) => !s.cancelled);
+    drawPerfPanel(g, tr, 'pristine', 'PRISTINE', perfOf(pv, () => list.filter((s) => s.outcome).map((s) => ({ dir: s.dir, r: s.outcome!.r }))), {
+      dir: { bars: app.fp?.bars, t: bars, trades: () => list.map((s) => dirTrade(s.dir, s.fillI, s.entry, s.stop, s.t2, s.outcome?.exitI, s.outcome?.how === 'time')) },
+      visible: () => S.pristine,
+    });
   };
 
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, cs: Cache) => {
@@ -198,6 +208,7 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
         g.font = '600 9px system-ui, sans-serif';
         g.fillStyle = col;
         g.fillText(`${s.run} ${s.dir === 1 ? '▼' : '▲'} · ${s.trigger}`, x, y + (s.dir === 1 ? 13 : -13));
+        if (dirFlipped('pristine')) continue;
         // Entry / stop / T1 / T2 box from the fill (or the next bar while waiting) to the exit / right edge.
         const i0 = s.fillI ?? s.i + 1;
         const x0 = xT(i0);
@@ -381,7 +392,7 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
       CHECKS.map(([k, l]) => `<label class="ot-row"><span>${esc(l)}</span><input type="checkbox" data-ot-f="${k}"${S[k] ? ' checked' : ''}></label>`).join('') +
       NUMS.map(([k, l, mn, mx, stp]) => `<label class="ot-row"><span>${esc(l)}</span><input type="number" data-ot-n="${k}" min="${mn}" max="${mx}" step="${stp}" value="${S[k]}" style="width:70px"></label>`).join('') +
       '</div>';
-    for (const b of bodies) b.innerHTML = html;
+    for (const b of bodies) b.innerHTML = html + perfPanelSettingsHtml('pristine');
   };
   const changed = () => {
     save();
@@ -467,6 +478,7 @@ export function mountOptionTactics(ctx: { app: OrderflowApp; chart: ChartView })
     btnP?.classList.toggle('ot-on', S.pristine);
     btnE?.classList.toggle('ot-on', S.elliott);
   }
+  registerPerfPanel('pristine', { label: 'Pristine', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('optionTactics', {
     label: 'Option tactics (Pristine, Elliott)',
     isOn: () => S.pristine || S.elliott,

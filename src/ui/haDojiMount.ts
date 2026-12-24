@@ -22,7 +22,7 @@ import { HD_DEFAULTS, HdBar, hdChecklist, HdParams, HdResult, runHaDoji } from '
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
 
@@ -172,6 +172,7 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
       g.lineWidth = 1;
       tag(`doji ${t.size.toFixed(1)}×`, X(t.i), B ? Y(d.l) + 4 : Y(d.h) - 4, '#ffd54f', B ? 'top' : 'bottom');
       // Steps 5–6: the position.
+      if (dirFlipped('hadoji')) continue;
       const px0 = Xend(t.i);
       const px1 = t.exitI !== undefined ? Xend(t.exitI) : Math.max(px0 + 60, tr.plotRight - 8);
       g.fillStyle = 'rgba(239,83,80,0.25)';
@@ -446,7 +447,7 @@ export function mountHaDoji(ctx: { app: OrderflowApp; chart: ChartView }): void 
     prevP?.(g, tr);
     const c = S.enabled && !tr.priceBased ? latest() : undefined;
     if (!c) return;
-    drawPerfPanel(g, tr, 'hadoji', 'HA DOJI SCALPER', c.perf, { visible: () => S.enabled, extra: [['SIGNALS', String(c.res.trades.length)], ['EMA', `${S.p.emaLen} (${S.p.emaSrc === 'ha' ? 'HA close' : 'close'})`]] });
+    drawPerfPanel(g, tr, 'hadoji', 'HA DOJI SCALPER', c.perf, { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.exitI, x.how === 'time')) }, visible: () => S.enabled, extra: [['SIGNALS', String(c.res.trades.length)], ['EMA', `${S.p.emaLen} (${S.p.emaSrc === 'ha' ? 'HA close' : 'close'})`]] });
   };
   registerChartLayer('hadoji', { label: '1m HA Doji Scalper', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

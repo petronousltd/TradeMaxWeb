@@ -14,7 +14,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.tmStructure.v1';
 const BULL = '#2f7cf6';
@@ -288,7 +288,7 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
         }
       }
       const last = R.signals.at(-1);
-      if (last && (last.result?.open || last.i >= bars.length - 5)) {
+      if (last && !dirFlipped('tm-structure') && (last.result?.open || last.i >= bars.length - 5)) {
         const x0 = Math.max(0, xOf(last.i));
         const lines: Array<[number, string, string, number[]]> = [
           [last.entry, `Entry ${fmt(last.entry)}`, GOLD, []],
@@ -450,7 +450,7 @@ export function mountTmStructure(ctx: { app: OrderflowApp; chart: ChartView }): 
     prevP?.(g, tr);
     if (!S.enabled || tr.priceBased || !res) return;
     const closed = res.signals.flatMap((q) => (q.result && !q.result.open ? [{ dir: q.dir, r: q.result.r }] : []));
-    drawPerfPanel(g, tr, 'tm-structure', 'TM STRUCTURE PRO', perfStats(closed), { visible: () => S.enabled });
+    drawPerfPanel(g, tr, 'tm-structure', 'TM STRUCTURE PRO', perfStats(closed), { dir: { bars: app.fp?.bars, t: bars, trades: () => (res?.signals ?? []).map((x) => dirTrade(x.dir, x.i, x.entry, x.sl, x.tp[2], x.result && !x.result.open ? x.result.exitI : undefined)) }, visible: () => S.enabled });
   };
   registerChartLayer('tm-structure', { label: 'TM Structure Pro', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };

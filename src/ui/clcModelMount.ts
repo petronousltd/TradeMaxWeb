@@ -18,7 +18,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
 
@@ -155,6 +155,7 @@ export function mountClcModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
     drawChecker(g, tr, c);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open');
     drawPerfPanel(g, tr, 'clc-model', 'CLC MODEL', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.status === 'be' ? undefined : t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.setups.map((x) => (x.status === 'skip' ? undefined : dirTrade(x.dir, x.iBreak, x.entry, x.stop0, x.target, x.iExit, x.status === 'flat'))) },
       visible: () => S.on,
       empty: 'No closed CLC trade on this history',
       extra: [['CLAIMED', CLC_CLAIM]],
@@ -265,6 +266,7 @@ export function mountClcModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
         pill(xb, yb, `${s.dir === 1 ? '▲' : '▼'} break not confirmed — ${s.why ?? ''}`, '#8a93a6');
         continue;
       }
+      if (dirFlipped('clc-model')) continue;
       const xe = xOf(iEnd) + half;
       const yE = tr.pToY(s.entry);
       const yS = tr.pToY(s.stop0);

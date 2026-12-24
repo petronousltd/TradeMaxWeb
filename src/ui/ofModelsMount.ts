@@ -22,7 +22,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.ofModels.v1';
@@ -172,6 +172,7 @@ export function mountOfModels(ctx: { app: OrderflowApp; chart: ChartView }): voi
     draw(g, tr, c);
     drawChecker(g, tr, c.of);
     drawPerfPanel(g, tr, 'of-models', 'OF MODELS', perfStats(c.of.setups.filter((s) => s.outcome !== 'open').map((s) => ({ dir: s.dir, r: s.outcome === 'win' ? s.rWin : -1 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.of.setups.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.outcome === 'open' ? undefined : x.end)) },
       visible: () => S.on,
       empty: 'No closed model setup on this history',
       extra: [['CONDITION', c.of.condition.text]],
@@ -288,6 +289,7 @@ export function mountOfModels(ctx: { app: OrderflowApp; chart: ChartView }): voi
     // ── Setups: entry → target (green) and stop (red), M1's second target dashed ──
     g.font = LABEL_FONT;
     for (const s of of.setups) {
+      if (dirFlipped('of-models')) break;
       const x0 = xOf(s.i) + half;
       const x1 = Math.max(x0 + 6 * half, s.outcome === 'open' ? endX : xOf(s.end) + half);
       if (x1 < 0 || x0 > right) continue;

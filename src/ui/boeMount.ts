@@ -17,7 +17,7 @@ import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { tfShort } from './poiCisdMount';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
@@ -424,7 +424,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
           if (T.mss) hline(g, xI(T.mss.i) - 10 * step, xI(T.mss.i) + half, tr.pToY(T.mss.level), rgba(col, 0.9 * fade), [2, 2]);
           if (T.sweep) cross(g, xI(T.sweep.i), tr.pToY(T.sweep.price), rgba('#ffd54f', fade));
         }
-        if (S.showTrades && T.status !== 'skipped') {
+        if (S.showTrades && T.status !== 'skipped' && !dirFlipped('boe')) {
           const a = xI(T.iFill ?? T.iArm) - half;
           const b = T.iExit !== undefined ? xI(T.iExit) + half : T.status === 'open' || T.status === 'pending' ? Math.min(right, Math.max(xI(li) + step, a + 6 * step)) : a + 4 * step;
           const ye = tr.pToY(T.entry);
@@ -489,7 +489,7 @@ export function mountBoe(ctx: { app: OrderflowApp; chart: ChartView }): void {
       'boe',
       'BOE',
       perfStats(r.trades.filter((T) => T.status === 'closed' && T.r !== undefined).map((T) => ({ dir: T.of.dir, r: T.r }))),
-      { visible: () => S.on, empty: 'No closed BOE trades yet', extra: [['BIASES · SHIFTS · IRL TAPS', `${st.biases} · ${st.shifts} · ${st.taps}`]] },
+      { dir: { bars: app.fp?.bars, t: c.t, trades: () => r.trades.map((x) => dirTrade(x.of.dir, x.iFill, x.entry, x.sl, x.tp, x.iExit, x.how === 'timeout')) }, visible: () => S.on, empty: 'No closed BOE trades yet', extra: [['BIASES · SHIFTS · IRL TAPS', `${st.biases} · ${st.shifts} · ${st.taps}`]] },
     );
   };
 

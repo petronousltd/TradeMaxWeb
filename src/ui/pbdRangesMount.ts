@@ -17,7 +17,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.pbdRanges.v1';
@@ -169,6 +169,7 @@ export function mountPbdRanges(ctx: { app: OrderflowApp; chart: ChartView }): vo
     drawChecker(g, tr, c);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open');
     drawPerfPanel(g, tr, 'pbd-ranges', 'P·b·D RANGES', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.iEntry, x.entry, x.stop0, x.target, x.iExit)) },
       visible: () => S.on,
       empty: 'No closed P·b·D trade on this history',
       extra: [['CLAIMED', `${PBD_CLAIM.win} win · PF ${PBD_CLAIM.pf}`]],
@@ -290,6 +291,7 @@ export function mountPbdRanges(ctx: { app: OrderflowApp; chart: ChartView }): vo
         g.lineTo(xs + 4, ys + (t.dir === 1 ? 7 : -7));
         g.closePath();
         g.fill();
+        if (dirFlipped('pbd-ranges')) continue;
         const xb = xs - half;
         const xe = t.status === 'open' ? endX : xOf(iEnd) + half;
         const yE = tr.pToY(t.entry);

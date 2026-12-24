@@ -7,7 +7,8 @@
  * the close of bar i and the trade is filled at that close (or at the bar's open for "at the open" rules); stops and
  * targets are checked from the next bar, the stop first when one bar touches both (the conservative reading).
  */
-import { atr, type InputDef, type Inputs, type Ohlcv } from './library';
+import { flipLevels } from './tradeDir';
+import { atr, type IndicatorDef, type InputDef, type Inputs, type Ohlcv } from './library';
 
 export const NaNs = (n: number): number[] => new Array<number>(n).fill(NaN);
 export const ok = (x: number | undefined): x is number => typeof x === 'number' && Number.isFinite(x);
@@ -151,6 +152,25 @@ export interface TradeOut {
   /** +1 / −1 on every bar a trade is open (the scanner's live state). */
   _pos: number[];
 }
+/** The direction the running indicator's trades are taken in (set by withDirection around its synchronous compute). */
+let flip: 'opposite' | 'mirror' | undefined;
+/** The current flip, for engines with their own trade loop. */
+export const flipNow = () => flip;
+/** Adds a "Trade direction" input to a strategy: With (its own trades), Opposite or Mirror (src/indicators/tradeDir.ts). */
+export function withDirection(def: IndicatorDef): IndicatorDef {
+  return {
+    ...def,
+    inputs: [...def.inputs, sel('direction', 'Trade direction', 'With', ['With', 'Opposite', 'Mirror'])],
+    compute(d, p) {
+      flip = p.direction === 'Opposite' ? 'opposite' : p.direction === 'Mirror' ? 'mirror' : undefined;
+      try {
+        return def.compute(d, p);
+      } finally {
+        flip = undefined;
+      }
+    },
+  };
+}
 /** One trade at a time; signals while a trade is open are ignored unless `reverse` and opposite. */
 export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOut {
   const n = d.close.length;
@@ -158,7 +178,8 @@ export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOu
   const byBar = new Map<number, Sig>();
   for (const s of sigs) if (s.i >= 0 && s.i < n && !byBar.has(s.i)) byBar.set(s.i, s);
   const a = atr(d, 14);
-  let pos: { dir: 1 | -1; en: number; st?: number; tg?: number; risk: number; i: number; ld: number[] } | undefined;
+  // `sig` = the strategy's own side (its exit rule and reversals follow it); `dir` = the side traded.
+  let pos: { dir: 1 | -1; sig: 1 | -1; en: number; st?: number; tg?: number; risk: number; i: number; ld: number[] } | undefined;
   const close = (i: number, px: number) => {
     if (!pos) return;
     const mv = pos.dir * (px - pos.en);
@@ -179,21 +200,37 @@ export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOu
   const open = (s: Sig, i: number) => {
     const en = s.atOpen ? d.open[i] : d.close[i];
     if (!ok(en) || en <= 0) return;
-    const st = ok(s.stop) && (s.dir > 0 ? s.stop < en : s.stop > en) ? s.stop : undefined;
-    const risk = st !== undefined ? Math.abs(en - st) : 0;
-    const tg = ok(s.target) && (s.dir > 0 ? s.target > en : s.target < en) ? s.target : risk > 0 && o.targetR > 0 ? en + s.dir * o.targetR * risk : undefined;
-    pos = { dir: s.dir, en, st, tg, risk, i, ld: (o.ladder ?? []).map((r) => (risk > 0 ? en + s.dir * r * risk : NaN)) };
+    let st = ok(s.stop) && (s.dir > 0 ? s.stop < en : s.stop > en) ? s.stop : undefined;
+    let risk = st !== undefined ? Math.abs(en - st) : 0;
+    let tg = ok(s.target) && (s.dir > 0 ? s.target > en : s.target < en) ? s.target : risk > 0 && o.targetR > 0 ? en + s.dir * o.targetR * risk : undefined;
+    let dir = s.dir;
+    if (flip) {
+      dir = -s.dir as 1 | -1;
+      if (st !== undefined) {
+        // No target of its own (exits on a rule): Opposite keeps the rule exit only; Mirror needs a stop, so 1.5 × risk.
+        const f = flipLevels({ dir: s.dir, entry: en, stop: st, target: tg }, flip);
+        const own = tg !== undefined;
+        st = f?.stop;
+        tg = own || flip === 'mirror' ? f?.target : undefined;
+      } else {
+        // No stop: the old target is where this side is wrong.
+        st = tg;
+        tg = undefined;
+      }
+      risk = st !== undefined ? Math.abs(en - st) : 0;
+    }
+    pos = { dir, sig: s.dir, en, st, tg, risk, i, ld: (o.ladder ?? []).map((r) => (risk > 0 ? en + dir * r * risk : NaN)) };
     const pad = 0.15 * (ok(a[i]) ? a[i] : 0);
-    if (s.dir > 0) out.buy[i] = d.low[i] - pad;
+    if (dir > 0) out.buy[i] = d.low[i] - pad;
     else out.sell[i] = d.high[i] + pad;
     if (s.atOpen) checkExit(i);
   };
   for (let i = 0; i < n; i++) {
-    if (pos && i > pos.i && !checkExit(i) && ((o.maxHold && i - pos.i >= o.maxHold) || (o.exitAt && o.exitAt(i, pos.dir)))) close(i, d.close[i]);
+    if (pos && i > pos.i && !checkExit(i) && ((o.maxHold && i - pos.i >= o.maxHold) || (o.exitAt && o.exitAt(i, pos.sig)))) close(i, d.close[i]);
     const s = byBar.get(i);
     if (s) {
       if (!pos) open(s, i);
-      else if (o.reverse && s.dir !== pos.dir && i > pos.i) {
+      else if (o.reverse && s.dir !== pos.sig && i > pos.i) {
         close(i, d.close[i]);
         open(s, i);
       }

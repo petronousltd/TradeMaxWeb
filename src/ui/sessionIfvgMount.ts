@@ -22,7 +22,7 @@ import { perfStats, PerfStats } from '../indicators/perfStats';
 import { runSessionIfvg, SLI_DEFAULTS, SliBar, sliChecklist, SliDay, SliParams } from '../indicators/sessionIfvg';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
@@ -188,7 +188,7 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
         g.font = '10px system-ui, sans-serif';
         tag(s.invI !== undefined ? 'IFVG' : 'FVG', fx0 + 3, Y(ft) - 2, '#bdbdbd');
         // The position.
-        if (s.entry !== undefined && s.stop !== undefined && s.target !== undefined && s.invI !== undefined) {
+        if (!dirFlipped('sli') && s.entry !== undefined && s.stop !== undefined && s.target !== undefined && s.invI !== undefined) {
           const px0 = X(s.invI);
           const px1 = s.exitI !== undefined ? Xend(s.exitI) : Math.max(px0 + 100, tr.plotRight - 8);
           g.fillStyle = 'rgba(77,182,172,0.30)';
@@ -473,7 +473,7 @@ export function mountSessionIfvg(ctx: { app: OrderflowApp; chart: ChartView }): 
     const c = S.enabled && !tr.priceBased ? latest() : undefined;
     if (!c) return;
     const setups = c.days.reduce((a, d) => a + d.setups.length, 0);
-    drawPerfPanel(g, tr, 'sli', 'SESSION LIQUIDITY + IFVG', c.perf, { visible: () => S.enabled, extra: [['DAYS', String(c.days.length)], ['SWEEPS', String(setups)], ['SESSIONS', tzName()]] });
+    drawPerfPanel(g, tr, 'sli', 'SESSION LIQUIDITY + IFVG', c.perf, { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.days.flatMap((d) => d.setups.map((x) => dirTrade(x.dir, x.invI, x.entry, x.stop, x.target, x.exitI, x.how === 'time'))) }, visible: () => S.enabled, extra: [['DAYS', String(c.days.length)], ['SWEEPS', String(setups)], ['SESSIONS', tzName()]] });
   };
   registerChartLayer('sli', { label: 'Session Liquidity + IFVG', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

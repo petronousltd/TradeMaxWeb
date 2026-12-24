@@ -22,7 +22,7 @@ import { hhmm, ORB930_DEFAULTS, Orb930Bar, Orb930Day, Orb930Params, runOrb930, z
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
 
@@ -192,7 +192,7 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
       if (d.dig !== undefined) dot(d.dig, dir === -1 ? c.bars[d.dig].h : c.bars[d.dig].l, 'dig', '#ffb74d', dir === 1);
       if (d.engulf !== undefined) dot(d.engulf, dir === -1 ? c.bars[d.engulf].l : c.bars[d.engulf].h, 'engulf ✓', dir === -1 ? '#ef5350' : '#26a69a', dir === -1);
       // ⑤ The position: risk box (pink) and reward box (green), as in the video.
-      if (t) {
+      if (t && !dirFlipped('orb930')) {
         const px0 = X(t.i);
         const px1 = t.exitI !== undefined ? Xend(t.exitI) : Math.max(px0 + 60, tr.plotRight - 4);
         g.fillStyle = 'rgba(239,83,80,0.20)';
@@ -502,7 +502,7 @@ export function mountOrb930(ctx: { app: OrderflowApp; chart: ChartView }): void 
     prevP?.(g, tr);
     const c = S.enabled && !tr.priceBased ? latest() : undefined;
     if (!c) return;
-    drawPerfPanel(g, tr, 'orb930', '9:30 OPENING RANGE', c.perf, { visible: () => S.enabled, extra: [['SESSIONS', String(c.days.length)], ['TIMEZONE', tzName()]] });
+    drawPerfPanel(g, tr, 'orb930', '9:30 OPENING RANGE', c.perf, { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.days.map((x) => x.trade && dirTrade(x.trade.dir, x.trade.i, x.trade.entry, x.trade.stop, x.trade.target, x.trade.exitI, x.trade.how === 'time')) }, visible: () => S.enabled, extra: [['SESSIONS', String(c.days.length)], ['TIMEZONE', tzName()]] });
   };
   registerChartLayer('orb930', { label: '9:30 Opening Range', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

@@ -15,7 +15,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { TIMEFRAMES } from '../core/timeframes';
 
@@ -225,8 +225,9 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
   };
   const drawAl = (g: CanvasRenderingContext2D, tr: ChartTransform, t: number[], r: AlResult, cardY: number) => {
     for (const ln of r.lines) polyline(g, tr, t, ln.values, ln.color, ln.dash);
-    polyline(g, tr, t, r.stopLine, 'rgba(239,83,80,.55)', true);
+    if (!dirFlipped('alchemyStrategies')) polyline(g, tr, t, r.stopLine, 'rgba(239,83,80,.55)', true);
     for (const tdx of r.trades) {
+      if (dirFlipped('alchemyStrategies')) break;
       const xa = tr.tsToX(t[tdx.i]), xb = tr.tsToX(t[tdx.exitI]);
       if (xb < -20 || xa > tr.plotRight + 20) continue;
       const ya = tr.pToY(tdx.entry), yb = tr.pToY(tdx.exitPx);
@@ -298,6 +299,7 @@ export function mountAlchemy(ctx: { app: OrderflowApp; chart: ChartView }): void
       g.setLineDash([]);
       g.fillStyle = '#4fc3f7';
       g.fillText('shift', xs + 3, tr.pToY(s.shiftLevel) - 3);
+      if (dirFlipped('alchemistSmc')) continue;
       // Entry / stop / target box.
       const ye = tr.pToY(s.entry), ys = tr.pToY(s.stop), yt = tr.pToY(s.target);
       g.fillStyle = 'rgba(239,83,80,.12)';
@@ -546,6 +548,7 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     if (al) {
       const f = AL_FAMILIES.find((x) => x.id === S.fam)!;
       drawPerfPanel(g, tr, 'alchemyStrategies', `ALCHEMY · ${f.name.toUpperCase()}`, perfStats(al.r.trades.filter((x) => !x.open).map((x) => ({ dir: x.dir, r: x.r }))), {
+        dir: { bars: app.fp?.bars, t: al.t, trades: () => al.r.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop0, undefined, x.open ? undefined : x.exitI)) },
         visible: () => S.al,
         extra: [['FILLS', 'gross · next bar']],
       });
@@ -554,6 +557,7 @@ ${c!.r.htf.length < 120 ? `<div class="alx-note"><b>Only ${c!.r.htf.length} HTF 
     if (ac) {
       const closed = ac.r.setups.filter((x) => (x.outcome === 'win' || x.outcome === 'loss' || x.outcome === 'timeout') && x.r !== undefined);
       drawPerfPanel(g, tr, 'alchemistSmc', 'ALCHEMIST SMC', perfStats(closed.map((x) => ({ dir: x.dir, r: x.r }))), {
+        dir: { bars: app.fp?.bars, t: ac.t, trades: () => ac.r.setups.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.stop, x.target, x.iExit, x.outcome === 'timeout')) },
         visible: () => S.alc,
         extra: [['SETUPS · FILLED', `${ac.r.stats.setups} · ${ac.r.stats.filled}`]],
       });

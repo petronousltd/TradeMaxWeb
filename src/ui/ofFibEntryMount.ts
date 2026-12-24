@@ -19,7 +19,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.ofFib.v1';
@@ -299,6 +299,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
     drawDash(g, tr, c);
     const closedT = c.res.setups.filter((s) => s.state === 'closed' && s.r !== undefined);
     drawPerfPanel(g, tr, 'of-fib', 'OF FIB ENTRY', perfStats(closedT.map((s) => ({ dir: s.dir, r: s.r, win: s.r! > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.setups.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.sl, x.tp, x.iExit)) },
       visible: () => S.on,
       empty: 'No closed OF Fib trade on this history',
       extra: [
@@ -498,7 +499,7 @@ export function mountOfFib(ctx: { app: OrderflowApp; chart: ChartView }): void {
         }
       }
       // Position: blue reward box to the target, pink risk box to the stop.
-      if (S.showTrades && s.iFill !== undefined && s.entry !== undefined && s.sl !== undefined && s.tp !== undefined) {
+      if (S.showTrades && !dirFlipped('of-fib') && s.iFill !== undefined && s.entry !== undefined && s.sl !== undefined && s.tp !== undefined) {
         const xa = xOf(s.iFill) - half;
         const xb = s.iExit !== undefined ? xOf(s.iExit) + half : endX;
         const ye = tr.pToY(s.entry);

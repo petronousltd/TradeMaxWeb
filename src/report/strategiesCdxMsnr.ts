@@ -42,7 +42,7 @@
  */
 import { tfBucketStart } from '../core/timeframes';
 import type { CrtBar } from '../indicators/crt';
-import { cdxBias, type CdxBar, type CdxTrade, htfBiasAt, runCdx } from '../indicators/cdx';
+import { cdxBias, type CdxBar, cdxRealised, htfBiasAt, runCdx } from '../indicators/cdx';
 import { type MsnrBar, type MsnrLevel, msnrDirectionAt, msnrMssSignal, msnrOutcome, type MsnrPlan, msnrPlan, msnrPriceAt, type MsnrResult, type MsnrSignal, runMsnr } from '../indicators/msnr';
 import { CDX_UI_DEFAULTS, cdxParamsOf, type CdxSettings, loadCdxSettings } from '../ui/cdxMount';
 import { loadMsnrSettings, MSNR_UI_DEFAULTS, msnrOnly, msnrParamsOf, type MsnrSettings } from '../ui/msnrMount';
@@ -101,36 +101,7 @@ function lastBarIn(bars: readonly Ohlc[], tStart: number, tEnd: number): number 
 /** The CDX window's saved settings (its own loader, with the v1 migration). */
 export const cdxStore = (): CdxSettings => loadCdxSettings();
 
-export interface CdxRealised {
-  r: number;
-  how: string;
-  iExit: number;
-}
-/**
- * Realised R of one closed CDX trade with Target R as the take-profit (see the header): void −1R; stop first, then
- * the target, from the bar after the entry to the engine's exit bar; else the engine's exit at that bar's close.
- * Undefined while the trade is open.
- */
-export function cdxRealised(t: CdxTrade, bars: readonly Ohlc[], targetR: number): CdxRealised | undefined {
-  if (t.res === undefined || t.exitI === undefined) return undefined;
-  if (t.res === 0) return { r: -1, how: 'void', iExit: t.i };
-  const d = t.dir;
-  const R = (p: number) => ((p - t.entry) * d) / t.risk;
-  const tgt = t.entry + d * targetR * t.risk;
-  const end = Math.min(t.exitI, bars.length - 1);
-  for (let k = t.i + 1; k <= end; k++) {
-    const b = bars[k];
-    if (d === 1 ? b.l <= t.stop : b.h >= t.stop) return { r: R(d === 1 ? Math.min(b.o, t.stop) : Math.max(b.o, t.stop)), how: 'stop', iExit: k };
-    if (d === 1 ? b.h >= tgt : b.l <= tgt) {
-      // A resting limit fills at the target; better only when this bar's open gapped past it (from a previous close
-      // short of it). A close already past it (e.g. the fill bar rallied through) means it filled at the target.
-      const pc = bars[k - 1].c;
-      const gap = d === 1 ? b.o > tgt && pc < tgt : b.o < tgt && pc > tgt;
-      return { r: R(gap ? b.o : tgt), how: 'target', iExit: k };
-    }
-  }
-  return { r: R(bars[end].c), how: t.exit ?? 'exit', iExit: end };
-}
+export { type CdxRealised, cdxRealised } from '../indicators/cdx';
 
 /** The structure-alignment bias the CDX window passes to runCdx (undefined when alignment is off or no candles). */
 function cdxStructBias(S: CdxSettings, bars: readonly Ohlc[], tf: number, ctx?: RunCtx): ((t: number) => number) | undefined {

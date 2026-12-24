@@ -22,7 +22,7 @@ import { OTE_DEFAULTS, OTE_FIBS, OteBar, oteChecklist, oteHtf, oteLevel, OtePara
 import { perfStats, PerfStats } from '../indicators/perfStats';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
@@ -213,7 +213,7 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
         g.fillStyle = 'rgba(189,189,189,0.35)';
         g.fillRect(ox0, Y(oteLevel(s, s.r0, 0.886)), ox1 - ox0, Y(oteLevel(s, s.r0, 0.71)) - Y(oteLevel(s, s.r0, 0.886)));
         tag('OTE', (ox0 + ox1) / 2 - 10, (Y(oteLevel(s, s.r0, 0.886)) + Y(oteLevel(s, s.r0, 0.71))) / 2, '#e0e0e0', 'middle');
-        if (s.entry !== undefined && s.stop !== undefined && s.target !== undefined && s.status !== 'cancelled') {
+        if (!dirFlipped('ote5') && s.entry !== undefined && s.stop !== undefined && s.target !== undefined && s.status !== 'cancelled') {
           const px0 = s.fillI !== undefined ? X(s.fillI) : ox0;
           const px1 = s.exitI !== undefined ? Xend(s.exitI) : Math.max(px0 + 80, fx1 - 40);
           g.fillStyle = 'rgba(239,83,80,0.28)';
@@ -499,7 +499,7 @@ export function mountFiveStepOte(ctx: { app: OrderflowApp; chart: ChartView }): 
     if (!c) return;
     const all = c.res.setups.length;
     const filled = c.res.setups.filter((x) => x.fillI !== undefined).length;
-    drawPerfPanel(g, tr, 'ote5', '5-STEP OTE', c.perf, { visible: () => S.enabled, extra: [['SETUPS', String(all)], ['FILLED AT THE OTE', all ? `${Math.round((filled / all) * 100)} %` : '–'], ['KEY LEVEL TF', tfName(c.res.htf)]] });
+    drawPerfPanel(g, tr, 'ote5', '5-STEP OTE', c.perf, { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.setups.map((x) => dirTrade(x.dir, x.fillI, x.entry, x.stop, x.target, x.exitI, x.how === 'time')) }, visible: () => S.enabled, extra: [['SETUPS', String(all)], ['FILLED AT THE OTE', all ? `${Math.round((filled / all) * 100)} %` : '–'], ['KEY LEVEL TF', tfName(c.res.htf)]] });
   };
   registerChartLayer('ote5', { label: '5-Step OTE', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

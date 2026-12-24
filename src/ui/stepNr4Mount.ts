@@ -15,7 +15,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { onSettingsChanged } from './settingsBus';
 
@@ -167,6 +167,7 @@ export function mountStepNr4(ctx: { app: OrderflowApp; chart: ChartView }): void
     drawChecker(g, tr, c);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open');
     drawPerfPanel(g, tr, 'step-nr4', 'STEP NR4', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.iEntry, x.entry, x.stop0, undefined, x.iExit)) },
       visible: () => S.on,
       empty: 'No closed Step NR4 trade on this history',
       extra: [['CLAIMED', `PF ${SN_CLAIM.pf} · ${SN_CLAIM.win} win`]],
@@ -268,6 +269,7 @@ export function mountStepNr4(ctx: { app: OrderflowApp; chart: ChartView }): void
         g.lineTo(xs + 4, ys + (t.dir === 1 ? 7 : -7));
         g.closePath();
         g.fill();
+        if (dirFlipped('step-nr4')) continue;
         const xe = t.status === 'open' ? endX : xOf(iEnd) + half;
         seg(xs - half, xe, t.entry, '#e8ecf4', 1.2, []);
         g.strokeStyle = S.dnColor;

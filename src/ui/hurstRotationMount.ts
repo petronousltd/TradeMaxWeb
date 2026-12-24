@@ -16,7 +16,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.hurstRotation.v1';
@@ -159,6 +159,7 @@ export function mountHurstRotation(ctx: { app: OrderflowApp; chart: ChartView })
     drawChecker(g, tr, c);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open');
     drawPerfPanel(g, tr, 'hurst-rotation', 'HURST ROTATION', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.pnl > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.iEntry, x.entry, x.stop0, x.target, x.iExit)) },
       visible: () => S.on,
       empty: 'No closed Hurst Rotation trade on this history',
       extra: [['CLAIMED', `PF ${HR_CLAIM.pf} · ${HR_CLAIM.win} win`]],
@@ -264,6 +265,7 @@ export function mountHurstRotation(ctx: { app: OrderflowApp; chart: ChartView })
         g.lineTo(xs + 4, ys + (t.dir === 1 ? 7 : -7));
         g.closePath();
         g.fill();
+        if (dirFlipped('hurst-rotation')) continue;
         const xb = xs + half;
         const xe = t.status === 'open' ? endX : xOf(iEnd) + half;
         const yE = tr.pToY(t.entry);

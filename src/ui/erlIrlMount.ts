@@ -17,7 +17,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { EI_ADAPTERS } from './erlIrl/registry';
 import type { EiAdapter } from './erlIrl/types';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.erlIrl.v1';
 export interface ErlIrlUi {
@@ -287,7 +287,7 @@ export function mountErlIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
         }
         // The ERL/IRL trade.
         const n = x.next;
-        if (!S.showTrades || !n || n.status === 'invalid') continue;
+        if (dirFlipped('erl-irl') || !S.showTrades || !n || n.status === 'invalid') continue;
         const a0 = xI(n.iFill ?? x.sig.i) - half;
         const a1 = n.iExit !== undefined ? xI(n.iExit) + half : n.status === 'open' || n.status === 'pending' ? Math.min(right, Math.max(xI(li) + step, a0 + 6 * step)) : a0 + 4 * step;
         const ye = tr.pToY(x.sig.entry);
@@ -316,7 +316,7 @@ export function mountErlIrl(ctx: { app: OrderflowApp; chart: ChartView }): void 
       for (const x of r.items) if (x.next?.status === 'closed') nexts.push({ dir: x.sig.dir, r: x.next.r });
       extra.push([a.name.toUpperCase().slice(0, 22), `${fR(r.stats.orig.totalR)} → ${fR(r.stats.next.totalR)}`]);
     }
-    drawPerfPanel(g, tr, 'erl-irl', 'ERL/IRL VERSIONS', perfStats(nexts), { visible: () => S.on.length > 0, empty: 'No closed ERL/IRL trades yet', extra });
+    drawPerfPanel(g, tr, 'erl-irl', 'ERL/IRL VERSIONS', perfStats(nexts), { dir: { bars: app.fp?.bars, t: b.bars, trades: () => S.on.flatMap((id) => (byId.get(id) ? (runs.get(id)?.r?.items ?? []) : [])).map((x) => x.next && dirTrade(x.sig.dir, x.next.iFill, x.sig.entry, x.sig.stop, x.next.target, x.next.iExit, x.next.how === 'timeout')) }, visible: () => S.on.length > 0, empty: 'No closed ERL/IRL trades yet', extra });
   };
 
   // ── Results / settings window ──

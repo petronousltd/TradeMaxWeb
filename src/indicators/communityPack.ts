@@ -14,7 +14,7 @@
  * Loaded for its side effect from main.ts: import './indicators/communityPack';
  */
 import { alma, atr, dmi, ema, highest, hma, type IndicatorDef, type InputDef, lowest, type OutputDef, registerIndicators, rsi, sessionVwap, sma, stdev } from './library';
-import { B, bool, clock, dayKeys, dayRange, edges, flt, hhmm, int, intraday, lastPivots, N, NaNs, ok, relVol, runTrades, S, sel, type Sig, TZ_OPTS, volOk } from './communityCore';
+import { B, bool, clock, dayKeys, dayRange, edges, flt, hhmm, int, intraday, lastPivots, N, NaNs, ok, relVol, runTrades, S, sel, type Sig, TZ_OPTS, volOk, withDirection } from './communityCore';
 
 export const CAT = 'Community' as const;
 const GREEN = '#26A69A';
@@ -42,7 +42,7 @@ const atrStop = (dir: 1 | -1, px: number, a: number, m: number) => (ok(a) ? px -
 
 export const def = (id: string, name: string, short: string, doc: string, inputs: InputDef[], outputs: OutputDef[], compute: IndicatorDef['compute'], extra: Partial<IndicatorDef> = {}): IndicatorDef => ({ id, name, short, category: CAT, placement: 'overlay', doc, inputs, outputs, compute, ...extra });
 
-const PACK: IndicatorDef[] = [
+const DEFS: IndicatorDef[] = [
   // 1 ── 6-layer EMA trend system (DTC EMA Trend System)
   def(
     'cp_ema6',
@@ -792,5 +792,7 @@ const PACK: IndicatorDef[] = [
   ),
 ];
 
+/** Every one with its Trade direction input (With / Opposite / Mirror). */
+const PACK: IndicatorDef[] = DEFS.map(withDirection);
 registerIndicators(PACK);
 export const COMMUNITY_INDICATORS = PACK;

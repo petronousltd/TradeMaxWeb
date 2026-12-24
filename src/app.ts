@@ -27,6 +27,8 @@ import { RiskConfig, RiskManager } from './strategy/risk';
 import { DerivedClient } from './workers/derivedClient';
 import { BridgeFeedLike, bridgeHistoryToBars, BridgeHello, clustersExactFor, isBridgeFeed } from './feeds/bridgeProtocol';
 import { LiveTrading, OrderRouter } from './exec/routing';
+import { flippedAlert } from './notify/dirAlert';
+import { dirOf } from './ui/tradeDirStore';
 import { tfBarsBetween, tfBucketStart, tfLabel } from './core/timeframes';
 import { rawFp } from './replay/replayCore';
 import { BookRecorder, replayBookChunks } from './core/bookRecorder';
@@ -1000,6 +1002,10 @@ export class OrderflowApp {
 
   pushEvent(e: StrategyEvent): void {
     if (this.replaying) return; // history replay is silent: no log lines, toasts or notifications
+    if (!e.market) {
+      const text = flippedAlert(e.text, dirOf);
+      if (text !== e.text) e = { ...e, text };
+    }
     this.events.push(e);
     if (this.events.length > 300) this.events.shift();
     for (const cb of this.eventCbs) cb(e);

@@ -21,7 +21,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
 
@@ -237,6 +237,7 @@ export function mountDolModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
     drawChecker(g, tr, c.res);
     const closedTrades = c.res.trades.filter((t) => t.outcome !== 'open');
     drawPerfPanel(g, tr, 'dol-model', 'DOL MODEL', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.outcome === 'be' ? undefined : t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop0, x.target, x.outcome === 'open' ? undefined : x.iExit, x.outcome === 'flat')) },
       visible: () => S.on,
       empty: 'No closed DOL setup on this history',
       extra: [['CLAIMED', DOL_CLAIM]],
@@ -387,6 +388,7 @@ export function mountDolModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
 
     // ── Setups: entry → target (green), entry → stop (red), entry FVG, manipulation marker, BE ──
     for (const t of res.trades) {
+      if (dirFlipped('dol-model')) break;
       const x0 = xOf(t.i);
       const open = t.outcome === 'open';
       const x1 = Math.max(x0 + 6 * half, open ? endX : xOf(t.iExit) + half);

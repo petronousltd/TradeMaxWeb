@@ -20,6 +20,8 @@ import { APA_DEFAULTS, apaHigherTf, ApaParams, ApaResult, runApa } from '../indi
 import { fetchHistoryBars } from '../feeds/history';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { LP } from './labelBoard';
 import { panelPos } from './panelDrag';
 import { TIMEFRAMES } from '../core/timeframes';
@@ -402,8 +404,8 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
       const name = ob.tag ?? 'OB';
       const plan = { dir: side, module: mod, setup: name, entry: ob.entry, sl: ob.stop, tp1: ob.tp1, tp2: ob.tp2, rr: Number(ob.rr.toFixed(2)) };
       const what = mod === 'OB' ? `VALID ${side} OB ${fmtP(ob.bot)}–${fmtP(ob.top)} ✓FVG ✓BOS ✓ENG` : mod === 'AOL' ? `${side} ${name} ${fmtP(ob.bot)}–${fmtP(ob.top)}` : `${side} liquidity engineering at ${fmtP(ob.entry)} (CHoCH ${fmtP(ob.bosPrice ?? ob.entry)})`;
-      if (ob.vI === li) say(`${what} · entry ${fmtP(ob.entry)} · SL ${fmtP(ob.stop)} · TP ${fmtP(ob.tp2)} · RR ${ob.rr.toFixed(2)}${ob.state === 'lowrr' ? ` (skipped: ${ob.reason})` : ''}`, { event: `${mod === 'OB' ? 'VALID_OB' : mod}_FORMED`, ...plan, checks: mod === 'OB' ? ob.checks : undefined });
-      if (ob.entryI === li) say(`${name} TOUCHED → ${side} @ ${fmtP(ob.fill)} · SL ${fmtP(ob.stop)} · TP ${fmtP(ob.tp2)} · RR ${ob.rr.toFixed(2)}`, { event: `${mod}_TOUCHED`, ...plan, entry: ob.fill });
+      if (ob.vI === li) say(`${what} · entry ${fmtP(ob.entry)} · SL ${fmtP(ob.stop)} · TP ${fmtP(ob.tp2)} · RR ${ob.rr.toFixed(2)}${ob.state === 'lowrr' ? ` (skipped: ${ob.reason})` : dirSuffix(dirOf('conf-entry'), { dir: ob.dir, entry: ob.entry, stop: ob.stop, target: ob.tp2 })}`, { event: `${mod === 'OB' ? 'VALID_OB' : mod}_FORMED`, ...plan, checks: mod === 'OB' ? ob.checks : undefined });
+      if (ob.entryI === li) say(`${name} TOUCHED → ${side} @ ${fmtP(ob.fill)} · SL ${fmtP(ob.stop)} · TP ${fmtP(ob.tp2)} · RR ${ob.rr.toFixed(2)}${dirSuffix(dirOf('conf-entry'), { dir: ob.dir, entry: ob.fill ?? ob.entry, stop: ob.stop, target: ob.tp2 })}`, { event: `${mod}_TOUCHED`, ...plan, entry: ob.fill });
       if (ob.state === 'invalid' && ob.stateI === li) say(`${name} invalidated (${ob.reason})`, { event: `${mod}_INVALIDATED`, dir: side });
       const o = ob.outcome;
       if (o && o.exitI === li) say(`${side} closed: ${o.how === 'tp2' ? 'TP2' : o.how === 'sl' ? 'SL' : o.how === 'be' ? 'break-even after TP1' : 'time exit'} · ${o.r >= 0 ? '+' : ''}${o.r.toFixed(2)}R`, { event: o.how === 'tp2' ? 'TP2' : o.how === 'sl' ? 'SL' : o.how === 'be' ? 'TP1' : 'TIME', dir: side, r: Number(o.r.toFixed(2)) });
@@ -416,7 +418,16 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     prevO?.(g, tr);
     if (!S.enabled || tr.priceBased) return;
     const cs = state();
-    if (cs) draw(g, tr, cs);
+    if (!cs) return;
+    draw(g, tr, cs);
+    // LE / FMD on chart shows marks only: no trades, so no panel.
+    if (S.leOnly || !S.showTrades) return;
+    const { res, bars } = cs;
+    const list = res.setups.filter((o) => o.valid && o.state === 'entered');
+    drawPerfPanel(g, tr, 'conf-entry', 'APA', perfOf(res, () => list.filter((o) => o.outcome).sort((a, b) => a.entryI! - b.entryI!).map((o) => ({ dir: o.dir, r: o.outcome!.r }))), {
+      dir: { bars: app.fp?.bars, t: bars, trades: () => list.map((o) => dirTrade(o.dir, o.entryI, o.fill ?? o.entry, o.stop, o.tp2, o.outcome?.exitI, o.outcome?.how === 'time')) },
+      visible: () => S.enabled && S.showTrades && !S.leOnly,
+    });
   };
 
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, cs: Cache) => {
@@ -592,7 +603,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
       // AOL / LE: the label only for a live setup (its box carries the rest); skipped ones with "show failed".
       if (isOb || (o.state === 'lowrr' ? S.showFailed : S.showTrades)) text(`${o.dir === -1 ? 'SELL' : 'BUY'} ${name} · ${st}`, lx, ly, dead ? '#8a8f9c' : '#e6e6e6');
       // LE / FMD on chart: the LE marks only, no long / short boxes.
-      if (leMode || !S.showTrades || (o.state !== 'entered' && o.state !== 'waiting')) continue;
+      if (leMode || !S.showTrades || dirFlipped('conf-entry') || (o.state !== 'entered' && o.state !== 'waiting')) continue;
       // Position box: from the entry (or the validation, dashed, while waiting) to the exit / right edge.
       const e = o.entryI ?? o.vI + 1;
       const px0 = xT(e), px1 = o.outcome ? xT(o.outcome.exitI + 1) : xR;
@@ -695,6 +706,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     const html =
       `<div class="ce-win"><div class="ce-top"><button data-ce-act="toggle" class="${S.enabled ? 'ce-on' : ''}">${S.enabled ? (S.leOnly ? '● LE / FMD on chart' : '● APA on chart') : '○ APA off'}</button><button data-ce-act="draw" title="Draw your own Fib: click high then low (sell) or low then high (buy)">✏️ Draw Fib</button>${S.drawn[chartKey()] ? '<button data-ce-act="clear" title="Back to the auto Fib on this chart">✕ Clear drawn Fib</button>' : ''}<button data-ce-act="tf3" title="The 3-minute XAU/USD 1H video: swing length 3, stop buffer 0.2 ATR">3-minute variant</button><button data-ce-act="reset">Reset</button></div>` +
       '<div class="ce-note">APA (confirmation entry): trend from swings → Fib of the last leg (sell only in the premium 0.5–1, buy only in the discount 0–0.5) → a VALID order block in that zone (an FVG, a break of structure and an engulfing candle) → enter when price comes back to the OB. Stop beyond the OB, target Fib 0. Plus the APA book: areas of liquidity (types 1–3; consumed once price trades through 50 %), liquidity engineering (level → thrust → back inside → CHoCH; stop beyond the FMD) and timeframe coordination (only when the higher timeframe agrees). Closed candles only; nothing is traded.</div>' +
+      perfPanelSettingsHtml('conf-entry') +
       FORM.map(([grp, fs]) => `<details class="ce-grp"${grp === 'Structure' || grp === 'APA entry modules' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
@@ -810,6 +822,7 @@ export function mountConfEntry(ctx: { app: OrderflowApp; chart: ChartView }): vo
     });
     group.querySelector('#ceSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'conf-entry' } })));
   }
+  registerPerfPanel('conf-entry', { label: 'APA', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('conf-entry', {
     label: 'APA (incl. LE / FMD)',
     isOn: () => S.enabled,

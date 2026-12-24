@@ -29,7 +29,7 @@ import { MSNR_NAMES, MSNR_TYPES, type MsnrType } from '../indicators/msnr';
 import { runSweepsIfvgMsnr } from '../indicators/sweepsIfvgMsnr';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 /** Closed sweep → IFVG trades (TP, SL or timeout) for the performance panel. */
@@ -343,7 +343,7 @@ export function mountSweepsIfvg(ctx: { app: OrderflowApp; chart: ChartView }): v
     }
 
     // Trades as position boxes.
-    if (S.showTrades) {
+    if (S.showTrades && !dirFlipped('sweeps-ifvg')) {
       for (const s of r.signals.slice(-20)) {
         if (s.status === 'skipped') continue;
         const bear = s.dir === -1;
@@ -379,6 +379,7 @@ export function mountSweepsIfvg(ctx: { app: OrderflowApp; chart: ChartView }): v
     g.restore();
     const st = r.stats;
     drawPerfPanel(g, tr, 'sweeps-ifvg', 'SWEEPS + IFVG', perfStats(sweepsIfvgPerfTrades(r.signals)), {
+      dir: { bars: app.fp?.bars, t: t, trades: () => r.signals.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.stop, x.target, x.iExit, x.status === 'timeout')) },
       visible: () => S.on,
       empty: 'No closed sweep → IFVG trades yet',
       extra: [

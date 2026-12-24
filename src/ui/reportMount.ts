@@ -34,6 +34,8 @@ import { advise } from '../report/advice';
 import { docx, DocTable, pptx, ReportDoc, reportHtml, Sheet, xlsx } from '../report/export';
 import { AGREE_RULES, AgreeRule, COMBINE_MODES, CombineMode, COMBO_ID, combineTrades } from '../report/combine';
 import { BtTrade, DrawTone, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, simulate, SimOpts, SimTrade, Sizing } from '../report/metrics';
+import { flipReportTrades } from '../report/flipDir';
+import { DIRECTION_LABEL, isTradeDirection, TRADE_DIRECTIONS, type TradeDirection } from '../indicators/tradeDir';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
 import { apMethodLab, ApLab, AP_METHODS, AP_RULES, ApPool, apPoolSteps, ApRank, ApRuleCompare, apSimulate, AutoPilot, candidateTrades, compareApRules, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
 
@@ -79,6 +81,8 @@ export interface ReportSettings {
   beLock: number;
   trAt: number;
   trDist: number;
+  /** Take the strategies' trades as they are, or the other side of them (src/report/flipDir.ts). Never auto-trade. */
+  direction: TradeDirection;
 }
 /** The Report's stop rule. */
 export function stopRuleOf(s: Pick<ReportSettings, 'stopMode' | 'beAt' | 'beLock' | 'trAt' | 'trDist'>): StopRule {
@@ -114,6 +118,7 @@ const DEF: ReportSettings = {
   beLock: 0,
   trAt: 1,
   trDist: 1,
+  direction: 'with',
 };
 /** Feeds without a market list or long public history (replays, synthetic, spreads, bridges). */
 const NOT_FEEDS = new Set(['synthetic', 'csv', 'venue-file', 'multi', 'multi-open', 'spread', 'mt5', 'atas', 'ib', 'rithmic', 'ninjatrader', 'tradingview']);
@@ -484,6 +489,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   <label class="rp-in">Timeframe <select id="rpTf"><option value="0">Each strategy's own</option>${tfOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
 </div><div class="rcap">Strategy</div></div>
 <div class="rgroup"><div class="rcol">
+  <label class="rp-in" title="With: the strategies' own trades. Opposite: the other side, same stop distance and reward : risk. Mirror: the other side with the stop at the old target and the target at the old stop. Press Run after changing it. Auto-trade always trades With.">Direction <select id="rpDir">${TRADE_DIRECTIONS.map((d) => `<option value="${d}">${DIRECTION_LABEL[d]}</option>`).join('')}</select></label>
   <label class="rp-in" title="Manage the stop after entry, candle by candle">Stop <select id="rpStopMode"><option value="own">Strategy's own</option><option value="be">Breakeven</option><option value="trail">Trailing</option><option value="both">Breakeven + trailing</option></select></label>
   <div style="display:flex;gap:6px;align-items:center" id="rpBeRow"><label class="rp-in" title="Move the stop to the entry once the trade is this many R in profit">BE at + <input type="number" id="rpBeAt" min="0.1" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Where the breakeven stop goes: 0 = the entry; 0.1 = lock in +0.1R (covers costs)">lock <input type="number" id="rpBeLock" min="-0.9" max="5" step="0.05" style="width:48px">R</label></div>
   <div style="display:flex;gap:6px;align-items:center" id="rpTrRow"><label class="rp-in" title="Start trailing once the trade is this many R in profit (0 = from the entry)">Trail from + <input type="number" id="rpTrAt" min="0" max="20" step="0.1" style="width:48px">R</label><label class="rp-in" title="Keep the stop this many R behind the best price since the entry">by <input type="number" id="rpTrDist" min="0.1" max="20" step="0.1" style="width:48px">R</label></div>
@@ -520,6 +526,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     $<HTMLInputElement>('rpFrom').value = dayStr(a);
     $<HTMLInputElement>('rpTo').value = dayStr(b - 1);
     $<HTMLInputElement>('rpFrom').max = $<HTMLInputElement>('rpTo').max = dayStr(Date.now());
+    $<HTMLSelectElement>('rpDir').value = S.direction;
     $<HTMLSelectElement>('rpStopMode').value = S.stopMode;
     $<HTMLInputElement>('rpBeAt').value = String(S.beAt);
     $<HTMLInputElement>('rpBeLock').value = String(S.beLock);
@@ -732,6 +739,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     else if (id === 'rpCost' && n >= 0) S.cost = n;
     else if (id === 'rpMax' && n >= 0) S.maxOpen = Math.floor(n);
     else if (id === 'rpStopMode') S.stopMode = (['own', 'be', 'trail', 'both'] as const).find((m) => m === v) ?? 'own';
+    else if (id === 'rpDir') S.direction = isTradeDirection(v) ? v : 'with';
     else if (id === 'rpBeAt' && n > 0) S.beAt = n;
     else if (id === 'rpBeLock' && n > -1 && n < S.beAt) S.beLock = n;
     else if (id === 'rpTrAt' && n >= 0) S.trAt = n;
@@ -739,7 +747,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     else return;
     // A stop rule this run did not replay needs a new Run (the grid and the run's own rule are ready at once).
     const stopNew = id.startsWith('rpStop') || id.startsWith('rpBe') || id.startsWith('rpTr') ? !!run && !(run.stopKeys ?? []).concat('').includes(stopKey(stopRuleOf(S))) : false;
-    changed(stopNew || ['rpMarkets', 'rpList', 'rpGroup', 'rpTf', 'rpPrimary'].includes(id));
+    changed(stopNew || ['rpMarkets', 'rpList', 'rpGroup', 'rpTf', 'rpPrimary', 'rpDir'].includes(id));
   });
   /** Data / strategy changes mark the report stale (Run); account and period changes inside the data redraw now. */
   const changed = (needsRun: boolean) => {
@@ -843,6 +851,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     let lastDraw = 0;
     // Breakeven / trailing rules replayed on every market's candles: the Optimizer's grid + the Report's own rule.
     const stopRules = [...STOP_GRID, stopRuleOf(S)];
+    // The Optimizer's picks can be sent to auto-trade, which trades the strategies' own side: it never searches flipped trades.
+    const direction: TradeDirection = isOpt ? 'with' : S.direction;
+    if (direction !== 'with') R.notes.push(`Direction ${DIRECTION_LABEL[direction]}: every trade is the other side of the strategy's. Auto-trade still trades the strategies' own side.`);
     R.stopKeys = [...new Set(stopRules.map(stopKey).filter(Boolean))];
     const worker = async () => {
       while (!signal.aborted && next < tasks.length) {
@@ -869,6 +880,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
                 // What the chart tool also uses: real higher-timeframe history, the calendar, the symbol's tick size.
                 const ctx = await strategyCtx(st, k.kind, k.info.symbol, k.tf, from - warm, to, signal, k.info.pip);
                 all = st.run(rb.bars, k.info.symbol, venue, k.tf, ctx);
+                if (direction !== 'with' && !st.secondaryOnly) all = flipReportTrades(all, rb.bars, direction);
               } catch (e) {
                 // One engine failing must not lose the market's other strategies.
                 const msg = `${st.name} failed on ${k.info.symbol}: ${String((e as Error).message ?? e).slice(0, 60)}`;

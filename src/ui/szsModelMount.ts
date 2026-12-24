@@ -18,7 +18,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { onSettingsChanged } from './settingsBus';
 
@@ -176,6 +176,7 @@ export function mountSzsModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
     drawChecker(g, tr, c.res);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open');
     drawPerfPanel(g, tr, 'szs-model', 'SZS MODEL', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.status === 'be' ? undefined : t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.setups.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.stop0, x.target, x.iExit, x.status === 'flat')) },
       visible: () => S.on,
       empty: 'No closed SZS trade on this history',
       extra: [['CLAIMED', SZS_CLAIM]],
@@ -314,6 +315,7 @@ export function mountSzsModel(ctx: { app: OrderflowApp; chart: ChartView }): voi
         pill(xr, yLab, `${s.dir === 1 ? '▲' : '▼'} ${s.window} breakout · waiting for the dip + break`, S.rangeColor);
         continue;
       }
+      if (dirFlipped('szs-model')) continue;
       // Trade: risk / reward boxes.
       const xf = xOf(s.iFill) - half;
       const yE = tr.pToY(s.entry);

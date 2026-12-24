@@ -18,6 +18,8 @@ import { DEFAULT_PF, PfBar, PfParams, PfResult, runPressureFlip } from '../indic
 import { Notifier } from '../setups/notify';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.pressureFlip.v1';
@@ -128,7 +130,7 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
         notifier.custom({
           type: 'triggered',
           title: `${t.dir === 1 ? 'BULLISH' : 'BEARISH'} FLIP · ${sym}`,
-          text: `Score ${t.score.toFixed(1)} · entry ${fmt(t.entry)} · risk ${fmt(t.sl)} · target ${fmt(t.tp)} (${t.rr}R)${t.auto ? ' · auto best' : ''}`,
+          text: `Score ${t.score.toFixed(1)} · entry ${fmt(t.entry)} · risk ${fmt(t.sl)} · target ${fmt(t.tp)} (${t.rr}R)${t.auto ? ' · auto best' : ''}${dirSuffix(dirOf('pressure-flip'), { dir: t.dir, entry: t.entry, stop: t.sl, target: t.tp })}`,
           tag: `pflip-${t.dir}`,
           ts: t.t,
           source: 'TradeMax Pressure flip',
@@ -205,7 +207,7 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
     }
 
     const shown = R.trades.slice(-Math.max(1, settings.maxPlans));
-    if (settings.boxes)
+    if (settings.boxes && !dirFlipped('pressure-flip'))
       for (const t of shown) {
         const sb = bars[t.i];
         if (!sb) continue;
@@ -302,6 +304,10 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
       });
     }
     g.restore();
+    drawPerfPanel(g, tr, 'pressure-flip', 'PRESSURE FLIP', perfOf(R, () => R.trades.filter((x) => x.result !== 'open').map((x) => ({ dir: x.dir, r: x.result === 'win' ? x.rr : -1 }))), {
+      dir: { bars: app.fp?.bars, t: bars, trades: () => R.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.sl, x.tp, x.exitI)) },
+      visible: () => settings.enabled,
+    });
   };
 
   // ── Ribbon item: its own "Reversal engines" group in the Indicators pane (collapsed into a dropdown later) ──
@@ -327,6 +333,7 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
   };
   tog.addEventListener('click', () => setEnabled(!settings.enabled));
   paint();
+  registerPerfPanel('pressure-flip', { label: 'Candle Pressure Flip', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('pressure-flip', { label: NAME, isOn: () => settings.enabled, off: () => setEnabled(false) });
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
   const group = document.createElement('div');
@@ -378,7 +385,9 @@ export function mountPressureFlip(ctx: { app: OrderflowApp; chart: ChartView }):
     const p = document.createElement('p');
     p.style.fontSize = '11px';
     p.textContent = HELP;
-    el.append(h, p);
+    const dirRow = document.createElement('div');
+    dirRow.innerHTML = perfPanelSettingsHtml('pressure-flip');
+    el.append(h, p, dirRow);
     for (const [k, label, kind] of rows) {
       const l = document.createElement('label');
       l.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin:3px 0;font-size:12px';

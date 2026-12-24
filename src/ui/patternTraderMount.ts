@@ -11,6 +11,7 @@
 import type { OrderflowApp } from '../app';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { ALL_CANDLES, CANDLE_LABEL, type CandleName } from '../indicators/candlePatterns';
 import { ALL_PATTERNS, DEFAULT_PT, PATTERN_LABEL, patternTrader, type PatternName, type PTParams, type PTResult } from '../indicators/patternTrader';
 
@@ -95,7 +96,7 @@ export function mountPatternTrader(ctx: { app: OrderflowApp; chart: ChartView })
       const xa = X(t.i);
       const xb = t.outcome === 'open' ? tr.plotRight : X(t.exitAt);
       const w = Math.max(4, xb - xa);
-      if (s.boxes) {
+      if (s.boxes && !dirFlipped('pattern-trader')) {
         g.fillStyle = 'rgba(38,166,154,0.18)';
         g.fillRect(xa, Math.min(Y(t.entry), Y(t.target)), w, Math.abs(Y(t.target) - Y(t.entry)));
         g.fillStyle = 'rgba(239,83,80,0.18)';
@@ -127,7 +128,7 @@ export function mountPatternTrader(ctx: { app: OrderflowApp; chart: ChartView })
         g.textBaseline = t.side === 1 ? 'top' : 'bottom';
         g.fillText(`${t.side === 1 ? 'BUY' : 'SELL'} · ${CANDLE_LABEL[t.candle][t.side === 1 ? 0 : 1]}`, xa, t.side === 1 ? y + 6 : y - 6);
       }
-      if (t.outcome === 'win' || t.outcome === 'loss') {
+      if ((t.outcome === 'win' || t.outcome === 'loss') && !dirFlipped('pattern-trader')) {
         g.fillStyle = t.outcome === 'win' ? '#00e676' : '#ff5252';
         g.font = 'bold 12px Inter, system-ui, sans-serif';
         g.textAlign = 'center';
@@ -140,7 +141,7 @@ export function mountPatternTrader(ctx: { app: OrderflowApp; chart: ChartView })
     }
     // Open trade levels.
     const open = r.trades.find((t) => t.outcome === 'open');
-    if (s.openLevels && open) {
+    if (s.openLevels && open && !dirFlipped('pattern-trader')) {
       for (const [p, c, t] of [
         [open.entry, 'rgba(255,255,255,0.85)', 'Entry'],
         [open.stop, '#ff5252', 'SL'],
@@ -160,6 +161,10 @@ export function mountPatternTrader(ctx: { app: OrderflowApp; chart: ChartView })
       }
     }
     g.restore();
+    drawPerfPanel(g, tr, 'pattern-trader', 'PATTERN TRADER', perfOf(r, () => r.trades.filter((x) => x.outcome !== 'open').map((x) => ({ dir: x.side, r: x.r }))), {
+      dir: { bars: series, t: series, trades: () => r.trades.map((x) => dirTrade(x.side, x.i, x.entry, x.stop, x.target, x.outcome === 'open' ? undefined : x.exitAt, x.outcome === 'expired')) },
+      visible: () => s.on,
+    });
   };
 
   // ── Settings window ──
@@ -218,7 +223,7 @@ ${num('horizon', 'Bars allowed to reach the target', 5, 10, 'Then the trade coun
 <p style="margin:8px 0 2px"><b>Show</b></p>
 ${opt('outlines', 'Pattern outlines', [['traded', 'Traded only'], ['all', 'All detected'], ['off', 'Off']])}
 ${ck('boxes', 'Position boxes (target / stop)')}${ck('labels', 'Labels')}${ck('openLevels', 'Entry / SL / TP of the open trade')}
-</div>`;
+${perfPanelSettingsHtml('pattern-trader')}</div>`;
   };
   const render = () => {
     for (const b of bodies) if (!b.contains(b.ownerDocument.activeElement)) b.innerHTML = html();
@@ -288,6 +293,7 @@ ${ck('boxes', 'Position boxes (target / stop)')}${ck('labels', 'Labels')}${ck('o
     btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'pattern-trader' } })));
     col.append(lab, btn);
   }
+  registerPerfPanel('pattern-trader', { label: 'Pattern Trader', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('pattern-trader', {
     label: 'Pattern Trader',
     isOn: () => s.on,

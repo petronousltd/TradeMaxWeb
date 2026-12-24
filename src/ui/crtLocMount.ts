@@ -19,7 +19,7 @@ import { perfStats } from '../indicators/perfStats';
 import { sniperPipFor } from '../indicators/sniperDemand';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { tfShort } from './poiCisdMount';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
@@ -484,7 +484,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
         if (X.shift) hline(g, xI(X.shift.i) - 8 * step, xI(X.shift.i) + half, tr.pToY(X.shift.level), rgba(col, 0.9 * fade), [2, 2]);
       }
       // Trades: position boxes (red risk, teal reward) and "Close 50% at 1:1".
-      if (S.showTrades)
+      if (S.showTrades && !dirFlipped('crt-loc'))
         for (const T of X.trades) {
           if (T.status === 'skipped') continue;
           const a = xI(T.iFill ?? T.iArm) - half;
@@ -548,6 +548,7 @@ export function mountCrtLoc(ctx: { app: OrderflowApp; chart: ChartView }): void 
     }
     const st = r.stats;
     drawPerfPanel(g, tr, 'crt-loc', 'CRT·Loc', perfStats(r.trades.filter((T) => T.status === 'closed' && T.r !== undefined).map((T) => ({ dir: T.dir, r: T.r }))), {
+      dir: { bars: app.fp?.bars, t: c.t, trades: () => r.trades.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.sl, x.tp, x.iExit, x.how === 'timeout')) },
       visible: () => S.on,
       empty: 'No closed CRT·Loc trades yet',
       extra: [['SETUPS · FILTERED · INVALID', `${st.setups} · ${st.rejected} · ${st.invalid}`]],

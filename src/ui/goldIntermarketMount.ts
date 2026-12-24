@@ -16,7 +16,7 @@ import { perfStats } from '../indicators/perfStats';
 import { signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.goldIntermarket.v1';
@@ -216,6 +216,7 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
     if (!c) return drawStatus(g, tr);
     draw(g, tr, c);
     drawPerfPanel(g, tr, 'gold-im', 'GOLD XAG·DXY', perfStats(c.res.trades.filter((t) => t.outcome !== 'open').map((t) => ({ dir: t.dir, r: t.r, win: t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.entryI, x.entry, x.stop, x.target, x.exitI, x.outcome === 'time')) },
       visible: () => S.on,
       empty: 'No closed trade on this history',
       extra: [
@@ -270,6 +271,7 @@ export function mountGoldIntermarket(ctx: { app: OrderflowApp; chart: ChartView 
         if (t.dir === 1) (g.moveTo(x0, y + 2), g.lineTo(x0 - 5, y + 10), g.lineTo(x0 + 5, y + 10));
         else (g.moveTo(x0, y - 2), g.lineTo(x0 - 5, y - 10), g.lineTo(x0 + 5, y - 10));
         g.fill();
+        if (dirFlipped('gold-im')) continue;
         if (t.outcome === 'open') {
           g.setLineDash([4, 3]);
           for (const [p, cl, lb] of [

@@ -13,7 +13,7 @@ import { FootprintBar, Trade } from '../core/types';
 import type { ChartTransform } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, type DirSource, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { LP } from './labelBoard';
 import { openSideTab } from './ribbon';
 import { DETECTORS } from '../setups/registry';
@@ -413,6 +413,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     if (autoChart && !tr.priceBased) {
       const done = [...engine.tracked.values()].filter((t) => t.key === liveKey && engine.enabled.has(t.detector) && (t.state === 'won' || t.state === 'lost' || t.state === 'closed') && t.resultR !== undefined);
       drawPerfPanel(g, tr, 'setupLines', 'SETUP MONITOR', perfStats(done.map((t) => ({ dir: t.signal.dir === 'long' ? 1 : -1, r: t.resultR, win: t.state === 'won' ? true : t.state === 'lost' ? false : undefined }))), {
+        dir: setupDir(),
         visible: () => autoChart,
         empty: 'No resolved setups on this chart yet',
       });
@@ -449,6 +450,18 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
       }
     }
     if (drew) g.restore();
+  };
+  /** The filled setups on this chart, for the Trade direction row (times instead of bar numbers). */
+  const setupDir = (): DirSource => {
+    const t: number[] = [];
+    const list = [...engine.tracked.values()].filter((x) => x.key === liveKey && engine.enabled.has(x.detector) && x.filled && x.filledAt !== undefined);
+    const trades = list.map((x) => {
+      const s = x.signal;
+      const i = t.push(x.filledAt!) - 1;
+      const exitI = x.closedAt !== undefined ? t.push(x.closedAt) - 1 : undefined;
+      return { dir: (s.dir === 'long' ? 1 : -1) as 1 | -1, i, entry: x.fillPrice ?? s.entry.price, stop: s.stop, target: s.targets[s.targets.length - 1], exitI };
+    });
+    return { bars: app.fp?.bars, t, trades: () => trades };
   };
   const drawLines = (g: CanvasRenderingContext2D, tr: ChartTransform) => {
     const ids = chartIds();
@@ -517,6 +530,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
         g.fillStyle = s.dir === 'long' ? 'rgba(76,175,80,0.12)' : 'rgba(211,47,47,0.12)';
         g.fillRect(x0, Math.min(ya, yb), x1 - x0, Math.abs(yb - ya));
       }
+      if (dirFlipped('setupLines')) continue;
       // Risk / reward shading.
       const ye = tr.pToY(t.fillPrice ?? s.entry.price);
       g.fillStyle = 'rgba(211,47,47,0.08)';

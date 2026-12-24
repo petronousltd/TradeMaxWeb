@@ -24,6 +24,8 @@ import { runSevenPatterns, SP_NAMES, SP_PATTERNS, SP_SHORT, SpPattern, SpResult 
 import { bsActiveZones, BsResult, runBsTrading, BS_TYPE_NAMES } from '../indicators/bsTrading';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { type DirSource, dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
 
@@ -65,6 +67,13 @@ const UI_DEFAULTS: BpUi = {
   alerts: true,
 };
 
+/** Each book tool has its own performance panel and trade direction. */
+const BP_PANELS = [
+  ['bp-seven', '7 Patterns', 'Bottom Right'],
+  ['bp-harm', 'Harmonics', 'Middle Right'],
+  ['bp-g24', 'GUNNER24', 'Top Right'],
+  ['bp-bs', 'BS Trading', 'Bottom Center'],
+] as const;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const rgba = (hex: string, a: number) => {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
@@ -156,13 +165,13 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     const sym = app.feed?.symbol ?? '';
     for (const s of cs.sp?.signals ?? [])
       if (s.i === li && s.confluence >= S.spMinConf)
-        app.pushEvent({ ts: Date.now(), level: 'signal', text: `7 Patterns · ${SP_NAMES[s.pat]} ${s.dir === 1 ? 'LONG' : 'SHORT'} · ${sym} · ${s.order === 'stop' ? `stop entry ${f2(s.entry)}` : 'at the next open'} · stop ${f2(s.stop)}${s.confluence > 1 ? ` · confluence ×${s.confluence}` : ''}` });
+        app.pushEvent({ ts: Date.now(), level: 'signal', text: `7 Patterns · ${SP_NAMES[s.pat]} ${s.dir === 1 ? 'LONG' : 'SHORT'} · ${sym} · ${s.order === 'stop' ? `stop entry ${f2(s.entry)}` : 'at the next open'} · stop ${f2(s.stop)}${s.confluence > 1 ? ` · confluence ×${s.confluence}` : ''}${dirSuffix(dirOf('bp-seven'), { dir: s.dir, entry: s.entry, stop: s.stop, target: s.t2 })}` });
     for (const h of cs.hb?.signals ?? [])
-      if (h.entryI === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `Harmonics · ${h.dir === 1 ? 'bullish' : 'bearish'} ${HB_NAMES[h.pat]} · ${sym} · entry ${f2(h.entry!)} · stop ${f2(h.stop!)} · T1 ${f2(h.t1!)} · T2 ${f2(h.t2!)} · score ${h.score}` });
+      if (h.entryI === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `Harmonics · ${h.dir === 1 ? 'bullish' : 'bearish'} ${HB_NAMES[h.pat]} · ${sym} · entry ${f2(h.entry!)} · stop ${f2(h.stop!)} · T1 ${f2(h.t1!)} · T2 ${f2(h.t2!)} · score ${h.score}${dirSuffix(dirOf('bp-harm'), { dir: h.dir, entry: h.entry!, stop: h.stop!, target: h.t2 })}` });
     const g = cs.g;
-    for (const s of g?.signals ?? []) if (s.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `GUNNER24 · ${s.dir === 1 ? 'LONG' : 'SHORT'} · ${sym} · ${s.text} · entry ${f2(s.entry)} · stop ${f2(s.stop)} · target ${f2(s.target)}` });
+    for (const s of g?.signals ?? []) if (s.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `GUNNER24 · ${s.dir === 1 ? 'LONG' : 'SHORT'} · ${sym} · ${s.text} · entry ${f2(s.entry)} · stop ${f2(s.stop)} · target ${f2(s.target)}${dirSuffix(dirOf('bp-g24'), { dir: s.dir, entry: s.entry, stop: s.stop, target: s.target })}` });
     for (const t of cs.bs?.trades ?? [])
-      if (t.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `BS Trading · ${t.side === 1 ? 'BUY at demand' : 'SELL at supply'} · ${sym} · ${t.mode === 'limit' ? 'limit' : 'confirmation'} entry ${f2(t.entry)} · stop ${f2(t.stop)} · T1 ${f2(t.t1)} · score ${t.score}/10` });
+      if (t.i === li) app.pushEvent({ ts: Date.now(), level: 'signal', text: `BS Trading · ${t.side === 1 ? 'BUY at demand' : 'SELL at supply'} · ${sym} · ${t.mode === 'limit' ? 'limit' : 'confirmation'} entry ${f2(t.entry)} · stop ${f2(t.stop)} · T1 ${f2(t.t1)} · score ${t.score}/10${dirSuffix(dirOf('bp-bs'), { dir: t.side, entry: t.entry, stop: t.stop, target: t.withTrend ? t.t2 : t.t1 })}` });
     const gk = g?.setup ? `${g.setup.dir}|${g.setup.oi}` : '';
     if (S.g24 && g?.setup && gk !== lastG24 && lastG24) app.pushEvent({ ts: Date.now(), level: 'info', text: `GUNNER24 · new ${g.setup.dir === 1 ? 'Up' : 'Down'} setup on ${sym} (impulse ${g.setup.nFib} candles)` });
     lastG24 = gk;
@@ -224,7 +233,8 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       g.setLineDash([]);
     };
     /** Entry / stop / targets box from x0 to x1. */
-    const tradeBox = (x0: number, x1: number, dir: number, entry: number, stop: number, tg: Array<[number, string]>, result: string, resCol: string) => {
+    const tradeBox = (id: string, x0: number, x1: number, dir: number, entry: number, stop: number, tg: Array<[number, string]>, result: string, resCol: string) => {
+      if (dirFlipped(id)) return;
       const w = Math.max(8, Math.min(xR, x1) - x0);
       const yE = yOf(entry), yS = yOf(stop);
       const yT = yOf(tg[tg.length - 1][0]);
@@ -316,7 +326,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       const last = gr.signals[gr.signals.length - 1];
       if (last && (!last.outcome || last.outcome.exitI >= li - 1)) {
         const [rt, rc] = resTxt(last.outcome, true, last.entry, last.dir, last.stop);
-        tradeBox(xT(last.i + 1), last.outcome ? xT(last.outcome.exitI + 1) : xR, last.dir, last.entry, last.stop, [[last.target, 'Target']], rt, rc);
+        tradeBox('bp-g24', xT(last.i + 1), last.outcome ? xT(last.outcome.exitI + 1) : xR, last.dir, last.entry, last.stop, [[last.target, 'Target']], rt, rc);
       }
       if (S.cards) {
         const now = gr.now;
@@ -369,7 +379,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
         tag(`${h.dir === 1 ? 'Bullish' : 'Bearish'} ${HB_NAMES[h.pat]}${h.perfect ? ' ★' : ''} · ${h.state === 'forming' ? 'PRZ ahead' : 'PRZ'} ${fmt(h.prz[0])}–${fmt(h.prz[1])} · ${h.score}`, x0 + 2, h.dir === 1 ? Math.max(y0, y1) + 10 : Math.min(y0, y1) - 10, col);
         if (h.entryI !== undefined && h.entry !== undefined && h.stop !== undefined) {
           const [rt, rc] = resTxt(h.outcome, true, h.entry, h.dir, h.stop);
-          tradeBox(xT(h.entryI + 1), h.outcome ? xT(h.outcome.exitI + 1) : xR, h.dir, h.entry, h.stop, [[h.t1!, 'T1 .382 AD'], [h.t2!, 'T2 .618 AD']], rt, rc);
+          tradeBox('bp-harm', xT(h.entryI + 1), h.outcome ? xT(h.outcome.exitI + 1) : xR, h.dir, h.entry, h.stop, [[h.t1!, 'T1 .382 AD'], [h.t2!, 'T2 .618 AD']], rt, rc);
         }
       }
       if (S.cards) {
@@ -404,7 +414,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       const tr = bsr.trades[bsr.trades.length - 1];
       if (tr && bars[Math.min(li, tr.outcome?.exitI ?? li)].t >= firstT) {
         const [rt, rc] = resTxt(tr.outcome, true, tr.entry, tr.side, tr.stop);
-        tradeBox(xT(tr.i + 1), tr.outcome ? xT(tr.outcome.exitI + 1) : xR, tr.side, tr.entry, tr.stop, [[tr.t1, 'T1 zone'], ...(tr.withTrend ? ([[tr.t2, 'T2 zone']] as Array<[number, string]>) : [])], rt, rc);
+        tradeBox('bp-bs', xT(tr.i + 1), tr.outcome ? xT(tr.outcome.exitI + 1) : xR, tr.side, tr.entry, tr.stop, [[tr.t1, 'T1 zone'], ...(tr.withTrend ? ([[tr.t2, 'T2 zone']] as Array<[number, string]>) : [])], rt, rc);
       }
       if (S.cards) {
         const c = bars[li].c;
@@ -454,7 +464,7 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       for (const s of sp.signals.filter((x) => !x.cancelled && x.confluence >= S.spMinConf).slice(-Math.max(1, S.spBoxes))) {
         if (bars[Math.min(li, s.outcome?.exitI ?? li)].t < firstT) continue;
         const [rt, rc] = resTxt(s.outcome, s.fillI !== undefined, s.entry, s.dir, s.stop);
-        tradeBox(xT(s.fillI ?? s.i + 1), s.outcome ? xT(s.outcome.exitI + 1) : xR, s.dir, s.entry, s.stop, [[s.t1, '1R'], [s.t2, '2R']], rt, rc);
+        tradeBox('bp-seven', xT(s.fillI ?? s.i + 1), s.outcome ? xT(s.outcome.exitI + 1) : xR, s.dir, s.entry, s.stop, [[s.t1, '1R'], [s.t2, '2R']], rt, rc);
       }
       if (S.cards) {
         const done = sp.signals.filter((s) => s.outcome);
@@ -545,7 +555,8 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
       '<div class="bp-note">The GUNNER24 square takes the chart scale when the setup is first drawn and keeps it (zooming does not move the squares). Turn GUNNER24 off and on to re-measure.</div>' +
       `<div class="bp-h">All</div>${chk('cards', 'Status cards (bottom left)', S.cards)}${chk('alerts', 'Alerts to the Signals & Trades log', S.alerts)}` +
       '</div>';
-    for (const b of bodies) b.innerHTML = html;
+    const dirs = BP_PANELS.map(([id, label]) => `<div class="bp-h">${esc(label)}: performance and direction</div>${perfPanelSettingsHtml(id)}`).join('');
+    for (const b of bodies) b.innerHTML = html + dirs;
   };
   const changed = () => {
     save();
@@ -639,6 +650,39 @@ export function mountBookPatterns(ctx: { app: OrderflowApp; chart: ChartView }):
     bH?.classList.toggle('bp-on', S.harm);
     bG?.classList.toggle('bp-on', S.g24);
   }
+  for (const [id, label, defPos] of BP_PANELS) registerPerfPanel(id, { label, defPos, redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    // The overlay above has just brought the cache up to date.
+    if ((!S.seven && !S.harm && !S.g24 && !S.bs) || tr.priceBased || !cache) return;
+    const { bars, sp, hb, g: gn, bs } = cache;
+    const dir = (trades: DirSource['trades']): DirSource => ({ bars: app.fp?.bars, t: bars, trades });
+    if (S.seven && sp) {
+      const list = sp.signals.filter((x) => !x.cancelled && x.confluence >= S.spMinConf);
+      drawPerfPanel(g, tr, 'bp-seven', '7 PATTERNS', perfOf(sp, () => list.filter((x) => x.outcome).map((x) => ({ dir: x.dir, r: x.outcome!.r }))), {
+        dir: dir(() => list.map((x) => dirTrade(x.dir, x.fillI, x.entry, x.stop, x.t2, x.outcome?.exitI, x.outcome?.how === 'time'))),
+        visible: () => S.seven,
+      });
+    }
+    if (S.harm && hb) {
+      const list = hb.signals.filter((x) => !x.invalidated && x.entryI !== undefined);
+      drawPerfPanel(g, tr, 'bp-harm', 'HARMONICS', perfOf(hb, () => list.filter((x) => x.outcome).map((x) => ({ dir: x.dir, r: x.outcome!.r }))), {
+        dir: dir(() => list.map((x) => dirTrade(x.dir, x.entryI, x.entry, x.stop, x.t2, x.outcome?.exitI, x.outcome?.how === 'time'))),
+        visible: () => S.harm,
+      });
+    }
+    if (S.g24 && gn)
+      drawPerfPanel(g, tr, 'bp-g24', 'GUNNER24', perfOf(gn, () => gn.signals.filter((x) => x.outcome).map((x) => ({ dir: x.dir, r: x.outcome!.r }))), {
+        dir: dir(() => gn.signals.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.outcome?.exitI, x.outcome?.how === 'time'))),
+        visible: () => S.g24,
+      });
+    if (S.bs && bs)
+      drawPerfPanel(g, tr, 'bp-bs', 'BS TRADING', perfOf(bs, () => bs.trades.filter((x) => x.outcome).map((x) => ({ dir: x.side, r: x.outcome!.r }))), {
+        dir: dir(() => bs.trades.map((x) => dirTrade(x.side, x.i, x.entry, x.stop, x.withTrend ? x.t2 : x.t1, x.outcome?.exitI, x.outcome?.how === 'time'))),
+        visible: () => S.bs,
+      });
+  };
   registerChartLayer('bookPatterns', {
     label: 'Book patterns (7 Patterns, Harmonics, GUNNER24, BS Trading)',
     isOn: () => S.seven || S.harm || S.g24 || S.bs,

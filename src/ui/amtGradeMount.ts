@@ -15,7 +15,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
 
@@ -120,6 +120,7 @@ export function mountAmtGrade(ctx: { app: OrderflowApp; chart: ChartView }): voi
       .filter(Boolean)
       .join('  ');
     drawPerfPanel(g, tr, 'amt-grade', 'AMT GRADE', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.r > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.iTrig, x.entry, x.stop, x.target, x.iExit, x.status === 'flat')) },
       visible: () => S.on,
       empty: 'No closed AMT Grade trade on this history',
       extra: byGrade ? [['BY GRADE', byGrade]] : [],
@@ -212,6 +213,7 @@ export function mountAmtGrade(ctx: { app: OrderflowApp; chart: ChartView }): voi
         pill(xt, y, `${s.grade}·skip`, '#8a93a6');
         continue;
       }
+      if (dirFlipped('amt-grade')) continue;
       const xb = xt + half;
       const xe = s.status === 'open' ? endX : xOf(iEnd) + half;
       const yE = tr.pToY(s.entry);

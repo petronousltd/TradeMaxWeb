@@ -21,6 +21,8 @@ import { EBP_DEFAULTS, ebpAlertJson, ebpClosed, ebpMcGrid, runEbpSuite, type Ebp
 import { EBP_KEY } from '../report/strategiesEbp';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { type DirSource, dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 
 const M = 60_000;
 const H = 60 * M;
@@ -161,7 +163,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
       app.pushEvent({
         ts: Date.now(),
         level: ev === 'TP' || ev === 'SL' || ev === 'NO_FILL_CANCEL' || ev === 'DOL_HIT' ? 'info' : 'signal',
-        text: `EBP Suite · ${sym} · ${s.model} ${tfName(s.tf)} · ${ev} · ${side} ${fmtP(s.entry)} SL ${fmtP(s.stop)} TP ${fmtP(s.target)} (${s.rr.toFixed(2)}R) · ${ebpAlertJson(s, ev, sym)}`,
+        text: `EBP Suite · ${sym} · ${s.model} ${tfName(s.tf)} · ${ev} · ${side} ${fmtP(s.entry)} SL ${fmtP(s.stop)} TP ${fmtP(s.target)} (${s.rr.toFixed(2)}R)${s.status === 'pending' || s.status === 'open' ? dirSuffix(dirOf('ebp-suite'), s) : ''} · ${ebpAlertJson(s, ev, sym)}`,
       });
     }
     const ch = `${r.challenge.attempts}|${r.challenge.state}`;
@@ -189,7 +191,21 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
     if (!S.on || tr.priceBased) return;
     if (tr.fmtPrice) fmtP = tr.fmtPrice;
     const r = result();
-    if (r) draw(g, tr, r);
+    if (!r) return;
+    draw(g, tr, r);
+    const own = ebpDir(r);
+    drawPerfPanel(g, tr, 'ebp-suite', 'EBP SUITE', perfOf(r, () => own.done), { dir: { bars: app.fp?.bars, t: own.t, trades: () => own.trades }, visible: () => S.on });
+  };
+  const dirCache = new WeakMap<EbpResult, { t: number[]; trades: ReturnType<DirSource['trades']>; done: Array<{ dir: 1 | -1; r: number }> }>();
+  const ebpDir = (r: EbpResult) => {
+    let o = dirCache.get(r);
+    if (!o) {
+      const t: number[] = [];
+      const filled = r.setups.filter((s) => s.tFill !== undefined && (s.status === 'open' || s.status === 'win' || s.status === 'loss' || s.status === 'timeout')).sort((a, b) => a.tFill! - b.tFill!);
+      const trades = filled.map((s) => dirTrade(s.dir, t.push(s.tFill!) - 1, s.entry, s.stop, s.target, s.tExit !== undefined ? t.push(s.tExit) - 1 : undefined, s.status === 'timeout'));
+      dirCache.set(r, (o = { t, trades, done: filled.filter((s) => s.r !== undefined).map((s) => ({ dir: s.dir, r: s.r! })) }));
+    }
+    return o;
   };
 
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, r: EbpResult) => {
@@ -284,6 +300,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
         continue;
       }
       // Position box (from the fill, or the planned limit while it waits).
+      if (dirFlipped('ebp-suite')) continue;
       const xf = s.tFill !== undefined ? X(s.tFill) : xb;
       const xe = s.tExit !== undefined ? Math.max(xf + 8, X(s.tExit) + (tr.barW ?? 6)) : xEnd;
       const yE = Y(s.entry);
@@ -412,7 +429,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
     </div>`;
   };
   const render = () => {
-    for (const b of bodies) b.innerHTML = html();
+    for (const b of bodies) b.innerHTML = html() + perfPanelSettingsHtml('ebp-suite');
   };
   const changed = () => {
     save();
@@ -503,7 +520,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
         title: '▼▲ EBP Suite — settings, Vest test & tune',
         build: (body: HTMLElement) => {
           bodies.add(body);
-          body.innerHTML = html();
+          body.innerHTML = html() + perfPanelSettingsHtml('ebp-suite');
           body.addEventListener('click', onWin);
           body.addEventListener('change', onWin);
           return () => {
@@ -536,6 +553,7 @@ export function mountEbpSuite(ctx: { app: OrderflowApp; chart: ChartView }): voi
     });
     group.querySelector('#ebsSettingsBtn')?.addEventListener('click', openSettings);
   }
+  registerPerfPanel('ebp-suite', { label: 'EBP Suite', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('ebp-suite', {
     label: 'EBP Suite',
     isOn: () => S.on,

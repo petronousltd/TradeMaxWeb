@@ -12,10 +12,20 @@
  *  - the "Show performance panel" checkbox (+ position and size) in the indicator's settings window,
  *  - × in the panel's header hides it (bring it back with the checkbox),
  *  - clicking the header title folds the panel to its header row (click again to unfold).
+ *
+ * Trade direction (With / Opposite / Mirror), per strategy: pass `dir` (the strategy's trades) to drawPerfPanel and the
+ * panel gets a "TRADE DIRECTION" row to click. While it is flipped the panel shows the flipped trades' results and draws
+ * their boxes, and the window leaves its own boxes out: `if (dirFlipped('sniper')) continue;`.
  */
-import { fmtPF, fmtR, PerfStats } from '../indicators/perfStats';
+import { fmtPF, fmtR, PerfStats, perfStats, type PerfTrade } from '../indicators/perfStats';
+import { DIRECTION_LABEL, dirVerdict, isTradeDirection, nextDirection, TRADE_DIRECTIONS, type TradeDirection } from '../indicators/tradeDir';
+import { type DirSource, drawFlipped, flipSet } from './tradeDirLayer';
+import { _resetTradeDirForTests, dirOf, storeDir } from './tradeDirStore';
 import { panelPos } from './panelDrag';
 import type { ChartTransform } from './chart';
+
+export { type DirSource, dirTrade } from './tradeDirLayer';
+export { dirFlipped, dirOf } from './tradeDirStore';
 
 export type PerfPos = 'Top Left' | 'Top Center' | 'Top Right' | 'Middle Left' | 'Middle Right' | 'Bottom Left' | 'Bottom Center' | 'Bottom Right';
 export const PERF_POS: readonly PerfPos[] = ['Top Left', 'Top Center', 'Top Right', 'Middle Left', 'Middle Right', 'Bottom Left', 'Bottom Center', 'Bottom Right'];
@@ -34,6 +44,7 @@ interface Reg {
   label: string;
   defPos: PerfPos;
   redraw: () => void;
+  noDir?: boolean;
 }
 const regs = new Map<string, Reg>();
 let prefs: Record<string, Partial<PerfPref>> | undefined;
@@ -49,9 +60,9 @@ const load = (): Record<string, Partial<PerfPref>> => {
   return prefs;
 };
 
-/** Registers an indicator's panel (label for the settings, default corner, chart redraw). */
-export function registerPerfPanel(id: string, reg: { label: string; defPos?: PerfPos; redraw: () => void }): void {
-  regs.set(id, { label: reg.label, defPos: reg.defPos ?? 'Bottom Right', redraw: reg.redraw });
+/** Registers an indicator's panel (label for the settings, default corner, chart redraw; noDir = no trade direction). */
+export function registerPerfPanel(id: string, reg: { label: string; defPos?: PerfPos; redraw: () => void; noDir?: boolean }): void {
+  regs.set(id, { label: reg.label, defPos: reg.defPos ?? 'Bottom Right', redraw: reg.redraw, noDir: reg.noDir });
   installListeners();
 }
 
@@ -85,6 +96,15 @@ export function setPerfPanelPref(id: string, patch: Partial<PerfPref>): void {
   regs.get(id)?.redraw();
 }
 
+/** Picks the trade direction of a strategy: its boxes, performance panel and alerts follow. */
+export function setTradeDirection(id: string, d: TradeDirection): void {
+  storeDir(id, d);
+  if (typeof document !== 'undefined') document.querySelectorAll<HTMLSelectElement>(`select[data-perf-dir="${id}"]`).forEach((el) => (el.value = d));
+  regs.get(id)?.redraw();
+}
+const DIR_TIP =
+  'With: the strategy\'s own trades. Opposite: the other side, same stop distance and reward : risk. Mirror: the other side with the stop at the old target and the target at the old stop. Boxes, performance panel and alerts follow; auto-trade does not.';
+
 const escA = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** The settings-window block: Show performance panel · Position · Size. Works in any window (delegated listener). */
@@ -96,6 +116,9 @@ export function perfPanelSettingsHtml(id: string): string {
     `<label title="The on-chart performance panel (win rate, net R, profit factor, drawdown, streaks). × on the panel hides it too; its title folds it."><input type="checkbox" data-perf-show="${escA(id)}"${p.show ? ' checked' : ''}> Show performance panel</label>` +
     `<label>Position <select data-perf-pos="${escA(id)}">${PERF_POS.map((v) => opt(v, p.pos)).join('')}</select></label>` +
     `<label>Size <select data-perf-size="${escA(id)}">${SIZES.map((v) => opt(v, p.size)).join('')}</select></label>` +
+    (regs.get(id)?.noDir
+      ? ''
+      : `<label title="${escA(DIR_TIP)}">Trade direction <select data-perf-dir="${escA(id)}">${TRADE_DIRECTIONS.map((v) => `<option value="${v}"${v === dirOf(id) ? ' selected' : ''}>${DIRECTION_LABEL[v]}</option>`).join('')}</select></label>`) +
     `</div>`
   );
 }
@@ -107,11 +130,13 @@ interface Hit {
   visible: () => boolean;
   close: { x0: number; y0: number; x1: number; y1: number };
   head: { x0: number; y0: number; x1: number; y1: number };
+  /** The "TRADE DIRECTION" row (strategies that give their trades). */
+  dir?: { x0: number; y0: number; x1: number; y1: number };
 }
 const hits = new Map<string, Hit>();
 let installed = false;
 const inR = (r: Hit['close'], x: number, y: number) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
-const hitAt = (ev: MouseEvent): { h: Hit; what: 'close' | 'head' } | undefined => {
+const hitAt = (ev: MouseEvent): { h: Hit; what: 'close' | 'head' | 'dir' } | undefined => {
   const tgt = ev.target as HTMLCanvasElement | null;
   if (!tgt || tgt.tagName !== 'CANVAS') return undefined;
   const rc = tgt.getBoundingClientRect();
@@ -127,6 +152,7 @@ const hitAt = (ev: MouseEvent): { h: Hit; what: 'close' | 'head' } | undefined =
     if (!vis) continue;
     if (inR(h.close, x, y)) return { h, what: 'close' };
     if (inR(h.head, x, y)) return { h, what: 'head' };
+    if (h.dir && inR(h.dir, x, y)) return { h, what: 'dir' };
   }
   return undefined;
 };
@@ -142,6 +168,7 @@ function installListeners(): void {
     ev.preventDefault();
     if (ev.type !== 'pointerdown') return; // act once (pointerdown); mousedown is only swallowed
     if (hit.what === 'close') setPerfPanelPref(hit.h.id, { show: false });
+    else if (hit.what === 'dir') setTradeDirection(hit.h.id, nextDirection(dirOf(hit.h.id)));
     else setPerfPanelPref(hit.h.id, { collapsed: !perfPanelPref(hit.h.id).collapsed });
   };
   window.addEventListener('pointerdown', onDown, true);
@@ -154,7 +181,7 @@ function installListeners(): void {
       const hit = hitAt(ev);
       if (hit) {
         tgt.style.cursor = 'pointer';
-        tgt.title = hit.what === 'close' ? 'Hide this performance panel (settings → Show performance panel brings it back)' : 'Fold / unfold the performance panel';
+        tgt.title = hit.what === 'close' ? 'Hide this performance panel (settings → Show performance panel brings it back)' : hit.what === 'dir' ? `Click to change. ${DIR_TIP}` : 'Fold / unfold the performance panel';
         (tgt as HTMLElement & { _perfCur?: boolean })._perfCur = true;
       } else if ((tgt as HTMLElement & { _perfCur?: boolean })._perfCur) {
         (tgt as HTMLElement & { _perfCur?: boolean })._perfCur = false;
@@ -174,6 +201,7 @@ function installListeners(): void {
       if (d.perfShow) setPerfPanelPref(d.perfShow, { show: (el as HTMLInputElement).checked, collapsed: false });
       else if (d.perfPos) setPerfPanelPref(d.perfPos, { pos: el.value as PerfPos });
       else if (d.perfSize) setPerfPanelPref(d.perfSize, { size: el.value as PerfSize });
+      else if (d.perfDir && isTradeDirection(el.value)) setTradeDirection(d.perfDir, el.value);
       else return;
       ev.stopPropagation(); // not an indicator setting: keep the indicator's own change handler out of it
     },
@@ -222,6 +250,8 @@ export interface PerfPanelOpts {
   extra?: Array<[string, string]>;
   /** Text when there are no closed trades yet. */
   empty?: string;
+  /** The strategy's trades: adds the With / Opposite / Mirror row. */
+  dir?: DirSource;
 }
 
 /** The standard rows: win rate, trades, R figures (when the indicator has R), streaks, long / short. */
@@ -249,6 +279,20 @@ export function perfRows(st: PerfStats): Array<[string, string, string?]> {
 /** Draws the panel (if the user has not hidden it) in its corner of the price pane. */
 export function drawPerfPanel(g: CanvasRenderingContext2D, tr: ChartTransform, id: string, title: string, st: PerfStats, opts: PerfPanelOpts): void {
   const pref = perfPanelPref(id);
+  const d = opts.dir ? dirOf(id) : 'with';
+  const cmp: Array<[string, string]> = [];
+  if (opts.dir && d !== 'with') {
+    // The boxes follow the direction even while the panel itself is hidden or folded.
+    const set = flipSet(id, opts.dir);
+    drawFlipped(g, tr, d, set[d], opts.dir.bars ?? []);
+    const closed = (k: 'opposite' | 'mirror') => set[k].filter((f) => f.how !== 'open').map((f) => ({ dir: f.dir, r: f.r }));
+    const avg = (x: PerfStats) => (x.trades && x.hasR ? fmtR(x.avgR) : '–');
+    const own = st;
+    const opp = perfStats(closed('opposite'));
+    const mir = perfStats(closed('mirror'));
+    st = d === 'opposite' ? opp : mir;
+    cmp.push(['WITH · OPP · MIRROR', `${avg(own)} · ${avg(opp)} · ${avg(mir)}`], ['PROVEN?', dirVerdict(closed(d).map((x) => x.r)).text], ['SPREAD / COSTS', 'not included']);
+  }
   if (!pref.show) {
     hits.delete(id);
     const el = g.canvas as HTMLCanvasElement;
@@ -257,14 +301,16 @@ export function drawPerfPanel(g: CanvasRenderingContext2D, tr: ChartTransform, i
   }
   const px = fontPx(pref.size);
   const head: Cell[] = [
-    { t: `${pref.collapsed ? '▸' : '▾'} ${title}`, c: C.accent, b: true },
+    { t: `${pref.collapsed ? '▸' : '▾'} ${title}${d === 'with' ? '' : ` ⇄ ${DIRECTION_LABEL[d].toUpperCase()}`}`, c: C.accent, b: true },
     { t: 'PERFORMANCE   ×', c: C.muted, right: true },
   ];
   const rows: Cell[][] = [head];
+  const dirRow = !!opts.dir && !pref.collapsed;
+  if (dirRow) rows.push([{ t: 'TRADE DIRECTION', c: C.muted }, { t: `⇄ ${DIRECTION_LABEL[d]}`, c: d === 'with' ? C.text : '#ffb74d', b: true, right: true }]);
   if (!pref.collapsed) {
     if (!st.trades) rows.push([{ t: opts.empty ?? 'No closed trades yet', c: C.muted }, { t: '', c: C.muted }]);
     else for (const [k, v, col] of perfRows(st)) rows.push([{ t: k, c: C.muted }, { t: v, c: col ?? C.text, right: true, big: k === 'WIN RATE' || k === 'NET R' }]);
-    for (const [k, v] of opts.extra ?? []) rows.push([{ t: k, c: C.muted }, { t: v, c: C.text, right: true }]);
+    for (const [k, v] of [...cmp, ...(opts.extra ?? [])]) rows.push([{ t: k, c: C.muted }, { t: v, c: C.text, right: true }]);
   }
   g.save();
   const fontOf = (c: Cell) => `${c.b ? '700 ' : ''}${c.big ? px + 2 : px}px ui-monospace, Consolas, monospace`;
@@ -288,10 +334,11 @@ export function drawPerfPanel(g: CanvasRenderingContext2D, tr: ChartTransform, i
   const defLeft = pos.endsWith('Left') ? pad + shift : pos.endsWith('Right') ? xR - W - pad - shift : (xR - W) / 2 + shift;
   // Top corners start under the chart's symbol / OHLC legend line so the header stays clickable.
   const defTop = pos.startsWith('Top') ? top + 26 : pos.startsWith('Bottom') ? tr.priceBottom - H - pad : (top + tr.priceBottom - H) / 2;
-  // Dragged by the body only: the header keeps its own clicks (fold / ×).
-  const at = panelPos(`perfPanel:${id}`, defLeft, defTop + rowH, W, H - rowH);
+  // Dragged by the body only: the header (fold / ×) and the direction row keep their own clicks.
+  const fixed = rowH * (dirRow ? 2 : 1) + (dirRow ? 3 : 0);
+  const at = panelPos(`perfPanel:${id}`, defLeft, defTop + fixed, W, H - fixed);
   const left = at.x;
-  const topY = Math.max(0, at.y - rowH);
+  const topY = Math.max(0, at.y - fixed);
   g.fillStyle = C.panel;
   g.fillRect(left, topY, W, H);
   g.fillStyle = C.head;
@@ -324,15 +371,25 @@ export function drawPerfPanel(g: CanvasRenderingContext2D, tr: ChartTransform, i
     visible: opts.visible,
     close: { x0: cx1 - px - 6, y0: topY, x1: cx1 + 2, y1: topY + rowH },
     head: { x0: left, y0: topY, x1: cx1 - px - 6, y1: topY + rowH },
+    dir: dirRow ? { x0: left, y0: topY + rowH, x1: left + W, y1: topY + 2 * rowH + 3 } : undefined,
   };
   hits.set(id, hit);
   // Where the × and the header are (CSS px of the canvas), for automated UI checks.
   const el = g.canvas as HTMLCanvasElement;
-  if (el.dataset) el.dataset[`perf${id.replace(/[^a-zA-Z0-9]/g, '')}`] = JSON.stringify({ close: hit.close, head: hit.head, w: W, h: H });
+  if (el.dataset) el.dataset[`perf${id.replace(/[^a-zA-Z0-9]/g, '')}`] = JSON.stringify({ close: hit.close, head: hit.head, dir: hit.dir, w: W, h: H, direction: d });
 }
 
 /** Test hook. */
+const perfCache = new WeakMap<object, PerfStats>();
+/** Statistics of an engine result's own trades, worked out once per result object (for windows without their own cache). */
+export function perfOf(result: object, trades: () => readonly PerfTrade[]): PerfStats {
+  let p = perfCache.get(result);
+  if (!p) perfCache.set(result, (p = perfStats(trades())));
+  return p;
+}
+
 export function _resetPerfPanelForTests(): void {
   prefs = undefined;
   hits.clear();
+  _resetTradeDirForTests();
 }

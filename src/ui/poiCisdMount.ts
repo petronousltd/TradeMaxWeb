@@ -15,7 +15,7 @@ import { perfStats, PerfTrade } from '../indicators/perfStats';
 import { PcLeg, POI_CISD_DEFAULTS, PoiCisdAlert, poiCisdAlertJson, poiCisdChecklist, PoiCisdParams, PoiCisdResult, poiName, runPoiCisd } from '../indicators/poiCisd';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.poiCisd.v1';
@@ -313,7 +313,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
         }
       }
       const T = L.trade;
-      if (S.showTrades && T && T.status !== 'skipped') {
+      if (S.showTrades && !dirFlipped('poi-cisd') && T && T.status !== 'skipped') {
         const a = xI(T.iFill ?? T.iArm) - half;
         const b = T.iExit !== undefined ? xI(T.iExit) + half : T.status === 'open' || T.status === 'pending' ? Math.min(right, Math.max(xI(li) + step, a + 6 * step)) : a + 4 * step;
         const ye = tr.pToY(T.entry);
@@ -375,6 +375,7 @@ export function mountPoiCisd(ctx: { app: OrderflowApp; chart: ChartView }): void
     }
     const st = r.stats;
     drawPerfPanel(g, tr, 'poi-cisd', 'POI · CISD', perfStats(poiCisdPerfTrades(r.legs)), {
+      dir: { bars: app.fp?.bars, t: c.t, trades: () => r.legs.map((L) => L.trade && dirTrade(L.dir, L.trade.iFill, L.trade.entry, L.trade.sl, L.trade.tp, L.trade.iExit, L.trade.how === 'timeout')) },
       visible: () => S.on,
       empty: 'No closed POI·CISD trades yet',
       extra: [['LEGS · MITIGATED · CISD', `${st.legs} · ${st.mitigated} · ${st.cisd}`]],

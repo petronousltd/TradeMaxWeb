@@ -15,7 +15,7 @@ import { AF_CLASS_NAMES, AF_PAIRS, AF_PHASE_NAMES, AfBar, AfCandle, AfParams, Af
 import { perfStats, PerfTrade } from '../indicators/perfStats';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.amdFractal.v1';
@@ -343,7 +343,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
     }
 
     // Entry / exit boxes.
-    if (S.showTrades) {
+    if (S.showTrades && !dirFlipped('amd-fractal')) {
       const hold = Math.max(1, Math.round(S.p.hold));
       const list = r.candles.slice(-Math.max(S.history, 12));
       for (const k of list) {
@@ -407,6 +407,7 @@ export function mountAmdFractal(ctx: { app: OrderflowApp; chart: ChartView }): v
 
     const st = r.stats;
     drawPerfPanel(g, tr, 'amd-fractal', `AMD Fractal ${afPairLabel(S)}`, perfStats(amdFractalPerfTrades(r.candles)), {
+      dir: { bars: app.fp?.bars, t: c.b, trades: () => r.candles.map((k) => k.trade && dirTrade(k.trade.dir, k.trade.iFill, k.trade.entry, k.trade.sl, k.trade.tp, k.trade.iExit, k.trade.how === 'time')) },
       visible: () => S.on,
       empty: 'No closed PO3 trades yet',
       extra: [

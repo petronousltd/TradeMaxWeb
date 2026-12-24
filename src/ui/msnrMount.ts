@@ -19,6 +19,8 @@ import { fetchHistoryBars } from '../feeds/history';
 import { MSNR_COLORS, MSNR_DEFAULTS, MSNR_NAMES, MSNR_TYPES, msnrActive, MsnrBar, msnrConfluence, msnrDirectionAt, MsnrLevel, msnrMssSignal, msnrNearest, msnrOutcome, MsnrParams, MsnrPlan, msnrPlan, msnrPriceAt, MsnrResult, MsnrSignal, MsnrType, runMsnr } from '../indicators/msnr';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { type DirSource, dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { LP } from './labelBoard';
 import { tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
@@ -326,7 +328,9 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   // ── Engine run (closed bars; recomputed when the bars or the settings change) ──
   type PerfRow = { name: string; color: string; r: number[] };
   type Perf = { rows: PerfRow[]; open: number; preset: string };
-  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number }; dir: MsnrDirSrc; plans: WeakMap<MsnrSignal, MsnrPlan>; perf?: Perf };
+  /** The box setups as trades for With / Opposite / Mirror; `t` = each trade's entry and exit candle on the chart. */
+  type MsnrDirTrades = { t: number[]; trades: ReturnType<DirSource['trades']>; done: Array<{ dir: 1 | -1; r: number }> };
+  type Cache = { key: string; res: MsnrResult; bars: MsnrBar[]; ce?: { res: MsnrResult; bars: MsnrBar[]; tf: number }; dir: MsnrDirSrc; plans: WeakMap<MsnrSignal, MsnrPlan>; perf?: Perf; dir2?: MsnrDirTrades };
   let cache: Cache | undefined;
   const state = (): Cache | undefined => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
@@ -392,7 +396,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
             continue;
           }
           const pl = planOf(cs, d, s);
-          const extra = `${pl.score}/6 · SL ${fmtP(pl.stop)} · TP1 ${fmtP(pl.tp1)} · TP2 ${fmtP(pl.tp2)}${s.strong ? ' · ★ strong setup' : ''}${s.conf?.length ? ` · + ${s.conf.join(' + ')}` : ''}`;
+          const extra = `${pl.score}/6 · SL ${fmtP(pl.stop)} · TP1 ${fmtP(pl.tp1)} · TP2 ${fmtP(pl.tp2)}${s.strong ? ' · ★ strong setup' : ''}${s.conf?.length ? ` · + ${s.conf.join(' + ')}` : ''}${dirSuffix(dirOf('msnr'), { dir: pl.dir, entry: pl.entry, stop: pl.stop, target: pl.tp2 })}`;
           const what = s.kind === 'touch3' ? 'Trendline 3rd touch' : s.kind === 'retest' ? `${L.type} retest` : `Rejection at ${MSNR_NAMES[L.type]}`;
           say(`${what} → ${side} @ ${fmtP(s.price)} · ${extra}`, {
             event: ev, dir: side, level: L.type, price: s.price, score: pl.score, entry: pl.entry, sl: pl.stop, tp1: pl.tp1, tp2: pl.tp2,
@@ -658,7 +662,26 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
           if (s && !(S.boxMinScore > 0 && planOf(cs, d, s).score < S.boxMinScore)) setups.push({ d, s, t: tOf(d, s.i) });
         }
       }
-    if (S.boxes && setups.length) {
+    if (S.boxes) {
+      if (!cs.dir2) {
+        const t: number[] = [];
+        const done: Array<{ dir: 1 | -1; r: number }> = [];
+        const ct = app.cfg.timeframeMs || 60_000;
+        const trades = [...setups].sort((u, v) => u.t + u.d.tf - v.t - v.d.tf).map(({ d, s, t: at }) => {
+          const pl = planOf(cs, d, s);
+          const o = msnrOutcome(pl, d.bars, s.i, 20);
+          if (o.r !== undefined) done.push({ dir: s.dir, r: o.r });
+          // Entry at the signal candle's close = the close of the chart candle that ends with it.
+          const i = t.push(at + d.tf - ct) - 1;
+          const exitI = o.exitI !== undefined ? t.push(tOf(d, o.exitI) + d.tf - ct) - 1 : undefined;
+          return dirTrade(pl.dir, i, pl.entry, pl.stop, pl.tp2, exitI, o.how === 'time' || o.how === 'tp1-time');
+        });
+        cs.dir2 = { t, trades, done };
+      }
+      const own = cs.dir2;
+      drawPerfPanel(g, tr, 'msnr', 'MSNR BOXES', perfOf(own, () => own.done), { dir: { bars: app.fp?.bars, t: own.t, trades: () => own.trades }, visible: () => S.enabled && S.boxes });
+    }
+    if (S.boxes && setups.length && !dirFlipped('msnr')) {
       setups.sort((u, v) => u.t - v.t);
       const pick = S.tradeBoxes === 'newest' ? setups.slice(-1) : S.tradeBoxes === 'last5' ? setups.slice(-5) : setups.filter((x) => x.t >= visT).slice(-40);
       for (const { d, s, t } of pick) {
@@ -920,6 +943,7 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const html =
       `<div class="ms-win"><div class="ms-top"><button data-ms-act="toggle" class="${S.enabled ? 'ms-on' : ''}">${S.enabled ? '● MSNR on chart' : '○ MSNR off'}</button><label class="ms-chk" title="Trade boxes on triggered setups (SL red · TP green · result)"><input type="checkbox" data-msnr="boxes"${S.boxes ? ' checked' : ''}> Trade boxes</label><button data-ms-act="precision" title="Precision setup: A, V, QML, RBS, SBR and CE with signals">🎯 Precision mode</button><button data-ms-act="reset">Reset to defaults</button></div>` +
       `<div class="ms-note">Malaysian Support &amp; Resistance: exact LINES from candle opens and closes, not wicks. Solid = fresh, dashed = tested, grey dotted = broken (kept ${S.keepBroken} bars). ▲ BUY / ▼ SELL = a touch plus a close back on the level's side (body ≥ ${Math.round(S.rejectBody * 100)} % of the candle), labelled with the guide's A+ score out of 6 (fresh · with the ${tfName(S.dirTf || app.cfg.timeframeMs || 60_000)} direction · confluence · rejection · QML / first RBS-SBR retest · room ≥ 2R; take ≥ 4, A+ = 5–6). The newest signal shows its SL / TP1 / TP2 while open. ★ = two or more level types at the same price. Closed candles only; nothing is traded.</div>` +
+      perfPanelSettingsHtml('msnr') +
       FORM.map(([grp, fs]) => `<details class="ms-grp"${grp === 'Global' || grp === 'Level types' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
@@ -1026,5 +1050,6 @@ export function mountMsnr(ctx: { app: OrderflowApp; chart: ChartView }): void {
   }
   onBtn?.classList.toggle('ms-on', S.enabled);
   // The performance panel is part of this layer (drawn only while MSNR is on).
+  registerPerfPanel('msnr', { label: 'MSNR levels', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('msnr', { label: 'MSNR levels', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

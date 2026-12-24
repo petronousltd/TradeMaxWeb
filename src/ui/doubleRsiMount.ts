@@ -17,6 +17,8 @@ import { DRSI_DEFAULTS, DrsiBar, drsiParamsFromInputs, DrsiParams, DrsiResult, r
 import type { IndicatorManager } from '../indicators/manager';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { panelPos } from './panelDrag';
 
 const ID = 'doubleRsi';
@@ -109,7 +111,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
       if (tr.i !== li) continue;
       const side = tr.dir === 1 ? 'BUY' : 'SELL';
       const j = { event: side, ticker: sym, tf: tfMin, rsi14: Number(tr.rsiSlow.toFixed(1)), rsi8: Number(tr.rsiFast.toFixed(1)), entry: tr.entry, sl: tr.stop, tp: Number.isFinite(tr.tp) ? tr.tp : null };
-      app.pushEvent({ ts: Date.now(), level: 'signal', text: S.alertJson ? JSON.stringify(j) : `Double RSI · ${side} ${sym} @ ${fmtP(tr.entry)} · SL ${fmtP(tr.stop)} · TP ${Number.isFinite(tr.tp) ? fmtP(tr.tp) : 'RSI exit'} · yellow ${tr.rsiSlow.toFixed(1)} · red ${tr.rsiFast.toFixed(1)}` });
+      app.pushEvent({ ts: Date.now(), level: 'signal', text: S.alertJson ? JSON.stringify(j) : `Double RSI · ${side} ${sym} @ ${fmtP(tr.entry)} · SL ${fmtP(tr.stop)} · TP ${Number.isFinite(tr.tp) ? fmtP(tr.tp) : 'RSI exit'} · yellow ${tr.rsiSlow.toFixed(1)} · red ${tr.rsiFast.toFixed(1)}${dirSuffix(dirOf('double-rsi'), { dir: tr.dir, entry: tr.entry, stop: tr.stop, target: tr.tp })}` });
     }
   };
 
@@ -178,7 +180,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
         g.textBaseline = 'middle';
         g.fillText(txt, x, y + 0.5);
       }
-      if (!S.boxes) continue;
+      if (!S.boxes || dirFlipped('double-rsi')) continue;
       // The risk / reward box from the signal to the exit (or the right edge while open).
       const x0 = xT(t.i + 1);
       const x1 = t.outcome ? xT(t.outcome.exitI + 1) : xR;
@@ -256,7 +258,7 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
       '<div class="drsi-note">Direction first, entry second: yellow RSI 14 above 50 = buys only, below 50 = sells only, around 50 = no trade. Red RSI 8 times the entry: a pullback across 50 and back (not red crossing yellow). The rules (lengths, range band, pullback depth, trigger, target, HTF bias, London + New York) are the pane\'s inputs — click "Double RSI" in the RSI pane\'s legend. Closed candles only; nothing is traded.</div>' +
       FIELDS.map(([k, l]) => `<label class="drsi-row"><input type="checkbox" data-drsi-f="${k}"${S[k] ? ' checked' : ''}> ${esc(l)}</label>`).join('') +
       `<label class="drsi-row">Boxes for the newest <input type="number" data-drsi-n="maxTrades" min="1" max="50" value="${S.maxTrades}" style="width:60px"> signals</label></div>`;
-    for (const b of bodies) b.innerHTML = html;
+    for (const b of bodies) b.innerHTML = html + perfPanelSettingsHtml('double-rsi');
   };
   const changed = () => {
     save();
@@ -341,6 +343,18 @@ export function mountDoubleRsi(ctx: { app: OrderflowApp; chart: ChartView; indic
   // Saved "on" but the pane is gone (removed while the app was closed): add it back.
   if (S.enabled && !inst()) indicators.add(ID);
   // Off = the same as clicking "Double RSI" while on (the pane and the chart layer go together).
+  registerPerfPanel('double-rsi', { label: 'Double RSI', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  const prevP = chart.overlay;
+  chart.overlay = (g, tr) => {
+    prevP?.(g, tr);
+    const cs = S.enabled && !tr.priceBased ? state() : undefined;
+    if (!cs) return;
+    const { res, bars } = cs;
+    drawPerfPanel(g, tr, 'double-rsi', 'DOUBLE RSI', perfOf(res, () => res.trades.filter((x) => x.outcome).map((x) => ({ dir: x.dir, r: x.outcome!.r }))), {
+      dir: { bars: app.fp?.bars, t: bars, trades: () => res.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.tp, x.outcome?.exitI, x.outcome?.how === 'time')) },
+      visible: () => S.enabled,
+    });
+  };
   registerChartLayer('double-rsi', {
     label: 'Double RSI',
     isOn: () => S.enabled,

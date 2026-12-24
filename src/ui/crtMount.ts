@@ -19,6 +19,8 @@ import { fetchHistoryBars } from '../feeds/history';
 import { CRT_DEFAULTS, CrtBar, CrtEntry, CrtModel, CrtParams, CrtSetup, crtOrders, crtState, CrtTfResult, crtTpRates, resampleCrt, runCrtTf } from '../indicators/crt';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
+import { type DirSource, dirFlipped, dirOf, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirSuffix } from '../notify/dirAlert';
 import { panelPos } from './panelDrag';
 import { barAfter, tfBucketStart, tfDivides, TIMEFRAMES } from '../core/timeframes';
 
@@ -306,7 +308,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
         if (e.dropped && e.tFill === undefined) continue;
         const risk = Math.abs(e.limit - s.sl);
         const rr = risk > 0 ? Math.abs(s.tp2 - e.limit) / risk : NaN;
-        out.push({ key: `${id}:${e.model}:zone`, text: `📍 CRT ${tn} ${sym} (${MODEL_NAME[e.model]})\n🔹 ${s.dir === 1 ? 'BUY' : 'SELL'} LIMIT: ${fmtP(e.limit)}\n🔴 SL: ${fmtP(s.sl)}\n🎯 Target: ${fmtP(s.tp2)}\n📐 RR: ${Number.isFinite(rr) ? rr.toFixed(1) : '—'}` });
+        out.push({ key: `${id}:${e.model}:zone`, text: `📍 CRT ${tn} ${sym} (${MODEL_NAME[e.model]})\n🔹 ${s.dir === 1 ? 'BUY' : 'SELL'} LIMIT: ${fmtP(e.limit)}\n🔴 SL: ${fmtP(s.sl)}\n🎯 Target: ${fmtP(s.tp2)}\n📐 RR: ${Number.isFinite(rr) ? rr.toFixed(1) : '—'}${dirSuffix(dirOf('crt'), { dir: s.dir, entry: e.limit, stop: s.sl, target: s.tp2 })}` });
         if (e.tFill !== undefined) out.push({ key: `${id}:${e.model}:fill`, text: `✅ CRT ${tn} ${sym}: ${MODEL_NAME[e.model]} filled @ ${fmtP(e.limit)}` });
         if (e.how) out.push({ key: `${id}:${e.model}:end`, text: `CRT ${tn} ${sym}: ${MODEL_NAME[e.model]} ${e.how === 'tp2' ? 'closed at TP2' : e.how === 'be' ? 'stopped at break-even after TP1' : 'stopped out'} (${fmtR(e.r ?? 0)}R)` });
       }
@@ -335,6 +337,29 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     if (!cs) return;
     if (tr.fmtPrice) fmtP = tr.fmtPrice;
     draw(g, tr, cs.runs, cs.bars);
+    // Every filled entry model is one trade: limit → SL, TP2.
+    const own = perfOrders(cs.runs);
+    drawPerfPanel(g, tr, 'crt', 'CRT ENTRIES', perfOf(cs.runs, () => own.done), { dir: { bars: app.fp?.bars, t: own.t, trades: () => own.trades }, visible: () => S.enabled });
+  };
+  const orderCache = new WeakMap<Run[], { t: number[]; trades: ReturnType<DirSource['trades']>; done: Array<{ dir: 1 | -1; r: number }> }>();
+  const perfOrders = (runs: Run[]) => {
+    let o = orderCache.get(runs);
+    if (!o) {
+      const t: number[] = [];
+      const done: Array<{ t: number; dir: 1 | -1; r: number }> = [];
+      const trades = runs.flatMap((run) =>
+        run.res.setups.filter((s) => s.tracked).flatMap((s) =>
+          s.entries.map((e) => {
+            if (e.tFill === undefined) return undefined;
+            if (e.r !== undefined) done.push({ t: e.tFill, dir: s.dir, r: e.r });
+            const i = t.push(e.tFill) - 1;
+            return dirTrade(s.dir, i, e.limit, s.sl, s.tp2, e.how !== undefined && e.tEnd !== undefined ? t.push(e.tEnd) - 1 : undefined);
+          }),
+        ),
+      );
+      orderCache.set(runs, (o = { t, trades, done: done.sort((a, b) => a.t - b.t) }));
+    }
+    return o;
   };
 
   const draw = (g: CanvasRenderingContext2D, tr: ChartTransform, runs: Run[], bars: CrtBar[]) => {
@@ -388,7 +413,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
         text(X(e.tShown) + 3, Y(e.limit) + (s.dir === 1 ? -7 : 7), `iFVG ${s.dir === 1 ? '▲' : '▼'}`, col);
       } else if (e.model === 'demand') zone(e.tShown, t1, e.top, e.bot, col, `${s.dir === 1 ? 'DM' : 'SP'} ${tn}`, active ? C.gd : undefined);
       else zone(e.tShown, t1, e.top, e.bot, col, `GD ${tn}`, active ? '#ffd180' : undefined);
-      if (active) text(X(e.tFill!), Y(e.limit) + (s.dir === 1 ? 10 : -10), e.how === 'sl' ? '✖' : e.how ? '✔' : '●', e.how === 'sl' ? C.bear : C.bull, 'center', 10);
+      if (active && !dirFlipped('crt')) text(X(e.tFill!), Y(e.limit) + (s.dir === 1 ? 10 : -10), e.how === 'sl' ? '✖' : e.how ? '✔' : '●', e.how === 'sl' ? C.bear : C.bull, 'center', 10);
     };
     const drawSetup = (s: CrtSetup, newest: boolean) => {
       const tn = tfName(s.tf);
@@ -406,7 +431,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       g.fillStyle = rgba(C.manip, 0.13);
       g.fillRect(x0, Math.min(Y(from), Y(s.sweep)), x1 - x0, Math.abs(Y(s.sweep) - Y(from)));
       text(x0 + 2, Y(s.sweep) + (bull ? 8 : -8), bull ? '▲ Manipulation' : '▼ Manipulation', C.manip, 'left', 8);
-      if (s.confirmed || S.showPreview) {
+      if ((s.confirmed || S.showPreview) && !dirFlipped('crt')) {
         hline(s.tConf, end, s.tp1, C.tp, [2, 3]);
         hline(s.tConf, end, s.tp2, C.tp, [2, 3]);
         hline(s.tConf, end, s.sl, C.sl, [2, 3]);
@@ -417,7 +442,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       // Entry models: the newest CRT per timeframe (and the unconfirmed preview).
       if (newest && (s.confirmed || S.showPreview)) for (const e of s.entries) drawEntry(e, s, end, tn);
       // Result marker.
-      if (s.tEnd !== undefined && s.endHow !== 'replaced') {
+      if (s.tEnd !== undefined && s.endHow !== 'replaced' && !dirFlipped('crt')) {
         const won = s.endHow === 'tp3' || s.hit.tp1 !== undefined;
         text(X(s.tEnd), Y(s.endHow === 'sl' ? s.sl : s.tp3) + (bull === (s.endHow === 'sl') ? 10 : -10), won ? '✔' : '✖', won ? C.bull : C.bear, 'center', 11);
       }
@@ -555,6 +580,7 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     const html =
       `<div class="crt-win"><div class="crt-top"><button data-crt-act="toggle" class="${S.enabled ? 'crt-on' : ''}">${S.enabled ? '● CRT on chart' : '○ CRT off'}</button><button data-crt-act="reset">Reset to defaults</button></div>` +
       "<div class=\"crt-note\">Candle Range Theory on up to three higher timeframes (only those above the chart's). A CRT is confirmed when the sweep candle closes back inside the mother candle; the TP table and the order results count confirmed CRTs only. Entry models are limit orders on the chart's candles: half off at TP1 with the stop to break-even, the rest at TP2. Closed bars only; nothing is traded.</div>" +
+      perfPanelSettingsHtml('crt') +
       FORM.map(([grp, fs]) => `<details class="crt-grp"${grp === 'Timeframes' || grp === 'Entry models' ? ' open' : ''}><summary>${esc(grp)}</summary>${fs.map(fieldHtml).join('')}</details>`).join('') +
       '</div>';
     for (const b of bodies) {
@@ -647,5 +673,6 @@ export function mountCrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
     group.querySelector('#crtSettingsBtn')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent('trademax:mini-open', { detail: { key: 'crt' } })));
   }
   changed();
+  registerPerfPanel('crt', { label: 'CRT', defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
   registerChartLayer('crt', { label: 'CRT', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

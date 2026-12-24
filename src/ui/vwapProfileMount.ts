@@ -21,7 +21,7 @@ import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import { perfStats } from '../indicators/perfStats';
 import { publishRules, signalLine } from '../notify/rules';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import {
   resolveBox,
@@ -449,6 +449,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
     if (S.rrOn) {
       g.font = LABEL_FONT;
       for (const b of boxes) {
+        if (dirFlipped('vwap-profile')) break;
         const x0 = xOf(b.i) + half;
         const x1 = Math.max(x0 + 6 * half, b.outcome === 'open' ? endX : xOf(b.end) + half);
         if (x1 < 0 || x0 > right) continue;
@@ -621,6 +622,7 @@ export function mountVwapProfile(ctx: { app: OrderflowApp; chart: ChartView }): 
     const extra: Array<[string, string]> = [['SESSIONS', String(S.rrSessions)]];
     if (open) extra.push(['OPEN', `${open.dir === 1 ? 'Long' : 'Short'} · ${open.levels.join('+')}`]);
     drawPerfPanel(g, tr, 'vwap-profile', `VWAP + VP ${rrText()}`, perfStats(closed.map((b) => ({ dir: b.dir, r: b.outcome === 'win' ? S.rr.rr : -1 }))), {
+      dir: { bars: app.fp?.bars, t: cache?.bars ?? [], trades: () => boxes.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.outcome === 'open' ? undefined : x.end)) },
       visible: () => S.on && S.rrOn,
       empty: `No closed A+ box in the last ${S.rrSessions} sessions`,
       extra,

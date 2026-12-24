@@ -44,7 +44,7 @@ import type { ChartTransform, ChartView } from './chart';
 import { registerIndicatorLauncher } from './indicatorDialog';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 
 const KEY = 'trademax.stopsTracker.v1';
 const GOLD = '#f2b705';
@@ -495,7 +495,7 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
       }
     }
     // The latest stop-hunt signal: entry / stop / target block (like a position tool).
-    if (S.signal) {
+    if (S.signal && !dirFlipped('stops-tracker')) {
       const s = hunts.at(-1);
       if (s && (s.result?.open || s.i >= bs.length - 30)) {
         const x0 = xOf(bs[s.i]?.start ?? 0);
@@ -895,7 +895,7 @@ export function mountStopsTracker(ctx: Ctx): { setEnabled(on: boolean): void } {
     prevP?.(g, tr);
     if (!S.enabled || !S.signal || tr.priceBased) return;
     const closed = hunts.flatMap((h) => (h.result && !h.result.open ? [{ dir: h.dir, r: h.result.r }] : []));
-    drawPerfPanel(g, tr, 'stops-tracker', 'STOP-HUNT SIGNAL', perfStats(closed), { visible: () => S.enabled && S.signal });
+    drawPerfPanel(g, tr, 'stops-tracker', 'STOP-HUNT SIGNAL', perfStats(closed), { dir: { bars: app.fp?.bars, t: app.fp?.bars ?? [], trades: () => hunts.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.result && !x.result.open ? x.i + x.result.bars : undefined)) }, visible: () => S.enabled && S.signal });
   };
   registerChartLayer('stops-tracker', { label: 'Stops Tracker', isOn: () => S.enabled, off: () => setEnabled(false) });
   return { setEnabled };

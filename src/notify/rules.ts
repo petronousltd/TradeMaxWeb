@@ -157,7 +157,9 @@ const num = (s?: string) => (s === undefined ? undefined : Number(s.replace(/,/g
 const grab = (text: string, re: RegExp) => num(text.match(re)?.[1]);
 
 /** Side, entry, stop and target written in an alert ("BUY … entry 1.0850 · SL 1.0820 · TP 1.0910"); undefined when incomplete or inconsistent. */
-export function planFromText(text: string): TradePlan | undefined {
+export function planFromText(full: string): TradePlan | undefined {
+  // A flipped alert (src/notify/dirAlert.ts) carries the plan to trade after its ⇄.
+  const text = full.slice(full.indexOf('⇄') + 1);
   const up = /\b(BUY|LONG|BULL)\b/i.test(text);
   const down = /\b(SELL|SHORT|BEAR)\b/i.test(text);
   const side = up && !down ? 'long' : down && !up ? 'short' : undefined;

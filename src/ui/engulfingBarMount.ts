@@ -16,7 +16,7 @@ import { priceDecimals, sniperPipFor } from '../indicators/sniperDemand';
 import { perfStats, PerfTrade } from '../indicators/perfStats';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 /** Closed EB trades (TP, SL or timeout) for the performance panel. */
@@ -287,6 +287,7 @@ export function mountEngulfingBar(ctx: { app: OrderflowApp; chart: ChartView }):
         }
       }
       // Target: level 0 ("Target this 🎯" under it, slide 4). A stop / target off the levels gets its own thin line.
+      if (dirFlipped('engulf')) continue;
       const ye = tr.pToY(s.entry);
       const ys = tr.pToY(s.stop);
       const yt = tr.pToY(s.target);
@@ -330,6 +331,7 @@ export function mountEngulfingBar(ctx: { app: OrderflowApp; chart: ChartView }):
     g.restore();
     const st = r.stats;
     drawPerfPanel(g, tr, 'engulf', 'EB PLAY', perfStats(engulfPerfTrades(r.setups)), {
+      dir: { bars: app.fp?.bars, t: t, trades: () => r.setups.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.stop, x.target, x.iExit, x.status === 'timeout')) },
       visible: () => S.on,
       empty: 'No closed EB trades yet',
       extra: [

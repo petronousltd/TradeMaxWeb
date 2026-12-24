@@ -14,7 +14,7 @@ import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { barMsOf, htfSwingLevels, HtfSwings, htfTfsFor, runSpikeSniper, spikePrep, SPIKE_DEFAULTS, SPIKE_STUDY, spikeForecast, SpikeForecast, spikeGroup, SpikeParams, spikeParamsFor, SpikeResult, walkForwardTune, TuneResult } from '../indicators/spikeSniper';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 const KEY = 'trademax.spikeSniper.v1';
@@ -256,6 +256,7 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
       }
     // Signals (last 8): entry / SL / TP from the fill to the exit.
     for (const T of r.trades.slice(-8)) {
+      if (dirFlipped('spikeSniper')) break;
       if (T.status === 'pending') continue;
       const x0 = xOf(T.iFill) - bw / 2;
       const x1 = T.iExit !== undefined ? xOf(T.iExit) + bw / 2 : xR;
@@ -299,6 +300,7 @@ export function mountSpikeSniper(ctx: { app: OrderflowApp; chart: ChartView }): 
       'SPIKE SNIPER',
       perfStats(r.trades.filter((x) => x.status === 'win' || x.status === 'loss' || x.status === 'timeout').map((x) => ({ dir: x.dir, r: x.r }))),
       {
+        dir: { bars: app.fp?.bars, t: t, trades: () => r.trades.map((x) => (x.status === 'pending' ? undefined : dirTrade(x.dir, x.iFill, x.entry, x.stop, x.target, x.iExit, x.status === 'timeout'))) },
         visible: () => S.on,
         extra: [
           ['SPIKES · LEVELS', `${st.spikes} · ${st.levels} valid`],

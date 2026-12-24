@@ -21,7 +21,7 @@ import { DEFAULT_PRED, PredParams, PredResult, PredStatus, predictorStatus, runD
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn, mountDrtAnchorButton } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
@@ -284,6 +284,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
         const sx1 = s.exitI !== undefined ? Math.min(xR, tr.tsToX(bars[s.exitI].t + tf)) : xR;
         if (sx1 < 0 || sx0 > xR) continue;
         const seg = (p: number, color: string, text: string, w: number, dash: number[] = []) => {
+          if (dirFlipped('drt-predictor')) return;
           g.strokeStyle = color;
           g.lineWidth = w;
           g.setLineDash(dash);
@@ -628,7 +629,7 @@ export function mountDrtPredictor(ctx: { app: OrderflowApp; chart: ChartView }):
     const c = S.enabled && !tr.priceBased ? state() : undefined;
     if (!c) return;
     const closed = c.res.signals.filter((s) => s.how !== 'open' && s.r !== undefined);
-    drawPerfPanel(g, tr, 'drt-predictor', 'DRT PREDICTOR', perfStats(closed.map((s) => ({ dir: s.dir, r: s.r }))), { visible: () => S.enabled });
+    drawPerfPanel(g, tr, 'drt-predictor', 'DRT PREDICTOR', perfStats(closed.map((s) => ({ dir: s.dir, r: s.r }))), { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.signals.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.exitI, x.how === 'time')) }, visible: () => S.enabled });
   };
   registerChartLayer('drt-predictor', { label: 'DRT Predictor', isOn: () => S.enabled, off: () => setEnabled(false) });
   // The 📍 On chart H / L toggle (DRT on chart, HH/LL and Predictor plot on the chart's H / L labels).

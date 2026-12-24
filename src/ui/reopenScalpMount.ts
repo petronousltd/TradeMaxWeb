@@ -15,7 +15,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { onSettingsChanged } from './settingsBus';
 
@@ -161,6 +161,7 @@ export function mountReopenScalp(ctx: { app: OrderflowApp; chart: ChartView }): 
     drawChecker(g, tr, c);
     const done = c.res.sessions.filter((s) => s.legs.length && s.end !== 'open');
     drawPerfPanel(g, tr, 'reopen-scalp', 'REOPEN SCALP', perfStats(done.map((s) => ({ dir: s.legs[0].dir, r: s.pnl / (S.p.cutTicks * S.p.tickSize), win: s.pnl > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.sessions.flatMap((s) => s.legs.map((l) => l.fills[0] && dirTrade(l.dir, l.fills[0].i, l.fills[0].px, l.fills[0].px - l.dir * S.p.cutTicks * S.p.tickSize, undefined, l.iExit, l.why === 'time'))) },
       visible: () => S.on,
       empty: 'No reopen session traded on this history',
       extra: [['CLAIMED', `${RS_CLAIM.sessions.rate} sessions · ${RS_CLAIM.profit}/${RS_CLAIM.days}d`]],
@@ -242,6 +243,7 @@ export function mountReopenScalp(ctx: { app: OrderflowApp; chart: ChartView }): 
       pill(xa + 2, top + 28, `Reopen ${s.day.slice(5)} · ${s.rangeTicks} ticks`, S.refColor);
       if (!S.showTrades) continue;
       for (const l of s.legs) {
+        if (dirFlipped('reopen-scalp')) break;
         const col = colOf(l.dir);
         l.fills.forEach((f, k) => {
           const x = xOf(f.i);

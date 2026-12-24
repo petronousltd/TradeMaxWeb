@@ -20,7 +20,7 @@ import { DEFAULT_HHLL, hhllEntryLine, HhLlRange, HhLlResult, hhllHtfBlocked, hhl
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
@@ -179,7 +179,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
         lvl(0.5, '#ff4d4d', '50DRT', 1, [5, 4]);
         lvl(0.25, '#ff9f43', '25DRT', 1, [5, 4]);
         lvl(0, '#4f8cff', r.dir === 1 ? 'DRL (HL)' : 'DRL (LL)', 1.5);
-        if (Number.isFinite(r.entry)) {
+        if (Number.isFinite(r.entry) && !dirFlipped('drt-hhll')) {
           const xs = bars[r.defI] ? Math.max(x0, tr.tsToX(bars[r.defI].t)) : x0;
           const seg = (p: number, color: string, text: string, w: number, dash: number[] = []) => {
             const y = yOf(p);
@@ -513,7 +513,7 @@ export function mountDrtHhLl(ctx: { app: OrderflowApp; chart: ChartView }): void
     prevP?.(g, tr);
     const c = S.enabled && !tr.priceBased ? chartState() : undefined;
     if (!c) return;
-    drawPerfPanel(g, tr, 'drt-hhll', 'DRT HH/LL', perfStats(c.res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))), { visible: () => S.enabled });
+    drawPerfPanel(g, tr, 'drt-hhll', 'DRT HH/LL', perfStats(c.res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))), { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.how === 'open' ? undefined : x.exitI, x.how === 'time')) }, visible: () => S.enabled });
   };
   registerChartLayer('drt-hhll', { label: 'DRT HH/LL', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

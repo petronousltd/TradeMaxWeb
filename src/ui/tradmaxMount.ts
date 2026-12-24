@@ -24,7 +24,7 @@ import { TM_STRATEGIES, tmById } from '../indicators/tradmaxStrategies';
 import { loadTmParams, tfName, tmKey } from '../report/strategiesTradmax';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
-import { checklistTop, drawPerfPanel, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, registerPerfPanel } from './perfPanel';
 import { panelPos } from './panelDrag';
 import { loadShow, saveShow, ShowDefs, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { onSettingsChanged, settingsChanged } from './settingsBus';
@@ -244,6 +244,7 @@ export function mountTradmax(ctx: { app: OrderflowApp; chart: ChartView }): void
         }
       }
       const B = t.dir === 1;
+      if (dirFlipped('tradmax')) continue;
       const px0 = Xe(t.i);
       const px1 = t.exitI !== undefined ? Xe(t.exitI) : Math.max(px0 + 60, tr.plotRight - 8);
       g.fillStyle = 'rgba(239,83,80,0.22)';
@@ -296,6 +297,7 @@ export function mountTradmax(ctx: { app: OrderflowApp; chart: ChartView }): void
     const c = U.on && !tr.priceBased ? latest() : undefined;
     if (!c) return;
     drawPerfPanel(g, tr, 'tradmax', `TRADMAX · ${strat().name.toUpperCase()}`, c.perf, {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.exitI, x.how === 'time' || x.how === 'session')) },
       visible: () => U.on,
       extra: [
         ['STYLE', strat().style],

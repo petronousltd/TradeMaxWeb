@@ -21,7 +21,7 @@ import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { onSettingsChanged } from './settingsBus';
 import { perfStats, PerfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { loadShow, orbScanShows, saveShow, showSelectHtml, showsRow, validShow } from './scanShowSets';
 import { panelPos } from './panelDrag';
 
@@ -71,7 +71,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
   const params = () => ({ ...DEFAULT_ORB, bounce: s.bounce });
 
   // ── Chart layer ──
-  let cache: { key: string; d?: OrbDay; bars: OrbBar[]; perf: PerfStats; days: number } | undefined;
+  let cache: { key: string; d?: OrbDay; bars: OrbBar[]; perf: PerfStats; days: number; trades: NonNullable<OrbDay['trade']>[] } | undefined;
   const latest = () => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
     const closed = all.slice(0, -1);
@@ -83,7 +83,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       const days = runOrb(bars, params());
       // Every closed day's trade on this chart feeds the performance panel.
       const done = days.flatMap((x) => (x.trade && x.trade.r !== undefined && x.trade.how ? [{ dir: x.trade.dir, r: x.trade.r }] : []));
-      cache = { key, d: days[days.length - 1], bars, perf: perfStats(done), days: days.length };
+      cache = { key, d: days[days.length - 1], bars, perf: perfStats(done), days: days.length, trades: days.flatMap((x) => (x.trade ? [x.trade] : [])) };
       // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
       liveSignals(nySig, days.flatMap((d) => (d.trade && d.trade.i >= closed.length - RECENT_BARS ? [{ key: `${closed[d.trade.i]?.start}|${d.trade.dir}`, text: signalLine('NY 9AM FVG', sym(), d.trade.dir, d.trade.entry, d.trade.stop, d.trade.target) }] : [])), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
@@ -146,7 +146,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
       g.fillText('FVG', fx0 + 2, y(Math.max(d.fvg.top, d.fvg.bot)) - 2);
     }
     // Entry / SL / TP.
-    if (d.trade) {
+    if (d.trade && !dirFlipped('ny-orb-fvg')) {
       const t = d.trade;
       const tx0 = x(t.i);
       const tx1 = t.exitI !== undefined ? tr.tsToX(c.bars[t.exitI].t + tf) : tr.plotRight;
@@ -377,7 +377,7 @@ export function mountNyOrbFvg(ctx: { app: OrderflowApp; chart: ChartView }): voi
     prevP?.(g, tr);
     const c = s.enabled && !tr.priceBased ? latest() : undefined;
     if (!c) return;
-    drawPerfPanel(g, tr, 'ny-orb-fvg', '9:00 FVG SCALP', c.perf, { visible: () => s.enabled, extra: [['NY SESSIONS', String(c.days)]] });
+    drawPerfPanel(g, tr, 'ny-orb-fvg', '9:00 FVG SCALP', c.perf, { dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.trades.map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.exitI, x.how === 'time')) }, visible: () => s.enabled, extra: [['NY SESSIONS', String(c.days)]] });
   };
   registerChartLayer('ny-orb-fvg', { label: '9:00 FVG scalp', isOn: () => s.enabled, off: () => setEnabled(false) });
 }

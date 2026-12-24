@@ -24,7 +24,7 @@ import { drtTested } from '../setups/detectors/struct/smc';
 import type { ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats, PerfStats } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { drawDrtOnHiLo, drtAnchorOn } from './drtAnchor';
 import { TIMEFRAMES } from '../core/timeframes';
 import { onSettingsChanged } from './settingsBus';
@@ -84,7 +84,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   };
 
   // ── Chart layer ──
-  let cache: { key: string; st: DrtStatus; bars: DrtBar[]; perf: PerfStats } | undefined;
+  let cache: { key: string; st: DrtStatus; bars: DrtBar[]; perf: PerfStats; trades: ReturnType<typeof drtRun>['trades'] } | undefined;
   const chartStatus = (): { st: DrtStatus; bars: DrtBar[] } | undefined => {
     const all = (app.fp?.bars ?? []) as FootprintBar[];
     const closed = all.slice(0, -1); // the forming bar is left out: nothing repaints
@@ -97,7 +97,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       let st = drtStatus(res, bars.length, res.expiry, 30);
       // Nothing live: still show the newest confirmed range (dimmed) so the levels are visible.
       if (st.kind === 'none' && res.ranges.length) st = { kind: 'none', range: res.ranges[res.ranges.length - 1] };
-      cache = { key, st, bars, perf: perfStats(res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))) };
+      cache = { key, st, bars, trades: res.trades, perf: perfStats(res.trades.filter((t) => t.how !== 'open').map((t) => ({ dir: t.dir, r: t.r }))) };
       // New signal on the latest closed bars → event list → Telegram / WhatsApp (src/notify/rules.ts).
       liveSignals(drtSig, res.trades.filter((x) => x.i >= closed.length - RECENT_BARS).map((x) => ({ key: `${closed[x.i]?.start}|${x.dir}`, text: signalLine('DRT', sym(), x.dir, x.entry, x.stop, x.target) })), !app.replaying && app.status?.state === 'live', (text) => app.pushEvent({ ts: Date.now(), level: 'signal', text }));
     }
@@ -172,7 +172,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
       g.fillText(r.profile === 'continuation' ? 'sweep' : r.trigger === 'rebalance' ? 'FVG rebalance' : 'raid', x + 10, y + (r.dir === 1 ? 10 : -10));
     }
     // Entry / stop / target from the confirmation (or fill) onward.
-    if (Number.isFinite(r.entry)) {
+    if (Number.isFinite(r.entry) && !dirFlipped('drt')) {
       const xs = bars[r.defI] ? Math.max(x0, tr.tsToX(bars[r.defI].t)) : x0;
       const seg = (p: number, color: string, text: string, w: number, dash: number[] = []) => {
         const y = yOf(p);
@@ -490,7 +490,7 @@ export function mountDrt(ctx: { app: OrderflowApp; chart: ChartView }): void {
   chart.overlay = (g, tr) => {
     prevP?.(g, tr);
     if (!S.enabled || tr.priceBased || !chartStatus() || !cache) return;
-    drawPerfPanel(g, tr, 'drt', `DRT ${S.profile === 'continuation' ? 'CONT' : 'REV'}`, cache.perf, { visible: () => S.enabled });
+    drawPerfPanel(g, tr, 'drt', `DRT ${S.profile === 'continuation' ? 'CONT' : 'REV'}`, cache.perf, { dir: { bars: app.fp?.bars, t: cache.bars, trades: () => (cache?.trades ?? []).map((x) => dirTrade(x.dir, x.i, x.entry, x.stop, x.target, x.how === 'open' ? undefined : x.exitI, x.how === 'time')) }, visible: () => S.enabled });
   };
   registerChartLayer('drt', { label: 'DRT', isOn: () => S.enabled, off: () => setEnabled(false) });
 }

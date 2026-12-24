@@ -912,3 +912,34 @@ export function cdxStats(trades: readonly CdxTrade[], bars: readonly CdxBar[], f
   }
   return { trades: nT, wins: nW, losses: nL, voids: nV, winRate: nW + nL ? (nW * 100) / (nW + nL) : 0, avgR: nW ? sumW / nW : 0 };
 }
+
+export interface CdxRealised {
+  r: number;
+  how: string;
+  iExit: number;
+}
+/**
+ * Realised R of one closed CDX trade with Target R as the take-profit: void −1R; stop first, then
+ * the target, from the bar after the entry to the engine's exit bar; else the engine's exit at that bar's close.
+ * Undefined while the trade is open.
+ */
+export function cdxRealised(t: CdxTrade, bars: readonly CdxBar[], targetR: number): CdxRealised | undefined {
+  if (t.res === undefined || t.exitI === undefined) return undefined;
+  if (t.res === 0) return { r: -1, how: 'void', iExit: t.i };
+  const d = t.dir;
+  const R = (p: number) => ((p - t.entry) * d) / t.risk;
+  const tgt = t.entry + d * targetR * t.risk;
+  const end = Math.min(t.exitI, bars.length - 1);
+  for (let k = t.i + 1; k <= end; k++) {
+    const b = bars[k];
+    if (d === 1 ? b.l <= t.stop : b.h >= t.stop) return { r: R(d === 1 ? Math.min(b.o, t.stop) : Math.max(b.o, t.stop)), how: 'stop', iExit: k };
+    if (d === 1 ? b.h >= tgt : b.l <= tgt) {
+      // A resting limit fills at the target; better only when this bar's open gapped past it (from a previous close
+      // short of it). A close already past it (e.g. the fill bar rallied through) means it filled at the target.
+      const pc = bars[k - 1].c;
+      const gap = d === 1 ? b.o > tgt && pc < tgt : b.o < tgt && pc > tgt;
+      return { r: R(gap ? b.o : tgt), how: 'target', iExit: k };
+    }
+  }
+  return { r: R(bars[end].c), how: t.exit ?? 'exit', iExit: end };
+}

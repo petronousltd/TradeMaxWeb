@@ -12,7 +12,7 @@ import { fibLevel, priceDecimals, runSniper, SNIPER_DEFAULTS, SNIPER_FIB, sniper
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { perfStats, PerfTrade } from '../indicators/perfStats';
-import { drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 
 /** Closed Sniper trades (TP, SL or timeout) for the performance panel. */
@@ -228,6 +228,7 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
         g.fillText('Missed', xEnd - 36, ye + (bullish ? 12 : -4));
         continue;
       }
+      if (dirFlipped('sniper')) continue;
       // 7–8. Position box: limit at the entry, SL at the key low, TP at the higher high.
       const xp = xOf(Math.min(t.length - 1, s.iPub));
       const w = Math.max(4, xEnd - xp);
@@ -265,6 +266,7 @@ export function mountSniperDemand(ctx: { app: OrderflowApp; chart: ChartView }):
     // Performance panel (shared with every signal indicator; × hides it, the title folds it).
     const st = r.stats;
     drawPerfPanel(g, tr, 'sniper', 'SNIPER 50%', perfStats(sniperPerfTrades(r.setups)), {
+      dir: { bars: app.fp?.bars, t: t, trades: () => r.setups.map((x) => dirTrade(x.dir, x.iFill, x.entry, x.stop, x.target, x.iExit, x.status === 'timeout')) },
       visible: () => S.on,
       extra: [
         ['SETUPS · FILLED', `${st.setups} · ${f1(st.filledPct, 0)}%`],

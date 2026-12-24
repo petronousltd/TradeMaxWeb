@@ -16,7 +16,7 @@ import { publishRules, signalLine } from '../notify/rules';
 import type { ChartTransform, ChartView } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { LABEL_BG, LABEL_FONT, spreadVertically } from './labelBoard';
-import { checklistTop, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { onSettingsChanged } from './settingsBus';
 import { panelPos } from './panelDrag';
 
@@ -178,6 +178,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
     drawChecker(g, tr, c);
     const closedTrades = c.res.trades.filter((t) => t.status !== 'open' && t.status !== 'pending');
     drawPerfPanel(g, tr, 'drift-vwap', 'DRIFT VWAP', perfStats(closedTrades.map((t) => ({ dir: t.dir, r: t.r, win: t.pnl > 0 }))), {
+      dir: { bars: app.fp?.bars, t: c.bars, trades: () => c.res.trades.map((x) => dirTrade(x.dir, x.iEntry, x.entry, x.stop, x.target, x.iExit, x.status === 'flat')) },
       visible: () => S.on,
       empty: 'No closed Drift VWAP trade on this history',
       extra: [['CLAIMED', `${DV_CLAIM.win} win`]],
@@ -324,6 +325,7 @@ export function mountDriftVwap(ctx: { app: OrderflowApp; chart: ChartView }): vo
       g.lineTo(xs + 4, ys + (t.dir === 1 ? 7 : -7));
       g.closePath();
       g.fill();
+      if (dirFlipped('drift-vwap')) continue;
       const xb = xOf(t.iEntry ?? t.iSignal + 1) - half;
       const xe = t.status === 'pending' ? endX : xOf(iEnd) + half;
       const yE = tr.pToY(t.entry);

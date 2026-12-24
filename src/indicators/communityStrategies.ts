@@ -10,7 +10,7 @@
  */
 import { atr, dmi, ema, highest, type IndicatorDef, lowest, type Ohlcv, registerIndicators, rsi, sessionVwap, sma, stdev, stoch } from './library';
 import { CAT, def, tradeOutputs } from './communityPack';
-import { B, bool, clock, dayKeys, dayRange, flt, hhmm, int, intraday, lastPivots, N, NaNs, ok, relVol, runTrades, S, sel, type Sig, TZ_OPTS } from './communityCore';
+import { B, bool, clock, dayKeys, dayRange, flipNow, flt, hhmm, int, intraday, lastPivots, N, NaNs, ok, relVol, runTrades, S, sel, type Sig, TZ_OPTS, withDirection } from './communityCore';
 import type { OutputDef } from './library';
 
 
@@ -23,7 +23,7 @@ const tz = () => sel('tz', 'Session clock', 'New York', TZ_OPTS);
 const flatAt = (c: ReturnType<typeof clock>, n: number, flat: number) => (i: number) => c.min[i] + c.barMin >= flat || (i + 1 < n && c.day[i + 1] !== c.day[i]);
 void CAT;
 
-const PACK: IndicatorDef[] = [
+const DEFS: IndicatorDef[] = [
   // ── Opening range breakout (the ORB family: 15m NQ/ES, 30m ADX, 10m 2R, London + NY…)
   def(
     'cs_orb',
@@ -622,25 +622,29 @@ function sigsWithRunStops(d: Ohlcv, sigs: Sig[], vwap: number[]): Sig[] {
 function runTradesTimed(d: Ohlcv, sigs: Sig[], exitBar: (i: number, from: number) => boolean) {
   const n = d.close.length;
   const out = runTrades(d, [], { targetR: 0 });
+  const side = flipNow() ? -1 : 1; // no stop or target to swap: Opposite and Mirror both sell it
   let pos: { i: number; en: number } | undefined;
   const byBar = new Map(sigs.map((s) => [s.i, s]));
   for (let i = 0; i < n; i++) {
     if (pos && i > pos.i && exitBar(i, pos.i)) {
       const px = d.open[i];
-      out._pct[i] = ((px - pos.en) / pos.en) * 100;
+      out._pct[i] = side * ((px - pos.en) / pos.en) * 100;
       pos = undefined;
     }
     if (!pos && byBar.has(i)) {
       pos = { i, en: d.close[i] };
-      out.buy[i] = d.low[i];
+      if (side > 0) out.buy[i] = d.low[i];
+      else out.sell[i] = d.high[i];
     }
     if (pos) {
-      out._pos[i] = 1;
+      out._pos[i] = side;
       out.entry[i] = pos.en;
     }
   }
   return out;
 }
 
+/** Every one with its Trade direction input (With / Opposite / Mirror). */
+const PACK: IndicatorDef[] = DEFS.map(withDirection);
 registerIndicators(PACK);
 export const COMMUNITY_STRATEGIES = PACK;
