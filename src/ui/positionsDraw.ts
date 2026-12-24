@@ -47,6 +47,38 @@ export function drawPositions(a: DrawArgs): void {
   const f = (v: number) => v.toFixed(dec);
 
   g.save();
+  // ── Trade boxes (long / short) on defended nodes: red = risk, teal = reward ──
+  const bx = out._boxes;
+  if (inputs.boxes !== false && bx && bx.length) {
+    for (let k = 0; k + 6 < bx.length; k += 7) {
+      const at = bx[k + 1];
+      const endAt = bx[k + 5];
+      if (endAt < a.first || at > a.last) continue;
+      const xa = x(at) + a.barW / 2;
+      const xb = Math.max(xa + 3, x(endAt) + a.barW / 2);
+      const ye = y(bx[k + 2]);
+      const ys = y(bx[k + 3]);
+      const yt = y(bx[k + 4]);
+      const res = bx[k + 6];
+      g.fillStyle = res === -1 ? 'rgba(239,83,80,.24)' : 'rgba(239,83,80,.13)';
+      g.fillRect(xa, Math.min(ye, ys), xb - xa, Math.abs(ys - ye));
+      g.fillStyle = res === 1 ? 'rgba(38,166,154,.28)' : 'rgba(38,166,154,.13)';
+      g.fillRect(xa, Math.min(ye, yt), xb - xa, Math.abs(yt - ye));
+      g.strokeStyle = bx[k] > 0 ? 'rgba(91,155,213,.9)' : 'rgba(245,166,35,.9)';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(xa, ye);
+      g.lineTo(xb, ye);
+      g.stroke();
+      if (xb - xa > 26) {
+        g.font = '9px system-ui, sans-serif';
+        g.textAlign = 'left';
+        g.textBaseline = 'middle';
+        g.fillStyle = 'rgba(230,230,235,.85)';
+        g.fillText(`${bx[k] > 0 ? 'LONG' : 'SHORT'}${res === 1 ? ' ✓' : res === -1 ? ' ✗' : ''}`, xa + 3, (ye + yt) / 2);
+      }
+    }
+  }
   // ── Bands across the chart (under the profile) ──
   const band = (lo: number, hi: number, rgb: string, alpha: number) => {
     const yt = y(hi);
@@ -255,6 +287,19 @@ export function drawPositions(a: DrawArgs): void {
       ]);
       lines.push([`${brk} breaks · ${pc(runs / Math.max(1, brk))} ran to next node${runs ? ` (avg ${(runAtr / runs).toFixed(1)} ATR in ${Math.round(runBars / runs)} bars)` : ''}`, '210,210,215']);
     } else lines.push(['History: no tests measured yet', '160,160,165']);
+    const bs = out._boxStats;
+    if (inputs.boxes !== false && bs && bs.length === 5) {
+      const [bw, bl, rr, bn, bbw] = bs;
+      const nT = bw + bl;
+      const be = 1 / (1 + rr);
+      const exp = nT ? (bw * rr - bl) / nT : 0;
+      lines.push([
+        nT
+          ? `Boxes 1:${rr}${inputs.boxFrom === 'A lot of positions (POC)' ? ' at POC' : ''}: ${nT} trades · win ${pc(bw / nT)} (need ${pc(be)}) · ${exp >= 0 ? '+' : ''}${exp.toFixed(2)} R/trade · same box every ${o.step} bars: ${bn ? pc(bbw / bn) : '–'}${nT < 30 ? ' · too few trades to judge' : ''}`
+          : `Boxes 1:${rr}: no closed trades yet`,
+        nT && exp > 0 && nT >= 30 ? '38,166,154' : '245,179,1',
+      ]);
+    }
     lines.push([`Buy/sell split: ${pr.realDelta ? 'real delta' : 'estimated from closes'} · context, not a prediction · not advice`, '150,150,155']);
     g.font = '12px system-ui, sans-serif';
     const w = Math.max(...lines.map(([s]) => g.measureText(s).width)) + 20;

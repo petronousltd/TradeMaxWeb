@@ -245,6 +245,103 @@ export interface PPEvent {
   side: 'long' | 'short';
   /** AIR_POCKET_RUN: bars from the break. */
   bars?: number;
+  /** DEFENDED: the step-in band that was defended (for the trade box stop). */
+  band?: [number, number];
+}
+
+export interface PPTrade {
+  side: 'long' | 'short';
+  at: number;
+  entry: number;
+  stop: number;
+  target: number;
+  /** Bar the trade ended on (stop or target), or the last bar while it is still open. */
+  end: number;
+  result: 'win' | 'loss' | 'open';
+}
+
+/** Walks one box forward from the bar after entry. A bar that touches both stop and target counts as a loss. */
+function runBox(d: Ohlcv, side: 'long' | 'short', at: number, _entry: number, stop: number, target: number, maxBars: number): Pick<PPTrade, 'end' | 'result'> {
+  const n = d.close.length;
+  const L = side === 'long';
+  for (let j = at + 1; j < Math.min(n, at + 1 + maxBars); j++) {
+    if (L ? d.low[j] <= stop : d.high[j] >= stop) return { end: j, result: 'loss' };
+    if (L ? d.high[j] >= target : d.low[j] <= target) return { end: j, result: 'win' };
+  }
+  return at + maxBars < n ? { end: Math.min(n - 1, at + maxBars), result: 'loss' } : { end: n - 1, result: 'open' };
+}
+
+/**
+ * Trade boxes on DEFENDED events: entry at that bar's close, stop `stopAtr` × ATR beyond the far side of the
+ * defended step-in band, target `rr` × the risk. A box not resolved within `maxBars` is closed as a loss.
+ */
+export function boxTrades(d: Ohlcv, events: PPEvent[], a: number[], rr: number, stopAtr: number, maxBars: number): PPTrade[] {
+  const out: PPTrade[] = [];
+  for (const e of events) {
+    if (e.type !== 'DEFENDED' || !e.band) continue;
+    const L = e.side === 'long';
+    const entry = d.close[e.at];
+    const buf = stopAtr * (a[e.at] || 0);
+    const stop = L ? e.band[0] - buf : e.band[1] + buf;
+    const risk = L ? entry - stop : stop - entry;
+    if (!(risk > 0)) continue;
+    const target = L ? entry + rr * risk : entry - rr * risk;
+    out.push({ side: e.side, at: e.at, entry, stop, target, ...runBox(d, e.side, e.at, entry, stop, target, maxBars) });
+  }
+  return out;
+}
+
+/**
+ * "A lot of positions" trigger: price comes back to the busiest row (POC) of the node below (long) / above (short)
+ * and the bar closes back on the far side of it. Walks like walkHistory (profile from earlier bars only, re-built
+ * every `step` bars). Returned as DEFENDED events whose band is the wick extreme, so boxTrades puts the stop past it.
+ */
+export function pocEvents(d: Ohlcv, o: PPOpts, a: number[]): PPEvent[] {
+  const n = d.close.length;
+  const ev: PPEvent[] = [];
+  const seen = new Set<string>();
+  const step = Math.max(1, o.step);
+  for (let i = Math.max(o.lookback + 1, n - 1 - o.evalBars); i < n; i += step) {
+    const end = i - 1;
+    const pr = profileAt(d, rangeStart(d, end, o), end, o);
+    if (!pr) continue;
+    const cs = activeContexts(pr, d.close[end], o.depthPct, o.depthAtr, a[end]);
+    for (const cx of [cs.below, cs.above]) {
+      if (!cx) continue;
+      const L = cx.side === 'long';
+      const p = cx.node.poc;
+      for (let j = i; j < Math.min(n - 1, i + step); j++) {
+        const prev = d.close[j - 1];
+        const touch = L ? prev > p && d.low[j] <= p && d.close[j] > p : prev < p && d.high[j] >= p && d.close[j] < p;
+        if (!touch) continue;
+        const key = `${j}|${cx.side}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const w = L ? Math.min(d.low[j], p) : Math.max(d.high[j], p);
+        ev.push({ type: 'DEFENDED', at: j, side: cx.side, band: [w, w] });
+      }
+    }
+  }
+  return ev.sort((x, y) => x.at - y.at);
+}
+
+/** Control: the same box (median risk of `trades`, same R:R) taken every `step` bars, alternating long / short. */
+export function boxBaseline(d: Ohlcv, trades: PPTrade[], from: number, step: number, rr: number, maxBars: number): { n: number; wins: number } {
+  const risks = trades.map((t) => Math.abs(t.entry - t.stop)).sort((p, q) => p - q);
+  if (!risks.length) return { n: 0, wins: 0 };
+  const r = risks[Math.floor(risks.length / 2)];
+  let n = 0;
+  let wins = 0;
+  let k = 0;
+  for (let i = Math.max(0, from); i < d.close.length - 1; i += Math.max(1, step)) {
+    const side = k++ % 2 === 0 ? 'long' : 'short';
+    const e = d.close[i];
+    const res = runBox(d, side, i, e, side === 'long' ? e - r : e + r, side === 'long' ? e + rr * r : e - rr * r, maxBars);
+    if (res.result === 'open') continue;
+    n++;
+    if (res.result === 'win') wins++;
+  }
+  return { n, wins };
 }
 
 /**
@@ -499,7 +596,7 @@ export function walkHistory(d: Ohlcv, o: PPOpts, a: number[]): PPStats {
         const key = `${e.type}|${e.at}|${e.side}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        st.events.push(e);
+        st.events.push(e.type === 'DEFENDED' ? { ...e, band: [cx.stepIn[0], cx.stepIn[1]] } : e);
         if (e.type === 'TEST_STEP_IN') st.tests++;
         else if (e.type === 'DEFENDED') st.defended++;
         else if (e.type === 'BREAK_GET_OUT') {
@@ -592,6 +689,11 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     bool('showAbove', 'Also show the node above price', true),
     bool('arrows', 'Projection paths (bounce / break)', true),
     bool('dash', 'Dashboard', true),
+    bool('boxes', 'Trade boxes (long / short) on defended nodes', true),
+    sel('boxFrom', 'Boxes from', 'A lot of positions (POC)', ['Defended node', 'A lot of positions (POC)']),
+    flt('rr', 'Box reward : risk', 1.5, 0.5, 5, 0.1),
+    flt('stopAtr', 'Box stop beyond the band × ATR', 0.1, 0, 2, 0.05),
+    int('boxBars', 'Box closes as a loss after (bars)', 120, 10, 2000),
   ],
   outputs: [
     { id: 'defLong', title: 'Defended (buyers stepped in)', kind: 'dots', color: '#5b9bd5' },
@@ -616,6 +718,21 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     out._stats = [st.tests, st.defended, st.breaks, st.runs, st.runBarsSum, st.runAtrSum, st.ctrlTests, st.ctrlDefended];
     out._last = last ? [EV_CODE[last.type], last.at, last.side === 'long' ? 1 : -1] : [];
     out._atr = [a[n - 2] ?? NaN];
+    // Trade boxes and their out-of-sample record vs the same box taken at regular bars.
+    const rr = Math.max(0.1, N(p, 'rr') || 1.5);
+    const boxBars = Math.max(1, N(p, 'boxBars') || 120);
+    const fromPoc = S(p, 'boxFrom') === 'A lot of positions (POC)';
+    const tr = boxTrades(d, fromPoc ? pocEvents(d, o, a) : st.events, a, rr, Math.max(0, N(p, 'stopAtr') || 0), boxBars);
+    const base = boxBaseline(d, tr, Math.max(o.lookback + 1, n - 1 - o.evalBars), o.step, rr, boxBars);
+    let wins = 0;
+    let losses = 0;
+    out._boxes = [];
+    for (const t of tr) {
+      if (t.result === 'win') wins++;
+      else if (t.result === 'loss') losses++;
+      out._boxes.push(t.side === 'long' ? 1 : -1, t.at, t.entry, t.stop, t.target, t.end, t.result === 'win' ? 1 : t.result === 'loss' ? -1 : 0);
+    }
+    out._boxStats = [wins, losses, rr, base.n, base.wins];
     return out;
   },
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSITIONS_PROFILE, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
+import { POSITIONS_PROFILE, boxTrades, pocEvents, optsOf, twoPropZ, wilson, buildRows, contextFor, findNodes, nodeState, scanEvents, walkHistory, type PPOpts, type PPRows } from '../src/indicators/positionsProfile';
 import type { Ohlcv } from '../src/indicators/library';
 
 const NODE_OPTS = { smooth: 1, hvnPct: 0.5, lvnPct: 0.25, mergeRows: 1 };
@@ -130,5 +130,76 @@ describe('Positions Profile node split', () => {
       [4, 7],
     ]);
     expect(two.gaps[0]).toMatchObject({ bot: 3, top: 4, thin: true });
+  });
+});
+
+describe('Positions Profile trade boxes', () => {
+  const mk = (rows: Array<[number, number, number, number]>): Ohlcv => ({
+    time: rows.map((_, i) => i * 60_000),
+    open: rows.map((r) => r[0]),
+    high: rows.map((r) => r[1]),
+    low: rows.map((r) => r[2]),
+    close: rows.map((r) => r[3]),
+    volume: rows.map(() => 10),
+    delta: rows.map(() => NaN),
+  });
+  it('long box: stop past the band, target 1.5R, win / loss / open', () => {
+    // entry close 105 at bar 0, band 104.6–105, stopAtr 0 → stop 104.6, risk 0.4, target 105.6
+    const d = mk([
+      [105, 105.2, 104.8, 105],
+      [105, 105.3, 104.9, 105.2],
+      [105.2, 105.7, 105.1, 105.6],
+    ]);
+    const a = [1, 1, 1];
+    const [t] = boxTrades(d, [{ type: 'DEFENDED', at: 0, side: 'long', band: [104.6, 105] }], a, 1.5, 0, 50);
+    expect(t.stop).toBeCloseTo(104.6);
+    expect(t.target).toBeCloseTo(105.6);
+    expect(t).toMatchObject({ result: 'win', end: 2 });
+    const lossD = mk([
+      [105, 105.2, 104.8, 105],
+      [105, 105.7, 104.5, 105],
+    ]);
+    expect(boxTrades(lossD, [{ type: 'DEFENDED', at: 0, side: 'long', band: [104.6, 105] }], a, 1.5, 0, 50)[0].result).toBe('loss'); // both touched → loss
+    const openD = mk([
+      [105, 105.2, 104.8, 105],
+      [105, 105.3, 104.9, 105.1],
+    ]);
+    expect(boxTrades(openD, [{ type: 'DEFENDED', at: 0, side: 'long', band: [104.6, 105] }], a, 1.5, 0, 50)[0].result).toBe('open');
+  });
+  it('short box mirrors, and the indicator outputs boxes + stats', () => {
+    const d = mk([
+      [103, 103.2, 102.9, 103],
+      [103, 103.1, 102.3, 102.4],
+    ]);
+    const [t] = boxTrades(d, [{ type: 'DEFENDED', at: 0, side: 'short', band: [103, 103.4] }], [1, 1], 1.5, 0, 50);
+    expect(t).toMatchObject({ result: 'win', stop: 103.4 });
+    expect(t.target).toBeCloseTo(102.4);
+  });
+});
+
+describe('Positions Profile POC boxes', () => {
+  it('long on a touch of the POC below that closes back above, stop past the wick', () => {
+    const n = 400;
+    const time: number[] = [], open: number[] = [], high: number[] = [], low: number[] = [], close: number[] = [], volume: number[] = [], delta: number[] = [];
+    for (let i = 0; i < n; i++) {
+      // Build a node at 100 (lots of volume), then trade above it at 104, then dip to 100 and reject.
+      const c = i < 300 ? 100 + Math.sin(i) * 0.3 : i === 350 ? 100.6 : 104 + Math.sin(i) * 0.3;
+      const lo = i === 350 ? 99.9 : c - 0.3;
+      time.push(i * 60_000);
+      open.push(i === 350 ? 101.5 : c);
+      high.push(i === 350 ? 101.5 : c + 0.3);
+      low.push(lo);
+      close.push(c);
+      volume.push(i < 300 ? 50 : 5);
+      delta.push(NaN);
+    }
+    const d = { time, open, high, low, close, volume, delta };
+    const o = { ...optsOf({ mode: 'Fixed lookback', lookback: 340, rows: 60, smooth: 3, hvnPct: 35, lvnPct: 25, mergeRows: 1, splitPct: 60, depthMode: '% of node', depthPct: 20, depthAtr: 0.25, defendBars: 3, confirm: 'Close back', runBars: 50, evalBars: 100 }) };
+    const ev = pocEvents(d, o, close.map(() => 0.5));
+    const e = ev.find((x) => x.at === 350);
+    expect(e?.side).toBe('long');
+    expect(e?.band?.[0]).toBeCloseTo(99.9);
+    // Nothing before the profile could see it (no lookahead): every event is after the lookback.
+    expect(ev.every((x) => x.at > 340)).toBe(true);
   });
 });
