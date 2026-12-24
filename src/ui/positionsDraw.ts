@@ -120,16 +120,11 @@ export function drawPositions(a: DrawArgs): void {
     const len = (v / pr.max) * maxW;
     const k = nodeOfRow[r];
     const nd = k >= 0 ? pr.nodes[k] : undefined;
-    let cBuy = GREY;
-    let cSell = GREY;
-    let alpha = nd ? 0.55 : 0.3;
-    if (nd && activeNodes.has(nd)) {
-      alpha = 0.95;
-      const s = nodeState(nd, close);
-      if (s === 'above') [cBuy, cSell] = [BLUE, ORANGE];
-      else if (s === 'below') [cBuy, cSell] = [RED, RED];
-      else [cBuy, cSell] = ['150,155,165', '150,155,165'];
-    }
+    // Buyers blue, sellers orange; buyers above the live price are underwater → red. Active node brighter.
+    const rowMid = pr.lo + (r + 0.5) * pr.step;
+    const cBuy = rowMid > close ? RED : BLUE;
+    const cSell = ORANGE;
+    const alpha = nd && activeNodes.has(nd) ? 0.95 : nd ? 0.7 : 0.45;
     const bs = pr.buy[r] / v;
     if (people && dots < 6000) {
       const s = Math.min(h * 0.92, 10);
@@ -154,6 +149,20 @@ export function drawPositions(a: DrawArgs): void {
       g.fillRect(x0, Math.min(yt, yb), len * bs, hh);
       g.fillStyle = `rgba(${cSell},${alpha})`;
       g.fillRect(x0 + len * bs, Math.min(yt, yb), len * (1 - bs), hh);
+    }
+  }
+  // Colour key under the profile.
+  {
+    const ky = Math.max(y(pr.lo), y(pr.lo + rows * pr.step)) + 14;
+    let kx = x0;
+    for (const [rgb, label] of [[BLUE, 'buyers'], [ORANGE, 'sellers'], [RED, 'buyers underwater']] as const) {
+      g.fillStyle = `rgb(${rgb})`;
+      g.beginPath();
+      g.arc(kx + 4, ky, 4, 0, Math.PI * 2);
+      g.fill();
+      text(label, kx + 12, ky, rgb, 11, 'left', false);
+      g.font = '11px system-ui, sans-serif';
+      kx += 22 + g.measureText(label).width;
     }
   }
   // Node labels: who is winning, and the buyers' estimated P&L.

@@ -58,6 +58,8 @@ export interface PPNodeOpts {
   hvnPct: number;
   lvnPct: number;
   mergeRows: number;
+  /** Split a node at an inner valley ≤ this share of the smaller peak beside it (0 = never). */
+  splitPct?: number;
 }
 export type PPState = 'above' | 'below' | 'inside';
 export interface PPContext {
@@ -150,8 +152,27 @@ export function findNodes(p: PPRows, o: PPNodeOpts): PPProfile {
     if (prev && run[0] - prev[1] - 1 <= o.mergeRows) prev[1] = run[1];
     else merged.push([run[0], run[1]]);
   }
+  // A wide run with a clear valley inside (≤ splitPct of the smaller peak on either side) is two nodes, not one.
+  const split: Array<[number, number]> = [];
+  const cut = (r0: number, r1: number) => {
+    if (r1 - r0 >= 4 && (o.splitPct ?? 0) > 0) {
+      let m = -1;
+      for (let r = r0 + 2; r <= r1 - 2; r++) if (m < 0 || sm[r] < sm[m]) m = r;
+      let lp = 0;
+      let rp = 0;
+      for (let r = r0; r < m; r++) lp = Math.max(lp, sm[r]);
+      for (let r = m + 1; r <= r1; r++) rp = Math.max(rp, sm[r]);
+      if (m > 0 && sm[m] <= (o.splitPct ?? 0) * Math.min(lp, rp)) {
+        cut(r0, m - 1);
+        cut(m + 1, r1);
+        return;
+      }
+    }
+    split.push([r0, r1]);
+  };
+  for (const [r0, r1] of merged) cut(r0, r1);
   const mid = (r: number) => p.lo + (r + 0.5) * p.step;
-  const nodes: PPNode[] = merged.map(([r0, r1]) => {
+  const nodes: PPNode[] = split.map(([r0, r1]) => {
     let vol = 0;
     let b = 0;
     let bx = 0;
@@ -525,6 +546,7 @@ export function optsOf(p: Inputs): PPOpts {
     hvnPct: N(p, 'hvnPct') / 100,
     lvnPct: N(p, 'lvnPct') / 100,
     mergeRows: N(p, 'mergeRows'),
+    splitPct: N(p, 'splitPct') / 100,
     depthPct: N(p, 'depthPct'),
     depthAtr: S(p, 'depthMode') === '× ATR' ? N(p, 'depthAtr') : 0,
     defendBars: N(p, 'defendBars'),
@@ -556,6 +578,7 @@ export const POSITIONS_PROFILE: IndicatorDef = {
     flt('hvnPct', 'Wide node: row ≥ % of max', 35, 5, 95, 1),
     flt('lvnPct', 'Thin gap: mean ≤ % of max', 25, 1, 60, 1),
     int('mergeRows', 'Merge nodes closer than (rows)', 1, 0, 10),
+    flt('splitPct', 'Split a node at a valley ≤ % of its peaks', 60, 0, 95, 1),
     sel('depthMode', 'Band depth', '% of node', ['% of node', '× ATR']),
     flt('depthPct', 'Band depth % of node', 20, 5, 50, 1),
     flt('depthAtr', 'Band depth × ATR', 0.25, 0.05, 3, 0.05),

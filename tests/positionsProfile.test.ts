@@ -118,3 +118,17 @@ describe('Positions now (live estimate)', () => {
     expect(nw.exitLong).toBeGreaterThan(0);
   });
 });
+
+describe('Positions Profile node split', () => {
+  it('splits one wide run at a clear valley into two nodes with a thin gap', () => {
+    const r: PPRows = { lo: 0, step: 1, vol: [10, 12, 10, 3, 10, 12, 10], buy: [5, 6, 5, 1, 5, 6, 5], sell: [5, 6, 5, 2, 5, 6, 5], realDelta: false };
+    const one = findNodes(r, { smooth: 1, hvnPct: 0.2, lvnPct: 0.25, mergeRows: 1, splitPct: 0 });
+    expect(one.nodes).toHaveLength(1);
+    const two = findNodes(r, { smooth: 1, hvnPct: 0.2, lvnPct: 0.25, mergeRows: 1, splitPct: 0.6 });
+    expect(two.nodes.map((n) => [n.bot, n.top])).toEqual([
+      [0, 3],
+      [4, 7],
+    ]);
+    expect(two.gaps[0]).toMatchObject({ bot: 3, top: 4, thin: true });
+  });
+});
