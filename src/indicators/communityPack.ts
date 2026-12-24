@@ -8,7 +8,7 @@
  * once confirmed, and the higher-timeframe filters are approximated with longer averages on the chart's own bars.
  *
  * Builds that TradeMax already has (Quantum Flow, CRT Blueprint, DOL scoring, CDX, iFVG sweep → displacement → inversion,
- * Orderflow Sniper HVN, Orochi profile + VWAP, ICT concepts / price action toolkit, OTE, 9:30 opening range, Vix Fix) are
+ * Orderflow Sniper HVN (ofSniperHvn.ts), Orochi profile + VWAP (orochi.ts), ICT concepts / price action toolkit, OTE, 9:30 opening range, Vix Fix) are
  * not duplicated here.
  *
  * Loaded for its side effect from main.ts: import './indicators/communityPack';

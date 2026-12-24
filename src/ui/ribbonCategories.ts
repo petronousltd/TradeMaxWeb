@@ -126,6 +126,8 @@ const CATEGORIES: Category[] = [
             ],
           },
           { menu: 'Structure & sessions' },
+          { menu: 'Structure OS' }, { menu: 'SMC Suite' }, { menu: 'Supply Demand Zones' },
+          { menu: 'Structure Edge' },
         ],
       },
       {
@@ -173,12 +175,12 @@ const CATEGORIES: Category[] = [
     tip: 'Smart-money models: CRT, ICC, CDX, MSNR, APA, AMD, OTE, FVG / IFVG, DOL',
     group: 'Trading models',
     sections: [
-      { title: 'CRT', from: [{ menu: 'CRT' }, { menu: 'CRT lessons' }, { menu: 'CRT·IRL' }, { menu: 'ERL/IRL versions' }] },
-      { title: 'ICC · CDX · MSNR · APA', from: [{ menu: 'ICC' }, { menu: 'CDX' }, { menu: 'MSNR' }, { menu: 'APA' }] },
-      { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'POI·CISD' }] },
+      { title: 'CRT', from: [{ menu: 'CRT' }, { menu: 'CRT Blueprint' }, { menu: 'CRT lessons' }, { menu: 'CRT·IRL' }, { menu: 'ERL/IRL versions' }] },
+      { title: 'ICC · CDX · MSNR · APA', from: [{ menu: 'ICC' }, { menu: 'CDX' }, { menu: 'CDX Mage' }, { menu: 'MSNR' }, { menu: 'APA' }] },
+      { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'TradeAxis DOL' }, { menu: 'DOL Scoring' }, { menu: 'POI·CISD' }] },
       {
         title: 'FVG · OTE · zones',
-        from: [{ menu: 'NY 9AM FVG scalp' }, { menu: 'Session Liquidity IFVG' }, { menu: 'Sweeps & IFVGs' }, { menu: '5-Step OTE' }, { menu: 'SZS Model' }, { menu: 'CLC Model' }, { items: ['Strategy zone'] }],
+        from: [{ menu: 'NY 9AM FVG scalp' }, { menu: 'Session Liquidity IFVG' }, { menu: 'Sweeps & IFVGs' }, { menu: 'iFVG Ultimate+' }, { menu: '5-Step OTE' }, { menu: 'OTE Sweep Reversal' }, { menu: 'SMC Sniper Pro' }, { menu: 'SZS Model' }, { menu: 'CLC Model' }, { items: ['Strategy zone'] }],
       },
       { title: 'Alchemy', from: [{ menu: 'ALCHEMY' }] },
     ],
@@ -189,7 +191,7 @@ const CATEGORIES: Category[] = [
     tip: 'Opening-range, session and candle-pattern scalping models',
     group: 'Trading models',
     sections: [
-      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
+      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'QuantORB' }, { menu: 'IB 25/75' }, { menu: 'RECOIL' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
       { title: 'Candle & sniper', from: [{ menu: '1m HA Doji Scalper' }, { menu: 'Engulfing Bar' }, { menu: 'EBP Suite' }, { menu: 'Sniper 50%' }, { menu: 'Spike Sniper' }] },
     ],
   },
@@ -201,9 +203,9 @@ const CATEGORIES: Category[] = [
     sections: [
       {
         title: 'Order-flow & auction models',
-        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
+        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
-      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
+      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },
     ],
   },
