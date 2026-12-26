@@ -28,6 +28,7 @@ import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_OLDER_TF, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
+import { runUnicornModel, UNI_DEFAULTS, uniHtf, uniProblem } from '../indicators/unicornModel';
 import { AMD_DEFAULTS, amdHtf, amdProblem, type AmdTrade, runAmdModel } from '../indicators/amdModel';
 import { MAP_DEFAULTS, mainCluster, mapState, runProfileMap } from '../indicators/profileMap';
 import { AUC_DEFAULTS, aucProblem, aucState, runAuctionModel } from '../indicators/auctionModel';
@@ -65,6 +66,7 @@ import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
 import { AUC_GROUPS, AUC_UI, aucTick } from './auctionModelMount';
 import { MAP_GROUPS, MAP_UI, mapWords } from './profileMapMount';
+import { UNI_GROUPS, UNI_UI, uniStatus, uniTail, uniTf, uniWaitText } from './unicornModelMount';
 import { AMD_GROUPS, AMD_UI, amdTail, cisdOf, PHASES } from './amdModelMount';
 import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
@@ -517,6 +519,25 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const lines = [...(shelf ? [`shelf ${away(shelf.p, c)}`] : []), ...(all > 0 ? [`last 6 bars: buying ${((last(r.buy) / all) * 100).toFixed(0)} %`] : [])];
       const n = r.near && checkCount(r.near.checks) === p.need - 1 ? r.near : undefined;
       return forming({ ...hit, lines }, n?.dir ?? 0, n ? `${p.need - 1} of 5 checks: ${checkWords(n.checks)}` : '');
+    },
+  },
+  {
+    id: 'unicorn-model', name: 'Unicorn Model', what: 'a breaker that overlaps a fair value gap after a sweep of a higher-timeframe candle',
+    set: [UNI_UI, UNI_GROUPS, UNI_DEFAULTS],
+    tf: 5 * M, bars: 3000, tfOk: (tf) => !uniProblem(tf, uniHtf(tool('unicorn-model', UNI_UI, UNI_GROUPS), tf)),
+    run: (m) => {
+      const S = tool('unicorn-model', UNI_UI, UNI_GROUPS), b = m.bars, r = runUnicornModel(b, m.tf, pick(S, UNI_DEFAULTS), m.day === 'utc');
+      const hit = row(m, r.models.flatMap((x) => {
+        const o = x.order, t = r.trades.find((q) => q.model === x);
+        if (!o || o.cancelI !== undefined) return [];
+        return [{
+          t: b[x.i].t, dir: x.dir, entry: o.entry, stop: o.stop, target: o.target, filled: !!t, fillT: t && b[t.i].t,
+          how: t?.exitI === undefined ? undefined : t.win ? 'target' as const : 'stop' as const, exitT: t?.exitI === undefined ? undefined : b[t.exitI].t, r: t?.r, note: uniTail(x),
+        }];
+      }));
+      if (hit.rank) return hit;
+      const q = r.forming[r.forming.length - 1], x = r.models[r.models.length - 1], text = q ? uniWaitText(q, scanPx) : x ? `last model: ${uniStatus(x)[0].toLowerCase()}` : 'no model yet';
+      return forming({ ...hit, stage: text, lines: q ? [`C${q.sweep.label} swept ${scanPx(q.sweep.p)}`, `with ${uniTf(uniHtf(S, m.tf))} candles`] : [] }, q?.dir ?? 0, text);
     },
   },
   {

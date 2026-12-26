@@ -67,20 +67,32 @@ export const amdHtf = (p: Pick<AmdParams, 'htf1' | 'htf2' | 'htf3' | 'map'>): nu
 const shift = (day: AmdDay) => (day === 'ny18' ? 6 * HOUR : 0);
 const localOf = (t: number, day: AmdDay) => (day === 'utc' ? t : t + nyOffsetMs(t) + shift(day));
 const weekday = (d: number) => (((d + 4) % 7) + 7) % 7;
-/** Start of the HTF candle that holds `t`, in local time. `weekend` = the market also trades on Saturdays; when not, Sunday evening belongs to Monday. */
+/** Start of the HTF candle that holds `t`, in local time; also several days, weeks or months (multiples of TF_MONTH, of at most 12). `weekend` = the market also trades on Saturdays; when not, Sunday evening belongs to Monday. */
 export function amdSlot(t: number, tf: number, day: AmdDay, weekend: boolean): number {
   const L = localOf(t, day);
-  if (tf < DAY) return Math.floor(L / tf) * tf;
+  if (tf < DAY) {
+    // 9h candles and the like start again every day.
+    const d0 = Math.floor(L / DAY) * DAY;
+    return d0 + Math.floor((L - d0) / tf) * tf;
+  }
   let d = Math.floor(L / DAY);
   if (!weekend && weekday(d) === 0) d++;
-  if (tf === TF_WEEK) return (d - ((weekday(d) + 6) % 7)) * DAY;
-  if (tf === TF_MONTH) return Date.UTC(new Date(d * DAY).getUTCFullYear(), new Date(d * DAY).getUTCMonth(), 1);
-  return d * DAY;
+  if (tf % TF_MONTH === 0) {
+    const n = tf / TF_MONTH, q = new Date(d * DAY);
+    return Date.UTC(q.getUTCFullYear(), Math.floor(q.getUTCMonth() / n) * n, 1);
+  }
+  if (tf % TF_WEEK === 0) {
+    const n = tf / TF_WEEK, week = Math.floor((d + 3) / 7);
+    return (Math.floor(week / n) * n * 7 - 3) * DAY;
+  }
+  const n = tf / DAY;
+  return Math.floor(d / n) * n * DAY;
 }
 /** Time (UTC) at which the HTF candle that holds `t` ends. */
 export function amdEnd(t: number, tf: number, day: AmdDay, weekend: boolean): number {
   const s = amdSlot(t, tf, day, weekend), q = new Date(s);
-  const next = (tf === TF_MONTH ? Date.UTC(q.getUTCFullYear(), q.getUTCMonth() + 1, 1) : s + tf) - shift(day);
+  const end = tf % TF_MONTH === 0 ? Date.UTC(q.getUTCFullYear(), q.getUTCMonth() + tf / TF_MONTH, 1) : tf < DAY ? Math.min(s + tf, (Math.floor(s / DAY) + 1) * DAY) : s + tf;
+  const next = end - shift(day);
   if (day === 'utc') return next;
   // The offset at that moment, not at `t`: a clock change may lie between.
   const guess = next - nyOffsetMs(next);
