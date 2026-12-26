@@ -1062,6 +1062,7 @@ lazyMount(() => import('./ui/qfScannerMount'), (m) => m.mountQfScanner({ app, ch
 lazyMount(() => import('./ui/heavyAbsorptionMount'), (m) => m.mountHeavyAbsorption({ app, chart }));
 lazyMount(() => import('./ui/orochiMount'), (m) => m.mountOrochi({ app, chart }));
 lazyMount(() => import('./ui/crtBlueprintMount'), (m) => m.mountCrtBlueprint({ app, chart }));
+lazyMount(() => import('./ui/crtCoreMount'), (m) => m.mountCrtCore({ app, chart }));
 lazyMount(() => import('./ui/neuralKernelMount'), (m) => m.mountNeuralKernel({ app, chart }));
 lazyMount(() => import('./ui/primeIndicatorMount'), (m) => m.mountPrimeIndicator({ app, chart }));
 lazyMount(() => import('./ui/proScalperMount'), (m) => m.mountProScalper({ app, chart }));

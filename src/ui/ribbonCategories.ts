@@ -177,7 +177,7 @@ const CATEGORIES: Category[] = [
     tip: 'Smart-money models: CRT, ICC, CDX, MSNR, APA, AMD, OTE, FVG / IFVG, DOL',
     group: 'Trading models',
     sections: [
-      { title: 'CRT', from: [{ menu: 'CRT' }, { menu: 'CRT Blueprint' }, { menu: 'CRT lessons' }, { menu: 'CRT·IRL' }, { menu: 'ERL/IRL versions' }] },
+      { title: 'CRT', from: [{ menu: 'CRT' }, { menu: 'CRT Blueprint' }, { menu: 'CRT Core' }, { menu: 'CRT lessons' }, { menu: 'CRT·IRL' }, { menu: 'ERL/IRL versions' }] },
       { title: 'ICC · CDX · MSNR · APA', from: [{ menu: 'ICC' }, { menu: 'CDX' }, { menu: 'CDX Mage' }, { menu: 'MSNR' }, { menu: 'APA' }] },
       { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'TradeAxis DOL' }, { menu: 'DOL Scoring' }, { menu: 'POI·CISD' }] },
       {

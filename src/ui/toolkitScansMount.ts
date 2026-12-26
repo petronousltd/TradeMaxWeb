@@ -16,6 +16,7 @@ import { atsBursts, ATS_MAX_TF, runAtsSniper } from '../indicators/atsSniper';
 import { type Bar, htfCandles } from '../indicators/barTools';
 import { CS_DEFAULTS, runConfluenceSuite } from '../indicators/confluenceSuite';
 import { CRTB_DEFAULTS, runCrtBlueprint } from '../indicators/crtBlueprint';
+import { CRT_CORE_DEFAULTS, crtCoreFits, crtCoreFrames, crtCoreName, crtCoreRecord, runCrtCore } from '../indicators/crtCore';
 import type { ScanHit } from '../indicators/crtIrlScan';
 import { MAGE_NAME, MAGE_SESSIONS, runCdxMage } from '../indicators/cdxMage';
 import { DD_DEFAULTS, runDirectionalDots } from '../indicators/directionalDots';
@@ -58,6 +59,7 @@ import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
 import { CS_GROUPS, CS_UI } from './confluenceSuiteMount';
 import { CRTB_GROUPS, CRTB_UI } from './crtBlueprintMount';
+import { CRT_CORE_GROUPS, CRT_CORE_UI } from './crtCoreMount';
 import { DD_GROUPS, DD_UI } from './directionalDotsMount';
 import { DS_GROUPS, DS_UI, TFS as DS_TFS } from './dolScoringMount';
 import { FP_GROUPS, FP_UI } from './forcesPanelMount';
@@ -269,6 +271,27 @@ export const TOOL_SCANS: ToolScanDef[] = [
     id: 'crt-blueprint', name: 'CRT Blueprint', what: 'sweep of the last higher-timeframe candle and a close back inside',
     tf: 5 * M, bars: 1500, tfOk: (tf) => tf < tool('crt-blueprint', CRTB_UI, CRTB_GROUPS).htf,
     run: (m) => row(m, scanTrades(m.bars, runCrtBlueprint(m.bars, pick(tool('crt-blueprint', CRTB_UI, CRTB_GROUPS), CRTB_DEFAULTS), m.tf).trades, (t) => t.tp2, (t) => `first target ${scanPx(t.tp1)}${t.hit1 ? ' (hit)' : ''}`)),
+  },
+  {
+    id: 'crt-core', name: 'CRT Core', what: 'a candle that takes one side of the one before and closes back inside', marks: true,
+    tf: 15 * M, bars: 1500, tfOk: (tf) => crtCoreFrames(tool('crt-core', CRT_CORE_UI, CRT_CORE_GROUPS)).some((size) => crtCoreFits(size, tf)),
+    run: (m) => {
+      const S = tool('crt-core', CRT_CORE_UI, CRT_CORE_GROUPS);
+      const { setups, frames } = runCrtCore(m.bars, pick(S, CRT_CORE_DEFAULTS), m.tf);
+      const c = m.bars[m.bars.length - 1].c;
+      const open = frames.flatMap((f) => (f.live ? [f.live] : []));
+      const last = open.reduce((x, y) => (!x || y.i >= x.i ? y : x), open[0]);
+      const levels = (s: (typeof setups)[number]) => [{ price: s.edge, label: 'edge' }, { price: s.fail, label: 'fail level' }];
+      const rec = crtCoreRecord(setups);
+      return eventsHit(m.bars, m.tf, [
+        ...(S.aNew ? setups.map((s) => ({ i: s.i, up: s.dir === 1, text: crtCoreName(s), marks: levels(s), zone: { top: s.hi, bot: s.lo, label: 'first candle' } })) : []),
+        ...(S.aEnd ? setups.flatMap((s) => (s.end === undefined ? [] : [{ i: s.end, up: s.dir === 1, text: `${crtCoreName(s)} ${s.result}` }])) : []),
+      ], {
+        lines: open.map((s) => `${crtCoreName(s)}: edge ${s.hit ? `${scanPx(s.edge)}, hit` : away(s.edge, c)}`),
+        record: rec.of ? `edge before fail ${rec.hit} of ${rec.of}` : '',
+        idle: last && { stage: `${crtCoreName(last)} running`, key: `${m.bars[last.i].t}|${last.tf}`, up: last.dir === 1, marks: levels(last) },
+      });
+    },
   },
   {
     id: 'neural-kernel', name: 'Neural Kernel Bands', what: 'closes outside the kernel bands that flip the state',
