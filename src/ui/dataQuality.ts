@@ -1,7 +1,8 @@
 /**
- * Data-quality badges: a small dot on every indicator in the Indicators dropdown menus saying whether that
+ * Data-quality marks: a small dot on every tool in the Indicators & Strategies menus saying whether that
  * indicator gets REAL data on the current feed, only ESTIMATED data, or data that is NOT MEANINGFUL for it
  * (plus SIMULATED for the demo feed). Hover for the reason. Recomputed every 2 s and on feed changes.
+ * What each tool reads: src/ui/dataNeeds.ts. Settings, scan buttons and calculators have no mark.
  *
  * Badges are drawn with CSS (::after + data attributes) and add no text nodes, so label-based code such as
  * the command-icon matcher is unaffected.
@@ -11,25 +12,15 @@
  *   mountDataQuality({ app });
  */
 import type { OrderflowApp } from '../app';
+import { cryptoMarket, generatedIndex } from '../feeds/marketKind';
+import { type Need, needOf } from './dataNeeds';
+import { flatVolume, realVolumeMarket } from './sourceCandles';
+import { nameOf } from './timeframeBadges';
+import { timeframeFor } from './timeframeGuide';
 
 export type Quality = 'real' | 'partial' | 'estimated' | 'none' | 'sim' | 'unknown';
 
-/** What an indicator needs to be accurate. */
-export type Need = 'trades' | 'book' | 'volume' | 'price';
-
-/** Indicator label (as shown in the menus) → what it needs. Unlisted labels default to 'price'. */
-const NEEDS: Record<string, Need> = {
-  // Per-trade aggressor data (footprint, delta, prints).
-  'Big prints': 'trades', 'Δ surge': 'trades', 'Imb zones': 'trades', 'Dir POC': 'trades', Pulse: 'trades',
-  'HVN profile': 'trades', HVN: 'trades', 'Wick POC': 'trades', 'Vol ladders': 'trades', Auctions: 'trades',
-  'Flow control': 'trades', 'CVD VWAP': 'trades', 'Δ reversal': 'trades', 'CVD div': 'trades', 'Δ analysis': 'trades',
-  'Abs candle': 'trades', 'Session VP': 'trades', 'Swing profile': 'trades', 'HTF candles': 'trades', 'Failed auct.': 'trades',
-  'Cumulative delta': 'trades', 'HVN / LVN': 'trades', 'Big prints / sweeps': 'trades',
-  // Order-book depth.
-  Pressure: 'book', 'Liquidity heatmap': 'book',
-  // Volume (real volume matters, side does not).
-  'Vol spikes': 'volume', 'Vol setups': 'volume', 'Multi VWAP': 'volume', 'VWAP trend': 'volume', 'VWAP ±σ': 'volume',
-};
+export type { Need } from './dataNeeds';
 
 /** How good the current feed's trade stream is. */
 export function feedTradeQuality(kind: string, bridgeMode?: 'trade' | 'quote'): Quality {
@@ -60,6 +51,12 @@ export function feedQualityNote(kind: string): string | undefined {
 export interface QualityInput {
   kind: string;
   bridgeMode?: 'trade' | 'quote';
+  /** The chart's symbol. */
+  symbol?: string;
+  /** The bars carry no volume, or the same number on every bar. */
+  flat?: boolean;
+  /** A crypto market (the exchanges publish its liquidations). */
+  crypto?: boolean;
   hasDepth: boolean;
   /** Closed bars built from real trades vs. all loaded closed bars. */
   exactBars: number;
@@ -71,28 +68,37 @@ export function qualityFor(need: Need, q: QualityInput): { level: Quality; why: 
   const feed = feedTradeQuality(q.kind, q.bridgeMode);
   if (feed === 'sim') return { level: 'sim', why: 'Simulated demo market — not real data.' };
   if (need === 'price') return { level: 'real', why: 'Uses prices only — accurate on this feed.' };
+  if (need === 'liquidations') {
+    if (!q.crypto) return { level: 'none', why: 'Liquidations are published by crypto exchanges only.' };
+    return { level: 'estimated', why: 'Works from the liquidations the crypto exchanges publish and from estimates — never the full list.' };
+  }
   if (need === 'book') {
     if (!q.hasDepth) return { level: 'none', why: 'This feed has no order-book depth, so book-based readings are unavailable.' };
     return { level: 'partial', why: 'Uses the visible order book (top levels, sampled) since you connected — no history; icebergs/spoofing are inferred.' };
   }
-  if (feed === 'none') {
-    return {
-      level: 'none',
-      why:
-        need === 'volume'
-          ? 'Synthetic index: "volume" is a tick count from a random generator — not market volume.'
-          : 'Synthetic index: computer-generated ticks with no real buyers/sellers — order-flow readings are not meaningful.',
-    };
+  const mixed = need === 'mixed' || need === 'mixed+';
+  const byVolume = mixed || need === 'volume' || need === 'volume+';
+  const made = generatedIndex(q.kind, q.symbol);
+  if (feed === 'none' || (q.flat && byVolume)) {
+    const other = need.endsWith('+') && q.flat && !made ? realVolumeMarket(q.symbol ?? '') : undefined;
+    if (other)
+      return { level: 'estimated', why: `This feed has no traded volume, so with its volume source on Auto the tool reads ${other.symbol} volume from another exchange. Real volume, but not from your market.` };
+    const lack = made
+      ? 'Synthetic index: computer-generated prices with no real buyers, sellers or volume'
+      : 'This feed sends price quotes only: no traded volume and no buyer / seller side';
+    if (mixed) return { level: 'estimated', why: `${lack}. The price part of this tool is accurate; its volume part is not.` };
+    return { level: 'none', why: `${lack} — ${byVolume ? 'volume' : 'order-flow'} readings are not meaningful.` };
   }
   if (feed === 'estimated') {
+    if (mixed) return { level: 'estimated', why: 'The price part of this tool is accurate; its volume part uses tick volume, an estimate.' };
     return {
       level: 'estimated',
-      why: need === 'volume' ? 'Tick volume, not traded volume — an estimate.' : 'No real aggressor side on this feed (tick/quote rule) — delta, absorption and prints are estimates.',
+      why: byVolume ? 'Tick volume, not traded volume — an estimate.' : 'No real aggressor side on this feed (tick/quote rule) — delta, absorption and prints are estimates.',
     };
   }
   if (feed === 'unknown') return { level: 'unknown', why: 'Quality depends on the data source (connect the bridge / check your file).' };
   // Real trade stream: exact only where bars were built from real trades.
-  if (need === 'volume') return { level: 'real', why: 'Real traded volume.' };
+  if (byVolume) return { level: 'real', why: mixed ? 'Uses prices and real traded volume.' : 'Real traded volume.' };
   if (q.exactBars === 0) return { level: 'estimated', why: 'Real trades only from now on — all loaded history is candle-estimated (≈). Accurate on bars traded after Start.' };
   if (q.exactBars < q.totalBars * 0.95)
     return { level: 'partial', why: `Real trade data on the last ${q.exactBars} bars; ${q.totalBars - q.exactBars} older bars are candle-estimated (≈).` };
@@ -102,15 +108,6 @@ export function qualityFor(need: Need, q: QualityInput): { level: Quality; why: 
 
 const SYM: Record<Quality, string> = { real: '●', partial: '◐', estimated: '≈', none: '✕', sim: 'S', unknown: '?' };
 const NAME: Record<Quality, string> = { real: 'Real', partial: 'Real (recent bars)', estimated: 'Estimated', none: 'Not meaningful', sim: 'Simulated', unknown: 'Unknown' };
-
-/** The command label of a menu item, without its glyph, gear, count or caret. */
-function labelOf(el: HTMLElement): string {
-  if (el.tagName === 'LABEL') return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  const glyph = el.querySelector(':scope > span');
-  let t = '';
-  for (const n of Array.from(el.childNodes)) if (n !== glyph && !(n instanceof HTMLElement && /gear|count/.test(n.className))) t += n.textContent ?? '';
-  return t.replace(/[▾▸⚙]/g, '').replace(/\s+/g, ' ').trim();
-}
 
 export function mountDataQuality(ctx: { app: OrderflowApp }): void {
   const { app } = ctx;
@@ -138,23 +135,21 @@ export function mountDataQuality(ctx: { app: OrderflowApp }): void {
     const input: QualityInput = {
       kind: feedKind(),
       bridgeMode: feed?.bridge?.hello?.mode,
+      symbol: app.feed?.symbol,
+      flat: flatVolume(app.fp?.bars ?? []),
+      crypto: cryptoMarket(feedKind(), app.feed?.symbol),
       hasDepth: !!feed?.hasDepth,
       exactBars: closed.reduce((n, b) => n + (b.approx ? 0 : 1), 0),
       totalBars: closed.length,
     };
     for (const el of document.querySelectorAll<HTMLElement>('.rdd-menu:not(.rdd-plain) .ofsTog, .rdd-menu:not(.rdd-plain) .rbig, .rdd-menu:not(.rdd-plain) label')) {
-      const label = labelOf(el);
-      if (!label) continue;
-      const need: Need = NEEDS[label] ?? 'price';
-      const { level, why } = app.feed ? qualityFor(need, input) : { level: 'unknown' as Quality, why: 'Press Start to check the data quality.' };
+      if (el.classList.contains('rdd-btn') || el.parentElement?.closest('label')) continue;
+      const id = el.id || el.querySelector('input')?.id || '';
+      const label = nameOf(el);
+      const need = needOf(el.parentElement?.dataset.ofs ? `ofs:${el.parentElement.dataset.ofs}` : id, label) ?? (timeframeFor(id, label) === undefined ? 'price' : undefined);
+      if (!need) continue;
+      const { level, why } = app.feed ? qualityFor(need, input) : { level: 'unknown' as Quality, why: 'No feed connected yet. Connect one to see how good its data is for this tool.' };
       if (el.dataset.dqTitled === undefined) el.dataset.dqTitled = el.title || '';
-      // Price-only tools stay unbadged when real, so the menus stay quiet; everything else shows its state.
-      if (need === 'price' && level === 'real') {
-        delete el.dataset.dq;
-        delete el.dataset.dqSym;
-        el.title = el.dataset.dqTitled;
-        continue;
-      }
       el.dataset.dq = level;
       el.dataset.dqSym = SYM[level];
       el.title = `${el.dataset.dqTitled ? `${el.dataset.dqTitled}\n\n` : ''}Data: ${NAME[level]} — ${why}`;
@@ -166,7 +161,7 @@ export function mountDataQuality(ctx: { app: OrderflowApp }): void {
       lg.className = 'dq-legend';
       lg.innerHTML =
         '<span><b style="color:#26a69a">●</b> real</span><span><b style="color:#8bc34a">◐</b> real on recent bars</span>' +
-        '<span><b style="color:#f2b705">≈</b> estimated</span><span><b style="color:#ef5350">✕</b> not meaningful</span>';
+        '<span><b style="color:#f2b705">≈</b> estimated</span><span><b style="color:#ef5350">✕</b> not meaningful</span><span><b style="color:#a8957d">?</b> connect a feed first</span>';
       menu.querySelector('h5')?.after(lg);
     }
   };

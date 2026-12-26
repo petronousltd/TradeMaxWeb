@@ -14,6 +14,8 @@ import {
   weltradeRowSize,
   ensureWeltradeSpecs,
   pickWeltradeSymbol,
+  cachedWeltradeSpecs,
+  weltradeUnlisted,
 } from '../src/feeds/weltrade';
 
 // Shapes as recorded from calc.sharewt.com / weltradecharts.com on 2026-11-24.
@@ -141,10 +143,30 @@ describe('Weltrade: symbols it does not quote are auto-picked', () => {
     expect(pickWeltradeSymbol('BOOM500')).toBe('GainX-600');
     expect(pickWeltradeSymbol('CRASH1000')).toBe('PainX-1200');
     expect(pickWeltradeSymbol('frxEURUSD')).toBe('EURUSD_r');
-    expect(pickWeltradeSymbol('NOPE123')).toBe('EURUSD_r');
+    expect(pickWeltradeSymbol('BTCUSDT')).toBe('BTCUSD_r');
     // The normaliser (chart title, history, row size) uses the same pick once the list is loaded.
     expect(normalizeWeltradeSymbol('R_50')).toBe('FX-Vol-60');
     expect(normalizeWeltradeSymbol('FX-Vol-40')).toBe('FX-Vol-40');
+  });
+
+  it('never swaps an unlisted real market for another one', async () => {
+    load();
+    const metals = [...cachedWeltradeSpecs()].filter((s) => /^XA[UG]USD/.test(s.code));
+    expect(metals.map((s) => s.code)).not.toContain('XAGUSD_r');
+    for (const [asked, code] of [['XAGUSD_r', 'XAGUSD_r'], ['frxXAGUSD', 'XAGUSD_r'], ['xag/usd', 'XAGUSD_r'], ['NAS100', 'NAS100_r'], ['Tesla_r', 'Tesla_r'], ['GainX-700', 'GainX-700']]) {
+      expect(normalizeWeltradeSymbol(asked)).toBe(code);
+      expect(weltradeUnlisted(code)).toBe(true);
+    }
+    expect(weltradeUnlisted('EURUSD_r')).toBe(false);
+    expect(weltradeRowSize('XAGUSD_r')).toBe(0.01);
+    const f = new WeltradeFeed('XAGUSD_r', 0.01);
+    const seen: string[] = [];
+    f.onStatus((s, d) => seen.push(`${s}:${d ?? ''}`));
+    f.start();
+    await new Promise((r) => setTimeout(r, 0));
+    f.stop();
+    expect([f.symbol, f.autoPicked]).toEqual(['XAGUSD_r', undefined]);
+    expect(seen.some((x) => x.includes('does not list XAGUSD_r right now'))).toBe(true);
   });
 
   it('a feed built before the list loaded switches to the pick when it starts', async () => {

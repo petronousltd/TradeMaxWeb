@@ -8,7 +8,7 @@ import { AppConfig, fmtUsd, OrderflowApp } from './app';
 import { FEED_KEY_NAMES, feedKey, loadFeedKeys, setFeedKey } from './feeds/keyStore';
 import { alpacaRthOnly, setAlpacaRthOnly } from './feeds/alpaca';
 import { autoRowSize, createFeed, DEFAULT_SYMBOL, FeedKeys, normalizeSymbol } from './feeds/registry';
-import { ensureWeltradeSpecs, onWeltradeWait, weltradeSpec } from './feeds/weltrade';
+import { ensureWeltradeSpecs, onWeltradeWait, weltradeSpec, weltradeUnlisted, weltradeUnlistedNote } from './feeds/weltrade';
 import { dexPoolName, primeDexPoolPrice } from './feeds/dexPool';
 import { CCXT_VENUES } from './feeds/ccxtFeed';
 import { parseBarSpec } from './core/footprint';
@@ -551,7 +551,7 @@ $('layout').addEventListener('change', (e) => {
 let starting = false;
 $('start').addEventListener('click', async () => {
   if (starting) return;
-  // Weltrade: with its symbol list loaded a name it does not quote (a Deriv R_50 from a recent connection …) is
+  // Weltrade: with its symbol list loaded another broker's name (a Deriv R_50 from a recent connection …) is
   // auto-picked to the closest one it does (FX-Vol-60), and the symbol box shows that pick.
   if ($<HTMLSelectElement>('feed').value === 'weltrade') {
     starting = true;
@@ -563,6 +563,9 @@ $('start').addEventListener('click', async () => {
       $<HTMLInputElement>('symbol').value = picked;
       if (asked && `${asked.toUpperCase().replace(/_R$/, '')}_R` !== picked.toUpperCase())
         app.pushEvent({ ts: Date.now(), level: 'info', text: `Weltrade has no ${asked}: auto-picked ${picked}` });
+    } else if (weltradeUnlisted(picked)) {
+      $<HTMLInputElement>('symbol').value = picked;
+      app.pushEvent({ ts: Date.now(), level: 'warn', text: weltradeUnlistedNote(picked) });
     }
   }
   // DEX pool: the pool's USD price first (≤ 5 s), so the auto row size fits a $0.00001 meme coin as well as SOL.

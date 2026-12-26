@@ -9,7 +9,7 @@ import { tfNextStart, TF_WEEK } from '../core/timeframes';
 import { type Bar, htfCandles } from '../indicators/barTools';
 import { fetchHistoryBars, hasHistory } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
-import { optionsCurrency } from './ivWallsMount';
+import { tradingDay } from '../feeds/marketKind';
 
 export interface MarketRef {
   kind: string;
@@ -128,14 +128,12 @@ function otherMarket(app: OrderflowApp, src: VolumeSource, custom: string, goldF
   return o && !sameMarket(app, o) ? o : undefined;
 }
 export const marketKey = (app: OrderflowApp): string => `${app.feed?.feedKind ?? ''}|${app.feed?.symbol ?? ''}|${app.cfg.timeframeMs}`;
-/** A new trading day starts at 00:00 UTC on 24/7 markets, else at 18:00 New York. */
+/** A new trading day starts at 00:00 UTC on 24/7 markets, else at 18:00 New York (decided by the market). */
 export function dayKindOf(app: OrderflowApp): 'utc' | 'cme' {
-  return dayKind((document.getElementById('feed') as HTMLSelectElement | null)?.selectedOptions[0], app.feed?.symbol ?? '');
+  return tradingDay((document.getElementById('feed') as HTMLSelectElement | null)?.value ?? '', app.feed?.symbol ?? '');
 }
-const dayKind = (opt: HTMLOptionElement | undefined, symbol: string): 'utc' | 'cme' => (/crypto/i.test((opt?.parentElement as HTMLOptGroupElement | null)?.label ?? '') || optionsCurrency(symbol) ? 'utc' : 'cme');
 /** The same for any feed and symbol. */
-export const dayKindFor = (kind: string, symbol: string): 'utc' | 'cme' =>
-  dayKind(typeof document === 'undefined' ? undefined : [...((document.getElementById('feed') as HTMLSelectElement | null)?.options ?? [])].find((o) => o.value === kind), symbol);
+export const dayKindFor = tradingDay;
 
 export interface VolumeBars {
   /** Changes whenever the bars do. */

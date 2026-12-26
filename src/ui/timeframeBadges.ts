@@ -66,7 +66,7 @@ export function timeframeBadge(s: TfSpec): HTMLElement {
 }
 
 /** The item's own name: without badges, counters, selects and nested controls. */
-function nameOf(el: HTMLElement): string {
+export function nameOf(el: HTMLElement): string {
   const c = el.cloneNode(true) as HTMLElement;
   for (const x of Array.from(c.querySelectorAll('select,button,label,.tfb,.cnt,.rdd-count,[data-bm]'))) x.remove();
   return c.textContent ?? '';

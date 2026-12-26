@@ -87,7 +87,7 @@ export function rememberWeltradeSpecs(list: readonly WeltradeSpec[]): void {
 
 /**
  * Bare names (EURUSD, xauusd) → the chart's RAW_SPREAD code (EURUSD_r); SyntX names stay as they are. Once the symbol
- * list is loaded, a name Weltrade does not quote is auto-picked to the closest real one (pickWeltradeSymbol).
+ * list is loaded, names of other brokers are mapped to the closest one Weltrade has (pickWeltradeSymbol).
  */
 export function normalizeWeltradeSymbol(raw: string): string {
   const s = raw.trim();
@@ -102,6 +102,11 @@ export function normalizeWeltradeSymbol(raw: string): string {
   if (/_r$/i.test(s)) return `${s.slice(0, -2).toUpperCase()}_r`;
   return `${up}_r`;
 }
+
+/** The list is loaded and does not hold this symbol (closed or no longer offered). */
+export const weltradeUnlisted = (code: string): boolean => specs.size > 0 && !specs.has(code);
+export const weltradeUnlistedNote = (code: string): string =>
+  `Weltrade does not list ${code} right now (it hides some markets while they are closed): past candles still load if it has them, live prices may not come`;
 
 /** The listed code of a family (e.g. FX-Vol-) whose number is nearest to n (ties go to the higher one). */
 function nearestOf(prefix: string, n: number): string | undefined {
@@ -122,8 +127,10 @@ function nearestOf(prefix: string, n: number): string | undefined {
 /**
  * A symbol Weltrade does not quote → the closest one it does: Deriv volatility indices (R_50, 1HZ75V) → the FX-Vol
  * index nearest in volatility; Boom (upward spikes) → GainX and Crash (drops) → PainX nearest in ticks per spike;
- * Deriv forex / crypto codes (frxEURUSD, cryBTCUSD) and other bare pairs → their RAW_SPREAD code; otherwise EURUSD_r
- * (or the first listed symbol). Needs the symbol list loaded (ensureWeltradeSpecs).
+ * Deriv forex / crypto codes (frxEURUSD, cryBTCUSD), BTCUSDT and other bare pairs → their RAW_SPREAD code.
+ * A real market is never swapped for a different one: Weltrade drops gold, silver and US indices from its list while
+ * they are closed (seen 2026-12-26) but still serves their history, so an unlisted name keeps its own code
+ * (XAUUSD → XAUUSD_r). Needs the symbol list loaded (ensureWeltradeSpecs).
  */
 export function pickWeltradeSymbol(raw: string): string {
   const s = raw.trim();
@@ -136,8 +143,14 @@ export function pickWeltradeSymbol(raw: string): string {
   if (crash) return nearestOf('PainX-', Number(crash[1])) ?? nearestOf('FX-Vol-', 60) ?? 'EURUSD_r';
   const bare = s.replace(/^(frx|cry|OTC_)/i, '').replace(/_r$/i, '').toUpperCase().replace(/[/\s-]/g, '');
   if (specs.has(`${bare}_r`)) return `${bare}_r`;
+  const usd = bare.replace(/USD[TC]$/, 'USD');
+  if (specs.has(`${usd}_r`)) return `${usd}_r`;
+  for (const k of specs.keys()) if (k.toUpperCase() === `${bare}_R`) return k; // Apple → Apple_r
   if (/^(stpRNG|JD\d+|RDBEAR|RDBULL|STEP|RANGE)/i.test(s)) return nearestOf('FX-Vol-', 60) ?? 'EURUSD_r';
-  return specs.has('EURUSD_r') ? 'EURUSD_r' : ([...specs.keys()][0] ?? 'EURUSD_r');
+  if (!bare) return 'EURUSD_r';
+  // Unlisted: a SyntX or stock name as typed (GainX-700, Tesla_r), a pair or index as its RAW_SPREAD code.
+  if (/^(MAX|S?FX|Gain|Pain|Break|Switch|Trend|Flip|Fibo|Quad|Plus)[- ]?(X|Vol|GainX|PainX)\b/i.test(s) || (/_r$/.test(s) && /[a-z]/.test(s.slice(0, -2)) && /[A-Z]/.test(s))) return s;
+  return `${bare}_r`;
 }
 
 // Weltrade's symbol server takes ~12 s for its 237 KB list and sends no cache headers. The parsed list is kept on the
@@ -208,6 +221,7 @@ export function weltradeRowSize(code: string): number {
   if (sp?.pip && sp.pip > 0) return Number((sp.pip * 10).toPrecision(6));
   if (/JPY/i.test(code)) return 0.01;
   if (/^XAU/i.test(code)) return 0.1;
+  if (/^XAG/i.test(code)) return 0.01;
   if (/^[A-Z]{6}_r$/i.test(code)) return 0.0001;
   return 0.1;
 }
@@ -646,8 +660,12 @@ export class WeltradeFeed extends FeedBase {
         // Auto-pick the closest symbol Weltrade does quote (R_50 → FX-Vol-60 …) instead of streaming nothing.
         const was = this.symbol;
         this.symbol = pickWeltradeSymbol(this.raw);
-        this.autoPicked = { from: this.raw.trim() || was, to: this.symbol };
-        this.emitStatus('connecting', `${this.autoPicked.from} is not on Weltrade: using ${this.symbol}`);
+        if (this.symbol !== was) {
+          setWeltradeFocus(this.symbol);
+          this.autoPicked = { from: this.raw.trim() || was, to: this.symbol };
+          this.emitStatus('connecting', `${this.autoPicked.from} is not on Weltrade: using ${this.symbol}`);
+        }
+        if (weltradeUnlisted(this.symbol)) this.emitStatus('connecting', weltradeUnlistedNote(this.symbol));
       }
       this.socket.start();
     });

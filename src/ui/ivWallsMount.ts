@@ -16,6 +16,7 @@
  * Usage (main.ts): mountIvWalls({ app, chart });
  */
 import type { OrderflowApp } from '../app';
+import { tradingDay } from '../feeds/marketKind';
 import { fetchOptionChain, fetchStockOptionChain, OptionChainData } from '../analysis/options';
 import { atmIv, containment, dailyHv, dailyWallStats, DayWallStats, expectedRange, fetchDvol, IvWalls, mmLevels, MmLevels, OhlcBar, realizedVol, sessionStart, wallSignal } from '../analysis/ivWalls';
 import { PriceGrid } from '../core/types';
@@ -153,11 +154,7 @@ export function mountIvWalls(ctx: { app: OrderflowApp; chart: ChartView }): { de
   const alerted = new Set<string>();
 
   const feedSel = () => document.getElementById('feed') as HTMLSelectElement | null;
-  const aroundTheClock = () => {
-    const opt = feedSel()?.selectedOptions[0];
-    const group = (opt?.parentElement as HTMLOptGroupElement | null)?.label ?? '';
-    return /crypto/i.test(group) || !!optionsCurrency(app.feed?.symbol ?? '');
-  };
+  const aroundTheClock = () => tradingDay(feedSel()?.value ?? '', app.feed?.symbol ?? '') === 'utc';
   const sessKind = () => (aroundTheClock() ? 'utc' : 'cme') as 'utc' | 'cme';
   const yearDays = () => (sessKind() === 'utc' ? 365 : 252);
   const closedBars = (): OhlcBar[] => (app.fp?.bars ?? []).slice(0, -1).map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
