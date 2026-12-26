@@ -6,10 +6,10 @@
  * Usage (main.ts): mountInflectionLadder({ app, chart });
  */
 import type { OrderflowApp } from '../app';
-import { type LadderColour, LADDER_DEFAULTS, ladderName, type LadderParams, type LadderResult, type LadderReversal, ladderTag, runInflectionLadder } from '../indicators/inflectionLadder';
+import { type LadderColour, LADDER_DEFAULTS, LADDER_OLDER_TF, ladderName, type LadderParams, type LadderResult, type LadderReversal, ladderTag, runInflectionLadder } from '../indicators/inflectionLadder';
 import type { ChartView } from './chart';
 import { chartTool, closedBars, drawNotice, drawTable, hLine, inPlot, note, pick, tag, toolCache, type ToolGroups, viewOf } from './chartTool';
-import { dayKindFor } from './sourceCandles';
+import { dayKindFor, higherCandles } from './sourceCandles';
 
 const ID = 'inflection-ladder', NAME = 'Inflection Ladder';
 export type LadderUi = LadderParams & Record<'dots' | 'prices' | 'table' | 'aRev' | 'aInfl', boolean> & { enabled: boolean; history: number } & Record<'cGreen' | 'cRed' | 'cWhite' | 'cYellow' | 'cUp' | 'cDown', string>;
@@ -35,7 +35,7 @@ export function mountInflectionLadder(ctx: { app: OrderflowApp; chart: ChartView
     note: 'The green line is the last close of the day before (18:00 New York; 00:00 UTC for coins). Red, white and yellow lie 0.30, 0.60 and 0.75 % above it: these numbers come from one NQ day only, so treat them as a guess and adjust them. ▲ / ▼ = a bar touched a line and closed back on the side it came from. The 2-point default suits NQ: on currencies and cheap coins use a much smaller number, or 0. INF = a new high or low rejected with a wick; it is an approximation made for the 1-minute chart and fires often. Marks only, no entries or stops. Closed bars only; not advice.',
   });
   const colour: Record<LadderColour, () => string> = { green: () => S.cGreen, red: () => S.cRed, white: () => S.cWhite, yellow: () => S.cYellow };
-  const run = toolCache<LadderResult>(app);
+  const run = toolCache<LadderResult>(app), higher = higherCandles(app, 3000);
   let fmtP = String as (v: number) => string;
   const prevO = chart.overlay;
   chart.overlay = (g, tr) => {
@@ -46,7 +46,10 @@ export function mountInflectionLadder(ctx: { app: OrderflowApp; chart: ChartView
     const cb = closedBars(app);
     if (!cb) return;
     const p = pick<LadderParams>(S, LADDER_DEFAULTS), sym = app.feed?.symbol ?? '', kind = dayKindFor(app.feed?.feedKind ?? '', sym);
-    const { bars, res } = run(`${JSON.stringify(p)}|${kind}|${cb.key}`, cb.bars, (b) => runInflectionLadder(b, p, kind), (r, b, li) => {
+    // On a feed with a short 1-minute history the day began before the first candle.
+    const first = app.fp?.bars[0]?.start, got = first !== undefined && (app.cfg.timeframeMs || 60_000) < LADDER_OLDER_TF ? higher(LADDER_OLDER_TF, first) : [];
+    const older = typeof got === 'string' ? [] : got;
+    const { bars, res } = run(`${JSON.stringify(p)}|${kind}|${older.length}@${older[older.length - 1]?.t}|${cb.key}`, cb.bars, (b) => runInflectionLadder(b, p, kind, older), (r, b, li) => {
       const say = (text: string) => app.pushEvent({ ts: Date.now(), level: 'signal', text });
       if (S.aRev) for (const q of r.reversals.slice(-7)) if (q.i === li) say(ladderAlertText(q, sym, fmtP));
       const last = r.inflections[r.inflections.length - 1];
@@ -62,7 +65,7 @@ export function mountInflectionLadder(ctx: { app: OrderflowApp; chart: ChartView
           const c = colour[l.colour]();
           hLine(g, tr, x0, x1, l.p, c, 1, l.mirror ? [2, 3] : []);
           if (S.prices) note(g, `${ladderTag(l)} ${fmtP(l.p)}`, Math.max(4, x0 + 2), tr.pToY(l.p), c, 'left');
-          if (S.dots && l.hit !== undefined && w.inView(l.hit)) {
+          if (S.dots && l.hit !== undefined && l.hit >= 0 && w.inView(l.hit)) {
             g.fillStyle = c;
             g.beginPath();
             g.arc(w.X(l.hit), tr.pToY(l.p), 4, 0, Math.PI * 2);

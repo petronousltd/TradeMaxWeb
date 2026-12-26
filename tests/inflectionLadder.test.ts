@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Bar } from '../src/indicators/barTools';
-import { LADDER_DEFAULTS, type LadderParams, ladderTag, runInflectionLadder } from '../src/indicators/inflectionLadder';
+import { LADDER_DEFAULTS, LADDER_OLDER_TF, type LadderParams, ladderTag, runInflectionLadder } from '../src/indicators/inflectionLadder';
 import { planFromText, strategyOfText } from '../src/notify/rules';
 import { loadTool } from '../src/ui/chartTool';
 import { inflectionAlertText, LADDER_GROUPS, LADDER_UI, ladderAlertText } from '../src/ui/inflectionLadderMount';
@@ -33,6 +33,26 @@ describe('Inflection Ladder: levels', () => {
     expect(r.days).toHaveLength(2);
     expect(r.days[1].levels.map(ladderTag)).toEqual(['G', 'R', 'W', 'Y', 'R−', 'W−', 'Y−']);
     expect(r.days[1].levels[4].p).toBeCloseTo(19_940, 6);
+  });
+});
+
+describe('Inflection Ladder: a history that starts inside the day', () => {
+  const F = LADDER_OLDER_TF;
+  const k = (t: number, o: number, h: number, l: number, c: number): Bar => ({ t, o, h, l, c, v: 1 });
+  /** The day before closes at 10,000; the new day touches the red line (10,030) before the chart begins. */
+  const older = [k(T0 - F, 9990, 10_001, 9989, 10_000), k(T0, 10_005, 10_032, 10_004, 10_020), k(T0 + F, 10_020, 10_022, 10_015, 10_018), k(T0 + 2 * F, 10_018, 10_090, 10_010, 10_018)];
+  const chart = [k(T0 + 2 * F, 10_018, 10_031, 10_016, 10_020), k(T0 + 2 * F + M, 10_020, 10_061, 10_019, 10_040)];
+  it('takes the close before the day, and the lines already touched, from older candles', () => {
+    expect(runInflectionLadder(chart, LADDER_DEFAULTS, 'cme').days).toHaveLength(0);
+    const r = runInflectionLadder(chart, LADDER_DEFAULTS, 'cme', older);
+    expect(r.days).toHaveLength(1);
+    r.days[0].levels.forEach((l, i) => expect(l.p).toBeCloseTo([10_000, 10_030, 10_060, 10_075][i], 6));
+    // Red was touched earlier, so its later touch is not a first one. The last older candle overlaps the chart and is not used.
+    expect(r.days[0].levels.map((l) => l.hit)).toEqual([undefined, -1, 1, undefined]);
+    expect(r.reversals.map((q) => [q.i, q.dir, ladderTag(q.level)])).toEqual([[1, -1, 'W']]);
+  });
+  it('without a day before in them there is nothing to draw', () => {
+    expect(runInflectionLadder(chart, LADDER_DEFAULTS, 'cme', older.slice(1)).days).toHaveLength(0);
   });
 });
 

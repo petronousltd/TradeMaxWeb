@@ -26,7 +26,7 @@ import { FC_DEFAULTS, FP_DEFAULTS, runForcesPanel, runForcesSignals } from '../i
 import { HA_DEFAULTS, runHeavyAbsorption } from '../indicators/heavyAbsorption';
 import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
-import { LADDER_DEFAULTS, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
+import { LADDER_DEFAULTS, LADDER_OLDER_TF, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
 import { AUC_DEFAULTS, aucProblem, aucState, runAuctionModel } from '../indicators/auctionModel';
 import { atr } from '../indicators/library';
@@ -577,10 +577,11 @@ export const TOOL_SCANS: ToolScanDef[] = [
     id: 'inflection-ladder', name: 'Inflection Ladder', what: 'reversals at the daily lines and rejected new highs / lows', marks: true,
     set: [LADDER_UI, LADDER_GROUPS, LADDER_DEFAULTS],
     tf: M, bars: 3000, tfOk: upTo(HOUR), fit: 'a typed green line price is ignored, and the 2 points (made for NQ) become the same share of each price',
+    htf: () => [{ tf: LADDER_OLDER_TF, count: 600 }],
     run: (m) => {
       const S = tool('inflection-ladder', LADDER_UI, LADDER_GROUPS), p = pick(S, LADDER_DEFAULTS);
       const li = m.bars.length - 1, c = m.bars[li].c;
-      const r = runInflectionLadder(m.bars, m.fit ? { ...p, anchor: 0, reject: m.bars[fitBar(m)].c * LADDER_REJECT_FIT } : p, m.day);
+      const r = runInflectionLadder(m.bars, m.fit ? { ...p, anchor: 0, reject: m.bars[fitBar(m)].c * LADDER_REJECT_FIT } : p, m.day, m.tf < LADDER_OLDER_TF ? m.higher(LADDER_OLDER_TF) : []);
       const levels = [...(r.days[r.days.length - 1]?.levels ?? [])].sort((x, y) => x.p - y.p);
       const over = levels.find((l) => l.p > c), under = levels.filter((l) => l.p <= c).pop();
       const count = r.reversals.length;

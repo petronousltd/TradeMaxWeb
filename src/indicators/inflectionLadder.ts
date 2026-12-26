@@ -31,6 +31,8 @@ export interface LadderParams {
   body: number;
 }
 export const LADDER_DEFAULTS: LadderParams = { anchor: 0, red: 0.3, white: 0.6, yellow: 0.75, mirror: false, first: true, reject: 2, infl: true, lookback: 60, wick: 0.3, body: 0 };
+/** Candles read before the chart's first bar, for its first day's levels. */
+export const LADDER_OLDER_TF = 300_000;
 /** 2 points on NQ near 26,500, where the default comes from, as a fraction of the price. */
 export const LADDER_REJECT_FIT = 2 / 26_500;
 
@@ -39,7 +41,7 @@ export interface LadderLevel {
   colour: LadderColour;
   mirror: boolean;
   p: number;
-  /** First bar that touched it. */
+  /** First bar that touched it; -1 = touched that day before the first bar. */
   hit?: number;
 }
 export interface LadderDay {
@@ -62,7 +64,8 @@ export interface LadderResult {
 export const ladderTag = (l: Pick<LadderLevel, 'colour' | 'mirror'>): string => l.colour[0].toUpperCase() + (l.mirror ? '−' : '');
 export const ladderName = (l: Pick<LadderLevel, 'colour' | 'mirror'>): string => `${l.mirror ? 'lower ' : ''}${l.colour} line`;
 
-export function runInflectionLadder(b: readonly Bar[], p: LadderParams, dayStart: 'utc' | 'cme'): LadderResult {
+/** `older`: `LADDER_OLDER_TF` candles from before `b`. A feed with a short history starts inside a day, and that day's levels need the close before it. */
+export function runInflectionLadder(b: readonly Bar[], p: LadderParams, dayStart: 'utc' | 'cme', older: readonly Bar[] = []): LadderResult {
   const days: LadderDay[] = [], reversals: LadderReversal[] = [], inflections: LadderResult['inflections'] = [];
   const dayOf = (t: number) => (dayStart === 'utc' ? Math.floor(t / 86_400_000) : slotOf(t, 1080));
   const range = atr({ open: b.map((x) => x.o), high: b.map((x) => x.h), low: b.map((x) => x.l), close: b.map((x) => x.c), volume: [], delta: [], time: [] }, 14);
@@ -72,14 +75,17 @@ export function runInflectionLadder(b: readonly Bar[], p: LadderParams, dayStart
   for (let i = 0; i < b.length; i++) {
     const x = b[i], before = i ? b[i - 1].c : x.o;
     const d = dayOf(x.t);
-    // The history's first day has no close before it, so it gets levels only from a typed anchor.
+    // The history's first day takes its close from the older candles; without them it gets levels only from a typed anchor.
     if (d !== id) {
       id = d;
-      const anchor = p.anchor > 0 ? p.anchor : i ? before : NaN;
+      const past = i ? [] : older.filter((k) => k.t + LADDER_OLDER_TF <= x.t);
+      const anchor = p.anchor > 0 ? p.anchor : i ? before : (past.filter((k) => dayOf(k.t) < d).pop()?.c ?? NaN);
       day = undefined;
       if (anchor > 0) {
         const make = (mirror: boolean) => ([colour, pct]: [LadderColour, number]): LadderLevel => ({ colour, mirror, p: anchor * (1 + ((mirror ? -1 : 1) * pct) / 100) });
         days.push((day = { from: i, to: i, levels: [...steps.map(make(false)), ...(p.mirror ? steps.slice(1).map(make(true)) : [])] }));
+        const early = past.filter((k) => dayOf(k.t) === d);
+        for (const level of day.levels) if (early.some((k) => k.l <= level.p && k.h >= level.p)) level.hit = -1;
       }
     }
     if (day) {
