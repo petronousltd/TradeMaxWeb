@@ -27,7 +27,10 @@ import { HA_DEFAULTS, runHeavyAbsorption } from '../indicators/heavyAbsorption';
 import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
+import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
 import { atr } from '../indicators/library';
+import { OTE_STD_DEFAULTS, oteStdProblem, oteStdState, oteZone, runOteStdDev } from '../indicators/oteStdDev';
+import { ORP_DEFAULTS, orpPocTouches, orpState, runOrProfile } from '../indicators/orProfile';
 import { NK_DEFAULTS, runNeuralKernel } from '../indicators/neuralKernel';
 import { runOfSniperHvn } from '../indicators/ofSniperHvn';
 import { OROCHI_DEFAULTS, runOrochi } from '../indicators/orochi';
@@ -65,6 +68,7 @@ import { DD_GROUPS, DD_UI } from './directionalDotsMount';
 import { DS_GROUPS, DS_UI, TFS as DS_TFS } from './dolScoringMount';
 import { FP_GROUPS, FP_UI } from './forcesPanelMount';
 import { FC_GROUPS, FC_UI } from './forcesSignalsMount';
+import { FLOW_PROXY_GROUPS, FLOW_PROXY_UI } from './flowProxyMount';
 import { HA_GROUPS, HA_UI, shortVol } from './heavyAbsorptionMount';
 import { IB_GROUPS, IB_UI } from './ibQuarterMount';
 import { IFVG_GROUPS, IFVG_UI } from './ifvgUltimateMount';
@@ -73,7 +77,9 @@ import { LADDER_GROUPS, LADDER_UI } from './inflectionLadderMount';
 import { NK_GROUPS, NK_UI } from './neuralKernelMount';
 import { hvnNotice, loadHvnUi } from './ofSniperHvnMount';
 import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, ORB_2R_GROUPS, ORB_2R_UI, VWAP_ORB_GROUPS, VWAP_ORB_UI } from './orbBreakMount';
+import { ORP_GROUPS, ORP_UI, orpFits } from './orProfileMount';
 import { OROCHI_GROUPS, OROCHI_UI } from './orochiMount';
+import { OTE_STD_GROUPS, OTE_STD_UI } from './oteStdDevMount';
 import { OTE_GROUPS, OTE_UI } from './oteSweepMount';
 import { NIGHT_LONG_GROUPS, NIGHT_LONG_UI, nightSells, nightWaits, OVN_SELLS, WEAK_CLOSE_GROUPS, WEAK_CLOSE_UI, weakCloseSells } from './pctTradesMount';
 import { PP_GROUPS, PP_UI } from './precisionPulseMount';
@@ -435,6 +441,56 @@ export const TOOL_SCANS: ToolScanDef[] = [
     id: 'orb-2r', name: 'ORB 2R', what: 'every fresh close beyond the opening range',
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS)),
+  },
+  {
+    id: 'flow-proxy', name: 'Flow Proxy Map', what: 'sweeps and shelf returns backed by estimated flow',
+    tf: 5 * M, bars: 800, tfOk: upTo(15 * M),
+    needs: () => ({ inside: { src: tool('flow-proxy', FLOW_PROXY_UI, FLOW_PROXY_GROUPS).src, slice: M, max: 4000, goldFirst: false, whole: true } }),
+    run: (m) => {
+      const p = pick(tool('flow-proxy', FLOW_PROXY_UI, FLOW_PROXY_GROUPS), FLOW_PROXY_DEFAULTS), q = m.inside;
+      if (!q) throw new Error(NO_VOLUME);
+      const r = runFlowProxy(m.bars, q.sub, p, m.tf, m.day, q.other), li = m.bars.length - 1, c = m.bars[li].c;
+      const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => `${checkCount(t.checks)} of 5 checks`));
+      if (hit.rank) return hit;
+      const shelf = [...r.shelves].sort((x, y) => Math.abs(x.p - c) - Math.abs(y.p - c))[0];
+      const last = (v: number[]) => v.slice(-6).reduce((x, y) => x + y, 0), all = last(r.buy) + last(r.sell);
+      const lines = [...(shelf ? [`shelf ${away(shelf.p, c)}`] : []), ...(all > 0 ? [`last 6 bars: buying ${((last(r.buy) / all) * 100).toFixed(0)} %`] : [])];
+      const n = r.near && checkCount(r.near.checks) === p.need - 1 ? r.near : undefined;
+      return forming({ ...hit, lines }, n?.dir ?? 0, n ? `${p.need - 1} of 5 checks: ${checkWords(n.checks)}` : '');
+    },
+  },
+  {
+    id: 'ote-stddev', name: 'OTE StdDev', what: 'pullbacks into the OTE zone of the first New York hour',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !oteStdProblem(pick(tool('ote-stddev', OTE_STD_UI, OTE_STD_GROUPS), OTE_STD_DEFAULTS), tf),
+    run: (m) => {
+      const p = pick(tool('ote-stddev', OTE_STD_UI, OTE_STD_GROUPS), OTE_STD_DEFAULTS), problem = oteStdProblem(p, m.tf);
+      if (problem) throw new Error(`settings need a change: ${problem}`);
+      const r = runOteStdDev(m.bars, p), s = oteStdState(m.bars, r), z = s.day && s.dir ? oteZone(s.day, s.dir, p) : undefined;
+      const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => `first target ${scanPx(t.targets[0])}`));
+      if (hit.rank) return hit;
+      const lines = [...(z ? [`zone ${scanPx(z.lo)} to ${scanPx(z.hi)}`] : []), ...(s.day && !s.day.over ? [`range ${scanPx(s.day.lo)} to ${scanPx(s.day.hi)}`] : [])];
+      return forming({ ...hit, stage: s.text, lines }, s.dir, s.text);
+    },
+  },
+  {
+    id: 'or-profile', name: 'Opening Range Profile', what: 'closes beyond the opening range and unusually high volume', marks: true,
+    tf: 5 * M, bars: 1500, tfOk: (tf) => orpFits(tf, tool('or-profile', ORP_UI, ORP_GROUPS).range),
+    needs: () => ({ volume: { src: tool('or-profile', ORP_UI, ORP_GROUPS).src, must: false } }),
+    run: (m) => {
+      const S = tool('or-profile', ORP_UI, ORP_GROUPS), p = pick(S, ORP_DEFAULTS);
+      const r = runOrProfile(m.bars, p), s = orpState(m.bars, r), c = m.bars[m.bars.length - 1].c;
+      const cur = r.sessions[r.sessions.length - 1], or = cur?.or, poc = r.now?.nodes[0].p;
+      const range = or ? [{ price: or.hi, label: 'range high' }, { price: or.lo, label: 'range low' }] : [];
+      return eventsHit(m.bars, m.tf, [
+        ...(S.aBreak ? r.breaks.map((q) => ({ i: q.i, up: q.dir === 1, text: `close ${q.dir === 1 ? 'above' : 'below'} the opening range`, marks: [{ price: q.level, label: `range ${q.dir === 1 ? 'high' : 'low'}` }] })) : []),
+        ...(S.aVol ? r.impulses.map((q) => ({ i: q.i, up: q.dir === 1, text: `${q.dir === 1 ? 'buy' : 'sell'} volume ${q.size}` })) : []),
+        ...(S.aPoc ? orpPocTouches(m.bars, r, p).map((q) => ({ i: q.i, text: 'at the session POC', marks: [{ price: q.p, label: 'POC' }] })) : []),
+      ], {
+        lines: [...(or ? [`range ${scanPx(or.lo)} to ${scanPx(or.hi)}`] : []), ...(poc === undefined ? [] : [`POC ${away(poc, c)}`])],
+        record: `${r.trend.dir === 1 ? 'bullish' : r.trend.dir === -1 ? 'bearish' : 'chop'} ${r.trend.score}/100${s.last ? ` · last session ${s.last.toLowerCase()}` : ''}`,
+        idle: { stage: s.text.toLowerCase(), key: `${cur ? m.bars[cur.from].t : 0}|${s.text}`, up: s.dir ? s.dir === 1 : undefined, marks: range },
+      });
+    },
   },
   {
     id: 'inflection-ladder', name: 'Inflection Ladder', what: 'reversals at the daily lines and rejected new highs / lows', marks: true,
