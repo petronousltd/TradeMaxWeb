@@ -179,7 +179,7 @@ const CATEGORIES: Category[] = [
     sections: [
       { title: 'CRT', from: [{ menu: 'CRT' }, { menu: 'CRT Blueprint' }, { menu: 'CRT Core' }, { menu: 'CRT lessons' }, { menu: 'CRT·IRL' }, { menu: 'ERL/IRL versions' }] },
       { title: 'ICC · CDX · MSNR · APA', from: [{ menu: 'ICC' }, { menu: 'CDX' }, { menu: 'CDX Mage' }, { menu: 'MSNR' }, { menu: 'APA' }] },
-      { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'TradeAxis DOL' }, { menu: 'DOL Scoring' }, { menu: 'POI·CISD' }] },
+      { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Model' }, { menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'TradeAxis DOL' }, { menu: 'DOL Scoring' }, { menu: 'POI·CISD' }] },
       {
         title: 'FVG · OTE · zones',
         from: [{ menu: 'NY 9AM FVG scalp' }, { menu: 'Session Liquidity IFVG' }, { menu: 'Sweeps & IFVGs' }, { menu: 'iFVG Ultimate+' }, { menu: '5-Step OTE' }, { menu: 'OTE Sweep Reversal' }, { menu: 'SMC Sniper Pro' }, { menu: 'SZS Model' }, { menu: 'CLC Model' }, { items: ['Strategy zone'] }],

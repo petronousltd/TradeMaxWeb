@@ -28,6 +28,7 @@ import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_OLDER_TF, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
+import { AMD_DEFAULTS, amdHtf, amdProblem, type AmdTrade, runAmdModel } from '../indicators/amdModel';
 import { MAP_DEFAULTS, mainCluster, mapState, runProfileMap } from '../indicators/profileMap';
 import { AUC_DEFAULTS, aucProblem, aucState, runAuctionModel } from '../indicators/auctionModel';
 import { atr } from '../indicators/library';
@@ -64,6 +65,7 @@ import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
 import { AUC_GROUPS, AUC_UI, aucTick } from './auctionModelMount';
 import { MAP_GROUPS, MAP_UI, mapWords } from './profileMapMount';
+import { AMD_GROUPS, AMD_UI, amdTail, cisdOf, PHASES } from './amdModelMount';
 import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
 import { CS_GROUPS, CS_UI } from './confluenceSuiteMount';
@@ -515,6 +517,20 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const lines = [...(shelf ? [`shelf ${away(shelf.p, c)}`] : []), ...(all > 0 ? [`last 6 bars: buying ${((last(r.buy) / all) * 100).toFixed(0)} %`] : [])];
       const n = r.near && checkCount(r.near.checks) === p.need - 1 ? r.near : undefined;
       return forming({ ...hit, lines }, n?.dir ?? 0, n ? `${p.need - 1} of 5 checks: ${checkWords(n.checks)}` : '');
+    },
+  },
+  {
+    id: 'amd-model', name: 'AMD Model', what: 'the phase inside the higher-timeframe candle and the CISD after its manipulation',
+    set: [AMD_UI, AMD_GROUPS, AMD_DEFAULTS],
+    tf: 5 * M, bars: 3000, tfOk: (tf) => !amdProblem(tf, amdHtf(tool('amd-model', AMD_UI, AMD_GROUPS))),
+    run: (m) => {
+      const S = tool('amd-model', AMD_UI, AMD_GROUPS), r = runAmdModel(m.bars, m.tf, pick(S, AMD_DEFAULTS), m.day === 'utc');
+      const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => amdTail((t as AmdTrade).sig)));
+      const now = r.models[r.models.length - 1];
+      if (hit.rank || !now) return hit;
+      const q = cisdOf(now), wait = q && q.at === undefined && (now.swept || !S.sweep) && (S.bias === 'both' || (S.bias === 'bull') === (now.dir === 1));
+      const text = !now.dir ? 'accumulation' : wait ? `waits for a close ${now.dir === 1 ? 'above' : 'below'} ${scanPx(q.level)}` : `${now.dir === 1 ? 'bullish' : 'bearish'} ${PHASES[now.phase].toLowerCase()}`;
+      return forming({ ...hit, stage: text, lines: [`${scanPx(now.candle.l)} to ${scanPx(now.candle.h)}, open ${scanPx(now.candle.o)}`, now.swept ? 'swept the candle before' : 'no sweep yet'] }, wait ? now.dir : 0, text);
     },
   },
   {

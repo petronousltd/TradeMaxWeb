@@ -116,7 +116,7 @@ const GROUP_OF: Record<string, string> = Object.fromEntries(
   (
     [
       [SESSIONS, 'quant-orb adx-orb intraday-orb vwap-orb ema-orb orb-2r ote-stddev overnight-long night-long ib-quarter recoil'],
-      [SMC, 'crt-blueprint ifvg-ultimate smc-sniper ote-sweep structure-edge'],
+      [SMC, 'amd-model crt-blueprint ifvg-ultimate smc-sniper ote-sweep structure-edge'],
       [FLOW, 'of-sniper-hvn ats-sniper flow-proxy auction-model profile-map volume-drift vwap-deviation'],
       [CHECKS, 'coin-flip always-long'],
     ] as const

@@ -1088,6 +1088,7 @@ lazyMount(() => import('./ui/orProfileMount'), (m) => m.mountOrProfile({ app, ch
 lazyMount(() => import('./ui/flowProxyMount'), (m) => m.mountFlowProxy({ app, chart }));
 lazyMount(() => import('./ui/auctionModelMount'), (m) => m.mountAuctionModel({ app, chart }));
 lazyMount(() => import('./ui/profileMapMount'), (m) => m.mountProfileMap({ app, chart }));
+lazyMount(() => import('./ui/amdModelMount'), (m) => m.mountAmdModel({ app, chart }));
 lazyMount(() => import('./ui/oteStdDevMount'), (m) => m.mountOteStdDev({ app, chart }));
 lazyMount(() => import('./ui/pctTradesMount'), (m) => m.mountPctTrades({ app, chart }));
 lazyMount(() => import('./ui/swingStopMount'), (m) => m.mountSwingStops({ app, chart }));
