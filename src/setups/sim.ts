@@ -124,12 +124,13 @@ function finish(tr: SimTrade, reason: SimTrade['exitReason'], price: number): vo
  * Advances an open trade through one bar (or one trade print: o = h = l = c). Returns what happened, in order.
  * `entryBar` = true when a limit/stop order filled inside this bar: the stop still applies (worst case) but targets
  * are only credited from the next bar, since the bar's favourable extreme may have printed before the fill.
+ * `print` = true for a single trade print: it moves the trade but is not a bar held (time stop).
  */
-export function stepTrade(tr: SimTrade, b: OHLC, model: ExitModel, entryBar = false): StepEvent[] {
+export function stepTrade(tr: SimTrade, b: OHLC, model: ExitModel, entryBar = false, print = false): StepEvent[] {
   const ev: StepEvent[] = [];
   if (tr.done) return ev;
   const long = tr.dir === 'long';
-  if (!entryBar) tr.bars++;
+  if (!entryBar && !print) tr.bars++;
   // Excursions: MAE is worst case (whole range); on the fill bar MFE only counts the close, because the
   // favourable extreme may have printed before the order filled.
   tr.mfeR = Math.max(tr.mfeR, rAt(tr, entryBar ? b.c : long ? b.h : b.l));
@@ -176,7 +177,7 @@ export function stepTrade(tr: SimTrade, b: OHLC, model: ExitModel, entryBar = fa
     }
   }
   // 3. Time stop.
-  if (model.maxBarsHeld > 0 && tr.bars >= model.maxBarsHeld) {
+  if (!print && model.maxBarsHeld > 0 && tr.bars >= model.maxBarsHeld) {
     finish(tr, 'time', b.c);
     ev.push({ kind: 'time', price: b.c }, { kind: 'done', price: b.c });
   }

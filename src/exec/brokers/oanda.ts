@@ -1,5 +1,6 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import { oandaError, oandaInstrument, oandaTime, parseJson } from '../../feeds/oanda';
+import { STOP_MODIFY_REJECTED } from '../liveBroker';
 import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest, BrokerResponse } from './types';
 
@@ -467,7 +468,10 @@ export class OandaBroker implements BrokerAdapter {
     if (!Object.keys(body).length) return;
     const r = await this.req({ method: 'PUT', path: this.path(`/trades/${trade}/orders`), body });
     if (r.status === 200) this.emit({ t: 'order-ack', id: cmd.id, account: this.accountId, status: 'modified' });
-    else this.ctx?.status('warn', `modify ${cmd.id}: ${oandaError(r)}`);
+    else {
+      this.ctx?.status('warn', `modify ${cmd.id}: ${oandaError(r)}`);
+      if (cmd.sl! > 0) this.emit({ t: 'order-ack', id: cmd.id, account: this.accountId, status: STOP_MODIFY_REJECTED });
+    }
   }
 
   private async cancel(cmd: CancelCommand): Promise<void> {

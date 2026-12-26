@@ -85,6 +85,10 @@ export interface BsZone {
   baseEnd: number;
   /** The leg-out's extreme bar before the first return. */
   legEnd: number;
+  /** Bar where the leg-out had gone far enough for this to be a zone (what later trades may know of it). */
+  known: number;
+  /** Bar of the first return to the proximal line. */
+  back?: number;
   proximal: number;
   distal: number;
   stop: number;
@@ -223,7 +227,7 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
     const legIn = bars[Math.max(0, bs - 1)].c - bars[Math.max(0, bs - 5)].c >= 0 ? 1 : -1;
     const type: BsType = d === 1 ? (legIn === 1 ? 'RBR' : 'DBR') : legIn === 1 ? 'RBD' : 'DBD';
     // Departure: the leg-out's farthest point before price comes back to the proximal line.
-    let ext = d === 1 ? -Infinity : Infinity, extI = legEnd, back = -1;
+    let ext = d === 1 ? -Infinity : Infinity, extI = legEnd, back = -1, known = -1;
     for (let k = j; k < n; k++) {
       const z = bars[k];
       if (k > legEnd && (d === 1 ? z.l <= proximal : z.h >= proximal)) {
@@ -234,6 +238,7 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
         ext = d === 1 ? z.h : z.l;
         extI = k;
       }
+      if (known < 0 && k >= legEnd && ((ext - proximal) * d) / width >= P.departMult) known = k;
     }
     const departure = ((ext - proximal) * d) / width;
     if (departure < P.departMult) continue;
@@ -244,6 +249,8 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
       baseStart: bs,
       baseEnd: be,
       legEnd: extI,
+      known: known < 0 ? extI : known,
+      ...(back >= 0 ? { back } : {}),
       proximal,
       distal,
       stop: distal - d * P.stopAtr * a,
@@ -261,7 +268,7 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
   /** The nearest opposing zone's proximal line beyond `from` in the trade direction, formed and alive at bar i. */
   const opposing = (side: 1 | -1, from: number, i: number, skip = 0) => {
     const ps = zones
-      .filter((o) => o.side === -side && o.legEnd < i && alive(o, i) && !o.failed && (o.proximal - from) * side > 0)
+      .filter((o) => o.side === -side && o.known < i && alive(o, i) && !(o.failed && o.back !== undefined && o.back <= i) && (o.proximal - from) * side > 0)
       .map((o) => o.proximal)
       .sort((p, q) => (p - q) * side);
     return ps[skip];
@@ -293,7 +300,7 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
           const rr = rrT1 >= 3 ? 2 : rrT1 >= 2 ? 1 : 0;
           const bigPicture = htf[i] === d ? 2 : htf[i] === 0 ? 1 : 0;
           const time = z.baseEnd - z.baseStart + 1 <= 3 ? 1 : 0;
-          const near = zones.some((o) => o.side === -d && o.legEnd > z.legEnd && o.legEnd < i && Math.abs(o.proximal - z.proximal) <= width);
+          const near = zones.some((o) => o.side === -d && o.legEnd > z.legEnd && o.known < i && Math.abs(o.proximal - z.proximal) <= width);
           const arrival = near ? 0 : 1;
           const total = strength + rr + bigPicture + 2 + time + arrival;
           z.score = { strength, rr, bigPicture, tests: 2, time, arrival, total };
@@ -348,6 +355,8 @@ export function runBsTrading(bars: readonly BsBar[], params: Partial<BsParams> =
         t.outcome = half ? { exitI: k, how: 'be', r: half1 } : { exitI: k, how: 'stop', r: -1 };
         break;
       }
+      // On the bar a limit filled, the target side may have traded before the fill.
+      if (t.mode === 'limit' && k === t.i) continue;
       if (!half && (d === 1 ? b.h >= t.t1 : b.l <= t.t1)) {
         if (!t.withTrend) {
           t.outcome = { exitI: k, how: 't1', r: Math.abs(t.t1 - t.entry) / risk };

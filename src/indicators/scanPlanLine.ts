@@ -6,7 +6,12 @@
  */
 import type { CrtBar } from './crt';
 
-export const scanPx = (v: number): string => (Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
+/** Six significant digits, never in exponent form (a meme coin at 0.000000125 stays readable and parseable). */
+export function sig6(v: number): string {
+  const s = String(Number(v.toPrecision(6)));
+  return /e-/.test(s) ? v.toFixed(Math.min(100, 5 - Math.floor(Math.log10(Math.abs(v))))).replace(/0+$/, '') : s;
+}
+export const scanPx = (v: number): string => (Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : sig6(v));
 /** Price in a stable key (no float noise). */
 export const keyNum = (v: number | undefined): string => (v === undefined || !Number.isFinite(v) ? '' : String(Number(v.toPrecision(8))));
 

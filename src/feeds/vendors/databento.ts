@@ -193,7 +193,9 @@ export class DatabentoFeed extends VendorFeed {
   private mboBook = new MboBook();
   private readonly mboCbs = new Set<(e: MboEvent) => void>();
   private lastBookEmit = 0;
-  private pendingBook?: BookSnapshot;
+  private pendingBook?: () => BookSnapshot;
+  /** When the live session started: older trades come from the history. */
+  private liveFrom = Infinity;
   private bookTimer?: ReturnType<typeof setTimeout>;
   private historyStarted = false;
   /** True when this feed subscribes to `mbo` (raw MBO events for the Stops Tracker). */
@@ -248,6 +250,7 @@ export class DatabentoFeed extends VendorFeed {
                 if (depth !== 'none') lines.push(subscriptionLine({ schema: depth, stypeIn: sym.stypeIn, symbols: sym.symbol }));
               }
               this.conn?.write(lines.join('') + START_SESSION);
+              this.liveFrom = this.now();
               const specs = rootSpecs(sym.root);
               this.hello(gen, { exchange: `Databento ${dataset}${this.mboEnabled ? ' MBO' : ''} · ${sym.symbol}`, tickSize: specs.tickSize, pointValue: specs.pointValue });
               this.loadHistory(gen, dataset, sym.symbol, sym.stypeIn, cfg);
@@ -276,14 +279,14 @@ export class DatabentoFeed extends VendorFeed {
         return this.flushBook(gen);
       }
       case 'book':
-        return this.queueBook(gen, { ts: r.ts, bids: r.bids, asks: r.asks });
+        return this.queueBook(gen, () => ({ ts: r.ts, bids: r.bids, asks: r.asks }));
       case 'mbo': {
         const e = r.event;
         for (const cb of this.mboCbs) cb(e);
         this.mboBook.apply(e);
         if (e.action === 'T') {
           if (e.price > 0 && e.size > 0) this.trade(gen, { ts: e.ts, price: e.price, size: e.size, side: this.sideOf(e.side, e.price) });
-        } else if (e.action !== 'N') this.queueBook(gen, this.mboBook.snapshot(e.ts));
+        } else if (e.action !== 'N') this.queueBook(gen, () => this.mboBook.snapshot(e.ts)); // built once per shown book, not per event
         return;
       }
       case 'error':
@@ -302,7 +305,7 @@ export class DatabentoFeed extends VendorFeed {
   }
 
   /** Book updates are coalesced (CME MBP-10 / MBO update hundreds of times a second). */
-  private queueBook(gen: number, b: BookSnapshot): void {
+  private queueBook(gen: number, b: () => BookSnapshot): void {
     const every = this.opts.bookThrottleMs ?? 50;
     this.pendingBook = b;
     if (this.now() - this.lastBookEmit >= every) return this.flushBook(gen);
@@ -316,7 +319,7 @@ export class DatabentoFeed extends VendorFeed {
     if (!b) return;
     this.pendingBook = undefined;
     this.lastBookEmit = this.now();
-    this.book(gen, b);
+    this.book(gen, b());
   }
 
   /** ohlcv-1m + recent trades from the Historical API (via the main process), then history-end. */
@@ -326,7 +329,7 @@ export class DatabentoFeed extends VendorFeed {
     const nBars = typeof cfg.histBars === 'number' ? cfg.histBars : DATABENTO_HISTORY.bars;
     const tradeMin = typeof cfg.histTradeMinutes === 'number' ? cfg.histTradeMinutes : DATABENTO_HISTORY.tradeMinutes;
     const end = Math.floor(this.now() / 60_000) * 60_000;
-    const get = async (schema: 'ohlcv-1m' | 'trades', startMs: number, limit: number): Promise<string> => {
+    const get = async (schema: 'ohlcv-1m' | 'trades', startMs: number, limit: number, end: number): Promise<string> => {
       const path = (endMs: number) => databentoRangePath({ dataset, symbol, stypeIn, schema, startMs, endMs, limit });
       let r = await this.transport!.request('databento', path(end));
       if (r.status === 422) {
@@ -336,12 +339,12 @@ export class DatabentoFeed extends VendorFeed {
       if (r.status !== 200) throw new Error(`Databento history ${schema}: HTTP ${r.status}${r.body ? ` ${r.body.slice(0, 160)}` : ''}`);
       return r.body;
     };
-    const bars = nBars > 0 ? get('ohlcv-1m', end - nBars * 60_000, nBars + 10).then(parseDatabentoBars) : Promise.resolve([]);
-    const ticks = tradeMin > 0 ? get('trades', end - tradeMin * 60_000, DATABENTO_HISTORY.maxTrades).then(parseDatabentoTrades) : Promise.resolve([]);
+    const bars = nBars > 0 ? get('ohlcv-1m', end - nBars * 60_000, nBars + 10, end).then(parseDatabentoBars) : Promise.resolve([]);
+    const ticks = tradeMin > 0 ? get('trades', end - tradeMin * 60_000, DATABENTO_HISTORY.maxTrades, Math.ceil(this.liveFrom)).then(parseDatabentoTrades) : Promise.resolve([]);
     void Promise.allSettled([bars, ticks]).then(([b, t]) => {
       if (gen !== this.gen) return;
       const candles: BridgeCandle[] = b.status === 'fulfilled' ? b.value : [];
-      const trades: Trade[] = t.status === 'fulfilled' ? t.value : [];
+      const trades: Trade[] = t.status === 'fulfilled' ? t.value.filter((x) => x.ts < this.liveFrom) : [];
       this.history(gen, candles, 60_000, 'open', trades);
       const err = [b, t].find((x) => x.status === 'rejected') as PromiseRejectedResult | undefined;
       if (err) this.emitStatus('live', `${this.name} · ${this.symbol} — history incomplete: ${String((err.reason as Error)?.message ?? err.reason)}`);

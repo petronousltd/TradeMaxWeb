@@ -319,7 +319,7 @@ export class RithmicFeed extends VendorFeed {
   private histCandles = new Map<number, BridgeCandle>();
   private histTicks: Trade[] = [];
   private liveBuffer: Trade[] = [];
-  private tickCursor = { from: 0, to: 0, pages: 0, lastKey: -1, rows: 0 };
+  private tickCursor = { from: 0, to: 0, pages: 0, lastKey: -1, pageFrom: -1, rows: 0 };
   private candleCursor = { from: 0, to: 0, pages: 0, last: 0, rows: 0 };
   private candlesDone = false;
   private ticksDone = false;
@@ -540,7 +540,7 @@ export class RithmicFeed extends VendorFeed {
     const H = this.H;
     const nowSec = Math.floor(this.now() / 1000);
     const tickFrom = nowSec - H.tickHours * 3600;
-    this.tickCursor = { from: tickFrom, to: nowSec, pages: 0, lastKey: -1, rows: 0 };
+    this.tickCursor = { from: tickFrom, to: nowSec, pages: 0, lastKey: -1, pageFrom: -1, rows: 0 };
     this.candleCursor = { from: nowSec - H.candleDays * 86_400, to: tickFrom, pages: 0, last: 0, rows: 0 };
     this.histLoggedIn = false;
     this.histTimer = setTimeout(() => {
@@ -614,8 +614,9 @@ export class RithmicFeed extends VendorFeed {
           const t = rtTickBar(m);
           // Pages restart at the last second seen: skip rows already received (same second, earlier microsecond).
           const key = t ? t.ts * 1000 + ((m.ints(RF.tbUsecs)[0] ?? 0) % 1000) : -1;
-          if (t && key > cur.lastKey) {
-            cur.lastKey = key;
+          // Within a page, trades can share a microsecond: all of them count.
+          if (t && key > cur.pageFrom) {
+            cur.lastKey = Math.max(cur.lastKey, key);
             this.histTicks.push(t);
             cur.rows++;
           }
@@ -625,6 +626,7 @@ export class RithmicFeed extends VendorFeed {
         const lastSec = Math.floor(cur.lastKey / 1_000_000);
         if (rc[0] === '0' && cur.rows > 0 && lastSec < cur.to - 1 && this.histTicks.length < this.H.maxTicks && ++cur.pages < this.H.maxPages) {
           cur.rows = 0;
+          cur.pageFrom = cur.lastKey;
           this.hist?.write(rtMsg.tickReplay(sym.symbol, sym.exchange, lastSec, cur.to));
           return;
         }

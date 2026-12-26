@@ -44,8 +44,8 @@ export const FUT_SPECS: Record<string, { pv: number; tick: number; name: string;
   ZW: { pv: 50, tick: 0.25, name: 'Wheat (cents)' },
   BTC: { pv: 5, tick: 5, name: 'CME Bitcoin' },
   MBT: { pv: 0.1, tick: 5, name: 'Micro Bitcoin' },
-  ETH: { pv: 50, tick: 0.25, name: 'CME Ether' },
-  MET: { pv: 0.1, tick: 0.25, name: 'Micro Ether' },
+  ETH: { pv: 50, tick: 0.5, name: 'CME Ether' },
+  MET: { pv: 0.1, tick: 0.5, name: 'Micro Ether' },
   FDAX: { pv: 25, tick: 0.5, name: 'DAX (EUR)', ccy: 'EUR' },
   FDXM: { pv: 5, tick: 1, name: 'Mini-DAX (EUR)', ccy: 'EUR' },
   FESX: { pv: 10, tick: 1, name: 'Euro Stoxx 50 (EUR)', ccy: 'EUR' },
@@ -54,6 +54,8 @@ export const FUT_SPECS: Record<string, { pv: number; tick: number; name: string;
 /** The futures root of a symbol (ES, ESZ5, ESZ25, ES1!, /ES, @ES, MNQH6 …), or undefined. */
 export function calcFutRoot(symbol: string): string | undefined {
   const s = symbol.toUpperCase().replace(/^[/@]/, '').replace(/[.:\s].*$/, '');
+  // A bare coin name is the coin (Hyperliquid, spot), not the CME future: that one has a month, "1!" or a leading slash.
+  if ((s === 'BTC' || s === 'ETH') && !/^[/@]/.test(symbol)) return undefined;
   const roots = Object.keys(FUT_SPECS).sort((a, b) => b.length - a.length);
   for (const r of roots) {
     if (!s.startsWith(r)) continue;
@@ -149,7 +151,11 @@ export function calcMarketOf(symbol: string): 'fx' | 'syn' | 'fut' | 'other' {
 
 /** Quote → USD rate for a forex symbol at `price` (XXX/USD → 1, USD/XXX → 1 ÷ price, a cross → 0 = unknown). */
 export function calcQuoteRate(symbol: string, price: number): number {
-  if (calcMetalOz(symbol)) return 1;
+  if (calcMetalOz(symbol)) {
+    // XAU_JPY, XAUEUR…: priced in that currency, whose dollar rate is not known from this price.
+    const ccy = /^(?:XAU|XAG|XPT|XPD)([A-Z]{3})/.exec(symbol.toUpperCase().replace(/^[A-Z]+:/, '').replace(/^FRX/, '').replace(/[^A-Z]/g, ''))?.[1];
+    return ccy && ccy !== 'USD' && CCY.has(ccy) ? 0 : 1;
+  }
   const s = calcFxPair(symbol);
   if (!s) return 1;
   if (s.endsWith('USD')) return 1;

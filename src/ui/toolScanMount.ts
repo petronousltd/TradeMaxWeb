@@ -206,6 +206,12 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
     render();
     try {
       const uni = await rt.universe();
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
@@ -230,6 +236,7 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          if (ac.signal.aborted) return;
           rows[idx] = r;
           rt.tick();
           done++;
@@ -257,6 +264,8 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
           });
         rt.finished(toolScanItems(toolMem, perMarket));
       }
+      // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+      if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
       const failed = rows.filter((r) => r.err).length;
       const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
       const nf = rt.kinds().length;
@@ -303,6 +312,8 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
       const v = (t as HTMLSelectElement).value;
       if (act === 'tf') {
         S.tf = Number(v);
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Timeframe changed — press Scan.';
       } else if (act === 'show') S.show = v as Show;
@@ -310,6 +321,8 @@ export function mountToolScan(ctx: { app: OrderflowApp }): void {
       else if (act === 'stage') S.stage = TOOL_SCAN_STAGES.some(([k]) => k === v) ? v : 'any';
       else if (act === 'recent') {
         S.recent = Number(v) || 3;
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Fresh window changed — press Scan.';
       } else if (act === 'all') S.showAll = (t as HTMLInputElement).checked;

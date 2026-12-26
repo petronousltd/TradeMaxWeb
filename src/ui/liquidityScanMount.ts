@@ -172,6 +172,12 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
     render();
     try {
       const uni = await rt.universe();
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       rows = uni.markets.map(({ kind: k, info }) => (auto ? (prev.get(marketKey(k, info.symbol)) ?? { kind: k, info }) : { kind: k, info }));
       const tf = tfMs;
       let done = 0;
@@ -197,6 +203,7 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          if (ac.signal.aborted) return;
           rows[idx] = r;
           rt.tick();
           done++;
@@ -213,6 +220,8 @@ export function mountLiquidityScan(ctx: { app: OrderflowApp }): { open(): void }
           .map((r) => alertItemOf('Liquidity scan', marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfName, liquidityAlert(r.a?.action), r.fp));
         rt.finished(items);
       }
+      // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+      if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
       const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
       const nf = rt.kinds().length;
       progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfName}${bad}`;

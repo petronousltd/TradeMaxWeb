@@ -55,12 +55,13 @@ namespace NinjaTrader.NinjaScript.Indicators
             public string Id;
             public Account Acct;
             public Order Entry;
-            public Order Sl;
-            public Order Tp;
+            public readonly List<Order> Sls = new List<Order>();
+            public readonly List<Order> Tps = new List<Order>();
             public double SlPrice;
             public double TpPrice;
             public bool IsLong;
-            public bool BracketPlaced;
+            /// <summary>Contracts that already have a stop-loss / take-profit.</summary>
+            public int Protected;
         }
 
         private TcpListener listener;
@@ -335,6 +336,7 @@ namespace NinjaTrader.NinjaScript.Indicators
             }
             WriteFrame(c.Stream, 0x1, Encoding.UTF8.GetBytes(HelloJson()));
             foreach (var a in AccountJsons(true)) WriteFrame(c.Stream, 0x1, Encoding.UTF8.GetBytes(a));
+            foreach (var p in PositionJsons()) WriteFrame(c.Stream, 0x1, Encoding.UTF8.GetBytes(p));
             int nb = 0, nt = 0;
             if (!isTickSeries && barSnap.Count > 0 && MaxHistoryBars > 0)
             {
@@ -682,6 +684,26 @@ namespace NinjaTrader.NinjaScript.Indicators
             return 0;
         }
 
+        /// <summary>This instrument's position on every account (0 = flat), so TradeMax knows what was open before it connected.</summary>
+        private List<string> PositionJsons()
+        {
+            var list = new List<string>();
+            foreach (var a in AccountsSnapshot())
+            {
+                int q = 0;
+                double avg = 0;
+                lock (a.Positions)
+                    foreach (Position p in a.Positions)
+                        if (p.Instrument == Instrument && p.MarketPosition != MarketPosition.Flat)
+                        {
+                            q = p.MarketPosition == MarketPosition.Long ? p.Quantity : -p.Quantity;
+                            avg = p.AveragePrice;
+                        }
+                list.Add("{\"t\":\"position\",\"account\":" + Q(a.Name) + ",\"symbol\":" + Q(symbol) + ",\"qty\":" + q + ",\"avg\":" + N(avg) + "}");
+            }
+            return list;
+        }
+
         private double Round(double price)
         {
             return tickSize > 0 ? Instrument.MasterInstrument.RoundToTickSize(price) : price;
@@ -716,20 +738,27 @@ namespace NinjaTrader.NinjaScript.Indicators
             acct.Submit(new[] { entry });
         }
 
-        /// <summary>OCO stop-loss + take-profit for the filled entry quantity.</summary>
-        private void PlaceBracket(Tracked tr, int qty)
+        /// <summary>OCO stop-loss + take-profit for the contracts filled so far that have none yet (one pair per partial fill).</summary>
+        private void PlaceBracket(Tracked tr, int filled)
         {
-            if (tr.BracketPlaced || qty <= 0) return;
-            tr.BracketPlaced = true;
-            string oco = "TMOCO-" + tr.Id + "-" + DateTime.UtcNow.Ticks;
+            int qty;
+            lock (tr)
+            {
+                qty = filled - tr.Protected;
+                if (qty <= 0) return;
+                tr.Protected = filled;
+            }
+            string oco = "TMOCO-" + tr.Id + "-" + DateTime.UtcNow.Ticks + "-" + filled;
             OrderAction exit = tr.IsLong ? OrderAction.Sell : OrderAction.BuyToCover;
             var list = new List<Order>();
-            tr.Sl = tr.Acct.CreateOrder(Instrument, exit, OrderType.StopMarket, OrderEntry.Automated, TimeInForce.Gtc, qty, 0, tr.SlPrice, oco, "TM-SL-" + tr.Id, Core.Globals.MaxDate, null);
-            list.Add(tr.Sl);
+            Order sl = tr.Acct.CreateOrder(Instrument, exit, OrderType.StopMarket, OrderEntry.Automated, TimeInForce.Gtc, qty, 0, tr.SlPrice, oco, "TM-SL-" + tr.Id, Core.Globals.MaxDate, null);
+            list.Add(sl);
+            lock (tr) tr.Sls.Add(sl);
             if (tr.TpPrice > 0)
             {
-                tr.Tp = tr.Acct.CreateOrder(Instrument, exit, OrderType.Limit, OrderEntry.Automated, TimeInForce.Gtc, qty, tr.TpPrice, 0, oco, "TM-TP-" + tr.Id, Core.Globals.MaxDate, null);
-                list.Add(tr.Tp);
+                Order tp = tr.Acct.CreateOrder(Instrument, exit, OrderType.Limit, OrderEntry.Automated, TimeInForce.Gtc, qty, tr.TpPrice, 0, oco, "TM-TP-" + tr.Id, Core.Globals.MaxDate, null);
+                list.Add(tp);
+                lock (tr) tr.Tps.Add(tp);
             }
             tr.Acct.Submit(list.ToArray());
         }
@@ -744,12 +773,12 @@ namespace NinjaTrader.NinjaScript.Indicators
             if (JNum(msg, "sl", out sl) && sl > 0)
             {
                 tr.SlPrice = Round(sl);
-                if (tr.Sl != null && !Order.IsTerminalState(tr.Sl.OrderState)) { tr.Sl.StopPriceChanged = tr.SlPrice; change.Add(tr.Sl); }
+                lock (tr) foreach (Order o in tr.Sls) if (o != null && !Order.IsTerminalState(o.OrderState)) { o.StopPriceChanged = tr.SlPrice; change.Add(o); }
             }
             if (JNum(msg, "tp", out tp) && tp > 0)
             {
                 tr.TpPrice = Round(tp);
-                if (tr.Tp != null && !Order.IsTerminalState(tr.Tp.OrderState)) { tr.Tp.LimitPriceChanged = tr.TpPrice; change.Add(tr.Tp); }
+                lock (tr) foreach (Order o in tr.Tps) if (o != null && !Order.IsTerminalState(o.OrderState)) { o.LimitPriceChanged = tr.TpPrice; change.Add(o); }
             }
             if (JNum(msg, "price", out price) && price > 0 && tr.Entry != null && !Order.IsTerminalState(tr.Entry.OrderState))
             {
@@ -812,7 +841,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 }
                 if (role == "entry" && (e.OrderState == OrderState.Accepted || e.OrderState == OrderState.Working)) Ack(id, acct, e.OrderState.ToString().ToLowerInvariant());
                 if (role == "entry" && e.OrderState == OrderState.Cancelled) Ack(id, acct, "cancelled");
-                if (role == "entry" && e.OrderState == OrderState.Filled)
+                // Every partial fill is protected at once; a cancelled entry keeps the stop of the part that filled.
+                if (role == "entry" && e.Filled > 0 && (e.OrderState == OrderState.PartFilled || e.OrderState == OrderState.Filled || e.OrderState == OrderState.Cancelled))
                 {
                     Tracked tr;
                     lock (tracked) tracked.TryGetValue(id, out tr);

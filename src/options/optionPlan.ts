@@ -124,7 +124,7 @@ export function buildOptionPlan(x: PlanIn): OptionPlan {
     target = Math.abs(pnlAt(legs, S + (bias.dir === 'bear' ? -sdLife : sdLife), fe, env));
     stop = -Math.abs(pnlAt(legs, S + (bias.dir === 'bear' ? sdLife : -sdLife) / 2, fe, env));
   } else if (credit) {
-    target = 0.5 * a.maxProfit;
+    target = Number.isFinite(a.maxProfit) ? 0.5 * a.maxProfit : Math.abs(a.net);
     stop = a.unlimitedLoss ? 2 * a.net : Math.max(a.maxLoss * 0.8, 2 * a.net);
   } else if (a.unlimitedProfit) {
     target = a.net;

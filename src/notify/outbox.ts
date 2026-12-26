@@ -367,7 +367,7 @@ export class Outbox {
           const old = this.queue.shift()!;
           this.skip(old, `alert queue full (${QUEUE_MAX} waiting over the per-minute limit) — oldest dropped`);
         }
-        this.queue.push(e);
+        this.queue.push(ev); // with the chart it was raised on, not the one open when it is sent
         this.scheduleDrain();
         return channels.map((c) => this.addLog({ channel: c, source: ev.source, line: logLine(ev), status: 'held', error: `over ${this.settings.perMinute} alerts a minute — queued, sends in turn (${this.queue.length} waiting)`, image: false }));
       }

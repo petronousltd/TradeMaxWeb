@@ -245,7 +245,8 @@ function sideState(levels: Array<[number, number]>, grid: PriceGrid, side: BookS
  */
 export class BookDiffer {
   private prev?: { bid?: SideState; ask?: SideState };
-  private consumed = new Map<number, number>();
+  /** Volume traded per row since the last snapshot, by the book side it hit. */
+  private consumed = { bid: new Map<number, number>(), ask: new Map<number, number>() };
   /** Latest book (raw). */
   book?: BookSnapshot;
 
@@ -254,8 +255,9 @@ export class BookDiffer {
   /** Returns the 'traded' event for this trade (side = book side consumed). */
   onTrade(t: Trade): DepthEvent {
     const row = this.grid.row(t.price);
-    this.consumed.set(row, (this.consumed.get(row) ?? 0) + t.size);
-    return { ts: t.ts, row, price: this.grid.price(row), side: t.side === 'buy' ? 'ask' : 'bid', kind: 'traded', size: t.size };
+    const side = t.side === 'buy' ? 'ask' : 'bid';
+    this.consumed[side].set(row, (this.consumed[side].get(row) ?? 0) + t.size);
+    return { ts: t.ts, row, price: this.grid.price(row), side, kind: 'traded', size: t.size };
   }
 
   /** Returns the added/pulled events implied by this snapshot vs the previous one. */
@@ -277,7 +279,7 @@ export class BookDiffer {
           const before = p.sizes.get(r) ?? 0;
           const after = c.sizes.get(r) ?? 0;
           // Consumption only explains a decrease on the side that was resting there.
-          const used = before > 0 ? (this.consumed.get(r) ?? 0) : 0;
+          const used = before > 0 ? (this.consumed[side].get(r) ?? 0) : 0;
           const expected = Math.max(0, before - used);
           const d = after - expected;
           if (d > 1e-12) out.push({ ts: b.ts, row: r, price: this.grid.price(r), side, kind: 'added', size: d });
@@ -286,7 +288,7 @@ export class BookDiffer {
       }
     }
     if (cur.bid || cur.ask) this.prev = { bid: cur.bid ?? prev?.bid, ask: cur.ask ?? prev?.ask };
-    this.consumed = new Map();
+    this.consumed = { bid: new Map(), ask: new Map() };
     return out;
   }
 

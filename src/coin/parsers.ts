@@ -26,6 +26,8 @@ export interface TokenPair {
   quoteSymbol: string;
   priceUsd: number;
   liquidityUsd: number;
+  /** The source sent no liquidity figure (liquidityUsd is then 0, which must not read as an emptied pool). */
+  liqUnknown?: true;
   fdv: number;
   mcap: number;
   vol: Record<Win, number>;
@@ -172,6 +174,7 @@ export function parseDexPair(raw: unknown): TokenPair | undefined {
     quoteSymbol: str(obj(p.quoteToken)?.symbol),
     priceUsd: num(p.priceUsd),
     liquidityUsd: num(obj(p.liquidity)?.usd),
+    ...(obj(p.liquidity)?.usd == null ? { liqUnknown: true as const } : {}),
     fdv: num(p.fdv),
     mcap: num(p.marketCap) || num(p.fdv),
     vol: winRec(p.volume),
@@ -186,6 +189,9 @@ export function parseDexPair(raw: unknown): TokenPair | undefined {
     source: 'dexscreener',
   };
 }
+
+/** Pool liquidity in USD; NaN when the source gave none. */
+export const liqOf = (p: Pick<TokenPair, 'liquidityUsd' | 'liqUnknown'>): number => (p.liqUnknown ? NaN : p.liquidityUsd);
 
 /** search → { pairs: [...] }; tokens/v1 and token-pairs → [...]; pairs → { pairs | pair }. */
 export function parseDexPairs(raw: unknown): TokenPair[] {

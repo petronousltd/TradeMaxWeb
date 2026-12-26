@@ -614,6 +614,8 @@ export class BridgeLink {
   /** Web version: this broker link trades the signed-in user's OWN account (server/userBroker.ts), not shared keys. */
   ownAccount = false;
   readonly accounts = new Map<string, AccountInfo>();
+  /** Last position reported per account|symbol since the connection opened, dropped by a later fill (then out of date). */
+  readonly positions = new Map<string, Extract<ExecEvent, { t: 'position' }>>();
   private readonly helloCbs: Array<(h: BridgeHello, prev?: BridgeHello) => void> = [];
   private readonly histCbs: Array<(h: BridgeHistory) => void> = [];
   private readonly execCbs: Array<(e: ExecEvent) => void> = [];
@@ -660,6 +662,7 @@ export class BridgeLink {
     this.detail = detail;
     if (!c) {
       this.session.reset();
+      this.positions.clear();
       clearTimeout(this.histTimer);
     }
     if (c === this.connected) return;
@@ -727,6 +730,8 @@ export class BridgeLink {
         }
       } else if (o.k === 'exec') {
         if (o.ev.t === 'account') this.accounts.set(o.ev.account.id, o.ev.account);
+        else if (o.ev.t === 'position') this.positions.set(`${o.ev.account}|${o.ev.symbol}`, o.ev);
+        else if (o.ev.t === 'fill') this.positions.delete(`${o.ev.account}|${o.ev.symbol}`);
         for (const cb of this.execCbs) cb(o.ev);
       }
     }

@@ -21,7 +21,7 @@ import { createIpcMain, createSafeStorage, loadSecretKey, setDataDir, setSafeSto
 import { desktopLoginPage, json, readBody, safeNext, sameOrigin, SECURITY_HEADERS, serveStatic } from './http';
 import { WebSso, type SsoCore, type SsoUser } from './sso';
 import { createUserBrokerStore } from './userBroker';
-import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, OwnState, readWorkspaceInfo, userKey, workspaceAccess, type AccessConfig, type WorkspaceState } from './workspaces';
+import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, noteWorkspaceEmail, OwnState, readWorkspaceInfo, userKey, workspaceAccess, type AccessConfig, type WorkspaceInfo, type WorkspaceState } from './workspaces';
 import type { IpcMainShim } from './electronShim';
 import { ALL_RIGHTS, RIGHTS, refusedByRights, UserRegistry, type Rights } from './userRegistry';
 import { createSender, routeMessage, type WebSender } from './ipcRouter';
@@ -123,8 +123,11 @@ const launchChromium = async (): Promise<BrowserLike & { newContext(o: object): 
 };
 /** One PDF at a time (each is a Chromium); the report HTML is self-contained, so no request leaves the server. */
 let pdfQueue: Promise<unknown> = Promise.resolve();
+let pdfWaiting = 0;
 const printPdf = (html: string): Promise<Buffer> => {
-  const job = pdfQueue.then(() => printPdfNow(html));
+  if (pdfWaiting >= 5) return Promise.reject(new Error('The PDF printer is busy: try again in a minute.'));
+  pdfWaiting++;
+  const job = pdfQueue.then(() => printPdfNow(html)).finally(() => pdfWaiting--);
   pdfQueue = job.catch(() => undefined);
   return job;
 };
@@ -144,8 +147,8 @@ const modules = registerSharedModules({ ipc, safe, appDir: APP_DIR, dataDir: DAT
 /** Feed keys, data connections, notification channels, the AI key and Secure DNS serve every user: only an admin changes them. */
 const sendLog = new SendLog(path.join(DATA_DIR, 'send-log.jsonl'));
 wrapNotifySend(ipc, sendLog);
-const ADMIN_ONLY = new Set(['secret-set', 'vendor-config-save', 'net-set', 'notify-set', 'notify-tg-chats', 'ai-set-key', 'ai-set-model']);
-const ADMIN_ONLY_REASON = 'Only the admin of this TradeMax server can change the data feeds, API keys, notification channels, AI key and network settings.';
+const ADMIN_ONLY = new Set(['secret-get', 'secret-set', 'vendor-broker-request', 'vendor-config-save', 'net-set', 'notify-set', 'notify-tg-chats', 'ai-set-key', 'ai-set-model']);
+const ADMIN_ONLY_REASON = 'Only the admin of this TradeMax server can use the stored API keys and broker account, or change the data feeds, notification channels, AI key and network settings.';
 
 // ── Workspaces (server/workspaces.ts) ──
 interface Workspace {
@@ -153,6 +156,8 @@ interface Workspace {
   id: string;
   /** Who created it (Keycloak username; '' for the admin's). */
   username: string;
+  /** Their e-mail, once seen at sign-in: the allowed list and the Users page may name them by it. */
+  email?: string;
   name: string;
   state: WorkspaceState;
   /** This user's own modules (saved templates, recordings). */
@@ -179,16 +184,25 @@ const workerConnected = (w: Workspace) => [...w.senders].some((s) => s.role === 
 /** The workspace's alert engine runs (a restart — reload, crash, daily fresh start — keeps its tabs quiet a while). */
 const workerUp = (w: Workspace) => workerConnected(w) || (!!w.worker && w.worker.state !== 'stopped' && Date.now() - w.workerLastSeen < WORKER_GRACE_MS);
 
-function openWorkspace(id: string): Workspace | undefined {
+function openWorkspace(id: string, email?: string): Workspace | undefined {
   const had = workspaces.get(id);
-  if (had) return had;
+  if (had) {
+    if (id && email && had.email !== email) {
+      had.email = email;
+      noteWorkspaceEmail(wsDir(id), email);
+      if (listening && had.worker && alertsAllowed(had)) had.worker.start();
+    }
+    return had;
+  }
   const dir = wsDir(id);
-  const info = id ? readWorkspaceInfo(dir) : { name: 'Admin', username: '', createdAt: '' };
+  if (id && email) noteWorkspaceEmail(dir, email);
+  const info: WorkspaceInfo | undefined = id ? readWorkspaceInfo(dir) : { name: 'Admin', username: '', createdAt: '' };
   if (!info) return undefined; // not created yet (the user is asked to create it first)
   const own = createIpcMain();
   const w: Workspace = {
     id,
     username: info.username,
+    email: info.email,
     name: info.name,
     state: id ? new LayeredState(new StateStore(path.join(dir, 'state.json')), adminStore, path.join(dir, 'removed.json')) : new OwnState(adminStore),
     ipc: own,
@@ -227,13 +241,14 @@ function openWorkspace(id: string): Workspace | undefined {
 }
 const BROADCAST_MAX = 64 * 1024;
 let listening = false;
-/** The workspace's 24/7 alert engine may run (the Users page right). */
-const alertsAllowed = (w: Workspace) => !w.id || !w.username || rightsOf({ username: w.username, roles: [] }).alerts;
+const ownerOf = (w: Workspace) => ({ username: w.username, email: w.email, roles: [] as string[] });
+/** The workspace's 24/7 alert engine may run: its owner may still sign in and has the Users page right. */
+const alertsAllowed = (w: Workspace) => !w.id || !w.username || (!allowUser(ownerOf(w), false) && rightsOf(ownerOf(w)).alerts);
 /** The rights that apply in this workspace's pages (its owner's). */
-const wsRights = (w: Workspace): Rights => (!w.id || !w.username ? ALL_RIGHTS : rightsOf({ username: w.username, roles: [] }));
+const wsRights = (w: Workspace): Rights => (!w.id || !w.username ? ALL_RIGHTS : rightsOf(ownerOf(w)));
 const adminWs = openWorkspace('') as Workspace;
 /** The user's workspace (undefined: they have not created it yet). */
-const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || userIsPrimary(u) ? adminWs : openWorkspace(userKey(u.username)) ?? adoptByEmail(u));
+const workspaceOf = (u: SsoUser): Workspace | undefined => (SSO_OFF || userIsPrimary(u) ? adminWs : openWorkspace(userKey(u.username), u.email) ?? adoptByEmail(u));
 
 /**
  * A workspace the admin created for a user they added by e-mail lives under the e-mail's folder; on that user's first
@@ -251,7 +266,7 @@ function adoptByEmail(u: SsoUser): Workspace | undefined {
     console.error('workspace move:', e instanceof Error ? e.message : e);
     return undefined;
   }
-  return openWorkspace(userKey(u.username));
+  return openWorkspace(userKey(u.username), u.email);
 }
 
 /** The admin creates a user's workspace for them (when adding them, or later), so the user goes straight into the app. */
@@ -368,6 +383,7 @@ function wipeWorkspace(id: string): boolean {
     void w.worker?.stop();
     for (const s of w.senders) sockets.get(s)?.close(AUTH_CLOSE, 'workspace removed');
     w.modules.stop();
+    w.state.dispose(); // no delayed save may bring the folder back
     workspaces.delete(key);
   }
   fs.rmSync(path.join(USERS_DIR, key), { recursive: true, force: true });
@@ -605,13 +621,16 @@ server.on('upgrade', (req, socket, head) => {
   if (p !== '/api/ipc') return void socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
   const w = wsOfToken(t);
   if (!w) return void socket.end('HTTP/1.1 409 Conflict\r\n\r\n'); // workspace not created yet
-  const admin = adminToken(t);
   const guard = (ch: string, args: unknown[]) => {
+    // Read at every call: a demoted admin or a changed right counts at once, also in tabs already open.
+    const admin = adminToken(t);
+    if (/^secret-/.test(ch) && /^coinHot/.test(String(args[0]))) return 'Hot-wallet keys are never kept on the server.';
     // A user saves their OWN Rithmic login (kept in their workspace, never the shared one: see registerOwnRithmic).
     const ownRithmicSave = ch === 'vendor-config-save' && args[0] === 'rithmic' && !!w.id;
     if (ADMIN_ONLY.has(ch) && !admin && !ownRithmicSave) return ADMIN_ONLY_REASON;
     // The Users page rights, read at each call so a change applies at once.
-    const r = admin ? undefined : refusedByRights(ch, wsRights(w));
+    const u = userOf(t);
+    const r = admin ? undefined : refusedByRights(ch, u ? rightsOf(u) : wsRights(w), args);
     return r ? `Your account does not include “${RIGHTS[r]}”. Ask the admin of this TradeMax server.` : undefined;
   };
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -661,9 +680,7 @@ server.listen(PORT, HOST, () => {
   try {
     for (const id of fs.readdirSync(USERS_DIR)) {
       const info = readWorkspaceInfo(path.join(USERS_DIR, id));
-      const u = info?.username.toLowerCase();
-      const cfg = accessCfg();
-      if (u && (cfg.allowed.includes(u) || cfg.admins.includes(u))) openWorkspace(id);
+      if (info?.username && !allowUser({ username: info.username, email: info.email, roles: [] } as SsoUser, false)) openWorkspace(id);
     }
   } catch {
     /* no users yet */

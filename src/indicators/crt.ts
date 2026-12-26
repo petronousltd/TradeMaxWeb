@@ -234,6 +234,7 @@ function manage(e: CrtEntry, s: CrtSetup, bars: readonly CrtBar[], k0: number, u
       e.tEnd = b.t;
       return;
     }
+    if (k === k0) continue; // the fill bar: its favourable side may have traded before the limit filled
     if (!tp1Done && part > 0 && (d === 1 ? b.h >= s.tp1 : b.l <= s.tp1)) {
       tp1Done = true;
       stop = e.limit; // break-even from the next bar

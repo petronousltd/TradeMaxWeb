@@ -326,6 +326,9 @@ function track(s: EngulfSetup, bars: readonly AlcBar[], validity: number, P: Eng
       s.iExit = j;
       return;
     }
+    // Opened beyond the stop / target (gap): out at the open (a target pays its own price).
+    if (s.status === 'open' && dir * (x.o - s.stop) <= 0) return close(j, x.o, 'loss');
+    if (s.status === 'open' && dir * (x.o - s.target) >= 0) return close(j, s.target, 'win');
     // Walk the bar's likely path (green O→L→H→C, red O→H→L→C) and handle fills / stop / target in the order price
     // meets them, so a candle that expands to the target first and retraces later is not scored as a fill-then-win.
     const path = ohlcPath(x);

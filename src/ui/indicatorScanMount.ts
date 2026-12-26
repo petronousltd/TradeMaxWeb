@@ -152,6 +152,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
   // `v` (volume) rides along for scanners that need it (VWAP + VP, Key Levels: src/indicators/scanPlanLine.ts barVol).
   const toBars = (bs: readonly FootprintBar[]): CrtBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
   const reset = (why: string) => {
+    running?.abort();
+    running = undefined;
     rows = [];
     seen = new Map();
     progress = why;
@@ -239,6 +241,12 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
     render();
     try {
       const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       failedFeeds = uni.failed;
       rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const tf = S.tf;
@@ -272,6 +280,7 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          if (ac.signal.aborted) return;
           rows[idx] = r;
           done++;
           progressAt = Date.now();
@@ -299,6 +308,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
           }
         lastScan = Date.now();
       }
+      // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+      if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
       const failed = rows.filter((r) => r.err).length;
       const feedsTxt = kinds.length > 1 ? ` on ${kinds.length} feeds` : '';
       const badFeeds = failedFeeds.length ? ` · no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')}` : '';
@@ -375,6 +386,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
       } else if (act === 'feed') {
         const c = t as HTMLInputElement;
         S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
         lastScan = 0;

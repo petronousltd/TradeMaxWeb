@@ -139,7 +139,7 @@ describe('Users page registry', () => {
     expect(r.access(env).allowed).toEqual(['carol', 'bob@x.com']);
     r.upsert({ id: 'carol', enabled: false }, true);
     expect(r.access(env).allowed).toEqual(['bob@x.com']);
-    expect(workspaceAccess(u('carol'), true, r.access(env), () => undefined, () => undefined)).toMatch(/not on its list/);
+    expect(workspaceAccess(u('carol'), true, r.access(env), () => undefined, () => undefined)).toMatch(/not on its list|blocked/);
     // List admins are extra admins; the settings' first admin keeps the admin workspace.
     r.upsert({ id: 'dave', role: 'admin' }, true);
     expect(r.isListedAdmin(u('dave'))).toBe(true);

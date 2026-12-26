@@ -224,6 +224,12 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
     render();
     try {
       const uni = await rt.universe();
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       rows = uni.markets.map(({ kind, info }) => (auto ? (prev.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       let done = 0;
       let next = 0;
@@ -261,6 +267,7 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          if (ac.signal.aborted) return;
           rows[idx] = r;
           rt.tick();
           done++;
@@ -281,6 +288,8 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
           });
         rt.finished(items);
       }
+      // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+      if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
       const failed = rows.filter((r) => r.err).length;
       const nf = rt.kinds().length;
       const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
@@ -340,6 +349,8 @@ export function mountDrtCdxScan(ctx: { app: OrderflowApp }): void {
       else return;
       // These change what was computed: scan again.
       if (act === 'tf' || act === 'recent' || act === 'perfTier') {
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Settings changed — press Scan.';
       }

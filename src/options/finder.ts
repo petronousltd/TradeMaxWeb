@@ -298,6 +298,8 @@ export interface Marked {
 export function markPosition(p: PaperPosition, chain: UsChain | undefined, env: Env, rules: MgmtRules = DEFAULT_RULES): Marked {
   const S = chain && chain.symbol === p.symbol ? chain.spot : p.spot0;
   let pnl = 0;
+  /** Without the shares: the credit rules (take profit, stop) are about the options sold. */
+  let optPnl = 0;
   const shortsTested: string[] = [];
   for (const l of p.legs) {
     if (l.kind === 'stock') {
@@ -307,16 +309,17 @@ export function markPosition(p: PaperPosition, chain: UsChain | undefined, env: 
     const c = chain?.symbol === p.symbol ? chain.contracts.find((x) => x.occ === l.occ) : undefined;
     const value = c && c.mark > 0 ? c.mark : pnlAt([{ ...l, price: 0, qty: 1 }], S, env.now, env) / MULT;
     pnl += l.qty * MULT * (value - l.price);
+    optPnl += l.qty * MULT * (value - l.price);
     if (l.qty < 0 && c?.greeks && Math.abs(c.greeks.delta) >= 0.5) shortsTested.push(`${l.strike}${l.kind === 'call' ? 'C' : 'P'}`);
   }
   const opts = p.legs.filter((l) => l.kind !== 'stock');
   const first = opts.length ? Math.min(...opts.map((l) => l.expiry ?? env.now)) : env.now;
   const dte = Math.max(0, (first - env.now) / 86_400_000);
   const credit = -opts.reduce((a, l) => a + l.qty * MULT * l.price, 0);
-  const pctMax = credit > 0 ? pnl / credit : undefined;
+  const pctMax = credit > 0 ? optPnl / credit : undefined;
   const alerts: Marked['alerts'] = [];
   if (pctMax !== undefined && pctMax >= rules.takeProfit) alerts.push({ level: 'good', text: `Take profit: ${Math.round(pctMax * 100)} % of max profit captured (rule ${Math.round(rules.takeProfit * 100)} %)` });
-  if (credit > 0 && pnl <= -rules.stopMultiple * credit) alerts.push({ level: 'bad', text: `Stop: loss is ${(-pnl / credit).toFixed(1)}× the credit (rule ${rules.stopMultiple}×)` });
+  if (credit > 0 && optPnl <= -rules.stopMultiple * credit) alerts.push({ level: 'bad', text: `Stop: loss is ${(-optPnl / credit).toFixed(1)}× the credit (rule ${rules.stopMultiple}×)` });
   if (opts.length && dte <= rules.manageDte && dte > 0) alerts.push({ level: 'warn', text: `${Math.ceil(dte)} DTE: manage — close or roll out (rule ${rules.manageDte} DTE; gamma risk grows)` });
   if (shortsTested.length) alerts.push({ level: 'warn', text: `Short strike tested (|Δ| ≥ 0.50): ${shortsTested.join(', ')} — consider rolling the untested side or defending` });
   if (opts.length && dte <= 5) alerts.push({ level: 'bad', text: 'Expiration week: pin / assignment risk on ITM short options' });

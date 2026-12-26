@@ -11,6 +11,7 @@ import { PriceGrid } from '../core/types';
 import { createFeed } from '../feeds/registry';
 import type { ExpBar } from '../indicators/expansion';
 import { analyzeTf } from '../indicators/mtf';
+import { sig6 } from '../indicators/scanPlanLine';
 import { fetchBarsT } from '../ui/scanFeeds';
 import { previousDayClose } from '../ui/chartDisplayMount';
 import { tfText } from './message';
@@ -60,7 +61,7 @@ const MUTED = '#8a93a6';
 const SWING_COLORS: Record<string, string> = { '1D': '#b388ff', '4H': '#ffb74d', '1H': '#4fc3f7' };
 const MAX_BARS = 140;
 
-const fmtP = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
+const fmtP = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : sig6(v));
 
 /** All price lines to draw: strategy marks, then the swing levels (dashed), without exact duplicates. */
 export function chartMarks(spec: Pick<ScanChartSpec, 'marks' | 'swings'>): ChartMark[] {

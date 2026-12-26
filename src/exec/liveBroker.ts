@@ -68,6 +68,15 @@ export class LiveBroker implements Broker {
     return sum;
   }
   private pending?: { id: string; side: 'long' | 'short'; qty: number; stop: number; target?: number; tag: string; source: string; limit?: number; filledAck?: boolean };
+  /** The last entry that stopped working (cancelled / expired): a fill of it that is reported late still gets its stop. */
+  private ended?: NonNullable<LiveBroker['pending']>;
+  /**
+   * Signed qty a position snapshot already showed before its entry fills arrived (brokers polled for both): those
+   * fills are booked, but not added to the position a second time.
+   */
+  private covered = 0;
+  private coveredAt = 0;
+  private lastFillAt = 0;
   /** The position a flat position snapshot just closed (for a protective fill that arrives after the snapshot). */
   private lastClosed?: { netQty: number; avg: number; risk: number; owner?: string; at: number };
   /** True while late exit fills of a position the broker already reported flat are still being booked. */
@@ -95,6 +104,10 @@ export class LiveBroker implements Broker {
     this.stopBeforeMove = prev.stopBeforeMove;
     this.inFlightById = new Map(prev.inFlightById);
     this.pending = prev.pending;
+    this.ended = prev.ended;
+    this.covered = prev.covered;
+    this.coveredAt = prev.coveredAt;
+    this.lastFillAt = prev.lastFillAt;
     this.lastClosed = prev.lastClosed;
   }
 
@@ -188,7 +201,7 @@ export class LiveBroker implements Broker {
       return false;
     }
     this.d.sent(cmd);
-    this.pending = undefined;
+    this.endPending();
     return true;
   }
 
@@ -225,6 +238,11 @@ export class LiveBroker implements Broker {
   /** Reports a refused command to the trader (alert + audit). */
   reportRefusal(what: string, why: string): void {
     this.d.refused?.(what, why);
+  }
+
+  private endPending(): void {
+    if (this.pending) this.ended = this.pending;
+    this.pending = undefined;
   }
 
   /** Forgets the working entry (an account-wide flatten was sent: it cancels it bridge-side). */
@@ -302,7 +320,7 @@ export class LiveBroker implements Broker {
       }
       // An entry that ended without (completely) filling — expired DAY / FOK order, cancelled at the broker — is no
       // longer working; otherwise every later entry would be refused as "already open". Fills arrive as fill events.
-      if (this.pending && ev.id === this.pending.id && TERMINAL_ACK.has(ev.status.toLowerCase())) this.pending = undefined;
+      if (this.pending && ev.id === this.pending.id && TERMINAL_ACK.has(ev.status.toLowerCase())) this.endPending();
       // "filled": the broker filled what it accepted — possibly less than asked (the adapter rounded the size down to
       // the lot step), so the filled-qty check alone would leave the entry pending forever and refuse every later one.
       else if (this.pending && ev.id === this.pending.id && ev.status.toLowerCase() === 'filled') {
@@ -321,6 +339,8 @@ export class LiveBroker implements Broker {
       // Polled brokers can report the flat position before the fill that closed it: remember what was open so that
       // late SL / TP / exit fill is booked as its exit (P&L for the risk gate) instead of a phantom new entry.
       if (!ev.qty && this.netQty) this.lastClosed = { netQty: this.netQty, avg: this.avg, risk: this.position?.risk ?? 0, owner: this.owner, at: this.d.now() };
+      const before = this.netQty;
+      this.noteCovered(before, ev.qty);
       this.netQty = ev.qty;
       this.avg = ev.avg;
       this.upnl = ev.qty && ev.upnl !== undefined && Number.isFinite(ev.upnl) ? ev.upnl : undefined;
@@ -334,16 +354,38 @@ export class LiveBroker implements Broker {
         this.position.entry = ev.avg;
         this.position.risk = Math.abs(ev.avg - (this.initialStop ?? this.position.stop));
       } else {
-        // Position opened outside TradeMax (or before this session): track it, owner unknown.
-        this.position = { side: ev.qty > 0 ? 'long' : 'short', qty: Math.abs(ev.qty), entry: ev.avg, stop: ev.avg, risk: 0, openedAt: this.d.now(), tag: 'external' };
+        const side = ev.qty > 0 ? 'long' : 'short';
+        const p = this.pending?.side === side ? this.pending : undefined;
+        // Our own entry, seen in the position before its fill was reported; else a position opened outside TradeMax
+        // (or before this session): track it, owner unknown.
+        if (p) {
+          this.position = { side, qty: Math.abs(ev.qty), entry: ev.avg, stop: p.stop, target: p.target, risk: Math.abs(ev.avg - p.stop), openedAt: this.d.now(), tag: p.tag };
+          this.owner = p.source;
+        } else this.position = { side, qty: Math.abs(ev.qty), entry: ev.avg, stop: ev.avg, risk: 0, openedAt: this.d.now(), tag: 'external' };
       }
+      // A market entry never rests: once the position stands still, what is left of it was not sent (the broker rounded
+      // the size down to its step), so it must not block later entries.
+      if (this.pending && this.pending.limit === undefined && ev.qty && ev.qty === before && !this.covered && this.lastFillAt && this.d.now() - this.lastFillAt > 5000) this.pending = undefined;
     }
+  }
+
+  /** A snapshot moved the position in the direction of an entry whose fill was not reported yet. */
+  private noteCovered(before: number, after: number): void {
+    const now = this.d.now();
+    if (!after || now - this.coveredAt > 60_000) this.covered = 0;
+    const delta = after - before;
+    const p = this.pending;
+    const left = p ? Math.max(0, p.qty - Math.abs(before)) * (p.side === 'long' ? 1 : -1) : this.inFlight;
+    if (!delta || !left || Math.sign(delta) !== Math.sign(left) || Math.sign(after) !== Math.sign(left)) return;
+    this.covered = Math.sign(left) * Math.min(Math.abs(left), Math.abs(this.covered + delta));
+    this.coveredAt = now;
   }
 
   private applyFill(ev: Extract<ExecEvent, { t: 'fill' }>): void {
     if (!(ev.qty > 0) || !Number.isFinite(ev.price)) return; // a zero / malformed fill would make avg NaN
     const delta = ev.side === 'buy' ? ev.qty : -ev.qty;
     this.useInFlight(ev.id, delta);
+    this.lastFillAt = this.d.now();
     this.upnl = undefined; // the reported open P&L was for the position before this fill
     // A protective / exit fill while flat closes what a position snapshot already zeroed — never a new position
     // (SL / TP / exit orders are reduce-only). Book it against the remembered position, or drop it if none.
@@ -368,10 +410,14 @@ export class LiveBroker implements Broker {
     const prevAvg = this.avg;
     const source = this.owner ?? this.pending?.source;
     if (prev === 0 || Math.sign(prev) === Math.sign(delta)) {
-      const next = prev + delta;
-      this.avg = (Math.abs(prev) * prevAvg + ev.qty * ev.price) / Math.abs(next);
+      // The part a position snapshot already showed is in netQty / avg.
+      const inside = this.covered && Math.sign(this.covered) === Math.sign(delta) && this.d.now() - this.coveredAt <= 60_000 ? Math.min(Math.abs(this.covered), ev.qty) : 0;
+      this.covered = Math.abs(this.covered) - inside > 1e-9 ? this.covered - Math.sign(delta) * inside : 0;
+      const add = ev.qty - inside;
+      const next = prev + Math.sign(delta) * add;
+      if (add > 1e-9) this.avg = (Math.abs(prev) * prevAvg + add * ev.price) / Math.abs(next);
       this.netQty = next;
-      const p = this.pending;
+      const p = this.pending ?? (this.ended?.id === ev.id ? this.ended : undefined);
       const side: 'long' | 'short' = delta > 0 ? 'long' : 'short';
       if (!this.position) {
         const stop = p?.stop ?? ev.price;

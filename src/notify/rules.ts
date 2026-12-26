@@ -198,7 +198,7 @@ export function rulesFor(strategy: string, now = Date.now()): RulesSnapshot | un
 }
 
 // ── Plan from an alert line ──
-const NUM = '(-?\\d[\\d,]*(?:\\.\\d+)?)';
+const NUM = '(-?\\d[\\d,]*(?:\\.\\d+)?(?:e-?\\d+)?)';
 const num = (s?: string) => (s === undefined ? undefined : Number(s.replace(/,/g, '')));
 const grab = (text: string, re: RegExp) => num(text.match(re)?.[1]);
 

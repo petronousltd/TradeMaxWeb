@@ -393,6 +393,12 @@ interface TokBal {
   uiTokenAmount?: { amount?: string };
 }
 
+/** A clear "no" from the node (the transaction never entered the network), unlike a timeout or a lost answer. */
+export const refusedByNode = (e: unknown): boolean => {
+  const m = e instanceof Error ? e.message : String(e);
+  return /insufficient (funds|lamports)|intrinsic gas|underpriced|nonce too (low|high)|invalid (sender|signature|transaction|chain)|rlp|gas limit|fee cap|simulation failed|blockhash not found/i.test(m) && !/already known|known transaction|already (been )?processed/i.test(m);
+};
+
 /** Polls until the transaction is final (or `timeoutMs`). undefined = still unknown. */
 export async function waitSettled(chainId: string, tx: string, o: { token: string; owner: string }, timeoutMs = 180_000, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<Settled | undefined> {
   const c = tradeChain(chainId);

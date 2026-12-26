@@ -1,4 +1,5 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
+import { STOP_MODIFY_REJECTED } from '../liveBroker';
 import { num, strOf, SymbolFilters, toStep } from './binance';
 import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind } from './types';
@@ -399,8 +400,10 @@ export class BybitBroker implements BrokerAdapter {
         : await this.call('POST', '/v5/order/amend', { category: CATEGORY, symbol, orderLinkId: cmd.id, ...levels });
       if (!r.ok) errors.push(`sl/tp: ${r.error}`);
     }
-    if (errors.length) ctx.status('error', `modify ${cmd.id}: ${errors.join('; ')}`);
-    else ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'modified' });
+    if (errors.length) {
+      ctx.status('error', `modify ${cmd.id}: ${errors.join('; ')}`);
+      if (cmd.sl !== undefined && errors.some((e) => e.startsWith('sl/tp'))) ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: STOP_MODIFY_REJECTED });
+    } else ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'modified' });
   }
 
   private async cancel(cmd: CancelCommand): Promise<void> {

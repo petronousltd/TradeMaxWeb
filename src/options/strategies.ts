@@ -347,7 +347,9 @@ export function analyze(legs: readonly OptLeg[], S: number, env: Env, o: Analyze
   const legSigma = wsum > 0 ? opts.reduce((a, l) => a + Math.abs(l.qty) * l.price * (l.iv ?? 0.3), 0) / wsum : opts[0]?.iv ?? 0.3;
   const atmIv = o.ivAt?.(S);
   const sigma = o.sigma ?? (atmIv !== undefined && atmIv > 0 ? atmIv : legSigma);
+  // The grid is never narrower than ±30 %; the probabilities use the real spread (a trade expiring today is not a 5 % one).
   const sd = Math.max(0.05, sigma * Math.sqrt(T));
+  const sdReal = Math.max(1e-4, sigma * Math.sqrt(T));
   const mu = (env.r - env.q - 0.5 * sigma * sigma) * T;
   // Log-spaced grid ±6σ, plus every strike so kinks are exact.
   const N = o.points ?? 600;
@@ -364,7 +366,10 @@ export function analyze(legs: readonly OptLeg[], S: number, env: Env, o: Analyze
   let maxProfit = Math.max(...atExp, loVal);
   let maxLoss = Math.min(...atExp, loVal);
   const unlimitedProfit = hiSlope > 1e-6 * Math.max(1, Math.abs(maxProfit));
-  const unlimitedLoss = hiSlope < -1e-6 * Math.max(1, Math.abs(maxLoss));
+  // Only a net short upside can lose without limit (a long later call covers a short one; its model value lagging the
+  // stock by the dividend is not a loss that grows forever).
+  const upside = legs.reduce((a, l) => a + (l.kind === 'call' ? l.qty : l.kind === 'stock' ? l.qty / MULT : 0), 0);
+  const unlimitedLoss = upside < -1e-9 && hiSlope < -1e-6 * Math.max(1, Math.abs(maxLoss));
   if (unlimitedProfit) maxProfit = Infinity;
   if (unlimitedLoss) maxLoss = -Infinity;
   const breakevens: number[] = [];
@@ -383,7 +388,7 @@ export function analyze(legs: readonly OptLeg[], S: number, env: Env, o: Analyze
   let ev = 0;
   let mass = 0;
   const lognCdf = (x: number) => {
-    const z = (Math.log(x / S) - mu) / sd;
+    const z = (Math.log(x / S) - mu) / sdReal;
     return 0.5 * (1 + erf(z / Math.SQRT2));
   };
   const cdfAt = o.ivAt && o.sigma === undefined ? smileCdf(S, T, env, o.ivAt) : undefined;
@@ -450,10 +455,10 @@ export function smileCdf(S: number, T: number, env: Env, ivAt: (K: number) => nu
   return (K: number) => (K <= h ? 0 : 1 + (ert * (C(K + h) - C(K - h))) / (2 * h));
 }
 
-/** A short put is covered by a long put at a strike ≥ it with expiry ≥ it (vertical / condor wing). */
+/** A short put is covered by a long put with expiry ≥ it, at any strike: the loss is bounded (credit or debit vertical, condor wing). */
 function coveredPut(l: OptLeg, legs: readonly OptLeg[]): boolean {
   const need = -l.qty;
-  const have = legs.filter((x) => x.kind === 'put' && x.qty > 0 && (x.expiry ?? 0) >= (l.expiry ?? 0) && (x.strike ?? 0) <= (l.strike ?? 0)).reduce((a, x) => a + x.qty, 0);
+  const have = legs.filter((x) => x.kind === 'put' && x.qty > 0 && (x.expiry ?? 0) >= (l.expiry ?? 0)).reduce((a, x) => a + x.qty, 0);
   return have >= need;
 }
 

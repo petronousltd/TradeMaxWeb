@@ -289,6 +289,12 @@ export function mountStatScan(ctx: { app: OrderflowApp }, opt: { star?: boolean 
       markets = p.syms.map((sym) => ({ kind: p.kind, sym }));
     } else {
       const uni = await marketUniverse({ feeds: scanFeedsOf(S.feeds, kindNow()), max: S.max, source: S.soloSrc === 'list' ? 'list' : 'market', list: S.list });
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       markets = uni.markets.map(({ kind, info }) => ({ kind, sym: info.symbol, name: info.name }));
     }
     const k = (r: { kind: string; sym: string }) => `${r.kind}|${r.sym}`;

@@ -67,10 +67,25 @@ export class IcebergDetector {
     let out: IcebergSignal | undefined;
     for (const side of ['bid', 'ask'] as const) {
       const m = this.levels[side];
-      const seen = new Set<number>();
-      for (const [price, size] of (side === 'bid' ? b.bids : b.asks).slice(0, n)) {
+      // Several prices can share a row: the row shows their total.
+      const rows = new Map<number, number>();
+      let last = 0, lastPrices = 0, more = false;
+      for (const [price, size] of side === 'bid' ? b.bids : b.asks) {
         const row = this.grid.row(price);
-        seen.add(row);
+        if (!rows.has(row)) {
+          if (rows.size === n) {
+            more = true;
+            break;
+          }
+          lastPrices = 0;
+        }
+        rows.set(row, (rows.get(row) ?? 0) + size);
+        last = row;
+        lastPrices++;
+      }
+      // The book ends inside a wide row: prices sliding into view would look like reloads.
+      if (!more && lastPrices > 1) rows.delete(last);
+      for (const [row, size] of rows) {
         const l = m.get(row);
         if (!l) {
           m.set(row, { displayed: size, maxDisplayed: size, executed: 0, tradedSinceBook: 0, refills: 0, refillSize: 0, fired: false });
@@ -87,7 +102,7 @@ export class IcebergDetector {
         l.maxDisplayed = Math.max(l.maxDisplayed, size);
         out ??= this.check(side, row, l, b.ts);
       }
-      for (const row of m.keys()) if (!seen.has(row)) m.delete(row);
+      for (const row of m.keys()) if (!rows.has(row)) m.delete(row);
     }
     return out;
   }

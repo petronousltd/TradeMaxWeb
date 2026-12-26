@@ -516,6 +516,12 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
         const kinds = rt.kinds();
         if (which === 'vp' && kinds.every((k) => vpScannerAvailable(k))) throw new Error(vpScannerAvailable(kinds[0]) ?? 'no real trade history');
         const uni = await rt.universe();
+        if (ac.signal.aborted) {
+          if (running === ac) running = undefined;
+          if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+          render();
+          return;
+        }
         rows = uni.markets.map(({ kind: k, info }) => (auto ? (prev.get(marketKey(k, info.symbol)) ?? { kind: k, info }) : { kind: k, info }));
         const tf = tfMs;
         let done = 0;
@@ -530,6 +536,7 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
               if (ac.signal.aborted) return;
               r.err = String((e as Error)?.message ?? e).slice(0, 80);
             }
+            if (ac.signal.aborted) return;
             rows[idx] = r;
             rt.tick();
             done++;
@@ -546,6 +553,8 @@ export function mountTmScanners(ctx: { app: OrderflowApp; chart?: ChartView }): 
             .map((r) => alertItemOf(alertName, marketKey(r.kind, r.info.symbol), r.info.symbol, tf, tfName, tmAlert(r.idea), r.fp, r.idea ? `grade ${r.idea.grade === 'unproven' ? 'UNPROVEN' : r.idea.grade}` : undefined));
           rt.finished(items);
         }
+        // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+        if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
         const bad = uni.failed.length ? ` · no symbol list: ${uni.failed.map((f) => rt.feedName(f.kind)).join(', ')}` : '';
         const nf = rt.kinds().length;
         progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${nf > 1 ? ` on ${nf} feeds` : ''} · ${tfName}${bad}`;

@@ -323,7 +323,7 @@ export class Panels {
     $('jExport').addEventListener('click', () => this.journal && download('trademax-journal.csv', this.journal.exportCsv(), 'text/csv'));
     $('jSessionSave').addEventListener('click', async () => {
       if (!this.journal) return;
-      const date = new Date().toISOString().slice(0, 10);
+      const date = localDayKey(Date.now());
       await this.journal.reviewSession(date, $<HTMLSelectElement>('jSessionGrade').value as Grade, $<HTMLInputElement>('jSessionNotes').value);
       this.renderJournal();
     });

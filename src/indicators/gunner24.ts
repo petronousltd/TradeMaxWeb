@@ -153,7 +153,8 @@ export function runGunner24(bars: readonly G24Bar[], params: Partial<G24Params> 
   const a = conf[conf.length - 2], b = conf[conf.length - 1];
   const dir = (b.p > a.p ? 1 : -1) as 1 | -1;
   const li = n - 1;
-  const k = P0.k > 0 ? P0.k : atr[li] > 0 ? atr[li] : Math.abs(b.p - a.p) / Math.max(1, b.i - a.i);
+  // Scaled at the impulse's end, so the arcs (and the signals already given on them) stay where they were drawn.
+  const k = P0.k > 0 ? P0.k : atr[b.i] > 0 ? atr[b.i] : atr[li] > 0 ? atr[li] : Math.abs(b.p - a.p) / Math.max(1, b.i - a.i);
   const s = g24Setup(bars, a.i, b.i, dir, k);
   res.setup = s;
 
@@ -172,6 +173,7 @@ export function runGunner24(bars: readonly G24Bar[], params: Partial<G24Params> 
     return undefined;
   };
   const push = (sg: G24Signal) => {
+    if (sg.i < (b.at ?? b.i)) return; // the impulse's end was not confirmed yet
     if ((sg.entry - sg.stop) * sg.dir <= 0 || (sg.target - sg.entry) * sg.dir <= 0) return;
     outcome(sg);
     res.signals.push(sg);

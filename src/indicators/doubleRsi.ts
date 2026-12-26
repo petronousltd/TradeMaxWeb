@@ -146,13 +146,20 @@ function atrOf(b: readonly DrsiBar[], len = 14): number[] {
 
 const biasOf = (v: number, buf: number): -1 | 0 | 1 => (!Number.isFinite(v) ? 0 : v > 50 + buf ? 1 : v < 50 - buf ? -1 : 0);
 
+/** Bar length: the shortest of the last gaps (the newest one alone can span a session break or a weekend). */
+function barSpacing(b: readonly DrsiBar[]): number {
+  let tf = Infinity;
+  for (let i = Math.max(1, b.length - 50); i < b.length; i++) if (b[i].t > b[i - 1].t) tf = Math.min(tf, b[i].t - b[i - 1].t);
+  return Number.isFinite(tf) ? tf : 60_000;
+}
+
 /** The higher-timeframe bias per chart bar: RSI(slowLen) on the chart candles resampled to `htfMin`, from buckets
  *  that had closed by each bar's close. */
 export function drsiHtfBias(b: readonly DrsiBar[], p: DrsiParams): Int8Array {
   const n = b.length;
   const out = new Int8Array(n);
   if (!p.htfMin || n < 3) return out;
-  const tf = b[n - 1].t - b[n - 2].t || 60_000;
+  const tf = barSpacing(b);
   const H = p.htfMin * 60_000;
   if (H <= tf) return out;
   const closes: number[] = [];
@@ -215,7 +222,7 @@ export function runDoubleRsi(b: readonly DrsiBar[], pIn: Partial<DrsiParams> = {
   const bias = new Int8Array(n);
   for (let i = 0; i < n; i++) bias[i] = biasOf(slow[i], p.rangeBuf);
   const htfBias = drsiHtfBias(b, p);
-  const tf = n > 1 ? b[n - 1].t - b[n - 2].t : 60_000;
+  const tf = barSpacing(b);
   const biasHeld = (i: number, d: number) => {
     if (i - p.biasBars + 1 < 0) return false;
     for (let k = i - p.biasBars + 1; k <= i; k++) if (bias[k] !== d) return false;

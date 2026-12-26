@@ -403,7 +403,7 @@ export function analyzeSolo(bars: readonly SoloBar[], params: Partial<SoloParams
       const b = bars[j];
       if (stopPx !== undefined && (side > 0 ? b.l <= stopPx : b.h >= stopPx)) {
         why = 'stop';
-        exit = stopPx;
+        exit = side > 0 ? Math.min(b.o, stopPx) : Math.max(b.o, stopPx); // a gap fills at the open
         break;
       }
       if (target !== undefined) {

@@ -334,7 +334,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
       app.broker.onFill((f) => {
         if (!prop.auto || f.kind === 'entry' || f.points === undefined) return;
         const pv = engine.settings.tickValue > 0 && app.grid?.rowSize ? engine.settings.tickValue / app.grid.rowSize : engine.settings.pointValue;
-        prop.tr.addTrade({ ts: f.ts, day: new Date(f.ts).toISOString().slice(0, 10), pnl: f.points * pv, contracts: f.qty });
+        prop.tr.addTrade({ ts: f.ts, day: new Date(f.ts).toISOString().slice(0, 10), pnl: f.points * pv, contracts: f.qty, paper: true });
         saveProp();
         dirty.money = true;
       });
@@ -1429,7 +1429,7 @@ export function mountSetupMonitor({ app, chart, detectors = DETECTORS }: { app: 
     const detRs = mm.kDet === '__live' ? engine.resultSeries() : mm.kDet ? rank.find((r) => r.detector === mm.kDet)?.trades.map((t) => t.resultR) ?? engine.resultSeries(mm.kDet) : [];
     const kd = kellyFromR(detRs);
     const eqf = equityCurveFilter(engine.resultSeries(), st.equityMa);
-    const ps = prop.tr.status();
+    const ps = prop.tr.status(new Date().toISOString().slice(0, 10));
     const pr = prop.tr.rules;
     const pxs = (p: number) => fmtPrice(p, tick);
     el.innerHTML = `

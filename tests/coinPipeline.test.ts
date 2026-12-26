@@ -590,7 +590,7 @@ describe('monitor', () => {
     expect(rows[1].state).toBe('open');
     expect(rows[1].pnlUsd).toBeCloseTo(15);
     expect(rows[2].state).toBe('closed');
-    const awaiting = monitorRows([entries[1]], { trips: [], paper: {}, prices: {} });
+    const awaiting = monitorRows([entries[1]], { trips: [], paper: {}, prices: {} }, entries[1].at + 60_000);
     expect(awaiting[0].state).toBe('awaiting fill');
   });
 });

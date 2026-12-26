@@ -238,7 +238,13 @@ async function loadArchive({ venue, symbol, tfMs, rowSize, days, cacheDir, bars,
   return { bars: agg.result(), days: report, trades: agg.trades, barSize: agg.spec ? agg.size : undefined };
 }
 
+/** Archive jobs parse millions of trades in this process: one per window, two at a time in all. */
+const MAX_JOBS = 2;
+/** Bars × days a job may build (60 days of 1-minute bars fit; 1-second bars do for a day or two). */
+const MAX_JOB_BARS = 200_000;
+
 function registerTradeArchive(ipcMain, { cacheDir, send }) {
+  const running = new Set();
   ipcMain.handle('archive-load', async (_e, req) => {
     const venue = String(req && req.venue);
     const symbol = String(req && req.symbol).toUpperCase();
@@ -250,10 +256,17 @@ function registerTradeArchive(ipcMain, { cacheDir, send }) {
     if (!VENUES.has(venue)) return { error: 'Archives exist for Binance USD-M and Bybit linear only.' };
     if (!/^[A-Z0-9]{2,24}$/.test(symbol)) return { error: 'Bad symbol.' };
     if (!(tfMs >= 1000 && tfMs <= 86_400_000) || !(rowSize > 0) || !(days >= 1 && days <= 60)) return { error: 'Bad timeframe, row size or day count.' };
+    if ((days * 86_400_000) / tfMs > MAX_JOB_BARS) return { error: 'Too many bars: choose fewer days or a higher timeframe.' };
+    const who = _e && _e.sender;
+    if (running.has(who)) return { error: 'An archive is already loading in this window: wait for it to finish.' };
+    if (running.size >= MAX_JOBS) return { error: 'The archive loader is busy: try again in a minute.' };
+    running.add(who);
     try {
       return await loadArchive({ venue, symbol, tfMs, rowSize, days, cacheDir, bars, onProgress: (p) => send('archive-progress', p) });
     } catch (e) {
       return { error: e.message };
+    } finally {
+      running.delete(who);
     }
   });
 }

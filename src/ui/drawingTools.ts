@@ -262,6 +262,7 @@ export class DrawingTools {
     const s = store();
     this.objs = s ? loadObjs(s, sym) : [];
     this.alerts.rules = s ? loadAlertRules(s, sym) : [];
+    this.removedAlerts = [];
     this.alerts.reset();
     this.selectedId = undefined;
     this.creating = undefined;
@@ -296,18 +297,31 @@ export class DrawingTools {
     this.history.push(label, before.map(cloneObj), next.map(cloneObj));
     this.objs = next;
     // Alerts of removed drawings go with them.
-    const ids = new Set(next.map((d) => d.id));
-    const n = this.alerts.rules.length;
-    this.alerts.rules = this.alerts.rules.filter((r) => ids.has(r.drawingId));
-    if (this.alerts.rules.length !== n) this.persistAlerts();
-    if (this.selectedId && !ids.has(this.selectedId)) this.selectedId = undefined;
+    this.syncAlerts();
+    if (this.selectedId && !next.some((d) => d.id === this.selectedId)) this.selectedId = undefined;
     this.persist();
+  }
+
+  /** Alerts of drawings that were deleted; undo brings them back with the drawing. */
+  private removedAlerts: DrawingTools['alerts']['rules'] = [];
+
+  private syncAlerts(): void {
+    const ids = new Set(this.objs.map((d) => d.id));
+    const have = new Set(this.alerts.rules.map((r) => r.id));
+    const all = [...this.alerts.rules, ...this.removedAlerts.filter((r) => !have.has(r.id))];
+    const rules = all.filter((r) => ids.has(r.drawingId));
+    const changed = rules.length !== this.alerts.rules.length || rules.some((r) => !have.has(r.id));
+    this.removedAlerts = all.filter((r) => !ids.has(r.drawingId)).slice(-200);
+    if (!changed) return;
+    this.alerts.rules = rules;
+    this.persistAlerts();
   }
 
   undo(): void {
     const r = this.history.undo();
     if (!r) return;
     this.objs = r.state.map(cloneObj);
+    this.syncAlerts();
     if (this.selectedId && !this.objs.some((d) => d.id === this.selectedId)) this.selectedId = undefined;
     this.persist();
   }
@@ -316,6 +330,7 @@ export class DrawingTools {
     const r = this.history.redo();
     if (!r) return;
     this.objs = r.state.map(cloneObj);
+    this.syncAlerts();
     if (this.selectedId && !this.objs.some((d) => d.id === this.selectedId)) this.selectedId = undefined;
     this.persist();
   }

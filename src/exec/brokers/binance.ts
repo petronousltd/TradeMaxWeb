@@ -1,4 +1,5 @@
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
+import { STOP_MODIFY_REJECTED } from '../liveBroker';
 import { Lookup, lookupOrder, outcomeUnknown, unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind, BrokerRequest } from './types';
 
@@ -125,6 +126,8 @@ export class BinanceUsdmBroker implements BrokerAdapter {
   private readonly lastTradeId = new Map<string, number>();
   /** clientAlgoIds whose triggered order id is known. */
   private readonly resolved = new Set<string>();
+  /** Client ids already used for a stop / target. */
+  private readonly usedCids = new Set<string>();
   private readonly lastPos = new Map<string, string>();
   private readonly symbols = new Set<string>();
   /** Orders whose send outcome is still unknown (looked up again on every poll; never re-sent). */
@@ -443,7 +446,7 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     const ctx = this.ctx!;
     const { sl, tp } = tr.want;
     if (sl !== undefined) {
-      const e = await this.protect(tr, 'sl', sl);
+      const e = await this.place(tr, 'sl', sl);
       if (e) {
         ctx.status('error', `stop-loss for ${tr.id} was refused (${e}) — flattening ${tr.symbol}`);
         await this.flatten({ t: 'flatten', account: BROKER, symbol: tr.symbol });
@@ -451,7 +454,7 @@ export class BinanceUsdmBroker implements BrokerAdapter {
       }
     }
     if (tp !== undefined) {
-      const e = await this.protect(tr, 'tp', tp);
+      const e = await this.place(tr, 'tp', tp);
       if (e) ctx.status('warn', `take-profit for ${tr.id} was refused: ${e}`);
     }
   }
@@ -487,7 +490,10 @@ export class BinanceUsdmBroker implements BrokerAdapter {
   private async protect(tr: Tracked, kind: 'sl' | 'tp', price: number): Promise<string | undefined> {
     const f = this.filters.get(tr.symbol);
     tr.seq++;
-    const cid = `${tr.id}-${kind}${tr.seq > 2 ? tr.seq : ''}`;
+    // A replaced stop gets its own id: a cancelled client id may not be used again.
+    let cid = `${tr.id}-${kind}${tr.seq > 2 ? tr.seq : ''}`;
+    if (this.usedCids.has(cid)) cid = `${tr.id}-${kind}${tr.seq}`;
+    this.usedCids.add(cid);
     const r = await this.call('POST', '/fapi/v1/algoOrder', {
       algoType: 'CONDITIONAL',
       symbol: tr.symbol,
@@ -502,6 +508,46 @@ export class BinanceUsdmBroker implements BrokerAdapter {
     return undefined;
   }
 
+  /**
+   * Protects a filled entry. The stops close the whole position, and Binance keeps only one per direction: an order
+   * that adds to a position shares (or moves) the stop already working instead of having its own refused.
+   */
+  private async place(tr: Tracked, kind: 'sl' | 'tp', price: number): Promise<string | undefined> {
+    const other = [...this.orders.values()].find((o) => o !== tr && o.symbol === tr.symbol && o.side === tr.side && o[kind]);
+    if (!other) return this.protect(tr, kind, price);
+    tr[kind] = other[kind];
+    const tick = this.filters.get(tr.symbol)?.tick ?? 0;
+    if (toStep(price, tick, 'round') === toStep(other[kind]!.price, tick, 'round')) return undefined;
+    const r = await this.replace(tr, kind, price);
+    if (!r) return undefined;
+    if (r.lost) return r.error;
+    this.ctx!.status('warn', `${kind === 'sl' ? 'stop-loss' : 'take-profit'} of ${tr.id} could not be moved to ${price} (${r.error}) — the position keeps the one at ${tr[kind]?.price}`);
+    return undefined;
+  }
+
+  /** Moves a working stop / target (cancel, then place). undefined = moved; `lost` = the old one could not be put back. */
+  private async replace(tr: Tracked, kind: 'sl' | 'tp', price: number): Promise<{ error: string; lost: boolean } | undefined> {
+    const old = tr[kind];
+    const sharing = old ? [...this.orders.values()].filter((o) => o[kind]?.cid === old.cid) : [tr];
+    const set = (v: Tracked['sl']) => {
+      for (const o of sharing) o[kind] = v;
+    };
+    if (old) {
+      const c = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: old.cid });
+      if (!c.ok) return { error: `cancel failed (${c.error})`, lost: false };
+      set(undefined);
+    }
+    const e = await this.protect(tr, kind, price);
+    if (!e) {
+      set(tr[kind]);
+      return undefined;
+    }
+    if (!old) return { error: e, lost: true };
+    const back = await this.protect(tr, kind, old.price);
+    set(tr[kind]);
+    return { error: e, lost: !!back };
+  }
+
   private async modify(cmd: ModifyCommand): Promise<void> {
     const ctx = this.ctx!;
     const tr = this.orders.get(cmd.id);
@@ -514,13 +560,21 @@ export class BinanceUsdmBroker implements BrokerAdapter {
       const px = toStep(cmd.price, f?.tick ?? 0, 'round');
       let r: Result;
       if (tr.algo) {
-        r = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: tr.id });
-        if (r.ok) r = await this.call('POST', '/fapi/v1/algoOrder', { algoType: 'CONDITIONAL', symbol: tr.symbol, side: tr.side, type: 'STOP_MARKET', quantity: tr.qty, triggerPrice: px, clientAlgoId: tr.id });
+        const del = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: tr.id });
+        const gone = del.ok;
+        r = del;
+        if (gone) r = await this.call('POST', '/fapi/v1/algoOrder', { algoType: 'CONDITIONAL', symbol: tr.symbol, side: tr.side, type: 'STOP_MARKET', quantity: tr.qty, triggerPrice: px, clientAlgoId: tr.id });
+        if (gone && !r.ok) {
+          ctx.status('error', `modify price of ${cmd.id}: the old stop order was cancelled and the new one refused (${r.error}) — the entry is no longer working`);
+          ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'cancelled' });
+          return;
+        }
       } else {
         r = await this.call('PUT', '/fapi/v1/order', { symbol: tr.symbol, origClientOrderId: tr.id, side: tr.side, quantity: tr.qty, price: px });
       }
       if (!r.ok) ctx.status('warn', `modify price of ${cmd.id}: ${r.error}`);
     }
+    let failed = false;
     for (const kind of ['sl', 'tp'] as const) {
       const price = cmd[kind];
       if (price === undefined) continue;
@@ -528,21 +582,23 @@ export class BinanceUsdmBroker implements BrokerAdapter {
         tr.want[kind] = price; // entry not filled yet: placed at this level when it fills
         continue;
       }
-      const old = tr[kind];
-      if (old) {
-        const c = await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: old.cid });
-        if (!c.ok) {
-          ctx.status('warn', `modify ${kind} of ${cmd.id}: cancel failed (${c.error})`);
-          continue;
-        }
-        tr[kind] = undefined;
+      const r = await this.replace(tr, kind, price);
+      if (!r) continue;
+      failed = true;
+      if (kind === 'tp') {
+        ctx.status('error', `modify tp of ${cmd.id} refused: ${r.error}${r.lost ? ' — no take-profit is working now' : ' — the previous level still works'}`);
+        continue;
       }
-      const e = await this.protect(tr, kind, price);
-      if (e) {
-        ctx.status('error', `modify ${kind} of ${cmd.id} refused (${e})${old ? ' — restoring the previous level' : ''}`);
-        if (old) await this.protect(tr, kind, old.price);
+      ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: STOP_MODIFY_REJECTED });
+      if (!r.lost) {
+        ctx.status('error', `modify sl of ${cmd.id} refused: ${r.error} — the previous stop still works`);
+        continue;
       }
+      ctx.status('error', `modify sl of ${cmd.id} refused (${r.error}) and the previous stop could not be put back — flattening ${tr.symbol}`);
+      await this.flatten({ t: 'flatten', account: BROKER, symbol: tr.symbol });
+      return;
     }
+    if (failed) return;
     ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'modified' });
   }
 
@@ -556,14 +612,15 @@ export class BinanceUsdmBroker implements BrokerAdapter {
       ctx.status('warn', `cancel ${cmd.id}: ${r.error}`);
       return;
     }
-    // The entry never filled: its protective orders would otherwise wait for a position that is not there.
-    if (tr) {
-      for (const p of [tr.sl, tr.tp]) if (p) await this.call('DELETE', '/fapi/v1/algoOrder', { clientAlgoId: p.cid });
-      tr.sl = tr.tp = undefined;
-      tr.want = {};
-      tr.armed = true; // a late fill report must not place protection for a cancelled entry
-    }
     ctx.emit({ t: 'order-ack', id: cmd.id, account: BROKER, status: 'cancelled' });
+    if (!tr) return;
+    // Part of the entry may have filled before the cancel (Binance answers with executedQty): that part stays open, so
+    // its stop / target stay, or are placed now.
+    if (tr.sl || tr.tp) return;
+    if (num((r.data as Json | undefined)?.executedQty) > 0) return this.arm(tr);
+    if (tr.algo) return; // a stop entry that triggered meanwhile: its fill report still places the protection
+    tr.want = {};
+    tr.armed = true;
   }
 
   private async flatten(cmd: FlattenCommand): Promise<void> {

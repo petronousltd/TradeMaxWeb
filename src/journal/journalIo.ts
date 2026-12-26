@@ -149,14 +149,23 @@ export function parseDate(s: string | undefined, time?: string): number {
   const t = s.trim();
   if (/^\d{10}$/.test(t)) return Number(t) * 1000;
   if (/^\d{13}$/.test(t)) return Number(t);
+  const ap = /\d\s*([ap])\.?m\.?\s*$/i.exec(/:/.test(t) ? t : (time ?? ''));
+  const pm = ap ? /p/i.test(ap[1]) : undefined;
+  const h24 = (h: number) => (!h ? 0 : pm === undefined ? h : (h % 12) + (pm ? 12 : 0));
   const m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
   if (m) {
     let a = Number(m[1]), b = Number(m[2]);
     const y = Number(m[3].length === 2 ? `20${m[3]}` : m[3]);
     // Day first unless that is impossible (e.g. 03/25/2026 → March 25).
     if (b > 12 && a <= 12) [a, b] = [b, a];
-    const [hh, mm, ss] = m[4] ? [Number(m[4]), Number(m[5]), Number(m[6] ?? 0)] : time ? time.split(':').map(Number).concat(0) : [0, 0, 0];
-    return new Date(y, b - 1, a, hh || 0, mm || 0, ss || 0).getTime();
+    const [hh, mm, ss] = m[4] ? [Number(m[4]), Number(m[5]), Number(m[6] ?? 0)] : time ? time.split(':').map((x) => parseInt(x, 10)).concat(0) : [0, 0, 0];
+    return new Date(y, b - 1, a, h24(hh), mm || 0, ss || 0).getTime();
+  }
+  // Year first with dots / slashes (MetaTrader: 2026.03.25 14:30:05), or with a 12-hour clock.
+  const v = t.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (v && (pm !== undefined || !/^\d{4}-/.test(t))) {
+    const [hh, mm, ss] = v[4] ? [Number(v[4]), Number(v[5]), Number(v[6] ?? 0)] : time ? time.split(':').map((x) => parseInt(x, 10)).concat(0) : [0, 0, 0];
+    return new Date(Number(v[1]), Number(v[2]) - 1, Number(v[3]), h24(hh), mm || 0, ss || 0).getTime();
   }
   const iso = Date.parse(time && /^\d{4}-\d{2}-\d{2}$/.test(t) ? `${t}T${time.length === 5 ? `${time}:00` : time}` : t.replace(' ', 'T'));
   return iso;
@@ -206,6 +215,8 @@ export function importCsv(text: string, fields: readonly FieldDef[], defaults: {
     const stop = num(g('stop'), sep);
     const calc = Number.isFinite(entry) && Number.isFinite(exit) ? autoCalc({ side: s, qty: Number.isFinite(qty) && qty > 0 ? qty : 1, entry, exit, stop: Number.isFinite(stop) ? stop : undefined, pointValue: defaults.pointValue }) : { pnl: 0, r: 0 };
     if (!Number.isFinite(pnl)) pnl = calc.pnl;
+    // A "net" column already has the costs taken off; the journal takes the fees off itself.
+    else if (/^net/.test(head[col.pnl] ?? '') && Number.isFinite(num(g('fees'), sep))) pnl += Math.abs(num(g('fees'), sep));
     const rr = num(g('r'), sep);
     const custom: Record<string, ReturnType<typeof coerce>> = {};
     for (const f of fields) if (fcol.has(f.id)) custom[f.id] = coerce(f, r[fcol.get(f.id)!]);

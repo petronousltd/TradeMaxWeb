@@ -1085,13 +1085,14 @@ export function mountFlowPack(ctx: { app: OrderflowApp; chart: ChartView }): Flo
         return;
       }
       if (!ourOpen) return;
-      ourOpen = false;
+      // A partial exit leaves the rest open and managed.
+      ourOpen = br.position?.tag === TM_TAG;
       const { tick, tickValue } = tmTick(settings.tm, app.grid.rowSize);
       const pnl = (f.points ?? 0) * (tickValue / tick);
       ownExits.push({ ts: f.ts, price: f.price, kind: f.kind, pnl });
       if (ownExits.length > 500) ownExits.shift();
       tmEvent(`PAPER exit (${f.kind}${f.reason ? `: ${f.reason}` : ''}) @ ${fmt(f.price)} · ${f.r !== undefined ? `${f.r.toFixed(2)}R · ` : ''}${money(pnl)}`);
-      if (reverseTo && f.kind === 'flatten') {
+      if (reverseTo && !ourOpen && f.kind === 'flatten') {
         const side = reverseTo;
         reverseTo = undefined;
         enter(side);

@@ -65,7 +65,9 @@ export function runTradeAxisDol(b: readonly Bar[], p: TaParams, bias: readonly B
   for (let i = 0; i < b.length; i++) {
     const x = b[i], at = a[i];
     const add = (top: number, bot: number, type: TaType, born: number, dens: number) => {
-      if (out.pool.length >= p.pool) out.pool.splice(out.pool.reduce((m, q, k) => (q.score < out.pool[m].score ? k : m), 0), 1);
+      // Finished levels leave first, then the lowest score.
+      const rank = (q: TaLevel) => (q.end !== undefined ? -Infinity : q.score);
+      if (out.pool.length >= p.pool) out.pool.splice(out.pool.reduce((m, q, k) => (rank(q) < rank(out.pool[m]) ? k : m), 0), 1);
       out.pool.push({ top, bot, type, born, dens, inside: 0, score: 0 });
     };
     const dens = at > 0 ? 100 - Math.min(100, (sd[i] / at) * 50) : 50;

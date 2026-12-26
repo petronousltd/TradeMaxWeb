@@ -599,19 +599,21 @@ function createBrowserManager({ uiPage, preload, icon, mainWindow, signedIn }) {
         canReopen: this.closed.length > 0,
       };
     }
-    saveSession() {
+    saveSession(now = false) {
       if (this.incognito) return;
       clearTimeout(this.sessTimer);
-      this.sessTimer = setTimeout(() => {
-        const urls = this.order.map((id) => this.tabs.get(id).url).filter((u) => u && /^https?:/.test(u));
+      const write = () => {
+        const urls = this.order.map((id) => this.tabs.get(id)?.url).filter((u) => u && /^https?:/.test(u));
         sessionStore.write({ tabs: urls, active: Math.max(0, this.order.indexOf(this.active)) });
-      }, 500);
+      };
+      if (now) write();
+      else if (!this.destroyed) this.sessTimer = setTimeout(write, 500);
     }
 
     destroy() {
       if (this.destroyed) return;
       this.destroyed = true;
-      this.saveSession();
+      this.saveSession(true); // now: the tabs are gone in a moment
       const host = this.host;
       this.detachViews(host);
       for (const t of this.tabs.values()) if (!t.view.webContents.isDestroyed()) t.view.webContents.close();
@@ -654,7 +656,7 @@ function createBrowserManager({ uiPage, preload, icon, mainWindow, signedIn }) {
           return { ok: true, inst: det.id, docked: false };
         }
       }
-      const inst = new Instance({ incognito, docked: !detached && !incognito, rect, restore: !url });
+      const inst = new Instance({ incognito, docked: !detached && !incognito, rect, restore: !url && ![...instances.values()].some((i) => !i.incognito) }); // a second window starts empty
       if (url && allowedUrl(toUrl(url))) inst.newTab(toUrl(url), true);
       return { ok: true, inst: inst.id, docked: inst.docked };
     },

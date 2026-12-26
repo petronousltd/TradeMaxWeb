@@ -163,7 +163,7 @@ export class LiveRiskGate {
     if (!this.prop) return undefined;
     const tr = new PropTracker({ ...this.prop.rules });
     for (const t of [...this.prop.trades, ...this.propLive]) tr.addTrade(t);
-    const st = tr.setOpenPnl(this.unrealized);
+    const st = tr.setOpenPnl(this.unrealized, this.dayKey(now));
     if (st.breaches.length) return `prop rule: ${st.breaches[st.breaches.length - 1]}`;
     if (this.prop.rules.dailyLossLimit > 0 && st.dailyRemaining <= 0 && st.days.some((d) => d.day === this.dayKey(now))) return 'prop rule: daily loss limit reached';
     return undefined;

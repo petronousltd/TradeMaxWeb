@@ -32,7 +32,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 function loadPropGuard(): PropGuard | undefined {
   try {
     const s = JSON.parse(localStorage.getItem(K_PROP) ?? '{}') as { rules?: PropRules; trades?: PropTracker['trades'] };
-    return s.rules ? { rules: s.rules, trades: Array.isArray(s.trades) ? s.trades : [] } : undefined;
+    return s.rules ? { rules: s.rules, trades: Array.isArray(s.trades) ? s.trades.filter((t) => !t.paper) : [] } : undefined;
   } catch {
     return undefined;
   }

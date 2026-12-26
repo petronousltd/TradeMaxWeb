@@ -212,7 +212,7 @@ export function parseVenueFile(text: string, venue: VenueId = 'file', instrument
       const a = num(c, 'ask');
       const bs = num(c, 'bidSize');
       const as = num(c, 'askSize');
-      ev = { ...base, source: 'CSV:quote', kind: 'snapshot', bids: Number.isFinite(b) ? [[b, Number.isFinite(bs) ? bs : 0]] : [], asks: Number.isFinite(a) ? [[a, Number.isFinite(as) ? as : 0]] : [] };
+      ev = { ...base, source: 'CSV:quote', kind: 'snapshot', bids: Number.isFinite(b) ? [[b, Number.isFinite(bs) ? bs : 0]] : [], asks: Number.isFinite(a) ? [[a, Number.isFinite(as) ? as : 0]] : [], ...(Number.isFinite(bs) || Number.isFinite(as) ? {} : { sizeUnknown: true }) };
     } else if ((sd === 'bid' || sd === 'ask' || sd === 'buy' || sd === 'sell') && Number.isFinite(price)) {
       const orders = num(c, 'orders');
       ev = { ...base, source: 'CSV:level', kind: 'level', side: sd === 'bid' || sd === 'buy' ? 'bid' : 'ask', price, size: Number.isFinite(size) ? size : 0, orders: Number.isFinite(orders) ? orders : undefined };

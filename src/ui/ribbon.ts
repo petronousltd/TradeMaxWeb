@@ -197,6 +197,8 @@ export class Ribbon {
 
   private mountShortcuts(): void {
     window.addEventListener('keydown', (e) => {
+      // Ctrl+Enter / Ctrl+S already used by the panel that has the focus (code editor, journal): not a feed restart.
+      if (e.defaultPrevented) return;
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
       if (e.ctrlKey && e.key === 'Enter') {
         e.preventDefault();

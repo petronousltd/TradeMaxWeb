@@ -163,7 +163,9 @@ export class UserRegistry {
 }
 
 /** The right that refuses this channel for these rights, or undefined. */
-export function refusedByRights(ch: string, rights: Rights): Right | undefined {
+export function refusedByRights(ch: string, rights: Rights, args: readonly unknown[] = []): Right | undefined {
+  // Options data: Cboe and Yahoo are public, every other source uses the admin's own keys.
+  if (ch === 'options-feed' && !rights.premiumFeeds && !['cboe', 'yahoo'].includes(String(args[0]))) return 'premiumFeeds';
   for (const k of RIGHT_KEYS) if (!rights[k] && RIGHT_CHANNELS[k].includes(ch)) return k;
   return undefined;
 }

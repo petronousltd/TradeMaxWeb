@@ -81,6 +81,8 @@ interface Extra {
 }
 let cands: Array<P.CandEval & Extra> = [];
 let busy = false;
+/** Set by Stop: the run in progress ends before its next coin and before any buy. */
+let stopRun = false;
 let status = 'Idle. Run once for a dry run, or start continuous.';
 let progress = '';
 let lastRunAt = 0;
@@ -328,6 +330,7 @@ const sellFacts = (r: SellReport): P.SellFacts => ({
 async function run(dry: boolean): Promise<void> {
   if (busy) return;
   busy = true;
+  stopRun = false;
   const cfg = P.sanitizeConfig(state.config);
   state.config = cfg;
   const now = Date.now();
@@ -375,6 +378,10 @@ async function run(dry: boolean): Promise<void> {
     let taken = 0;
     cands = evals;
     for (const [i, c] of heavy.entries()) {
+      if (stopRun) {
+        c.actionNote ||= 'stopped before this check';
+        continue;
+      }
       const p = c.pair;
       progress = `${i + 1}/${heavy.length} · ${p.symbol}`;
       status = `${dry ? 'Dry run' : 'Run'}: ${found.length} found · ${kept.length} passed Find · checking ${progress}`;
@@ -496,6 +503,10 @@ async function run(dry: boolean): Promise<void> {
         c.actionNote = c.stages.trade.status === 'off' ? 'trade stage off' : `skipped: ${c.stages.trade.fails[0]?.text ?? ''}`;
         continue;
       }
+      if (stopRun) {
+        c.actionNote = 'stopped: nothing was bought';
+        continue;
+      }
       const plan = P.planAction(cfg, p, size.usd, { dryRun: dry });
       const rules = cfg.monitor.enabled ? c.rules : { tp: [] };
       const out = P.executePlan(plan, {
@@ -589,6 +600,7 @@ function start(): void {
 }
 function stop(): void {
   state.running = false;
+  if (busy) stopRun = true;
   if (timer) clearTimeout(timer);
   timer = undefined;
   log('info', 'Continuous stopped');
@@ -620,7 +632,7 @@ async function refreshMonitor(): Promise<void> {
       const pos = w.positions[e.key];
       const px = prices[e.key];
       if (!pos || !(px > 0) || !state.config.monitor.enabled) continue;
-      const marked = mark(pos, { price: px, liquidityUsd: liq[e.key] ?? pos.lastLiq });
+      const marked = mark(pos, { price: px, liquidityUsd: liq[e.key] || pos.lastLiq });
       const hit = ruleHit(marked);
       if (!hit) continue;
       const r = paperSell({ ...w, positions: { ...w.positions, [e.key]: marked } }, e.key, 1, { price: px, liquidityUsd: marked.lastLiq }, { feePct: lpFeeOf(e.chainId) }, Date.now(), `Auto: ${hit}`);
@@ -855,7 +867,7 @@ function monitorHtml(): string {
     .map((r) => {
       const e = r.entry;
       const cls = r.pnlUsd > 0 ? 'pl-ok' : r.pnlUsd < 0 ? 'pl-bad' : 'pl-mut';
-      return `<tr><td class="pl-tok"><a href="#" data-coin="${esc(e.key)}">${esc(e.symbol)}</a></td><td><span class="pl-pill ${e.mode}">${e.mode}</span></td><td>${esc(r.state)}</td><td class="pl-num2">${usd(r.cost)}</td><td class="pl-num2">${r.valueUsd ? usd(r.valueUsd) : '—'}</td><td class="pl-num2 ${cls}">${r.state === 'awaiting fill' ? '—' : `${usd(r.pnlUsd)} (${pct(r.pnlPct)})`}</td><td class="pl-cell" title="${esc(P.rulesText(e.rules))}"><span class="pl-why">${esc(P.rulesText(e.rules))}</span></td><td class="pl-acts"><button class="pl-mini" data-whale="${esc(e.key)}" title="Track whales for this token">🐋</button><button class="pl-mini" data-alert="${esc(e.key)}" title="Add a coin alert">🔔</button></td></tr>`;
+      return `<tr><td class="pl-tok"><a href="#" data-coin="${esc(e.key)}">${esc(e.symbol)}</a></td><td><span class="pl-pill ${e.mode}">${e.mode}</span></td><td>${esc(r.state)}</td><td class="pl-num2">${usd(r.cost)}</td><td class="pl-num2">${r.valueUsd ? usd(r.valueUsd) : '—'}</td><td class="pl-num2 ${cls}">${r.state === 'awaiting fill' ? '—' : `${usd(r.pnlUsd)} (${pct(r.pnlPct)})`}</td><td class="pl-cell" title="${esc(P.rulesText(e.rules))}"><span class="pl-why">${esc(P.rulesText(e.rules))}</span></td><td class="pl-acts"><button class="pl-mini" data-whale="${esc(e.key)}" title="Track whales for this token">🐋</button><button class="pl-mini" data-alert="${esc(e.key)}" title="Add a coin alert">🔔</button>${r.state === 'awaiting fill' ? `<button class="pl-mini" data-drop="${esc(e.key)}" title="You did not take this buy: free its place">✕</button>` : ''}</td></tr>`;
     })
     .join('');
   return `<div class="pl-tw"><table class="pl-tbl"><thead><tr><th>Token</th><th>Mode</th><th>State</th><th>Cost</th><th>Value</th><th>P/L</th><th>Exit rules</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="pl-mut pl-small">${monAt ? `Prices ${new Date(monAt).toLocaleTimeString()}` : ''} · real P/L from the Coin journal · paper from the paper wallet</div>`;
@@ -1047,6 +1059,13 @@ function build(body: HTMLElement): () => void {
       } else fire('trademax:coin-alert-add', { chainId: en.chainId, address: en.address, pairAddress: en.pairAddress, symbol: en.symbol });
       return;
     }
+    const dk = t.closest<HTMLElement>('[data-drop]')?.dataset.drop;
+    if (dk) {
+      for (const en of state.entries) if (en.key === dk && en.mode === 'real' && P.isOpenEntry(en)) en.closedAt = Date.now();
+      save();
+      void refreshMonitor();
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
     if (act === 'dry') void run(true);
     else if (act === 'start') {
@@ -1104,8 +1123,14 @@ export function mountCoinPipeline(): void {
   // Another tab / device changed the pipeline config.
   window.addEventListener('trademax:state', (e) => {
     const keys = (e as CustomEvent).detail?.keys as string[] | undefined;
-    if (!keys?.includes(P.PIPE_KEY) || busy) return;
-    state = P.loadPipeState();
+    if (!keys?.includes(P.PIPE_KEY)) return;
+    const fresh = P.loadPipeState();
+    if (busy) {
+      // Stopped elsewhere while a run is in progress here: end the run too (it keeps its own state until then).
+      if (state.running && !fresh.running) stop();
+      return;
+    }
+    state = fresh;
     redrawSettings();
     redraw();
     schedule();

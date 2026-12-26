@@ -1,6 +1,7 @@
 import type { Side } from '../../core/types';
 import type { BridgeCommand, CancelCommand, FlattenCommand, ModifyCommand, OrderCommand } from '../../feeds/bridgeProtocol';
 import type { VendorConn } from '../../feeds/vendors/common';
+import { STOP_MODIFY_REJECTED } from '../liveBroker';
 import { unknownText } from './outcome';
 import type { BrokerAdapter, BrokerContext, BrokerKind } from './types';
 
@@ -576,6 +577,7 @@ export class DerivBroker implements BrokerAdapter {
     const c = id !== undefined ? this.contracts.get(id) : undefined;
     if (!c || c.sold) {
       this.ctx?.status('warn', `modify ${cmd.id}: no open Deriv contract for this order`);
+      if (cmd.sl !== undefined) this.ctx?.emit({ t: 'order-ack', id: cmd.id, account: cmd.account, status: STOP_MODIFY_REJECTED });
       return true;
     }
     const entry = c.entry ?? this.ctx!.lastPrice();
@@ -587,8 +589,10 @@ export class DerivBroker implements BrokerAdapter {
     if (!Object.keys(limit).length) return true;
     const sent = this.send({ contract_update: 1, contract_id: c.id, limit_order: limit }, (m) => {
       const err = derivErrorMessage(m);
-      if (err) this.ctx?.status('warn', `stop / target update refused: ${err}`);
-      else this.ctx?.emit({ t: 'order-ack', id: cmd.id, account: cmd.account, status: 'modified', brokerId: String(c.id) });
+      if (err) {
+        this.ctx?.status('warn', `stop / target update refused: ${err}`);
+        if (sl !== undefined) this.ctx?.emit({ t: 'order-ack', id: cmd.id, account: cmd.account, status: STOP_MODIFY_REJECTED, brokerId: String(c.id) });
+      } else this.ctx?.emit({ t: 'order-ack', id: cmd.id, account: cmd.account, status: 'modified', brokerId: String(c.id) });
     });
     return sent !== undefined;
   }

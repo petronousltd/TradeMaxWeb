@@ -226,7 +226,10 @@ export class CreamerEngine {
     // A Bias changed in the Strategy tab / chart settings applies from the next bar (not only at a new session).
     this.bias = this.computeBias();
 
-    if (this.broker.position) {
+    const pos = this.broker.position;
+    if (pos) {
+      // A trade of the user or of another strategy: neither managed nor added to.
+      if (!pos.tag.startsWith('creamer-')) return;
       this.manageTrade(bar, idx);
       return;
     }
@@ -463,7 +466,14 @@ export class CreamerEngine {
     let target = this.cfg.gamma === 'positive' && t1 !== undefined ? t1 : swingTarget;
     if (s * (target - bar.close) <= 0) target = bar.close + s * 2 * Math.abs(bar.close - stop);
 
-    this.broker.enter(longSide ? 'long' : 'short', qty, stop, target, `creamer-${leg.dir}`);
+    // A live entry can be refused (risk limits, not confirmed): then there is no trade to count or manage.
+    const br = this.broker as Broker & { enterChecked?(side: 'long' | 'short', qty: number, stop: number, target: number | undefined, tag: string): string | undefined };
+    const tag = `creamer-${leg.dir}`;
+    const refused = br.enterChecked ? br.enterChecked(longSide ? 'long' : 'short', qty, stop, target, tag) : (br.enter(longSide ? 'long' : 'short', qty, stop, target, tag), undefined);
+    if (refused) {
+      this.ctx = undefined;
+      return this.resetSetup(`Entry not sent: ${refused}`);
+    }
     this.risk.onEntry();
     this.phase = 'in-trade';
     this.ctx = {

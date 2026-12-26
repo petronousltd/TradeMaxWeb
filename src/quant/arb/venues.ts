@@ -398,16 +398,19 @@ export async function fetchBitstamp(pair: string, f?: FetchFn): Promise<VenueQuo
 
 export async function fetchBinanceFunding(f?: FetchFn): Promise<FundingQuote[]> {
   const r = await guard('Binance', () => getJson<Array<{ symbol: string; lastFundingRate: string; markPrice: string; nextFundingTime: number }>>('https://fapi.binance.com/fapi/v1/premiumIndex', {}, 6000, f));
+  // Contracts that do not pay every 8 hours are listed by /fundingInfo.
+  const info = await getJson<Array<{ symbol: string; fundingIntervalHours: number }>>('https://fapi.binance.com/fapi/v1/fundingInfo', {}, 6000, f).catch(() => []);
+  const hours = new Map((Array.isArray(info) ? info : []).map((x) => [x.symbol, num(x.fundingIntervalHours)]));
   return r
     .filter((x) => x.symbol.endsWith('USDT'))
-    .map((x) => ({ venue: 'Binance', coin: x.symbol.replace(/USDT$/, ''), instrument: x.symbol, rate: num(x.lastFundingRate), intervalHours: 8, takerBps: DEFAULT_TAKER_BPS.Binance, mark: num(x.markPrice), nextFundingTime: x.nextFundingTime }));
+    .map((x) => ({ venue: 'Binance', coin: x.symbol.replace(/USDT$/, ''), instrument: x.symbol, rate: num(x.lastFundingRate), intervalHours: hours.get(x.symbol) || 8, takerBps: DEFAULT_TAKER_BPS.Binance, mark: num(x.markPrice), nextFundingTime: x.nextFundingTime }));
 }
 
 export async function fetchBybitFunding(f?: FetchFn): Promise<FundingQuote[]> {
-  const r = await guard('Bybit', () => getJson<{ result: { list: Array<{ symbol: string; fundingRate: string; markPrice: string; nextFundingTime: string }> } }>('https://api.bybit.com/v5/market/tickers?category=linear', {}, 6000, f));
+  const r = await guard('Bybit', () => getJson<{ result: { list: Array<{ symbol: string; fundingRate: string; markPrice: string; nextFundingTime: string; fundingIntervalHour?: string }> } }>('https://api.bybit.com/v5/market/tickers?category=linear', {}, 6000, f));
   return r.result.list
     .filter((x) => x.symbol.endsWith('USDT') && x.fundingRate !== '')
-    .map((x) => ({ venue: 'Bybit', coin: x.symbol.replace(/USDT$/, ''), instrument: x.symbol, rate: num(x.fundingRate), intervalHours: 8, takerBps: DEFAULT_TAKER_BPS.Bybit, mark: num(x.markPrice), nextFundingTime: num(x.nextFundingTime) }));
+    .map((x) => ({ venue: 'Bybit', coin: x.symbol.replace(/USDT$/, ''), instrument: x.symbol, rate: num(x.fundingRate), intervalHours: num(x.fundingIntervalHour ?? '') || 8, takerBps: DEFAULT_TAKER_BPS.Bybit, mark: num(x.markPrice), nextFundingTime: num(x.nextFundingTime) }));
 }
 
 export async function fetchBinanceBook(symbol: string, f?: FetchFn): Promise<VenueQuote> {

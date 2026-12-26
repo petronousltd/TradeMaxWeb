@@ -44,6 +44,8 @@ export interface EwPivot {
   p: number;
   kind: 'H' | 'L';
   confirmed: boolean;
+  /** Bar that confirmed it (the reversal reached k × ATR). */
+  at?: number;
 }
 
 export type EwStage = 'w3' | 'w5' | 'corrA' | 'corrC';
@@ -135,14 +137,14 @@ export function ewSwings(bars: readonly EwBar[], atrLen: number, k: number): EwP
     if (dir === 1) {
       if (bars[i].h >= bars[hi].h) hi = i;
       else if (bars[hi].h - bars[i].l >= k * a) {
-        out.push({ i: hi, p: bars[hi].h, kind: 'H', confirmed: true });
+        out.push({ i: hi, p: bars[hi].h, kind: 'H', confirmed: true, at: i });
         dir = -1;
         lo = i;
       }
     } else {
       if (bars[i].l <= bars[lo].l) lo = i;
       else if (bars[i].h - bars[lo].l >= k * a) {
-        out.push({ i: lo, p: bars[lo].l, kind: 'L', confirmed: true });
+        out.push({ i: lo, p: bars[lo].l, kind: 'L', confirmed: true, at: i });
         dir = 1;
         hi = i;
       }

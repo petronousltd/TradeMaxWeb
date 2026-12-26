@@ -16,6 +16,7 @@
 import type { OrderflowApp } from '../app';
 import type { FootprintBar } from '../core/types';
 import type { ChartMark, ChartZone } from '../notify/scanChart';
+import { sig6 } from '../indicators/scanPlanLine';
 import { marketImage } from '../notify/scanChart';
 import { strategyOfText } from '../notify/rules';
 import { registerScanner, scannerChanged, type ScannerFilter } from '../notify/scanners';
@@ -62,13 +63,15 @@ export const newScanMemory = (): ScanAlertMemory => ({ last: new Map(), sent: ne
  * (its setup is history); on the web build a live first sighting alerts. An item alerts when its key is new for that
  * market, live, and was never alerted before.
  */
-export function scanAlertsDue<T extends Pick<ScanAlertItem, 'market' | 'key' | 'live'>>(mem: ScanAlertMemory, items: readonly T[], web = IS_WEB): T[] {
+export function scanAlertsDue<T extends Pick<ScanAlertItem, 'market' | 'key' | 'live'> & { tf?: number }>(mem: ScanAlertMemory, items: readonly T[], web = IS_WEB): T[] {
   const out: T[] = [];
   for (const it of items) {
-    const prev = mem.last.get(it.market);
-    mem.last.set(it.market, it.key);
+    // Per timeframe: after a timeframe change the first pass is history again, not news.
+    const mk = it.tf ? `${it.market}|${it.tf}` : it.market;
+    const prev = mem.last.get(mk);
+    mem.last.set(mk, it.key);
     if (!it.key || prev === it.key) continue;
-    const id = `${it.market}|${it.key}`;
+    const id = `${mk}|${it.key}`;
     if (prev === undefined && !web) {
       mem.sent.add(id);
       continue;
@@ -85,7 +88,7 @@ export function scanAlertsDue<T extends Pick<ScanAlertItem, 'market' | 'key' | '
 export const scanAlertKey = (alertName: string, market: string, tf: number, key: string): string => `${alertName}|${market}|${tf}|${key}`;
 
 /** Price text for alert lines and tables. */
-export const fmtScanPx = (v: number | undefined): string => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : Number(v.toPrecision(6)).toString());
+export const fmtScanPx = (v: number | undefined): string => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 10 ? v.toFixed(3) : sig6(v));
 
 /** Reward : risk of a plan (undefined when incomplete). */
 export function planRR(dir: 1 | -1 | undefined, entry?: number, stop?: number, target?: number): number | undefined {

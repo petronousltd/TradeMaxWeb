@@ -372,6 +372,13 @@ export function runAlchemist(b: readonly AlcBar[], params: Partial<AlcParams> = 
         return k;
       }
     }
+    // Filled at or through the stop (gap): there is no trade.
+    if (d * (su.entry - su.stop) <= 0) {
+      su.outcome = 'cancelled';
+      su.iExit = su.iFill;
+      su.iFill = undefined;
+      return su.iExit;
+    }
     su.outcome = 'open';
     const risk = Math.abs(su.entry - su.stop);
     for (let j = su.iFill; j < n; j++) {
@@ -383,7 +390,8 @@ export function runAlchemist(b: readonly AlcBar[], params: Partial<AlcParams> = 
         su.outcome = 'loss';
         break;
       }
-      if (d === 1 ? x.h >= su.target : x.l <= su.target) {
+      // On the bar a limit filled, the target side may have traded before the fill.
+      if ((su.entryMode === 'market' || j > su.iFill) && (d === 1 ? x.h >= su.target : x.l <= su.target)) {
         su.exitPx = su.target;
         su.iExit = j;
         su.outcome = 'win';

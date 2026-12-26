@@ -254,7 +254,7 @@ export function tradeRally(bars: readonly RpBar[], i0: number, i1: number, sig: 
     const margin = (total * C * b.o) / p.leverage;
     if (side * (adverse - stop) <= 0) {
       exit = 'stop';
-      exitPx = i === i0 && side * (b.o - stop) < 0 ? b.o : stop;
+      exitPx = i !== i0 && side * (b.o - stop) < 0 ? b.o : stop;
       exitI = i;
       break;
     }

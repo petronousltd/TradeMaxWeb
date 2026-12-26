@@ -241,8 +241,8 @@ export function runDriftVwap(bars: readonly DvBar[], params: Partial<DvParams> =
       pending = undefined;
       tr.iEntry = i;
       tr.entry = b.o;
-      tr.stop = b.o - tr.dir * dist(P.stop, b.o, i);
-      tr.target = b.o + tr.dir * dist(tr.dir === 1 ? P.tpLong : P.tpShort, b.o, i);
+      tr.stop = b.o - tr.dir * dist(P.stop, b.o, Math.max(0, i - 1));
+      tr.target = b.o + tr.dir * dist(tr.dir === 1 ? P.tpLong : P.tpShort, b.o, Math.max(0, i - 1));
       tr.status = 'open';
       tradesToday++;
       open = tr;

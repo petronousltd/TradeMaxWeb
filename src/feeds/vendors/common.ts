@@ -182,6 +182,8 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
   protected stopped = true;
   private retry?: ReturnType<typeof setTimeout>;
   private attempt = 0;
+  /** The backoff starts over only after a connection held for a while (one that drops at once must keep backing off). */
+  private stable?: ReturnType<typeof setTimeout>;
   /** Connection generation; async callbacks of an older connection are ignored. */
   protected gen = 0;
   /** First reconnect delay (doubles per attempt, up to 30 s). */
@@ -233,6 +235,7 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
   /** A connection of generation `gen` failed: tear down and retry with backoff (0.5 s → 30 s). */
   protected fail(gen: number, detail: string): void {
     if (gen !== this.gen || this.stopped) return;
+    clearTimeout(this.stable);
     this.gen++;
     this.disconnect();
     this.bridge.setConnected(false, detail);
@@ -256,7 +259,10 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
   /** Contract known: announce it (opens the app's history backfill). */
   protected hello(gen: number, c: VendorContract): void {
     if (gen !== this.gen) return;
-    this.attempt = 0;
+    clearTimeout(this.stable);
+    this.stable = setTimeout(() => {
+      if (gen === this.gen) this.attempt = 0;
+    }, 30_000);
     this.bridge.handle({
       t: 'hello',
       v: 2,
@@ -298,6 +304,7 @@ export abstract class VendorFeed extends FeedBase implements BridgeFeedLike {
     this.stopped = true;
     this.gen++;
     clearTimeout(this.retry);
+    clearTimeout(this.stable);
     this.disconnect();
     this.bridge.setConnected(false, 'stopped');
     this.emitStatus('stopped');

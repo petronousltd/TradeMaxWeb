@@ -1197,7 +1197,10 @@ export interface MonitorRow {
  * Live view of the pipeline's own entries. Paper: the paper-wallet position (marked at the live price). Real: the
  * journal's open round trip for that token opened after the proposal (coinJournal.openPnl); none yet = awaiting fill.
  */
-export function monitorRows(entries: readonly Entry[], ctx: { trips: readonly RoundTrip[]; paper: Readonly<Record<string, PaperPos>>; prices: Readonly<Record<string, number>> }): MonitorRow[] {
+/** A real proposal nobody signed within this time frees its place (the journal still picks up a later fill). */
+export const PROPOSAL_TTL_MS = 60 * 60_000;
+
+export function monitorRows(entries: readonly Entry[], ctx: { trips: readonly RoundTrip[]; paper: Readonly<Record<string, PaperPos>>; prices: Readonly<Record<string, number>> }, now = Date.now()): MonitorRow[] {
   const rows: MonitorRow[] = [];
   for (const e of entries) {
     if (e.status === 'blocked') continue;
@@ -1216,7 +1219,7 @@ export function monitorRows(entries: readonly Entry[], ctx: { trips: readonly Ro
     const addr = e.address.toLowerCase();
     const trip = ctx.trips.find((t) => t.mode === 'real' && t.chainId === e.chainId && t.address.toLowerCase() === addr && t.openedAt >= e.at - 10 * 60_000);
     if (!trip) {
-      rows.push({ entry: e, state: e.closedAt ? 'closed' : 'awaiting fill', qty: 0, cost: e.usd, valueUsd: 0, pnlUsd: 0, pnlPct: 0 });
+      rows.push({ entry: e, state: e.closedAt || now - e.at > PROPOSAL_TTL_MS ? 'closed' : 'awaiting fill', qty: 0, cost: e.usd, valueUsd: 0, pnlUsd: 0, pnlPct: 0 });
       continue;
     }
     const o = openPnl(trip, px);

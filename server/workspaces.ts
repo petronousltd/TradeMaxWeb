@@ -46,7 +46,15 @@ export const PERSONAL_KEYS: RegExp[] = [
   /^trademax\.quant\.forwardSince/,
   /^trademax\.bridgeHello/,
   /^trademax\.mt5\./,
+  // Broker keys (they can trade and read the account) and the user's own trading records.
+  /^trademax\.alpaca(Key|Secret)$/,
+  /^trademax\.perps\./,
+  /^trademax\.options\.(pos|pdfplans)\./,
+  /^trademax\.brokerHedge/,
+  /^trademax\.vestPass/,
 ];
+/** Personal keys that earlier versions copied from the admin into every new workspace (see dropCopiedOnce). */
+const ONCE_COPIED = /^trademax\.(alpaca(Key|Secret)$|perps\.|options\.(pos|pdfplans)\.|brokerHedge|vestPass)/;
 export const inheritable = (key: string): boolean => !PERSONAL_KEYS.some((r) => r.test(key));
 
 /**
@@ -81,6 +89,8 @@ export interface WorkspaceState {
   onChange(cb: (keys: string[], from?: number) => void): () => void;
   get(k: string): string | undefined;
   flush(): void;
+  /** Stops saving (the workspace is being deleted). */
+  dispose(): void;
 }
 
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
@@ -102,6 +112,7 @@ export class LayeredState implements WorkspaceState {
       /* none yet */
     }
     this.copyOwnSettingsOnce();
+    this.dropCopiedOnce();
     own.onChange((keys, from) => this.emit(keys, from));
     // An admin change reaches this user only where they still use the admin's value.
     base.onChange((keys) => {
@@ -134,6 +145,16 @@ export class LayeredState implements WorkspaceState {
     this.own.flush();
     fs.mkdirSync(path.dirname(marker), { recursive: true });
     fs.writeFileSync(marker, JSON.stringify({ copiedAt: new Date().toISOString(), keys: Object.keys(set).length }));
+  }
+
+  /** Once per workspace: the admin's broker keys and trading records copied by an earlier version are removed again. */
+  private dropCopiedOnce(): void {
+    const marker = path.join(path.dirname(this.removedFile), 'personal-clean.json');
+    if (fs.existsSync(marker)) return;
+    const del = Object.keys(this.own.items).filter((k) => ONCE_COPIED.test(k) && this.own.items[k] === this.base.items[k]);
+    if (del.length) this.own.apply({ del });
+    this.own.flush();
+    fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), removed: del }));
   }
 
   get(k: string): string | undefined {
@@ -183,6 +204,9 @@ export class LayeredState implements WorkspaceState {
   flush(): void {
     this.own.flush();
   }
+  dispose(): void {
+    this.own.dispose();
+  }
 
   private emit(keys: string[], from?: number): void {
     for (const l of this.listeners) l(keys, from);
@@ -217,6 +241,9 @@ export class OwnState implements WorkspaceState {
   flush(): void {
     this.own.flush();
   }
+  dispose(): void {
+    this.own.dispose();
+  }
 }
 
 /** A user's workspace record (<data>/users/<id>/workspace.json), written when they create it on first sign-in. */
@@ -224,11 +251,13 @@ export interface WorkspaceInfo {
   name: string;
   username: string;
   createdAt: string;
+  /** The owner's e-mail (from their last sign-in): settings and the Users page may list them by it. */
+  email?: string;
 }
 export function readWorkspaceInfo(dir: string): WorkspaceInfo | undefined {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8')) as Partial<WorkspaceInfo>;
-    return typeof j.name === 'string' && j.name ? { name: j.name, username: String(j.username ?? ''), createdAt: String(j.createdAt ?? '') } : undefined;
+    return typeof j.name === 'string' && j.name ? { name: j.name, username: String(j.username ?? ''), createdAt: String(j.createdAt ?? ''), ...(typeof j.email === 'string' && j.email ? { email: j.email } : {}) } : undefined;
   } catch {
     return undefined;
   }
@@ -247,7 +276,20 @@ export function createWorkspace(dir: string, name: string, username: string): Wo
   return info;
 }
 
+/** Remembers the owner's e-mail in an existing workspace record. */
+export function noteWorkspaceEmail(dir: string, email: string): void {
+  const info = readWorkspaceInfo(dir);
+  if (!info || info.email === email) return;
+  try {
+    fs.writeFileSync(path.join(dir, 'workspace.json'), JSON.stringify({ ...info, email }), { mode: 0o600 });
+  } catch {
+    /* read-only: asked again at the next sign-in */
+  }
+}
+
 export interface AccessConfig {
+  /** Accounts blocked on the Users page (username or e-mail): they lose access whichever name lists them. */
+  disabled?: string[];
   /** TRADEMAX_ALLOWED_USERS (lower-case usernames or e-mails). */
   allowed: string[];
   /** TRADEMAX_ADMIN_USERS (lower-case); the first one owns the admin workspace. Empty: the first sign-in claims it. */
@@ -275,6 +317,7 @@ export function isAdmin(u: { username: string; email?: string }, cfg: AccessConf
  */
 export function workspaceAccess(user: { username: string; email?: string }, claim: boolean, cfg: AccessConfig, owner: () => string | undefined, setOwner: (u: { username: string; email?: string }) => void): string | undefined {
   const ids = idsOf(user);
+  if (ids.some((i) => cfg.disabled?.includes(i)) && !isPrimaryAdmin(user, cfg, owner)) return 'Your account is blocked on this TradeMax server. Ask its admin.';
   if (ids.some((i) => cfg.admins.includes(i))) return undefined;
   const listed = ids.some((i) => cfg.allowed.includes(i));
   const notListed = 'This TradeMax server is private: your account is not on its list of allowed users.';

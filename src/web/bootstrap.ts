@@ -9,7 +9,7 @@
 import { createWebIpc, WebIpc } from './ipc';
 import { createStreamTracker } from './streamTracker';
 import { setIpc } from './electronShim';
-import { applyRemoteState, AuthRequired, pullState, startPush } from './stateSync';
+import { applyRemoteState, AuthRequired, claimBrowser, pullState, repullState, startPush } from './stateSync';
 import type { ServerMsg } from './wire';
 
 export interface WebStatus {
@@ -77,7 +77,7 @@ interface MeInfo {
 
 /** What other users (not the admin) never see: the setup of feed keys, notification channels and the AI key. */
 export const MEMBER_HIDDEN_CSS = [
-  'html[data-tm-role=member] #finnhubKeyWrap, html[data-tm-role=member] #alpacaKeyWrap',
+  'html[data-tm-role=member] #finnhubKeyWrap',
   'html[data-tm-role=member] .ntf-card .ntf-steps, html[data-tm-role=member] .ntf-card .ntf-grid, html[data-tm-role=member] .ntf-card .ntf-seg, html[data-tm-role=member] .ntf-card .ntf-chips',
   'html[data-tm-role=member] .ntf-card [data-a=tgSave], html[data-tm-role=member] .ntf-card [data-a=waSave], html[data-tm-role=member] .ntf-card [data-a=emSave], html[data-tm-role=member] .ntf-card [data-a=tgImport], html[data-tm-role=member] .ntf-card [data-a=test]',
   'html[data-tm-role=member] [data-kai=key], html[data-tm-role=member] [data-kai=savekey], html[data-tm-role=member] [data-kai=forget], html[data-tm-role=member] .kai-muted, html[data-tm-role=member] details.ai-key',
@@ -97,6 +97,7 @@ async function setupAccount(base: string): Promise<void> {
     return; // offline: the state pull below reports it
   }
   if (!info?.user) return; // the alert engine (or signed out: the state pull sends the page to sign-in)
+  claimBrowser(localStorage, String((info.user as { username?: unknown }).username ?? '').toLowerCase());
   document.documentElement.dataset.tmRole = info.admin ? 'admin' : 'member';
   if (!info.admin) {
     const st = document.createElement('style');
@@ -193,13 +194,33 @@ export async function bootWeb(): Promise<void> {
   let status: WebStatus = { role, worker: false };
   const cbs = new Set<(s: WebStatus) => void>();
   const ws = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}api/ipc`;
+  let flush: ReturnType<typeof startPush> | undefined;
+  let reopens = 0;
+  /** The server may hold the dropped socket (and its feed ids) for up to a minute: ask again until they are free. */
+  const reopen = async (ch: string, args: unknown[], round: number): Promise<void> => {
+    for (let i = 0; i < 20 && round === reopens; i++) {
+      if (i && !streams.open().some(([c, a]) => c === ch && JSON.stringify(a) === JSON.stringify(args))) return; // closed meanwhile
+      let err = '';
+      try {
+        err = String(((await raw.invoke(ch, ...args)) as { error?: unknown } | undefined)?.error ?? '');
+      } catch (e) {
+        err = e instanceof Error ? e.message : String(e);
+      }
+      if (!err) return;
+      if (!/another window/.test(err)) return console.warn(`re-open ${ch} after reconnect:`, err);
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  };
   const raw = createWebIpc({
     url: ws,
     onAuthLost: toLogin,
     // The server stopped this page's feeds when the socket dropped: re-open just those streams (same ids, so the
     // feeds' listeners keep matching) instead of reloading the whole page.
     onReconnect: () => {
-      for (const [ch, args] of streams.open()) raw.invoke(ch, ...args).catch((e: unknown) => console.warn(`re-open ${ch} after reconnect:`, e instanceof Error ? e.message : e));
+      reopens++;
+      for (const [ch, args] of streams.open()) void reopen(ch, args, reopens);
+      // Edits made elsewhere while this page was away (laptop asleep) come in, after this page's own went out.
+      if (flush) void flush().then((clean) => (clean ? repullState({ storage: localStorage, fetchFn: fetch.bind(window), base }) : undefined)).catch(() => undefined);
     },
   });
   const ipc: WebIpc = Object.assign(Object.create(raw) as WebIpc, {
@@ -226,8 +247,8 @@ export async function bootWeb(): Promise<void> {
   };
   (window as unknown as { trademaxWeb: TradeMaxWeb }).trademaxWeb = web;
   if (role === 'tab') {
-    const flush = startPush({ storage: localStorage, fetchFn: fetch.bind(window), base });
-    addEventListener('pagehide', () => void flush());
+    flush = startPush({ storage: localStorage, fetchFn: fetch.bind(window), base });
+    addEventListener('pagehide', () => void flush?.(true));
     // While the server's alert engine runs it sends the automatic alerts; this tab sending them too would double them.
     const { getOutbox } = await import('../notify/outbox');
     const t0 = Date.now();

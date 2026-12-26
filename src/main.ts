@@ -643,16 +643,27 @@ for (const t of document.querySelectorAll<HTMLButtonElement>('.tab'))
 
 // ── Positioning: crowd vs large traders (polled), liquidations, COT ─────────
 let crowdTimer: ReturnType<typeof setInterval> | undefined;
+let crowdRun = 0;
 function startPositioning(symbol: string | undefined): void {
   clearInterval(crowdTimer);
   if (!symbol) {
+    crowdRun++;
     $('crowd').textContent = 'Positioning data is available for crypto feeds.';
     $('crowdSym').textContent = '';
     return;
   }
   $('crowdSym').textContent = `${symbol} · Binance/Bybit`;
   $('crowd').textContent = 'Loading…';
-  const load = () => fetchCrowd(symbol).then(renderCrowd, (e) => ($('crowd').textContent = String(e)));
+  const run = ++crowdRun;
+  const load = () =>
+    fetchCrowd(symbol).then(
+      (c) => {
+        if (run === crowdRun) renderCrowd(c); // an answer for the previous symbol is dropped
+      },
+      (e) => {
+        if (run === crowdRun) $('crowd').textContent = String(e);
+      },
+    );
   void load();
   crowdTimer = setInterval(load, 60_000);
 }

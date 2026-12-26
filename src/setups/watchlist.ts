@@ -270,10 +270,10 @@ export class Watchlist {
       ]);
       if (ac.signal.aborted) return;
       const now = this.now();
-      const closed = res.bars.filter((b) => b.t + r.tfMs <= now);
+      const closed = res.bars.filter((b) => barAfter(b.t, r.tfMs) <= now);
       if (!closed.length) throw new Error('no closed bars');
       this.lastBars.set(this.keyOf(r), { bars: closed, tick: res.tick, symbol: res.symbol || r.symbol });
-      const peerBars = peerRes ? { symbol: peerRes.symbol || peer!.symbol, bars: peerRes.bars.filter((b) => b.t + r.tfMs <= now) } : undefined;
+      const peerBars = peerRes ? { symbol: peerRes.symbol || peer!.symbol, bars: peerRes.bars.filter((b) => barAfter(b.t, r.tfMs) <= now) } : undefined;
       this.engine.update({ key: this.keyOf(r), symbol: res.symbol || r.symbol, venue: r.venue, tfMs: r.tfMs, tick: res.tick, tz: this.opts.tz(), closed, now, source: 'history', peer: peerBars });
       st.msg = peer ? (peerBars ? `peer ${peerBars.symbol}: ${peerBars.bars.length} bars` : `peer ${peer.symbol}: unavailable`) : undefined;
       const last = closed[closed.length - 1];
@@ -284,7 +284,7 @@ export class Watchlist {
       st.lastClose = last.c;
       st.approx = true;
       // Next poll right after the next bar closes (+3 s for the venue to publish the candle).
-      st.nextPoll = (Math.floor(now / r.tfMs) + 1) * r.tfMs + 3000;
+      st.nextPoll = tfNextStart(now, r.tfMs) + 3000;
     } catch (e) {
       if (ac.signal.aborted) return;
       st.errors++;

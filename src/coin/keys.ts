@@ -21,7 +21,8 @@ interface Vault {
   secretSet(name: string, value: string): Promise<{ ok: boolean }>;
 }
 const vault = (): Vault | undefined => {
-  const d = (globalThis as { trademaxDesktop?: Partial<Vault> }).trademaxDesktop;
+  // electron/preload.cjs exposes the vault under `bridges` (absent in the web build).
+  const d = (globalThis as { trademaxDesktop?: { bridges?: Partial<Vault> } }).trademaxDesktop?.bridges;
   return d && typeof d.secretGet === 'function' && typeof d.secretSet === 'function' ? (d as Vault) : undefined;
 };
 const ls = (n: CoinKeyName) => `trademax.coin.${n}`;

@@ -63,7 +63,7 @@ export const FUTURES_TICK: Record<string, number> = {
   BTC: 5,
   MBT: 5,
   ETH: 0.5,
-  MET: 0.05,
+  MET: 0.5,
 };
 
 /**

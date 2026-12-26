@@ -11,6 +11,7 @@ import { ewAnalyze, EwParams } from './elliottOptions';
 import { runGunner24, G24_ARCS } from './gunner24';
 import { HB_NAMES, runHarmonics } from './harmonicBook';
 import { pvOptionPlan, PvParams, runPristine } from './pristineOptions';
+import { sig6 } from './scanPlanLine';
 import { runSevenPatterns, SP_NAMES, SP_SHORT, SpParams } from './sevenPatterns';
 import { bsActiveZones, runBsTrading, BS_TYPE_NAMES } from './bsTrading';
 
@@ -58,7 +59,7 @@ export interface ToolScanOpts {
   g24Swing?: number;
 }
 
-const f = (x: number) => (Math.abs(x) >= 1000 ? x.toFixed(2) : Math.abs(x) >= 10 ? x.toFixed(3) : Number(x.toPrecision(6)).toString());
+const f = (x: number) => (Math.abs(x) >= 1000 ? x.toFixed(2) : Math.abs(x) >= 10 ? x.toFixed(3) : sig6(x));
 const NONE = (head: string): ToolSummary => ({ fresh: false, age: 1e9, dir: 0, head, lines: [] });
 const rTxt = (r: number) => `${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
 

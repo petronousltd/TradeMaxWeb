@@ -577,6 +577,8 @@ export class SetupEngine {
           else if (t.barsWaiting >= (t.signal.expiresInBars ?? this.settings.defaultExpiry)) this.finalize(t, 'expired', inp.now, 'entry not reached in time');
         }
       } else if (t.source === 'history') this.advance(t, b, inp.now, true);
+      // Live trades move on prints; a closed bar counts as one bar held (time stop), from the bar after the fill.
+      else if (b.t > (t.filledAt ?? Infinity)) this.advance(t, { t: b.t, o: b.c, h: b.c, l: b.c, c: b.c }, inp.now, true);
     }
   }
 
@@ -609,7 +611,7 @@ export class SetupEngine {
       entryBar = isBar && s.entry.type !== 'market';
     }
     const tr = t.trade!;
-    for (const e of stepTrade(tr, b, this.settings.exit, entryBar)) {
+    for (const e of stepTrade(tr, b, this.settings.exit, entryBar, !isBar)) {
       if (e.kind === 'tp') this.emit({ type: 'tp', setup: t, index: e.index, price: e.price, ts: now });
       else if (e.kind === 'be') this.emit({ type: 'be', setup: t, price: e.price, ts: now });
     }
@@ -715,7 +717,7 @@ export class SetupEngine {
     }
   }
 
-  private filterReason(inp: StreamInput, s: SetupSignal, plan: RiskPlan, closed: readonly SBar[], htf: readonly SBar[]): string | undefined {
+  private filterReason(inp: StreamInput, s: SetupSignal, plan: RiskPlan, closed: readonly SBar[], htf: readonly SBar[], cap = true): string | undefined {
     const st = this.settings;
     if (s.score < st.minScore) return `score ${s.score} < ${st.minScore}`;
     if (plan.rrMax < st.minRR) return `R:R ${plan.rrMax.toFixed(2)} < ${st.minRR}`;
@@ -747,7 +749,7 @@ export class SetupEngine {
     }
     const hourAgo = inp.now - 3_600_000;
     while (this.alertTimes.length && this.alertTimes[0] < hourAgo) this.alertTimes.shift();
-    if (st.maxPerHour > 0 && this.alertTimes.length >= st.maxPerHour) return `max ${st.maxPerHour} signals per hour`;
+    if (cap && st.maxPerHour > 0 && this.alertTimes.length >= st.maxPerHour) return `max ${st.maxPerHour} signals per hour`;
     return undefined;
   }
 
@@ -774,7 +776,14 @@ export class SetupEngine {
     if (same && FINAL_STATES.has(same.state)) return; // already resolved
     if (existing) {
       if (existing.state === 'forming') {
-        if (s.state === 'triggered') this.trigger(existing, s, inp);
+        if (s.state === 'triggered') {
+          // The market can have changed since it formed: score, R:R, session, regime and trend count again (not the per-hour cap).
+          const why = this.filterReason(inp, s, planRisk(s, this.settings, inp.tick), closed, htf, false);
+          if (why) {
+            this.noteFiltered(inp, d, s, why);
+            this.finalize(existing, 'invalidated', inp.now, why);
+          } else this.trigger(existing, s, inp);
+        }
         else {
           existing.signal = { ...s, id: existing.id };
           existing.plan = planRisk(s, this.settings, inp.tick);

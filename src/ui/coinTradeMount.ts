@@ -17,7 +17,7 @@ import { deepScan, dexTokenPairs, dexTokens } from '../coin/api';
 import { chainOf, isEvmAddress, isSolanaAddress } from '../coin/chains';
 import * as HW from '../coin/hotWallet';
 import { clearHotKey, coinKey, getHotKey, hasSecretVault, loadCoinKeys, setHotKey } from '../coin/keys';
-import type { TokenPair } from '../coin/parsers';
+import { liqOf, type TokenPair } from '../coin/parsers';
 import { safetyScore } from '../coin/scoring';
 import { sellTest, type SellReport } from '../coin/sellTest';
 import * as S from '../coin/swap';
@@ -320,8 +320,109 @@ async function prepare(o: { side: 'buy' | 'sell'; chainId: string; address: stri
   return { side: o.side, chainId: o.chainId, address: o.address, symbol: sc.pair.symbol, decimals, q, usd: usdVal, nativeUsd: nUsd, priceUsd: sc.pair.priceUsd, liquidityUsd: sc.pair.liquidityUsd, pairAddress: sc.pair.pairAddress, guard, guardInput, limits, taxPct: tax, owner: o.owner };
 }
 
+/** What a trade belongs to: the position and rule keys a sell is for, and the journal's reason. */
+interface TradeCtx {
+  reason: string;
+  rule?: string;
+  posId?: string;
+  keys?: string[];
+}
+/** Transactions this page is waiting for right now (the engine's re-check leaves them alone). */
+const waiting = new Set<string>();
+
+/**
+ * Sends, logs and settles a trade. The log row and the "settling" record are saved as soon as the hash is known — for
+ * the hot wallet that is before the broadcast, so a lost RPC answer or a page reload can never lose a sent
+ * transaction. Positions and the journal change only once the chain confirms it (finalise / recheckSettling).
+ */
+async function settleTrade(p: Prepared, q: S.Quote, entry: R.LogEntry, ctx: TradeCtx, onStep: (t: string) => void, send: () => Promise<string>, knownTx?: string): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+  let sendErr: unknown;
+  const tx = knownTx ?? (await send());
+  entry.tx = tx;
+  entry.at = Date.now();
+  st.log.unshift(entry);
+  st.settling.push({ tx, at: entry.at, chainId: p.chainId, side: p.side, address: p.address, symbol: p.symbol, pairAddress: p.pairAddress, decimals: p.decimals, owner: entry.wallet, qtyRaw: (p.side === 'buy' ? q.amountOut : q.amountIn).toString(), usd: p.usd, nativeUsd: p.nativeUsd, liquidityUsd: p.liquidityUsd, taxPct: p.taxPct, slippagePct: q.slippagePct, reason: ctx.reason, posId: ctx.posId, keys: ctx.keys });
+  waiting.add(tx);
+  try {
+    save();
+    if (knownTx)
+      try {
+        await send();
+      } catch (e) {
+        sendErr = e; // it may still have reached the network: look for it before calling it failed
+      }
+    onStep('Sent — waiting for confirmation…');
+    const settled = await S.waitSettled(p.chainId, tx, { token: p.address, owner: entry.wallet }, sendErr ? 45_000 : undefined);
+    if (!settled && sendErr && S.refusedByNode(sendErr)) {
+      finalise(tx, { ok: false, fee: 0n });
+      throw sendErr;
+    }
+    return { entry: finalise(tx, settled) ?? entry, settled };
+  } finally {
+    waiting.delete(tx);
+  }
+}
+
+/** Applies a transaction's outcome once: log row, position, journal. `undefined` = still unknown (kept for re-checks). */
+function finalise(tx: string, settled: S.Settled | undefined): R.LogEntry | undefined {
+  const row = st.log.find((l) => l.tx === tx);
+  const rec = st.settling.find((x) => x.tx === tx);
+  if (!settled) {
+    if (row) row.status = 'unknown';
+    save();
+    return row;
+  }
+  st.settling = st.settling.filter((x) => x.tx !== tx);
+  if (row) row.status = settled.ok ? 'confirmed' : 'failed';
+  if (row && rec) {
+    const c = S.tradeChain(rec.chainId)!;
+    row.feeText = `${amt(S.fromUnits(settled.fee, c.decimals))} ${c.native}`;
+    row.feeUsd = S.fromUnits(settled.fee, c.decimals) * rec.nativeUsd;
+    if (settled.ok && rec.side === 'buy' && settled.tokenDelta) row.outText = `${amt(S.fromUnits(settled.tokenDelta, rec.decimals))} ${rec.symbol}`;
+    if (settled.ok && rec.side === 'sell' && settled.nativeOut) {
+      row.outText = `${amt(S.fromUnits(settled.nativeOut, c.decimals))} ${c.native}`;
+      row.usd = S.fromUnits(settled.nativeOut, c.decimals) * rec.nativeUsd;
+    }
+    if (settled.ok) {
+      const qty = settled.tokenDelta ?? BigInt(rec.qtyRaw || '0');
+      const pos = rec.side === 'buy' ? openPosition(rec, qty) : st.positions.find((x) => x.id === rec.posId);
+      emitDone(rec, row, qty, pos);
+      if (rec.side === 'sell') applySell(rec.posId, qty, rec.keys ?? []);
+    } else rearm(rec);
+  }
+  save();
+  return row;
+}
+
+/** A sell that did not happen: its rule may fire again. */
+function rearm(rec: R.Settling): void {
+  if (rec.side === 'sell' && rec.posId && rec.keys?.length) firedMem.delete(R.pendingId(rec.posId, rec.keys));
+}
+
+/** Looks again at transactions nobody is waiting for any more (slow network, page reloaded meanwhile). */
+async function recheckSettling(now = Date.now()): Promise<void> {
+  if (RT() === 'worker') return;
+  for (const rec of [...st.settling]) {
+    if (waiting.has(rec.tx) || now - rec.at < 200_000) continue; // 200 s: past the longest foreground wait of any tab
+    const s = await S.waitSettled(rec.chainId, rec.tx, { token: rec.address, owner: rec.owner }, 50, async () => undefined);
+    if (s) {
+      finalise(rec.tx, s);
+      continue;
+    }
+    // Past the router deadline / blockhash life it can no longer fill: stop waiting (only when the network answers).
+    const life = rec.chainId === 'solana' ? 10 * 60_000 : (st.limits.deadlineMin + 15) * 60_000;
+    if (now - rec.at < life || !(await S.nativeBalance(rec.chainId, rec.owner).then(() => true, () => false))) continue;
+    st.settling = st.settling.filter((x) => x.tx !== rec.tx);
+    const row = st.log.find((l) => l.tx === rec.tx);
+    if (row && !row.outText.includes('never confirmed')) row.outText += ' — never confirmed, check your wallet';
+    rearm(rec);
+    save();
+  }
+}
+
 /** Sends the prepared trade through the user's wallet; logs it; returns what settled. */
-async function execute(p: Prepared, onStep: (t: string) => void, rule?: string): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+async function execute(p: Prepared, onStep: (t: string) => void, ctx: TradeCtx): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+  const rule = ctx.rule;
   if (RT() === 'desktop') throw new Error('Open the web version in a browser to sign (desktop app has no wallet extensions)');
   if (RT() === 'worker') throw new Error('The alert engine never trades');
   if (p.guard.length) throw new Error(p.guard.join(' · '));
@@ -338,6 +439,7 @@ async function execute(p: Prepared, onStep: (t: string) => void, rule?: string):
   const inText = p.side === 'buy' ? `${amt(S.fromUnits(q.amountIn, c.decimals))} ${c.native}` : `${amt(S.fromUnits(q.amountIn, p.decimals))} ${p.symbol}`;
   const outText = p.side === 'buy' ? `≈ ${amt(S.fromUnits(q.amountOut, p.decimals))} ${p.symbol} (min ${amt(S.fromUnits(q.minOut, p.decimals))})` : `≈ ${amt(S.fromUnits(q.amountOut, c.decimals))} ${c.native} (min ${amt(S.fromUnits(q.minOut, c.decimals))})`;
   const entry: R.LogEntry = { at: Date.now(), chainId: p.chainId, side: p.side, symbol: p.symbol, address: p.address, wallet: wal.address, tx: '', status: 'sent', inText, outText, usd: p.usd, rule, impactPct: q.impactPct };
+  let send: () => Promise<string>;
   if (c.kind === 'evm') {
     const ev = sess.evm!;
     const allowance = p.side === 'sell' ? await S.evmAllowance(p.chainId, p.address, ev.address, c.router!) : 0n;
@@ -357,31 +459,15 @@ async function execute(p: Prepared, onStep: (t: string) => void, rule?: string):
       if (!s?.ok) throw new Error('The approval did not confirm — sell not sent');
     }
     onStep(`${plan.approve ? 'Step 2/2: ' : ''}confirm the swap in your wallet…`);
-    entry.tx = await W.evmSend(ev.w, { from: ev.address, to: plan.swap.to, data: plan.swap.data, value: plan.swap.value });
+    send = () => W.evmSend(ev.w, { from: ev.address, to: plan.swap.to, data: plan.swap.data, value: plan.swap.value });
   } else {
     onStep('Building the Jupiter transaction…');
     const j = await S.jupSwapTx(q, wal.address);
     if (j.simError) throw new Error(`Jupiter's simulation failed: ${j.simError}`);
     onStep('Confirm the swap in your wallet…');
-    entry.tx = await W.solSignAndSend(sess.sol!.w, j.tx);
+    send = () => W.solSignAndSend(sess.sol!.w, j.tx);
   }
-  entry.at = Date.now();
-  st.log.unshift(entry);
-  save();
-  onStep('Sent — waiting for confirmation…');
-  const settled = await S.waitSettled(p.chainId, entry.tx, { token: p.address, owner: wal.address });
-  entry.status = settled ? (settled.ok ? 'confirmed' : 'failed') : 'unknown';
-  if (settled) {
-    entry.feeText = `${amt(S.fromUnits(settled.fee, c.decimals))} ${c.native}`;
-    entry.feeUsd = S.fromUnits(settled.fee, c.decimals) * p.nativeUsd;
-    if (settled.ok && p.side === 'buy' && settled.tokenDelta) entry.outText = `${amt(S.fromUnits(settled.tokenDelta, p.decimals))} ${p.symbol}`;
-    if (settled.ok && p.side === 'sell' && settled.nativeOut) {
-      entry.outText = `${amt(S.fromUnits(settled.nativeOut, c.decimals))} ${c.native}`;
-      entry.usd = S.fromUnits(settled.nativeOut, c.decimals) * p.nativeUsd;
-    }
-  }
-  save();
-  return { entry, settled };
+  return settleTrade(p, q, entry, ctx, onStep, send);
 }
 
 // ── Unattended hot-wallet execution (path B: TradeMax signs, within limits) ──
@@ -392,7 +478,8 @@ async function execute(p: Prepared, onStep: (t: string) => void, rule?: string):
 
 let autoBusy = false;
 
-async function executeHot(p: Prepared, onStep: (t: string) => void, rule?: string): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+async function executeHot(p: Prepared, onStep: (t: string) => void, ctx: TradeCtx): Promise<{ entry: R.LogEntry; settled?: S.Settled }> {
+  const rule = ctx.rule;
   const c = S.tradeChain(p.chainId)!;
   const signer = c.kind === 'evm' ? HW.hotEvm() : HW.hotSol();
   if (!signer) throw new Error('No hot-wallet key loaded for this chain');
@@ -409,6 +496,8 @@ async function executeHot(p: Prepared, onStep: (t: string) => void, rule?: strin
   const inText = p.side === 'buy' ? `${amt(S.fromUnits(q.amountIn, c.decimals))} ${c.native}` : `${amt(S.fromUnits(q.amountIn, p.decimals))} ${p.symbol}`;
   const outText = p.side === 'buy' ? `≈ ${amt(S.fromUnits(q.amountOut, p.decimals))} ${p.symbol} (min ${amt(S.fromUnits(q.minOut, p.decimals))})` : `≈ ${amt(S.fromUnits(q.amountOut, c.decimals))} ${c.native} (min ${amt(S.fromUnits(q.minOut, c.decimals))})`;
   const entry: R.LogEntry = { at: Date.now(), chainId: p.chainId, side: p.side, symbol: p.symbol, address: p.address, wallet: owner, tx: '', status: 'sent', inText, outText, usd: p.usd, rule: rule ? `${rule} (auto)` : 'auto', impactPct: q.impactPct };
+  let send: () => Promise<string>;
+  let tx: string;
   if (c.kind === 'evm') {
     const sg = signer as HW.EvmHotSigner;
     const rpc: HW.EvmRpc = (m, pr) => S.evmRpc(p.chainId, m, pr);
@@ -417,11 +506,13 @@ async function executeHot(p: Prepared, onStep: (t: string) => void, rule?: strin
     if (plan.approve) {
       onStep('Auto-signing the approval…');
       const txa = sg.signTx(await HW.buildEip1559({ rpc, chainId: c.evm!, from: owner, to: plan.approve.to, data: plan.approve.data, value: 0n }));
-      const ah = String(await S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txa.raw]));
+      const ah = txa.hash;
       const ap: R.LogEntry = { at: Date.now(), chainId: p.chainId, side: 'approve', symbol: p.symbol, address: p.address, wallet: owner, tx: ah, status: 'sent', inText: `${amt(S.fromUnits(q.amountIn, p.decimals))} ${p.symbol}`, outText: `allowance for ${c.dex} router`, rule: rule ? `${rule} (auto)` : 'auto' };
       st.log.unshift(ap);
       save();
-      const s = await S.waitSettled(p.chainId, ah, { token: p.address, owner });
+      // A lost answer is not a refusal: the hash is known, so look for it on the chain either way.
+      const sent = await S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txa.raw]).then(() => true, () => false);
+      const s = await S.waitSettled(p.chainId, ah, { token: p.address, owner }, sent ? undefined : 45_000);
       ap.status = s ? (s.ok ? 'confirmed' : 'failed') : 'unknown';
       if (s) {
         ap.feeText = `${amt(S.fromUnits(s.fee, 18))} ${c.native}`;
@@ -431,33 +522,27 @@ async function executeHot(p: Prepared, onStep: (t: string) => void, rule?: strin
       if (!s?.ok) throw new Error('The approval did not confirm — sell not sent');
     }
     onStep('Auto-signing the swap…');
-    const txs = sg.signTx(await HW.buildEip1559({ rpc, chainId: c.evm!, from: owner, to: plan.swap.to, data: plan.swap.data, value: plan.swap.value }));
-    entry.tx = String(await S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txs.raw]));
+    const build = () => HW.buildEip1559({ rpc, chainId: c.evm!, from: owner, to: plan.swap.to, data: plan.swap.data, value: plan.swap.value });
+    // Right after an approval another public node may not have seen it yet and predicts a revert: ask again shortly.
+    let built = await build().catch((e: unknown) => (plan.approve ? undefined : Promise.reject(e)));
+    for (let i = 0; !built; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      built = await build().catch((e: unknown) => (i < 2 ? undefined : Promise.reject(e)));
+    }
+    const txs = sg.signTx(built);
+    tx = txs.hash;
+    send = () => S.evmRpc(p.chainId, 'eth_sendRawTransaction', [txs.raw]).then(String);
   } else {
     const sg = signer as HW.SolHotSigner;
     onStep('Building the Jupiter transaction…');
     const j = await S.jupSwapTx(q, owner);
     if (j.simError) throw new Error(`Jupiter's simulation failed: ${j.simError}`);
     onStep('Auto-signing the swap…');
-    entry.tx = await S.solSendRaw(sg.sign(j.tx));
+    const raw = sg.sign(j.tx);
+    tx = HW.solSignatureOf(raw);
+    send = () => S.solSendRaw(raw);
   }
-  entry.at = Date.now();
-  st.log.unshift(entry);
-  save();
-  onStep('Sent — waiting for confirmation…');
-  const settled = await S.waitSettled(p.chainId, entry.tx, { token: p.address, owner });
-  entry.status = settled ? (settled.ok ? 'confirmed' : 'failed') : 'unknown';
-  if (settled) {
-    entry.feeText = `${amt(S.fromUnits(settled.fee, c.decimals))} ${c.native}`;
-    entry.feeUsd = S.fromUnits(settled.fee, c.decimals) * p.nativeUsd;
-    if (settled.ok && p.side === 'buy' && settled.tokenDelta) entry.outText = `${amt(S.fromUnits(settled.tokenDelta, p.decimals))} ${p.symbol}`;
-    if (settled.ok && p.side === 'sell' && settled.nativeOut) {
-      entry.outText = `${amt(S.fromUnits(settled.nativeOut, c.decimals))} ${c.native}`;
-      entry.usd = S.fromUnits(settled.nativeOut, c.decimals) * p.nativeUsd;
-    }
-  }
-  save();
-  return { entry, settled };
+  return settleTrade(p, q, entry, ctx, onStep, send, tx);
 }
 
 /** Whether the unattended hot wallet may auto-sign for this chain's connected owner right now. */
@@ -467,8 +552,8 @@ function hotCanAuto(chainId: string, owner?: string): boolean {
   return HW.canAutoSign(kind, owner ?? HW.hotAddress(kind));
 }
 
-/** Auto-sign a rule-triggered exit. Returns true when handled; false → caller shows the approve-each prompt. */
-async function autoExit(pos: R.Position, trig: R.Trigger): Promise<boolean> {
+/** Auto-sign a rule-triggered exit. 'sold' / 'sent' (not confirmed yet) when handled; false → approve-each prompt. */
+async function autoExit(pos: R.Position, trig: R.Trigger): Promise<'sold' | 'sent' | false> {
   if (autoBusy || !hotCanAuto(pos.chainId, pos.owner)) return false;
   autoBusy = true;
   try {
@@ -476,14 +561,13 @@ async function autoExit(pos: R.Position, trig: R.Trigger): Promise<boolean> {
     const amount = R.sellAmount(pos, trig.sellPct, bal);
     if (amount <= 0n) {
       applySell(pos.id, 0n, trig.keys);
-      return true;
+      return 'sold';
     }
     const prep = await prepare({ side: 'sell', chainId: pos.chainId, address: pos.address, amountRaw: amount, slippagePct: st.limits.maxSlippagePct, owner: pos.owner });
     const reason = R.reasonOf(trig, pos.rules);
-    const r = await executeHot(prep, () => undefined, reason);
-    emitDone(prep, r, reason, pos);
-    if (r.entry.status !== 'failed') applySell(pos.id, r.settled?.tokenDelta ?? amount, trig.keys);
-    return true;
+    const r = await executeHot(prep, () => undefined, { reason, rule: reason, posId: pos.id, keys: trig.keys });
+    if (r.entry.status === 'failed') throw new Error('the sell failed on the chain, nothing was sold');
+    return r.entry.status === 'confirmed' ? 'sold' : 'sent';
   } catch (e) {
     engineMsg = `Auto-exit ${pos.symbol}: ${errText(e)} — falling back to approval`;
     return false;
@@ -494,15 +578,18 @@ async function autoExit(pos: R.Position, trig: R.Trigger): Promise<boolean> {
 
 /** Auto-sign an early-entry buy (from autoEntry's 'trademax:coin-trade' ticket). Returns true when handled. */
 async function autoBuy(chainId: string, address: string, usd: number): Promise<boolean> {
+  // Another auto-trade is still confirming: wait for it instead of dropping this buy (one at a time, limits re-checked).
+  for (let i = 0; autoBusy && i < 240; i++) await new Promise((r) => setTimeout(r, 1000));
   if (autoBusy || !hotCanAuto(chainId)) return false;
   autoBusy = true;
   const kind = S.tradeChain(chainId)!.kind;
   const owner = HW.hotAddress(kind)!;
   try {
     const prep = await prepare({ side: 'buy', chainId, address, usd: Math.min(usd || st.limits.perTradeUsd, st.limits.perTradeUsd), slippagePct: Math.min(st.limits.maxSlippagePct, 2), owner });
-    const r = await executeHot(prep, () => undefined, 'auto-entry');
-    emitDone(prep, r, 'auto-entry', openPosition(prep, r));
-    engineMsg = `Auto-bought ${prep.symbol} (${usd20(prep.usd)})`;
+    const r = await executeHot(prep, () => undefined, { reason: 'auto-entry', rule: 'auto-entry' });
+    if (r.entry.status === 'failed') throw new Error('the buy failed on the chain, nothing was bought');
+    engineMsg = r.entry.status === 'confirmed' ? `Auto-bought ${prep.symbol} (${usd20(prep.usd)})` : `Auto-buy ${prep.symbol} sent, not confirmed yet: it is added once the chain confirms it`;
+    render();
     return true;
   } catch (e) {
     engineMsg = `Auto-buy ${short(address)}: ${errText(e)}`;
@@ -514,35 +601,32 @@ async function autoBuy(chainId: string, address: string, usd: number): Promise<b
 }
 const usd20 = (v: number) => `$${v.toFixed(2)}`;
 
-/** Confirmed (or not-yet-seen but not failed) real trade → 'trademax:coin-trade-done' for the journal. */
-function emitDone(p: Prepared, r: { entry: R.LogEntry; settled?: S.Settled }, reason: string, pos?: R.Position): void {
-  if (r.entry.status === 'failed' || !r.entry.tx) return;
-  const raw = r.settled?.tokenDelta ?? (p.side === 'buy' ? p.q.amountOut : p.q.amountIn);
-  const fees = (r.entry.feeUsd ?? 0) + st.log.filter((l) => l.side === 'approve' && l.address === p.address && r.entry.at - l.at < 15 * 60_000 && l.at <= r.entry.at).slice(0, 1).reduce((a, l) => a + (l.feeUsd ?? 0), 0);
+/** Confirmed real trade → 'trademax:coin-trade-done' for the journal. */
+function emitDone(rec: R.Settling, row: R.LogEntry, raw: bigint, pos?: R.Position): void {
+  const fees = (row.feeUsd ?? 0) + st.log.filter((l) => l.side === 'approve' && l.address === rec.address && row.at - l.at < 15 * 60_000 && l.at <= row.at).slice(0, 1).reduce((a, l) => a + (l.feeUsd ?? 0), 0);
   R.emitCoinTrade(
-    R.realTradeDetail({ side: p.side, chainId: p.chainId, address: p.address, symbol: p.symbol, pairAddress: p.pairAddress, qty: S.fromUnits(raw, p.decimals), usd: r.entry.usd ?? p.usd, feesUsd: r.entry.feeUsd === undefined ? undefined : fees, taxPct: p.taxPct, slippagePct: p.q.slippagePct, txHash: r.entry.tx, ts: r.entry.at, reason, positionId: pos?.id, entryUsd: pos?.entryUsd }),
+    R.realTradeDetail({ side: rec.side, chainId: rec.chainId, address: rec.address, symbol: rec.symbol, pairAddress: rec.pairAddress, qty: S.fromUnits(raw, rec.decimals), usd: row.usd ?? rec.usd, feesUsd: row.feeUsd === undefined ? undefined : fees, taxPct: rec.taxPct, slippagePct: rec.slippagePct, txHash: rec.tx, ts: row.at, reason: rec.reason, positionId: pos?.id, entryUsd: pos?.entryUsd }),
   );
 }
 
-function openPosition(p: Prepared, r: { entry: R.LogEntry; settled?: S.Settled }): R.Position | undefined {
-  if (r.entry.status === 'failed') return undefined;
-  const qty = r.settled?.tokenDelta ?? p.q.amountOut;
-  const tokens = S.fromUnits(qty, p.decimals);
+function openPosition(rec: R.Settling, qty: bigint): R.Position {
+  const tokens = S.fromUnits(qty, rec.decimals);
+  const entryUsd = tokens > 0 ? rec.usd / tokens : 0;
   const pos: R.Position = {
     id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-    chainId: p.chainId,
-    address: p.address,
-    symbol: p.symbol,
-    pairAddress: p.pairAddress,
-    owner: r.entry.wallet,
-    decimals: p.decimals,
+    chainId: rec.chainId,
+    address: rec.address,
+    symbol: rec.symbol,
+    pairAddress: rec.pairAddress,
+    owner: rec.owner,
+    decimals: rec.decimals,
     qtyRaw: qty.toString(),
     soldRaw: '0',
-    entryUsd: tokens > 0 ? p.usd / tokens : p.priceUsd,
-    costUsd: p.usd,
-    openedAt: Date.now(),
-    highUsd: tokens > 0 ? p.usd / tokens : p.priceUsd,
-    highLiqUsd: p.liquidityUsd,
+    entryUsd,
+    costUsd: rec.usd,
+    openedAt: rec.at,
+    highUsd: entryUsd,
+    highLiqUsd: rec.liquidityUsd,
     rules: R.cloneRules(st.defaults),
     done: [],
     status: 'open',
@@ -644,14 +728,9 @@ function buildTrade(body: HTMLElement): () => void {
     busy = 'send';
     draw();
     try {
-      const r = await execute(p, (t) => ((status = t), draw()));
-      if (p.side === 'buy') emitDone(p, r, 'manual', openPosition(p, r));
-      else {
-        const pos = st.positions.find((x) => x.status === 'open' && x.chainId === p.chainId && x.address.toLowerCase() === p.address.toLowerCase() && W.sameAddr(x.owner, r.entry.wallet));
-        emitDone(p, r, 'manual', pos);
-        if (pos && r.entry.status !== 'failed') applySell(pos.id, r.settled?.tokenDelta ?? p.q.amountIn, []);
-      }
-      status = `${r.entry.status === 'confirmed' ? '✓ Confirmed' : r.entry.status === 'failed' ? '✗ Failed on chain' : 'Sent (confirmation not seen yet)'} — see Trade log. ${p.side === 'buy' && r.entry.status !== 'failed' ? 'Exit rules from Auto rules were attached.' : ''}`;
+      const pos = p.side === 'sell' ? st.positions.find((x) => x.status === 'open' && x.chainId === p.chainId && x.address.toLowerCase() === p.address.toLowerCase() && !!p.owner && W.sameAddr(x.owner, p.owner)) : undefined;
+      const r = await execute(p, (t) => ((status = t), draw()), { reason: 'manual', posId: pos?.id, keys: [] });
+      status = `${r.entry.status === 'confirmed' ? '✓ Confirmed' : r.entry.status === 'failed' ? '✗ Failed on chain' : 'Sent (confirmation not seen yet: it is applied once the chain confirms it)'} — see Trade log. ${p.side === 'buy' && r.entry.status === 'confirmed' ? 'Exit rules from Auto rules were attached.' : ''}`;
       prep = undefined;
     } catch (e) {
       status = errText(e);
@@ -798,6 +877,7 @@ async function approve(id: string): Promise<void> {
   const say = (t: string) => ((promptMsg[id] = t), renderPrompt());
   try {
     if (!st.armed) throw new Error('Real trading is off — arm it in Coin → Auto rules first');
+    if (st.settling.some((x) => x.posId === pos.id)) throw new Error('A sell for this position is still waiting for confirmation');
     const wal = await walletFor(pos.chainId);
     if (!W.sameAddr(wal.address, pos.owner)) throw new Error(`Connect the position's wallet ${short(pos.owner)} (connected: ${short(wal.address)})`);
     say('Preparing the exact sell…');
@@ -812,9 +892,9 @@ async function approve(id: string): Promise<void> {
     if (hard.length) throw new Error(hard.join(' · '));
     if (prep.limits.length && !confirm(`${prep.limits.join('\n')}\n\nSell ${prep.symbol} anyway? Expected ≈ ${usd(prep.usd)} (estimate). Your wallet still asks you to sign.`)) throw new Error('Not sent');
     const reason = R.reasonOf(p, pos.rules);
-    const r = await execute(prep, say, reason);
-    emitDone(prep, r, reason, pos);
-    if (r.entry.status !== 'failed') applySell(pos.id, r.settled?.tokenDelta ?? amount, p.keys);
+    const r = await execute(prep, say, { reason, rule: reason, posId: pos.id, keys: p.keys });
+    if (r.entry.status === 'failed') throw new Error('The sell failed on the chain — nothing was sold. You can approve it again.');
+    if (r.entry.status === 'unknown') throw new Error('Sent, not confirmed yet: this prompt closes once the chain confirms it.');
     delete promptMsg[id];
   } catch (e) {
     say(errText(e));
@@ -841,24 +921,33 @@ let ticking = false;
 
 async function tick(): Promise<void> {
   if (ticking) return;
-  const open = st.positions.filter((p) => p.status === 'open');
-  if (!open.length) return void (engineMsg = 'No open positions');
   ticking = true;
   try {
-    const pairs = await dexTokens(open.map((p) => ({ chainId: p.chainId, address: p.address })));
+    if (st.settling.length) await recheckSettling();
+    const open = st.positions.filter((p) => p.status === 'open');
+    if (!open.length) return void (engineMsg = 'No open positions');
+    // Prices no older than one polling step (the shared 60 s cache is too slow for a stop-loss).
+    const pairs = await dexTokens(open.map((p) => ({ chainId: p.chainId, address: p.address })), Math.min(60_000, Math.max(10_000, st.pollSec * 800)));
+    const noPrice: string[] = [];
     const now = Date.now();
     let changed = false;
     for (const pos of open) {
       const mine = pairs.filter((x) => x.chainId === pos.chainId && x.address.toLowerCase() === pos.address.toLowerCase());
       const pr = mine.find((x) => pos.pairAddress && x.pairAddress.toLowerCase() === pos.pairAddress.toLowerCase()) ?? mine.sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0];
-      if (!pr || !(pr.priceUsd > 0)) continue;
-      const snap: R.Snap = { priceUsd: pr.priceUsd, liquidityUsd: pr.liquidityUsd, now };
+      if (!pr || !(pr.priceUsd > 0)) {
+        noPrice.push(pos.symbol);
+        continue;
+      }
+      const snap: R.Snap = { priceUsd: pr.priceUsd, liquidityUsd: liqOf(pr), now };
       lastSnap.set(pos.id, snap);
       if (R.trackHighs(pos, snap)) changed = true;
+      if (st.settling.some((x) => x.posId === pos.id)) continue; // a sell for it is still confirming
       const trig = R.evaluate(pos, snap);
       if (!trig) continue;
       const id = R.pendingId(pos.id, trig.keys);
       if (st.pending.some((x) => x.id === id) || firedMem.has(id)) continue;
+      const auto = hotCanAuto(pos.chainId, pos.owner);
+      if (auto && autoBusy) continue; // another auto-trade is confirming: this exit is tried again on the next check
       firedMem.add(id);
       try {
         sessionStorage.setItem(FIRED, JSON.stringify([...firedMem].slice(-500)));
@@ -866,19 +955,19 @@ async function tick(): Promise<void> {
         /* storage */
       }
       // Unattended + a matching hot key loaded → sign & send the exit now (within limits); else ask for approval.
-      let autoSold = false;
-      if (hotCanAuto(pos.chainId, pos.owner)) autoSold = await autoExit(pos, trig);
+      const autoSold = auto ? await autoExit(pos, trig) : false;
       if (!autoSold && RT() !== 'worker') {
         st.pending.unshift({ ...trig, id, posId: pos.id, at: now, priceUsd: snap.priceUsd, pnlPct: R.pnlPct(pos, snap.priceUsd) });
         changed = true;
       }
       if (st.notify) {
-        const m = R.alertMessage(pos, trig, snap, chainLabel(pos.chainId));
-        notifyOut({ kind: 'strategy', source: 'Coin trade rules', title: m.title, body: m.body, status: autoSold ? 'AUTO-SOLD' : 'APPROVE SELL', symbol: pos.symbol, ts: now, dedupeKey: id });
+        const m = R.alertMessage(pos, trig, snap, chainLabel(pos.chainId), autoSold || undefined);
+        notifyOut({ kind: 'strategy', source: 'Coin trade rules', title: m.title, body: m.body, status: autoSold === 'sold' ? 'AUTO-SOLD' : autoSold === 'sent' ? 'SELL SENT' : 'APPROVE SELL', symbol: pos.symbol, ts: now, dedupeKey: id });
       }
     }
     st.pending = st.pending.filter((x) => st.positions.some((p) => p.id === x.posId && p.status === 'open'));
-    engineMsg = `Checked ${open.length} position${open.length > 1 ? 's' : ''} at ${new Date(now).toLocaleTimeString()}`;
+    const checked = open.length - noPrice.length;
+    engineMsg = `Checked ${checked} position${checked === 1 ? '' : 's'} at ${new Date(now).toLocaleTimeString()}${noPrice.length ? ` · ⚠ no price for ${noPrice.slice(0, 5).join(', ')}: rules not checked` : ''}`;
     if (changed) save();
     else render();
   } catch (e) {
@@ -1351,8 +1440,10 @@ function buildHotWallet(body: HTMLElement): () => void {
   };
   function draw(): void {
     if (root.contains(document.activeElement) && (document.activeElement as HTMLElement).tagName === 'INPUT') return;
-    const evmAddr = st.hotEvmAddress;
-    const solAddr = st.hotSolAddress;
+    // Only a key held in memory counts as loaded: the browser build forgets it on a refresh, the address stays saved.
+    const evmAddr = HW.hotAddress('evm');
+    const solAddr = HW.hotAddress('sol');
+    const gone = (a: string | undefined) => (a ? `<div class="ct-mut">The key of ${esc(short(a))} is not loaded any more (keys are not kept over a refresh here): load it again, or exits only ask for your approval.</div>` : '');
     const on = st.autoSign === 'unattended';
     root.innerHTML = `
       <div class="ct-card ct-arm ${on ? 'armed' : ''}">
@@ -1361,10 +1452,10 @@ function buildHotWallet(body: HTMLElement): () => void {
         <div class="ct-mut">${hasSecretVault() ? '🔒 OS-encrypted vault: the key is stored encrypted on this machine and never leaves it.' : 'No encrypted vault in this browser build: the key is held in memory for this session only, is never written to disk and is never mirrored to the server. Re-load it after a refresh.'}</div>
       </div>
       <div class="ct-card"><div class="ct-h">EVM hot key <small>${esc(EVM_LABELS())}</small></div>
-        ${evmAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(evmAddr)}">${esc(short(evmAddr))}</code> <button class="ct-mini" data-hw-forget="evm">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="evm" class="ct-addr" placeholder="EVM private key (0x + 64 hex) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="evm">Load</button></div>`}
+        ${evmAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(evmAddr)}">${esc(short(evmAddr))}</code> <button class="ct-mini" data-hw-forget="evm">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="evm" class="ct-addr" placeholder="EVM private key (0x + 64 hex) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="evm">Load</button></div>${gone(st.hotEvmAddress)}`}
       </div>
       <div class="ct-card"><div class="ct-h">Solana hot key</div>
-        ${solAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(solAddr)}">${esc(short(solAddr))}</code> <button class="ct-mini" data-hw-forget="sol">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="sol" class="ct-addr" placeholder="Solana secret key (base58 or 64-byte [..] array) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="sol">Load</button></div>`}
+        ${solAddr ? `<div class="ct-row"><span class="ct-ok">● loaded</span> <code title="${esc(solAddr)}">${esc(short(solAddr))}</code> <button class="ct-mini" data-hw-forget="sol">Forget key</button></div>` : `<div class="ct-row"><input type="password" data-hw-k="sol" class="ct-addr" placeholder="Solana secret key (base58 or 64-byte [..] array) — trading-only wallet" autocomplete="off" spellcheck="false"><button class="ct-go" data-hw-load="sol">Load</button></div>${gone(st.hotSolAddress)}`}
       </div>
       <div class="ct-card ${on ? 'ct-arm armed' : 'ct-arm'}">
         <label class="ct-switch" title="Off by default. When on (and a key is loaded and real trading is armed), the engine signs auto-entry buys and rule-triggered exits automatically."><input type="checkbox" data-hw-arm ${on ? 'checked' : ''}><span></span> Unattended auto-sign ${on ? '<b>ON</b>' : '<b>off</b>'}</label>

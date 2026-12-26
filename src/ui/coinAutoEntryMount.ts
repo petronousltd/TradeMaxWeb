@@ -42,6 +42,7 @@ import { pumpScore, type PumpScore } from '../coin/pumpModel';
 import { safetyScore, type SafetyResult } from '../coin/scoring';
 import { scanExplorer } from '../coin/explorers';
 import { sellTest, EVM, type SellReport } from '../coin/sellTest';
+import { isUnattendedActive } from '../coin/hotWallet';
 import { loadState as loadTradeState } from '../coin/tradeRules';
 import { buy as paperBuy, emitCoinTrade, loadWallet, paperTradeDetail } from '../coin/paperWallet';
 import { notifyOut } from '../notify/outbox';
@@ -121,7 +122,7 @@ function stopScan(): void {
 
 async function sweep(): Promise<void> {
   if (scanningNow) return;
-  const chains = effectiveChains(state.config);
+  const chains = effectiveChains(state.config, loadTradeState().limits);
   if (!chains.length) {
     scanStatus = state.config.target === 'real' ? 'No scan chains that are also in your real-trading allowed chains. Add chains in Settings.' : 'Select at least one chain in Settings.';
     rerender();
@@ -203,15 +204,17 @@ function route(cand: Candidate, manual: boolean): boolean {
     const c = canPropose(state, key, now);
     if (!c.ok) return false;
   }
-  const usd = proposalUsd(state.config);
+  const usd = proposalUsd(state.config, loadTradeState().limits);
   const mode = state.config.target;
   let note = '';
+  // Armed unattended mode may sign the scanner's own proposals: do not claim that nothing is sent.
+  const mayAuto = mode === 'real' && !manual && loadTradeState().armed && isUnattendedActive();
   if (mode === 'real') {
     // Hand off to the existing Trade window: it runs checkLimits + guardBuy and the user signs in their own wallet.
     // usd lets the unattended hot-wallet path (coinTradeMount) size the auto-buy; the approve-each path ignores it.
     // auto: only a proposal the scanner made by itself may be auto-signed; a Buy click always opens the ticket.
     document.dispatchEvent(new CustomEvent('trademax:coin-trade', { detail: { chainId: p.chainId, address: p.address, side: 'buy', usd, auto: !manual } }));
-    note = 'real buy ticket opened — approve in your wallet';
+    note = mayAuto ? 'real buy handed to the unattended hot wallet — see Trade log' : 'real buy ticket opened — approve in your wallet';
   } else {
     const w = loadWallet(lsGet(PAPER_KEY));
     const taxPct = cand.sell?.buyTax ?? 0;
@@ -226,8 +229,8 @@ function route(cand: Candidate, manual: boolean): boolean {
   }
   recordProposal(state, { key, chainId: p.chainId, address: p.address, symbol: p.symbol, at: now, mode, usd, earlyScore: cand.earlyScore, reasons: cand.reasons, note });
   const title = `${p.symbol} (${chainOf(p.chainId).label}) — ${mode === 'real' ? 'early-entry buy ticket' : 'paper early entry'}`;
-  const body = [`Verified contract. ${cand.reasons.slice(0, 4).join(' · ')}`, mode === 'real' ? 'Nothing was sent: open Coin → Trade and approve the swap in your wallet.' : `Paper fill ${usd0(usd)} at live price.`, 'Extremely high risk. Not financial advice.'].join('\n');
-  notifyOut({ kind: 'strategy', source: 'Auto early entry', title, body, status: mode === 'real' ? 'APPROVE BUY' : 'PAPER', symbol: p.symbol, ts: now, dedupeKey: `autoentry|${key}|${new Date(now).toISOString().slice(0, 13)}` });
+  const body = [`Verified contract. ${cand.reasons.slice(0, 4).join(' · ')}`, mayAuto ? 'Unattended mode is on: your hot wallet buys this by itself if the safety checks and limits pass. See Coin → Trade log.' : mode === 'real' ? 'Nothing was sent: open Coin → Trade and approve the swap in your wallet.' : `Paper fill ${usd0(usd)} at live price.`, 'Extremely high risk. Not financial advice.'].join('\n');
+  notifyOut({ kind: 'strategy', source: 'Auto early entry', title, body, status: mayAuto ? 'AUTO BUY' : mode === 'real' ? 'APPROVE BUY' : 'PAPER', symbol: p.symbol, ts: now, dedupeKey: `autoentry|${key}|${new Date(now).toISOString().slice(0, 13)}` });
   toast(`${note.startsWith('blocked') ? '⚠' : '🚀'} ${p.symbol}: ${note}`);
   save();
   rerender();
@@ -325,7 +328,7 @@ function buildAuto(body: HTMLElement): () => void {
           <button data-tg="paper" class="${cfg.target === 'paper' ? 'on' : ''}">Paper</button>
           <button data-tg="real" class="${cfg.target === 'real' ? 'on' : ''}">Real</button>
         </span>
-        <span class="ae-mut" title="Proposal size per entry">${usd0(proposalUsd(cfg))}/entry</span>
+        <span class="ae-mut" title="Proposal size per entry">${usd0(proposalUsd(cfg, loadTradeState().limits))}/entry</span>
         <button class="ae-mini" data-act="settings" title="Chains & thresholds">⚙ Settings</button>
         <button class="ae-mini" data-act="scannow" title="Run one scan now" ${scanningNow ? 'disabled' : ''}>↻ Scan now</button>
       </div>

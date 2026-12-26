@@ -108,6 +108,29 @@ export interface LogEntry {
   impactPct?: number;
 }
 
+/** A sent transaction whose outcome is not known yet; applied to positions and the journal once the chain confirms it. */
+export interface Settling {
+  tx: string;
+  at: number;
+  chainId: string;
+  side: 'buy' | 'sell';
+  address: string;
+  symbol: string;
+  pairAddress?: string;
+  decimals: number;
+  owner: string;
+  /** Expected tokens (buy: quoted out, sell: amount in), smallest unit; the receipt's own figure wins. */
+  qtyRaw: string;
+  usd: number;
+  nativeUsd: number;
+  liquidityUsd: number;
+  taxPct?: number;
+  slippagePct?: number;
+  reason: string;
+  posId?: string;
+  keys?: string[];
+}
+
 export interface Limits {
   perTradeUsd: number;
   dailyUsd: number;
@@ -137,6 +160,7 @@ export interface TradeState {
   positions: Position[];
   pending: Pending[];
   log: LogEntry[];
+  settling: Settling[];
   /** The web version's address (desktop: "Open in browser to sign"). */
   webUrl: string;
   notify: boolean;
@@ -150,7 +174,7 @@ export interface TradeState {
 
 export const MAX_LOG = 1000;
 
-export const emptyState = (): TradeState => ({ v: 1, armed: false, limits: { ...DEFAULT_LIMITS, chains: [...DEFAULT_LIMITS.chains] }, defaults: cloneRules(DEFAULT_RULES), positions: [], pending: [], log: [], webUrl: '', notify: true, pollSec: 30, autoSign: 'approve' });
+export const emptyState = (): TradeState => ({ v: 1, armed: false, limits: { ...DEFAULT_LIMITS, chains: [...DEFAULT_LIMITS.chains] }, defaults: cloneRules(DEFAULT_RULES), positions: [], pending: [], log: [], settling: [], webUrl: '', notify: true, pollSec: 30, autoSign: 'approve' });
 
 export const cloneRules = (r: RuleSet): RuleSet => JSON.parse(JSON.stringify(r)) as RuleSet;
 
@@ -182,6 +206,7 @@ export function loadState(kv: KV | undefined = localKV()): TradeState {
       positions: Array.isArray(s.positions) ? s.positions.filter((p) => p && typeof p.id === 'string') : [],
       pending: Array.isArray(s.pending) ? s.pending : [],
       log: Array.isArray(s.log) ? s.log.slice(0, MAX_LOG) : [],
+      settling: Array.isArray(s.settling) ? s.settling.filter((x) => x && typeof x.tx === 'string') : [],
       // Off by default: an unknown / tampered value can never silently enable unattended signing.
       autoSign: s.autoSign === 'unattended' ? 'unattended' : 'approve',
       hotEvmAddress: typeof s.hotEvmAddress === 'string' ? s.hotEvmAddress : undefined,
@@ -225,6 +250,7 @@ export function validateRules(r: RuleSet): string[] {
 
 export interface Snap {
   priceUsd: number;
+  /** NaN = the source gave none: the rug guard waits for a real figure. */
   liquidityUsd: number;
   now: number;
 }
@@ -338,9 +364,10 @@ export function checkLimits(t: TradeCheck, s: Pick<TradeState, 'armed' | 'limits
   if (t.taxPct !== undefined && t.taxPct > L.maxTaxPct) out.push(`${t.side === 'buy' ? 'Buy' : 'Sell'} tax ${t.taxPct} % is above your max ${L.maxTaxPct} %`);
   if (t.side === 'buy') {
     if (!(t.usd > 0)) out.push('Amount unknown');
-    if (t.usd > L.perTradeUsd) out.push(`$${t.usd.toFixed(2)} is above your per-trade max $${L.perTradeUsd}`);
+    // Half a cent of slack: the USD amount went through the native price and back.
+    if (t.usd > L.perTradeUsd + 0.005) out.push(`$${t.usd.toFixed(2)} is above your per-trade max $${L.perTradeUsd}`);
     const used = spent24h(s.log, now);
-    if (used + t.usd > L.dailyUsd) out.push(`Daily max $${L.dailyUsd}: $${used.toFixed(2)} used in the last 24 h`);
+    if (used + t.usd > L.dailyUsd + 0.005) out.push(`Daily max $${L.dailyUsd}: $${used.toFixed(2)} used in the last 24 h`);
   }
   return out;
 }
@@ -387,7 +414,11 @@ export interface AutoExecDecision {
  */
 export function mayAutoExecute(t: TradeCheck, s: Pick<TradeState, 'armed' | 'limits' | 'log'>, guard?: GuardInput, now = Date.now()): AutoExecDecision {
   const reasons = checkLimits(t, s, now);
-  if (t.side === 'buy') reasons.push(...(guard ? guardBuy(guard) : ['Safety guard not available — refusing to auto-buy']));
+  if (t.side === 'buy') {
+    reasons.push(...(guard ? guardBuy(guard) : ['Safety guard not available — refusing to auto-buy']));
+    // A person may judge an "unknown" scan; unattended, no answer from the safety providers is not a pass.
+    if (guard?.verdict === 'unknown') reasons.push('Deep scan: no safety data (providers did not answer)');
+  }
   return { ok: reasons.length === 0, reasons };
 }
 
@@ -402,16 +433,16 @@ export function fmtUsdPx(v: number): string {
 }
 
 /** The notification for a triggered rule (Telegram / WhatsApp / email via the app's outbox). */
-export function alertMessage(p: Position, t: Trigger, s: Snap, chainLabel: string): { title: string; body: string } {
+export function alertMessage(p: Position, t: Trigger, s: Snap, chainLabel: string, auto?: 'sold' | 'sent'): { title: string; body: string } {
   const pl = pnlPct(p, s.priceUsd);
   const valueNow = p.costUsd * multOf(p, s.priceUsd) * (remainingPct(p) / 100);
   return {
-    title: `${p.symbol} (${chainLabel}): ${t.kind === 'tp' ? 'take-profit' : t.kind === 'sl' ? 'stop-loss' : t.kind === 'trail' ? 'trailing stop' : t.kind === 'time' ? 'time stop' : 'RUG GUARD'} — approval needed`,
+    title: `${p.symbol} (${chainLabel}): ${t.kind === 'tp' ? 'take-profit' : t.kind === 'sl' ? 'stop-loss' : t.kind === 'trail' ? 'trailing stop' : t.kind === 'time' ? 'time stop' : 'RUG GUARD'} — ${auto === 'sold' ? 'sold automatically' : auto === 'sent' ? 'sell sent' : 'approval needed'}`,
     body: [
       t.reason,
       `Price ${fmtUsdPx(s.priceUsd)} · entry ${fmtUsdPx(p.entryUsd)} · P/L ${pl >= 0 ? '+' : ''}${pl.toFixed(1)} % · held ≈ $${valueNow.toFixed(2)} (estimate)`,
-      `Prepared sell: ${t.sellPct.toFixed(t.sellPct % 1 ? 1 : 0)} % of the original position.`,
-      'Nothing was sold: open TradeMax (Coin → Trade → Auto rules) and approve the sell in your wallet.',
+      `${auto === 'sold' ? 'Sold' : auto === 'sent' ? 'Sell sent' : 'Prepared sell'}: ${t.sellPct.toFixed(t.sellPct % 1 ? 1 : 0)} % of the original position.`,
+      auto === 'sold' ? 'Signed by your hot wallet and confirmed on the chain. See Coin → Trade log.' : auto === 'sent' ? 'Signed by your hot wallet; the chain has not confirmed it yet. See Coin → Trade log.' : 'Nothing was sold: open TradeMax (Coin → Trade → Auto rules) and approve the sell in your wallet.',
       `Token ${p.address}`,
     ].join('\n'),
   };

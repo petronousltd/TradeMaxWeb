@@ -493,7 +493,9 @@ export function openPnl(t: RoundTrip, price: number | undefined): { mark?: numbe
     return { mark: Number.isFinite(price as number) ? price : undefined, valueUsd: 0, unrealizedUsd: 0, totalUsd: t.pnlUsd, totalPct: t.pnlPct };
   }
   const valueUsd = price * t.qtyOpen;
-  const unrealizedUsd = (price - t.avgEntry) * t.qtyOpen;
+  // Realized P/L is FIFO, so what is still held carries the cost the sold lots did not use (not the average entry).
+  const openCost = Number.isFinite(t.soldCost) ? t.cost - t.soldCost : t.avgEntry * t.qtyOpen;
+  const unrealizedUsd = valueUsd - openCost;
   const totalUsd = t.pnlUsd + unrealizedUsd;
   const totalPct = t.cost > 0 ? (totalUsd / t.cost) * 100 : 0;
   return { mark: price, valueUsd, unrealizedUsd, totalUsd, totalPct };

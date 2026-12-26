@@ -172,7 +172,7 @@ export const takeDexTokensDropped = () => {
   dexTokensDropped = 0;
   return n;
 };
-export async function dexTokens(refs: ReadonlyArray<{ chainId: string; address: string }>): Promise<TokenPair[]> {
+export async function dexTokens(refs: ReadonlyArray<{ chainId: string; address: string }>, ttl = MIN): Promise<TokenPair[]> {
   const byChain = new Map<string, string[]>();
   for (const r of refs) {
     const l = byChain.get(r.chainId) ?? [];
@@ -184,10 +184,10 @@ export async function dexTokens(refs: ReadonlyArray<{ chainId: string; address: 
     for (let i = 0; i < addrs.length; i += 30) {
       const chunk = addrs.slice(i, i + 30);
       jobs.push(
-        getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(',')}`, MIN)
+        getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(',')}`, ttl)
           .then(parseDexPairs)
           // One retry after a pause: a rate-limited chunk used to drop 30 coins silently.
-          .catch(() => new Promise<void>((r) => setTimeout(r, 1500)).then(() => getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(",")}`, MIN).then(parseDexPairs)))
+          .catch(() => new Promise<void>((r) => setTimeout(r, 1500)).then(() => getJson(`${DS}/tokens/v1/${encodeURIComponent(c)}/${chunk.map(encodeURIComponent).join(",")}`, ttl).then(parseDexPairs)))
           .catch(() => {
             dexTokensDropped += chunk.length;
             return [] as TokenPair[];

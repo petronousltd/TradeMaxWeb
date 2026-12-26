@@ -63,12 +63,17 @@ export function mountPerpsTrade(host: HTMLElement, statusOf: (coin: string) => s
 
   const loadAccount = async () => {
     if (!user) return;
-    [acct, orders] = await Promise.all([account(S.net, user), openOrders(S.net, user)]);
+    const [net, u] = [S.net, user];
+    const r = await Promise.all([account(net, u), openOrders(net, u)]);
+    if (net === S.net && u === user) [acct, orders] = r; // a late answer for the other network is dropped
   };
   const refresh = async () => {
     if (busy || !alive) return;
     try {
-      [meta, mid] = await Promise.all([assets(S.net), mids(S.net)]);
+      const net = S.net;
+      const r = await Promise.all([assets(net), mids(net)]);
+      if (net !== S.net) return;
+      [meta, mid] = r;
       await loadAccount();
     } catch (e) {
       msg = `⚠ ${e instanceof Error ? e.message : String(e)}`;
@@ -106,11 +111,35 @@ export function mountPerpsTrade(host: HTMLElement, statusOf: (coin: string) => s
       await fn();
       await loadAccount().catch(() => undefined);
     } catch (e) {
+      // Show what is really open now, whatever went wrong half-way.
+      await loadAccount().catch(() => undefined);
       busy = false;
+      if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) return say('⚠ No answer from Hyperliquid: the order may or may not have gone through. Check positions and orders here before sending again.');
       return fail(e);
     }
     busy = false;
     paint();
+  };
+
+  /** Sends one action per item; one failure never stops the rest. Throws at the end naming what failed. */
+  const each = async <T extends { coin: string }>(items: T[], kind: 'close' | 'cancel', label: (x: T) => string, make: (x: T, m: AssetMeta) => Parameters<typeof sendL1>[2]) => {
+    const ag = agent();
+    const net = S.net;
+    if (!ag) throw new Error('No trade key');
+    const bad: string[] = [];
+    for (const x of items) {
+      try {
+        const m = meta.get(x.coin);
+        if (!m) throw new Error('market data not loaded');
+        await sendL1(net, ag, make(x, m));
+        audit({ net, kind, text: label(x), ok: true });
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        audit({ net, kind, text: `${label(x)} → ${why}`, ok: false });
+        bad.push(`${x.coin}: ${why}`);
+      }
+    }
+    if (bad.length) throw new Error(`${items.length - bad.length} of ${items.length} done. Failed: ${bad.join(' · ')}`);
   };
 
   const paint = () => {
@@ -208,23 +237,15 @@ export function mountPerpsTrade(host: HTMLElement, statusOf: (coin: string) => s
       const ps = acct.positions.filter((p) => a === 'closeall' || p.coin === b.dataset.c);
       if (!ps.length || !confirm(`Close ${ps.map((p) => p.coin).join(', ')} at market?`)) return;
       void act('Closing', async () => {
-        for (const p of ps) {
-          const m = meta.get(p.coin);
-          if (!m) continue;
-          await sendL1(S.net, ag, closeAction(p, m, mid[p.coin]));
-          audit({ net: S.net, kind: 'close', text: `${p.coin} ${p.szi}`, ok: true });
-        }
-        msg = 'Closed.';
+        await each(ps, 'close', (p) => `${p.coin} ${p.szi}`, (p, m) => closeAction(p, m, mid[p.coin]));
+        await loadAccount().catch(() => undefined);
+        const left = acct?.positions.filter((p) => ps.some((x) => x.coin === p.coin)).map((p) => p.coin) ?? [];
+        msg = left.length ? `Close sent, still open: ${left.join(', ')} (not or only partly filled). Close again.` : 'Closed.';
       });
     } else if ((a === 'cancel' || a === 'cancelall') && ag) {
       const os = orders.filter((o) => a === 'cancelall' || o.oid === Number(b.dataset.o));
       void act('Cancelling', async () => {
-        for (const o of os) {
-          const m = meta.get(o.coin);
-          if (!m) continue;
-          await sendL1(S.net, ag, cancelAction(m.index, o.oid));
-          audit({ net: S.net, kind: 'cancel', text: `${o.coin} #${o.oid}`, ok: true });
-        }
+        await each(os, 'cancel', (o) => `${o.coin} #${o.oid}`, (o, m) => cancelAction(m.index, o.oid));
         msg = 'Cancelled.';
       });
     } else if (a === 'withdraw' && wallet && acct) {
@@ -246,6 +267,8 @@ export function mountPerpsTrade(host: HTMLElement, statusOf: (coin: string) => s
       saveSettings(S);
       acct = undefined;
       orders = [];
+      meta = new Map();
+      mid = {};
       msg = '';
       void refresh();
     } else if (a === 'arm') {

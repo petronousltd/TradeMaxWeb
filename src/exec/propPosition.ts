@@ -81,7 +81,10 @@ export interface PropLotSpec {
 
 export function propLotSpec(symbol: string, price: number): PropLotSpec {
   const metal = calcMetalOz(symbol);
-  if (metal) return { usdPerPoint: metal, units: metal, quoteRate: 1, unitName: 'oz', step: 0.01, minLot: 0.01, what: `${metal.toLocaleString('en-US')} oz per lot`, crossWarn: false, lotted: true };
+  if (metal) {
+    const q = calcQuoteRate(symbol, price);
+    return { usdPerPoint: metal * (q > 0 ? q : 1), units: metal, quoteRate: q > 0 ? q : 1, unitName: 'oz', step: 0.01, minLot: 0.01, what: `${metal.toLocaleString('en-US')} oz per lot`, crossWarn: !(q > 0), lotted: true };
+  }
   if (calcFxPair(symbol) || symbol.toUpperCase().startsWith('FRX')) {
     const q = calcQuoteRate(symbol, price);
     return { usdPerPoint: 100_000 * (q > 0 ? q : 1), units: 100_000, quoteRate: q > 0 ? q : 1, unitName: 'units', step: 0.01, minLot: 0.01, what: '100 000 units per lot', crossWarn: !(q > 0), lotted: true };

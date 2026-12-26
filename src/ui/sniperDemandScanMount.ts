@@ -98,6 +98,8 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
   const kindNow = () => app.feed?.feedKind ?? (document.getElementById('feed') as HTMLSelectElement | null)?.value ?? 'deriv';
   const toBars = (bs: readonly FootprintBar[]): AlcBar[] => bs.map((b) => ({ t: b.start, o: b.open, h: b.high, l: b.low, c: b.close }));
   const reset = (why: string) => {
+    running?.abort();
+    running = undefined;
     rows = [];
     seen = new Map();
     progress = why;
@@ -180,6 +182,12 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
     render();
     try {
       const uni = await marketUniverse({ feeds: kinds, max: S.max, source: S.source, list: S.list });
+      if (ac.signal.aborted) {
+        if (running === ac) running = undefined;
+        if (!running && /^(Loading|Refreshing)/.test(progress)) progress = 'Stopped.';
+        render();
+        return;
+      }
       failedFeeds = uni.failed;
       rows = uni.markets.map(({ kind, info }) => (auto ? (prevRows.get(marketKey(kind, info.symbol)) ?? { kind, info }) : { kind, info }));
       const params = sniperSettings();
@@ -207,6 +215,7 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
             if (ac.signal.aborted) return;
             r.err = String((e as Error)?.message ?? e).slice(0, 60);
           }
+          if (ac.signal.aborted) return;
           rows[idx] = r;
           done++;
           progressAt = Date.now();
@@ -234,6 +243,8 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
           }
         lastScan = Date.now();
       }
+      // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+      if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
       const failed = rows.filter((r) => r.err).length;
       progress = ac.signal.aborted ? `Stopped ${done}/${rows.length}` : `${rows.length} assets${kinds.length > 1 ? ` on ${kinds.length} feeds` : ''}${failedFeeds.length ? ` (no symbol list: ${failedFeeds.map((f) => feedName(f.kind)).join(', ')})` : ''} · ${tfLabel(tf)}${failed ? ` · ${failed} without data` : ''}${S.auto ? ` · ${autoText(S.auto)}` : ''}`;
     } catch (e) {
@@ -300,6 +311,8 @@ export function mountSniperDemandScan(ctx: { app: OrderflowApp }): void {
       } else if (act === 'feed') {
         const c = t as HTMLInputElement;
         S.feeds = toggleFeed(S.feeds, c.value, c.checked);
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Feeds changed — press Scan (or wait for Auto refresh).';
         lastScan = 0;

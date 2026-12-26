@@ -30,7 +30,7 @@ describe('BS Trading — supply & demand (Kenneth Lee / Seiden)', () => {
     expect(z.failed).toBe(false);
   });
 
-  it('scores the first return (10 max) and places the limit order; T1 = 3 R without an opposing zone', () => {
+  it('scores the first return (10 max) and places the limit order; T1 = the opposing zone known by then', () => {
     const bars = demandSetup();
     const r = runBsTrading(bars, { htfMult: 0 });
     const z = r.zones.find((x) => x.side === 1 && x.type === 'DBR')!;
@@ -41,9 +41,15 @@ describe('BS Trading — supply & demand (Kenneth Lee / Seiden)', () => {
     expect(tr).toMatchObject({ side: 1, mode: 'limit' });
     expect(tr.entry).toBeCloseTo(100.1, 9);
     expect(tr.stop).toBeLessThan(z.distal);
-    expect(tr.t1 - tr.entry).toBeCloseTo(3 * (tr.entry - tr.stop), 9);
+    // The supply at the top of the trip (already left behind when price came back) is the target.
+    const supply = r.zones.find((x) => x.side === -1 && x.known < tr.i && x.proximal > tr.entry)!;
+    expect(tr.t1).toBeCloseTo(supply.proximal, 9);
     expect(tr.outcome?.how).toBe('t1');
-    expect(tr.outcome!.r).toBeCloseTo(3, 9);
+    expect(tr.outcome!.r).toBeCloseTo((tr.t1 - tr.entry) / (tr.entry - tr.stop), 9);
+    // What the trade shows at its entry is what it shows later.
+    const then = runBsTrading(bars.slice(0, tr.i + 1), { htfMult: 0 }).trades.find((x) => x.i === tr.i)!;
+    expect(then.t1).toBeCloseTo(tr.t1, 9);
+    expect(then.score).toBe(tr.score);
   });
 
   it('a close through the distal line kills the zone', () => {

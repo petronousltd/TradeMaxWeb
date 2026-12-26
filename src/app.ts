@@ -238,6 +238,7 @@ export class OrderflowApp {
     const row = cfg.rowSize > 0 && Number.isFinite(cfg.rowSize) ? cfg.rowSize : feed.rowSizeHint;
     if (!(row > 0) || !Number.isFinite(row)) throw new Error(`Invalid row size for ${feed.symbol} — enter a positive row size.`);
     this.disconnect();
+    this.flowSignals.length = 0; // icebergs and stop runs of the previous market
     this.cfg = cfg;
     this.feed = feed;
     this.grid = new PriceGrid(row);

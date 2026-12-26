@@ -158,6 +158,7 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
           if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) break;
           r.err = String((e as Error)?.message ?? e).slice(0, 60);
         }
+        if (ac.signal.aborted) return;
         rows[idx] = r;
         done++;
         progressAt = Date.now();
@@ -168,6 +169,8 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
     progress = `Scanning 0 / ${rows.length}…`;
     render();
     await Promise.all([worker(), worker(), worker()]);
+    // Stopped by a newer pass or a settings change: the text and the rows are theirs now.
+    if (ac.signal.aborted && running !== ac && (running || !rows.length)) return;
     if (running === ac) running = undefined;
     lastScan = Date.now();
     progress = ac.signal.aborted ? 'Stopped.' : `Scanned ${rows.length} markets at ${new Date(lastScan).toLocaleTimeString()}.`;
@@ -252,6 +255,8 @@ export function mountSpikeSniperScan(ctx: { app: OrderflowApp }): void {
       if (!(Number.isFinite(v) && v >= 0)) return;
       S[act] = v;
       if (act === 'tf') {
+        running?.abort();
+        running = undefined;
         rows = [];
         progress = 'Timeframe changed — press Scan.';
       }

@@ -329,7 +329,8 @@ export function eiSimulate(bars: readonly EiBar[], s: EiSignal, target: number, 
   else {
     for (let q = s.i + 1; q < n && q <= s.i + p.entryBars; q++) {
       const b = bars[q];
-      if (b.l <= s.entry && b.h >= s.entry) {
+      // A candle that opens through the limit fills it too (booked at the limit).
+      if (d === 1 ? b.l <= s.entry : b.h >= s.entry) {
         iFill = q;
         break;
       }

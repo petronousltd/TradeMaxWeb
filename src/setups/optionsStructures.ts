@@ -136,7 +136,9 @@ export function analyzeLegs(legs: Leg[], S: number, iv: number, opts: { now?: nu
   const b = curve[curve.length - 1];
   const slope = (b.atExpiry - a.atExpiry) / (b.price - a.price);
   if (slope > 1e-6) maxP = Infinity;
-  if (slope < -1e-6) minP = -Infinity;
+  // Only a net short upside loses without limit (calls and the underlying count in the same units here).
+  const upside = legs.reduce((s, l) => s + (l.kind === 'put' ? 0 : l.qty), 0);
+  if (slope < -1e-6 && upside < -1e-9) minP = -Infinity;
 
   const bes: number[] = [];
   for (let k = 1; k < curve.length; k++) {

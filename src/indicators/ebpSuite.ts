@@ -451,6 +451,9 @@ function simulate(
       const px = ser[i - 1].c;
       return { status: 'timeout', tFill, tExit: ser[i - 1].t, exit: px, r: rOf(px), tArm };
     }
+    // Opened beyond the stop / target (gap): out at the open; a target never pays more than its price here.
+    if (filled && (b.o - stop) * dir <= 0) return { status: rOf(b.o) > 0 ? 'win' : 'loss', tFill, tExit: b.t, exit: b.o, r: rOf(b.o), tArm };
+    if (filled && (b.o - target) * dir >= 0) return { status: 'win', tFill, tExit: b.t, exit: target, r: rOf(target), tArm };
     const path = b.c >= b.o ? [b.o, b.l, b.h, b.c] : [b.o, b.h, b.l, b.c];
     for (let s = 0; s < 3; s++) {
       const a = path[s];
@@ -681,7 +684,9 @@ export function runEbpSuite(inp: EbpInput, pIn: Partial<EbpParams> = {}): EbpRes
           const eq = recent.some((w) => w !== v && Math.abs(w.p - v.p) <= tol);
           cands.push([v.p, eq ? (dir === 1 ? 'EQL' : 'EQH') : dir === 1 ? 'Swing low' : 'Swing high']);
         }
-        const pd = dayHL.get(dayKey(x.t) - 1);
+        // The previous day that traded (Monday: Friday, or Sunday evening's session).
+        let pd: { h: number; l: number } | undefined;
+        for (let k = 1; k <= 7 && !pd; k++) pd = dayHL.get(dayKey(x.t) - k);
         if (pd) cands.push([dir === 1 ? pd.l : pd.h, dir === 1 ? 'PDL' : 'PDH']);
         for (const [lv, lab] of cands) {
           const sweptIt = dir === 1 ? x.l < lv && x.c > lv : x.h > lv && x.c < lv;

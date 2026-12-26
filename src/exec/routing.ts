@@ -314,6 +314,9 @@ export class LiveTrading {
     broker.onSourceFill((f, source) => this.onBrokerFill(f, source ?? 'external'));
     broker.onReject((oid, reason) => this.alert('warn', `LIVE order ${oid} rejected by the bridge: ${reason}`));
     if (prev) broker.adoptFrom(prev);
+    // What the broker itself reported last wins: a position open before arming, or one closed while disconnected.
+    const reported = p.link.positions.get(`${p.account}|${p.symbol}`);
+    if (reported) broker.onExec(reported);
     this.broker = broker;
     this.offExec = p.link.onExec((ev) => {
       if (id === this.armId) this.onExec(ev);

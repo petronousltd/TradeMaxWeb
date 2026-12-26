@@ -169,7 +169,8 @@ export function signEip1559(t: Eip1559Tx, priv: Uint8Array | string): SignedTx {
   const s = sig.slice(33, 65);
   const signed = concatBytes(
     new Uint8Array([0x02]),
-    rlpEncode([...txFields(t), bigintToBytes(BigInt(yParity)), r, s]),
+    // RLP integers carry no leading zero bytes (about 1 signature in 128 has one in r or s): nodes refuse the padded form.
+    rlpEncode([...txFields(t), bigintToBytes(BigInt(yParity)), bigintToBytes(bytesToBigint(r)), bigintToBytes(bytesToBigint(s))]),
   );
   return { raw: `0x${bytesToHex(signed)}`, hash: `0x${bytesToHex(keccak_256(signed))}`, from: evmAddressFromPrivateKey(pk) };
 }
@@ -193,8 +194,10 @@ export async function buildEip1559(o: { rpc: EvmRpc; chainId: number; from: stri
   try {
     const est = toBig(await o.rpc('eth_estimateGas', [{ from: o.from, to: o.to, value: `0x${o.value.toString(16)}`, data: o.data || '0x' }]));
     gasLimit = (est * 125n) / 100n;
-  } catch {
-    gasLimit = 300_000n; // conservative fallback for a router swap
+  } catch (e) {
+    // The node already knows this call fails: sending it would only burn the fee.
+    if (/revert|insufficient (funds|balance)|exceeds balance/i.test(e instanceof Error ? e.message : String(e))) throw e;
+    gasLimit = 300_000n; // no answer: conservative fallback for a router swap
   }
   let maxPriorityFeePerGas: bigint;
   let baseFee: bigint;
@@ -291,6 +294,12 @@ export function signSolTransaction(txBytes: Uint8Array, secret: SolSecret): Uint
   const out = txBytes.slice();
   out.set(signature, sigStart + signerIndex * 64);
   return out;
+}
+
+/** The transaction id (first signature, base58) of a signed Solana transaction. */
+export function solSignatureOf(signed: Uint8Array): string {
+  const at = decodeShortvec(signed, 0).size;
+  return b58encode(signed.slice(at, at + 64));
 }
 
 // ── In-memory signer registry (memory only; never serialized or logged) ─────────

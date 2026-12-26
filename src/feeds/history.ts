@@ -353,7 +353,7 @@ function sourceFor(feed: MarketFeed): Source | undefined {
     };
   }
   if (feed instanceof BitgetFeed) {
-    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [4 * H]: '4H', [6 * H]: '6H', [12 * H]: '12H', [D]: '1D', [TF_WEEK]: '1Wutc', [TF_MONTH]: '1Mutc' };
+    const map: Record<number, string> = { [M]: '1m', [3 * M]: '3m', [5 * M]: '5m', [15 * M]: '15m', [30 * M]: '30m', [H]: '1H', [4 * H]: '4H', [6 * H]: '6Hutc', [12 * H]: '12Hutc', [D]: '1Dutc', [TF_WEEK]: '1Wutc', [TF_MONTH]: '1Mutc' };
     return {
       intervals: Object.keys(map).map(Number),
       max: 1000,

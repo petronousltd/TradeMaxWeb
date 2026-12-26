@@ -36,13 +36,14 @@ export class QuoteSocket {
   set(sym: string): void {
     if (sym === this.sym && this.ws) return;
     this.sym = sym;
+    clearTimeout(this.timer);
     const old = this.ws;
     this.ws = undefined;
     old?.close();
     if (sym) this.open();
   }
   private open(): void {
-    if (this.closed || !this.sym || typeof WebSocket === 'undefined') return;
+    if (this.closed || this.ws || !this.sym || typeof WebSocket === 'undefined') return;
     let ws: WebSocket;
     try {
       ws = new WebSocket(this.url());
@@ -58,6 +59,7 @@ export class QuoteSocket {
       ws.send(this.sub(sym));
     };
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return; // the previous symbol's socket, still closing
       let m: unknown;
       try {
         m = JSON.parse(String(e.data));
@@ -84,7 +86,9 @@ export class QuoteSocket {
   close(): void {
     this.closed = true;
     clearTimeout(this.timer);
-    this.ws?.close();
+    const old = this.ws;
+    this.ws = undefined;
+    old?.close();
   }
 }
 

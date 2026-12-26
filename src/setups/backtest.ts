@@ -12,6 +12,7 @@
 import { MarketFeed } from '../feeds/feed';
 import { fetchHistoryBars } from '../feeds/history';
 import { createFeed } from '../feeds/registry';
+import { barAfter } from '../core/timeframes';
 import { FootprintBar, PriceGrid } from '../core/types';
 import { fpToSBar, resampleBars } from './engine';
 import { DEFAULT_EXIT, equityR, ExitModel, OHLC, openTrade, rStats, RStats, SimTrade, stepTrade, closeTrade } from './sim';
@@ -492,7 +493,7 @@ export async function loadHistory(venue: string, symbol: string, tfMs: number, c
   const tick = feed.rowSizeHint;
   const fp = await fetchHistoryBars(feed, tfMs, new PriceGrid(tick), count, signal);
   if (!fp.length) throw new Error(`no ${Math.round(tfMs / 60000)}m history for ${feed.name}`);
-  const closedFp = fp.filter((b) => b.start + tfMs <= now);
+  const closedFp = fp.filter((b) => barAfter(b.start, tfMs) <= now);
   const bars = closedFp.map(fpToSBar);
   return { bars, tick, feed, fp: closedFp };
 }

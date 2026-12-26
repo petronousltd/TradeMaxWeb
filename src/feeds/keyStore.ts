@@ -12,7 +12,8 @@ interface Vault {
   secretSet(name: string, value: string): Promise<{ ok: boolean; stored?: string }>;
 }
 const vault = (): Vault | undefined => {
-  const d = (globalThis as { trademaxDesktop?: Partial<Vault> }).trademaxDesktop;
+  // electron/preload.cjs exposes the vault under `bridges` (absent in the web build, whose server never holds these).
+  const d = (globalThis as { trademaxDesktop?: { bridges?: Partial<Vault> } }).trademaxDesktop?.bridges;
   return d && typeof d.secretGet === 'function' && typeof d.secretSet === 'function' ? (d as Vault) : undefined;
 };
 const lsKey = (n: FeedKeyName) => `trademax.${n}`;

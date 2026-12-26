@@ -410,6 +410,8 @@ export interface PropTrade {
   day: string;
   pnl: number;
   contracts: number;
+  /** Added from a paper fill: tracked here, never counted against the live account's rules. */
+  paper?: boolean;
 }
 
 export interface PropStatus {
@@ -453,24 +455,24 @@ export class PropTracker {
     this.openPnl = 0;
     if (this.rules.trailingMode === 'intraday') this.peakIntraday = Math.max(this.peakIntraday, this.balance(), before);
     if (!this.failedReason && breaches.length) this.failedReason = breaches[0];
-    return this.latch(this.status());
+    return this.latch(this.status(t.day), t.day);
   }
 
   /** A trailing-drawdown breach fails the account for good: a later recovery above the threshold does not undo it. */
-  private latch(st: PropStatus): PropStatus {
+  private latch(st: PropStatus, today?: string): PropStatus {
     if (this.failedReason) return st;
     const hit = st.breaches.find((b) => b.startsWith('trailing drawdown'));
     if (!hit) return st;
     this.failedReason = hit;
-    return this.status();
+    return this.status(today);
   }
 
-  /** Open (unrealised) P&L; intraday trailing uses the highest equity incl. open profit. */
-  setOpenPnl(pnl: number): PropStatus {
+  /** Open (unrealised) P&L on trading day `today`; intraday trailing uses the highest equity incl. open profit. */
+  setOpenPnl(pnl: number, today?: string): PropStatus {
     this.openPnl = pnl;
     const bal = this.balance();
     if (this.rules.trailingMode === 'intraday') this.peakIntraday = Math.max(this.peakIntraday, bal + pnl);
-    return this.latch(this.status());
+    return this.latch(this.status(today), today);
   }
 
   reset(rules = this.rules): void {
@@ -485,7 +487,8 @@ export class PropTracker {
     return this.rules.startBalance + this.trades.reduce((a, t) => a + t.pnl, 0);
   }
 
-  status(): PropStatus {
+  /** `today` = the current trading day (default: the last day with a trade): its P&L is "today", and an end-of-day trail does not count it yet. */
+  status(today?: string): PropStatus {
     const r = this.rules;
     const days = new Map<string, number>();
     for (const t of this.trades) days.set(t.day, (days.get(t.day) ?? 0) + t.pnl);
@@ -503,7 +506,10 @@ export class PropTracker {
     } else {
       peak = r.startBalance;
       let b = r.startBalance;
-      for (const d of dayList) peak = Math.max(peak, (b += d.pnl));
+      for (const d of dayList) {
+        b += d.pnl;
+        if (d.day !== today) peak = Math.max(peak, b);
+      }
     }
     const lockAt = r.startBalance + r.trailLockOffset;
     let threshold = r.trailingDrawdown > 0 ? peak - r.trailingDrawdown : -Infinity;
@@ -513,8 +519,7 @@ export class PropTracker {
       threshold = lockAt;
       locked = true;
     }
-    const last = dayList[dayList.length - 1];
-    const todayPnl = (last?.pnl ?? 0) + this.openPnl;
+    const todayPnl = ((today === undefined ? dayList[dayList.length - 1]?.pnl : days.get(today)) ?? 0) + this.openPnl;
     const totalProfit = balance - r.startBalance;
     const bestDay = dayList.reduce((m, d) => Math.max(m, d.pnl), 0);
     const share = totalProfit > 0 ? (bestDay / totalProfit) * 100 : 0;

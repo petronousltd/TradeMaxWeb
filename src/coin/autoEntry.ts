@@ -361,7 +361,7 @@ export function saveState(s: AutoState, kv: KV | undefined = localKV()): void {
 
 /** Proposals routed in the rolling 24 h window. */
 export function dayCount(s: Pick<AutoState, 'proposals'>, now = Date.now()): number {
-  return s.proposals.filter((p) => p.note !== 'blocked' && now - p.at < 86_400_000).length;
+  return s.proposals.filter((p) => !p.note.startsWith('blocked') && now - p.at < 86_400_000).length;
 }
 
 /** May this token be proposed now? (verified+passing is assumed; this is the cooldown + daily cap check). */

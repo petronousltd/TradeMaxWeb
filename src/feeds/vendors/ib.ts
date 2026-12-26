@@ -586,6 +586,12 @@ export class IbFeed extends VendorFeed {
     if (m.code === 326) return this.fail(gen, `${msg} — another program uses this client id; change it in Tools → Connections`);
     if (m.reqId === REQ.CONTRACT) return this.fatal(gen, `${msg} (contract lookup for ${this.symbol})`);
     if (m.reqId === REQ.DEPTH) {
+      if (m.code === 317) {
+        // Depth was reset by IB: the old levels are void, new ones follow.
+        this.bids = [];
+        this.asks = [];
+        return;
+      }
       this.depthOn = false; // no depth subscription / limit reached: top of book from BidAsk instead
       return;
     }
@@ -600,7 +606,9 @@ export class IbFeed extends VendorFeed {
     if ((m.reqId === REQ.LAST || m.reqId === REQ.BIDASK) && ibIsPermission(m.code))
       return this.fatal(gen, `${msg} — your IB account needs a real-time CME market data subscription for ${this.symbol} (Account Management → Market Data Subscriptions).`);
     if (m.code === 1100) this.emitStatus('reconnecting', `${msg} (TWS lost its connection to IB; waiting for it to restore)`);
-    else if (m.code === 1101 || m.code === 1102) this.emitStatus('live', `${this.name} · ${this.symbol} (${m.text})`);
+    // 1101 = connection back but every data subscription lost: start again. 1102 = back with the data kept.
+    else if (m.code === 1101) this.fail(gen, msg);
+    else if (m.code === 1102) this.emitStatus('live', `${this.name} · ${this.symbol} (${m.text})`);
   }
 
   // ── history: 2 days of 1-min bars + recent ticks (TRADES + BID_ASK, paged backwards) ──

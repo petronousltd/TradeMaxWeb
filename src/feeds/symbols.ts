@@ -85,7 +85,8 @@ export function parseBybit(body: Json): SymbolInfo[] {
 
 /** OKX /api/v5/market/tickers?instType=SWAP → data (volCcy24h is in base coin → × last). */
 export function parseOkx(body: Json): SymbolInfo[] {
-  return ((body.data as Json[] | undefined) ?? []).map((r) => {
+  // Coin-margined swaps (BTC-USD-SWAP) count in $ contracts, not coins: their sizes would be wrong everywhere.
+  return ((body.data as Json[] | undefined) ?? []).filter((r) => !String(r.instId).endsWith('-USD-SWAP')).map((r) => {
     const s = String(r.instId);
     const [base, quote] = s.split('-');
     const last = n(r.last);

@@ -32,7 +32,14 @@ export class StateStore {
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { rev?: number; items?: Record<string, string> };
       this.rev = Number(j.rev) || 0;
-      if (j.items && typeof j.items === 'object') for (const [k, v] of Object.entries(j.items)) if (typeof v === 'string' && !RESERVED_KEYS.has(k)) this.items[k] = v;
+      let purged = false;
+      if (j.items && typeof j.items === 'object')
+        for (const [k, v] of Object.entries(j.items)) {
+          // Stored before the key was excluded (e.g. a trading key): it leaves the file at once, not at the next change.
+          if (!syncable(k)) purged = true;
+          else if (typeof v === 'string' && !RESERVED_KEYS.has(k)) this.items[k] = v;
+        }
+      if (purged) this.schedule();
     } catch {
       /* first start */
     }
@@ -85,8 +92,16 @@ export class StateStore {
     return () => this.listeners.delete(cb);
   }
 
+  private gone = false;
+  /** The workspace is deleted: nothing is written any more. */
+  dispose(): void {
+    this.gone = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
   private schedule(): void {
-    if (this.timer) return;
+    if (this.timer || this.gone) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.flush();
@@ -94,6 +109,7 @@ export class StateStore {
   }
 
   flush(): void {
+    if (this.gone) return;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
