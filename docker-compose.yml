@@ -13,6 +13,8 @@ services:
       TRADEMAX_ALLOWED_USERS: ${TRADEMAX_ALLOWED_USERS:-}
       # Admin(s): feeds, keys, notification channels, AI key for everyone. Empty: the first account to sign in.
       TRADEMAX_ADMIN_USERS: ${TRADEMAX_ADMIN_USERS:-}
+      # on = also match e-mails Petronous SSO has not verified. Leave off unless only admins can create accounts there.
+      TRADEMAX_TRUST_UNVERIFIED_EMAIL: ${TRADEMAX_TRUST_UNVERIFIED_EMAIL:-off}
       TRADEMAX_ALERT_ENGINE: ${TRADEMAX_ALERT_ENGINE:-on}
       TRADEMAX_SECRET_KEY: ${TRADEMAX_SECRET_KEY:-}
       TRADEMAX_SSO_CLIENT_ID: ${TRADEMAX_SSO_CLIENT_ID:-}

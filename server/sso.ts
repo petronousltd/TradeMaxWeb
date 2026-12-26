@@ -16,8 +16,26 @@ import type { SafeStorageShim } from './electronShim';
 export interface SsoUser {
   username: string;
   name?: string;
+  /** Only an address Keycloak marks as verified: access lists and workspaces are matched by it. */
   email?: string;
+  /** An address the account typed but never confirmed: shown in messages, never matched to grant anything. */
+  unverifiedEmail?: string;
+  /** The username looks like an e-mail address that this account has not proved to own (see server/workspaces.ts). */
+  unprovenName?: boolean;
   roles: string[];
+}
+
+/**
+ * Anyone can type somebody else's address into their account, so an e-mail counts only when Keycloak's
+ * `email_verified` claim says so (or the server is told to trust them all: TRADEMAX_TRUST_UNVERIFIED_EMAIL=on).
+ */
+export function withVerifiedEmail(u: SsoUser, verified: boolean): SsoUser {
+  const { email, unverifiedEmail: _u, unprovenName: _n, ...rest } = u;
+  const out: SsoUser = { ...rest };
+  if (email && verified) out.email = email;
+  else if (email) out.unverifiedEmail = email;
+  if (u.username.includes('@') && out.email?.toLowerCase() !== u.username.toLowerCase()) out.unprovenName = true;
+  return out;
 }
 
 /** What electron/sso.cjs exports (the desktop module, loaded unchanged). */
@@ -32,6 +50,8 @@ export interface SsoCore {
 
 interface Session {
   user: SsoUser;
+  /** Saved by a version that checks `email_verified` (older entries: their e-mail is unproven until the next check). */
+  emailChecked?: boolean;
   refresh?: string;
   createdAt: number;
   checkedAt: number;
@@ -51,6 +71,8 @@ export interface WebSsoOpts {
   recheckMs?: number;
   /** All browser sessions (default 500); the oldest is signed out past it. */
   maxSessions?: number;
+  /** Trust e-mails Keycloak has not verified (only for a realm where nobody can choose their own address). */
+  trustUnverifiedEmail?: boolean;
   /** Sessions of one user (default 10): their own oldest is signed out, never someone else's. */
   maxSessionsPerUser?: number;
   /** Sign-in starts per client address: burst (default 10), then one per `loginRefillMs` (default 6 s). */
@@ -85,7 +107,12 @@ export class WebSso {
     this.recheckMs = o.recheckMs ?? 15 * 60_000;
     try {
       const raw = JSON.parse(fs.readFileSync(o.file, 'utf8')) as Record<string, Session>;
-      for (const [sid, s] of Object.entries(raw)) if (s && s.user) this.sessions.set(sid, s);
+      for (const [sid, s] of Object.entries(raw)) {
+        if (!s || !s.user) continue;
+        // Its e-mail was never checked: not used, and the session is verified again at once.
+        if (!s.emailChecked) Object.assign(s, { user: withVerifiedEmail(s.user, o.trustUnverifiedEmail === true), emailChecked: true, checkedAt: 0 });
+        this.sessions.set(sid, s);
+      }
     } catch {
       /* first start */
     }
@@ -188,7 +215,7 @@ export class WebSso {
       }
       if (nonce && identity.nonce !== nonce) return { reason: 'sessionExpired', detail: 'sign-in nonce mismatch' };
     } else if (nonce) return { reason: 'sessionExpired', detail: 'no ID token returned' };
-    const user = core.userFrom(identity, access);
+    const user = withVerifiedEmail(core.userFrom(identity, access), identity.email_verified === true || this.o.trustUnverifiedEmail === true);
     if (!core.hasRequiredRole(access)) return { reason: 'accessDenied', detail: `Needs the Keycloak role ${core.REQUIRED_ROLE}.`, user };
     const deny = this.o.allowUser?.(user, claim);
     if (deny) return { reason: 'accessDenied', detail: deny, user };
@@ -213,7 +240,7 @@ export class WebSso {
       if (!('user' in a) || 'reason' in a) return { ok: false, reason: (a as { reason: 'accessDenied' }).reason, detail: (a as { detail: string }).detail };
       const sid = rand();
       const t = this.now();
-      this.sessions.set(sid, { user: a.user, refresh: r.tokens.refresh_token ? this.o.safe.encryptString(r.tokens.refresh_token).toString('base64') : undefined, createdAt: t, checkedAt: t });
+      this.sessions.set(sid, { user: a.user, emailChecked: true, refresh: r.tokens.refresh_token ? this.o.safe.encryptString(r.tokens.refresh_token).toString('base64') : undefined, createdAt: t, checkedAt: t });
       // Per user first (their oldest browser), then globally: one user signing in again and again never signs others out.
       const perUser = this.o.maxSessionsPerUser ?? 10;
       const mine = [...this.sessions].filter(([, x]) => x.user.username === a.user.username).map(([k]) => k);
@@ -285,6 +312,7 @@ export class WebSso {
         return false;
       }
       s.user = a.user;
+      s.emailChecked = true;
       s.checkedAt = this.now();
       if (r.tokens.refresh_token) s.refresh = this.o.safe.encryptString(r.tokens.refresh_token).toString('base64');
       this.save();

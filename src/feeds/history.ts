@@ -14,6 +14,7 @@ import { publicFetch } from './publicRest';
 import { MT5_INTERVALS_MS, mt5Rates } from './mt5Data';
 import { AlpacaIexFeed, alpacaClass, alpacaSymbol, isUsRth } from './alpaca';
 import { FinnhubFeed } from './finnhub';
+import { IS_WEB } from '../web/flags';
 import { feedKey } from './keyStore';
 import { dexPoolCandles, DexPoolFeed, DEXPOOL_INTERVALS } from './dexPool';
 import { isCalendarTf, TF_MONTH, TF_WEEK, tfBucketStart } from '../core/timeframes';
@@ -242,15 +243,16 @@ export async function finnhubCandles(symbol: string, ms: number, n: number, toke
   const forex = symbol.includes(':');
   const to = Math.floor(now / 1000);
   const span = ms >= D ? n * ms * 1.6 : Math.max(n * ms * (forex ? 1.5 : (24 / 6.5) * 1.6), 5 * D);
-  const url = `https://finnhub.io/api/v1/${forex ? 'forex' : 'stock'}/candle?symbol=${encodeURIComponent(symbol)}&resolution=${code(FINNHUB_RES, ms)}&from=${to - Math.floor(span / 1000)}&to=${to}&token=${encodeURIComponent(token)}`;
+  // Web build: the TradeMax server adds its key (server/finnhub.ts).
+  const url = `${IS_WEB ? '/xrest/finnhub' : 'https://finnhub.io'}/api/v1/${forex ? 'forex' : 'stock'}/candle?symbol=${encodeURIComponent(symbol)}&resolution=${code(FINNHUB_RES, ms)}&from=${to - Math.floor(span / 1000)}&to=${to}${IS_WEB ? '' : `&token=${encodeURIComponent(token)}`}`;
   let premium = false;
-  if (token) {
+  if (IS_WEB || token) {
     const r = await fetchFn(url, { signal });
     if (r.ok) {
       const j = (await r.json()) as { s?: string; t?: number[]; o?: number[]; h?: number[]; l?: number[]; c?: number[]; v?: number[] };
       if (j.s === 'ok' && j.t?.length) return j.t.map((t, i) => ({ t: t * 1000, o: num(j.o![i]), h: num(j.h![i]), l: num(j.l![i]), c: num(j.c![i]), v: num(j.v?.[i] ?? 0) })).slice(-n);
       if (j.s === 'no_data') return [];
-    } else if (r.status === 401 || r.status === 403) premium = true;
+    } else if (r.status === 401 || r.status === 403 || (IS_WEB && r.status === 409)) premium = true;
     else throw new Error(`HTTP ${r.status}`);
   }
   const alpaca = !forex ? savedAlpacaKeys() : undefined;

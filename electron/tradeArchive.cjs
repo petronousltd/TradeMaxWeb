@@ -238,7 +238,7 @@ async function loadArchive({ venue, symbol, tfMs, rowSize, days, cacheDir, bars,
   return { bars: agg.result(), days: report, trades: agg.trades, barSize: agg.spec ? agg.size : undefined };
 }
 
-/** Archive jobs parse millions of trades in this process: one per window, two at a time in all. */
+/** Archive jobs parse millions of trades in this process: one per window (web: per user), two at a time in all. */
 const MAX_JOBS = 2;
 /** Bars × days a job may build (60 days of 1-minute bars fit; 1-second bars do for a day or two). */
 const MAX_JOB_BARS = 200_000;
@@ -257,12 +257,15 @@ function registerTradeArchive(ipcMain, { cacheDir, send }) {
     if (!/^[A-Z0-9]{2,24}$/.test(symbol)) return { error: 'Bad symbol.' };
     if (!(tfMs >= 1000 && tfMs <= 86_400_000) || !(rowSize > 0) || !(days >= 1 && days <= 60)) return { error: 'Bad timeframe, row size or day count.' };
     if ((days * 86_400_000) / tfMs > MAX_JOB_BARS) return { error: 'Too many bars: choose fewer days or a higher timeframe.' };
-    const who = _e && _e.sender;
-    if (running.has(who)) return { error: 'An archive is already loading in this window: wait for it to finish.' };
+    const page = _e && _e.sender;
+    const who = page && page.owner !== undefined ? `user:${page.owner}` : page;
+    if (running.has(who)) return { error: 'An archive is already loading in one of your windows: wait for it to finish.' };
+    // Progress goes to the window that asked (on the web server: never to another user's page).
+    const tell = page && typeof page.send === 'function' ? (p) => !(page.isDestroyed && page.isDestroyed()) && page.send('archive-progress', p) : (p) => send('archive-progress', p);
     if (running.size >= MAX_JOBS) return { error: 'The archive loader is busy: try again in a minute.' };
     running.add(who);
     try {
-      return await loadArchive({ venue, symbol, tfMs, rowSize, days, cacheDir, bars, onProgress: (p) => send('archive-progress', p) });
+      return await loadArchive({ venue, symbol, tfMs, rowSize, days, cacheDir, bars, onProgress: tell });
     } catch (e) {
       return { error: e.message };
     } finally {

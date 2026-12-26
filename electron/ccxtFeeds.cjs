@@ -377,23 +377,33 @@ function start(sid, id, raw, send) {
   })();
 }
 
-function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost }) {
+/** `maxFeeds`: in all; `maxPerOwner`: per user on the web server (pages carry their `owner` there). */
+function registerCcxt(ipcMain, { send, fxArchiveDir, resolveHost, maxFeeds = 32, maxPerOwner = 32 }) {
   if (resolveHost) chromeResolve = resolveHost;
   if (fxArchiveDir) startFxArchive(fxArchiveDir);
   const ok = (id) => Object.prototype.hasOwnProperty.call(VENUES, id);
   /** Page → the feed ids it started. */
   const owned = new WeakMap();
+  /** Feed id → the user whose page runs it. */
+  const ownerOf = new Map();
+  const openOf = (owner) => {
+    for (const s of ownerOf.keys()) if (!subs.has(s)) ownerOf.delete(s);
+    return [...ownerOf.values()].filter((o) => o === owner).length;
+  };
   ipcMain.handle('ccxt-start', (_e, req) => {
     const id = String(req && req.exchange);
     const sid = String(req && req.sid);
     if (!ok(id) || !sid || sid.length > 64) return { error: 'Unknown CCXT exchange.' };
     // Each subscription is a live exchange connection: bound them so a runaway renderer cannot open hundreds.
-    if (!subs.has(sid) && subs.size >= 32) return { error: 'Too many CCXT feeds open — close some first.' };
+    const owner = _e && _e.sender ? _e.sender.owner : undefined;
+    if (!subs.has(sid) && owner !== undefined && openOf(owner) >= maxPerOwner) return { error: 'Too many CCXT feeds open — close some first.' };
+    if (!subs.has(sid) && subs.size >= maxFeeds) return { error: owner === undefined ? 'Too many CCXT feeds open — close some first.' : 'The server has no free CCXT connection right now — try again in a few minutes.' };
     // Data goes back to the window that started the feed (several chart windows may run CCXT feeds at once).
     const wc = _e && _e.sender;
     if (subs.has(sid) && wc && !(owned.get(wc) && owned.get(wc).has(sid))) return { error: 'This feed id belongs to another window.' };
     const to = wc && typeof wc.send === 'function' ? (p) => !wc.isDestroyed() && wc.send('ccxt-data', p) : (p) => send('ccxt-data', p);
     start(sid, id, String(req.symbol ?? '').slice(0, 64), to);
+    if (owner !== undefined) ownerOf.set(sid, owner);
     if (wc && typeof wc.on === 'function') {
       let set = owned.get(wc);
       if (!set) {

@@ -246,7 +246,7 @@ describe('server sessions', () => {
 });
 
 /** A Keycloak stand-in: signs RS256 tokens like the realm and answers token / certs. */
-function fakeKeycloak(core: SsoCore, o: { roles?: string[]; refreshRejected?: boolean } = {}) {
+function fakeKeycloak(core: SsoCore, o: { roles?: string[]; refreshRejected?: boolean; emailVerified?: boolean } = {}) {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...(publicKey.export({ format: 'jwk' }) as object), kid: 'k1', alg: 'RS256', use: 'sig' };
   const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
@@ -267,7 +267,7 @@ function fakeKeycloak(core: SsoCore, o: { roles?: string[]; refreshRejected?: bo
     const exp = Math.floor(Date.now() / 1000) + 300;
     return ok({
       access_token: sign({ iss: core.ISSUER, azp: core.CLIENT_ID, exp, realm_access: { roles: o.roles ?? [core.REQUIRED_ROLE] }, preferred_username: 'ada', sub: 'u1' }),
-      id_token: sign({ iss: core.ISSUER, aud: core.CLIENT_ID, exp, nonce, preferred_username: 'ada', name: 'Ada L', email: 'ada@petronous.com' }),
+      id_token: sign({ iss: core.ISSUER, aud: core.CLIENT_ID, exp, nonce, preferred_username: 'ada', name: 'Ada L', email: 'ada@petronous.com', email_verified: o.emailVerified ?? true }),
       refresh_token: 'rt-1',
     });
   });
@@ -301,6 +301,23 @@ describe('Petronous SSO on the server (desktop flow, web redirect)', () => {
     const sid = (r as { sid: string }).sid;
     expect(sso.user(sid)?.email).toBe('ada@petronous.com');
     expect(await sso.recheck(sid)).toBe(true);
+  });
+
+  it('an e-mail Keycloak has not verified is never the user’s e-mail; a session saved before the check is verified again', async () => {
+    const kc = fakeKeycloak(core, { emailVerified: false });
+    const sso = make(kc);
+    const b = start(sso, kc);
+    const r = await sso.finish(new URLSearchParams({ state: b.state, code: 'c' }), b.state);
+    expect(r).toMatchObject({ ok: true, user: { username: 'ada', unverifiedEmail: 'ada@petronous.com' } });
+    expect((r as { user: { email?: string } }).user.email).toBeUndefined();
+
+    const file = path.join(tmp('tmsso-'), 's.json');
+    fs.writeFileSync(file, JSON.stringify({ old: { user: { username: 'eve', email: 'admin@x.com', roles: [] }, createdAt: Date.now(), checkedAt: Date.now() } }));
+    const again = new WebSso({ core, safe: createSafeStorage(crypto.randomBytes(32)), file, redirectUri: 'https://x/auth/callback', fetchFn: kc.fetchFn as unknown as typeof fetch });
+    expect(again.user('old')).toMatchObject({ username: 'eve', unverifiedEmail: 'admin@x.com' });
+    expect(again.user('old')?.email).toBeUndefined();
+    await again.recheckDue(); // due at once (it has no refresh token here, so it ends)
+    expect(again.user('old')).toBeUndefined();
   });
 
   it('no role → access denied; Keycloak ends the session → the browser is signed out', async () => {

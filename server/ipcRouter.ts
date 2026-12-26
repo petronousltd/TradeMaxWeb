@@ -11,6 +11,8 @@ export type Role = 'tab' | 'worker';
 export interface WebSender {
   readonly id: number;
   readonly role: Role;
+  /** Whose page it is (their workspace): limits are counted per user. */
+  readonly owner?: string;
   send(ch: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
   on(ev: string, cb: () => void): WebSender;
@@ -21,12 +23,13 @@ export interface WebSender {
   destroy(): void;
 }
 
-export function createSender(id: number, role: Role, push: (m: ServerMsg) => void): WebSender {
+export function createSender(id: number, role: Role, push: (m: ServerMsg) => void, owner?: string): WebSender {
   let dead = false;
   const evs = new Map<string, Array<() => void>>();
   const s: WebSender = {
     id,
     role,
+    owner,
     send(ch, ...args) {
       if (!dead) push({ t: 'event', ch, args });
     },

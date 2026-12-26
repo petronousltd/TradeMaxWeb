@@ -48,6 +48,7 @@ export const PERSONAL_KEYS: RegExp[] = [
   /^trademax\.mt5\./,
   // Broker keys (they can trade and read the account) and the user's own trading records.
   /^trademax\.alpaca(Key|Secret)$/,
+  /^trademax\.finnhubKey$/, // the server connects with it for everyone (server/finnhub.ts)
   /^trademax\.perps\./,
   /^trademax\.options\.(pos|pdfplans)\./,
   /^trademax\.brokerHedge/,
@@ -55,6 +56,8 @@ export const PERSONAL_KEYS: RegExp[] = [
 ];
 /** Personal keys that earlier versions copied from the admin into every new workspace (see dropCopiedOnce). */
 const ONCE_COPIED = /^trademax\.(alpaca(Key|Secret)$|perps\.|options\.(pos|pdfplans)\.|brokerHedge|vestPass)/;
+/** Never kept in a member's workspace (an earlier version copied the admin's key there). */
+const NOT_FOR_MEMBERS = /^trademax\.finnhubKey$/;
 export const inheritable = (key: string): boolean => !PERSONAL_KEYS.some((r) => r.test(key));
 
 /**
@@ -113,6 +116,8 @@ export class LayeredState implements WorkspaceState {
     }
     this.copyOwnSettingsOnce();
     this.dropCopiedOnce();
+    const shared = Object.keys(this.own.items).filter((k) => NOT_FOR_MEMBERS.test(k));
+    if (shared.length) this.own.apply({ del: shared });
     own.onChange((keys, from) => this.emit(keys, from));
     // An admin change reaches this user only where they still use the admin's value.
     base.onChange((keys) => {
@@ -173,6 +178,7 @@ export class LayeredState implements WorkspaceState {
     const set: Record<string, string> = {};
     const del: string[] = [];
     const removedNow: string[] = [];
+    const refused: string[] = [];
     let removedChanged = false;
     for (const raw of Array.isArray(p.del) ? p.del : []) {
       const k = String(raw);
@@ -184,6 +190,10 @@ export class LayeredState implements WorkspaceState {
       }
     }
     for (const [k, raw] of Object.entries(p.set && typeof p.set === 'object' ? p.set : {})) {
+      if (NOT_FOR_MEMBERS.test(k)) {
+        refused.push(k);
+        continue;
+      }
       const v = typeof raw === 'string' ? raw : String(raw);
       // The page re-saving the admin's value is not a change of its own (it keeps following the admin).
       if (this.inherits(k) && has(this.base.items, k) && this.base.items[k] === v) continue;
@@ -193,7 +203,7 @@ export class LayeredState implements WorkspaceState {
     if (removedChanged) this.saveRemoved();
     const r = this.own.apply({ set, del }, from);
     if (removedNow.length) this.emit(removedNow, from);
-    return { rev: this.rev, rejected: r.rejected };
+    return { rev: this.rev, rejected: [...refused, ...r.rejected] };
   }
 
   onChange(cb: (keys: string[], from?: number) => void): () => void {
@@ -251,13 +261,13 @@ export interface WorkspaceInfo {
   name: string;
   username: string;
   createdAt: string;
-  /** The owner's e-mail (from their last sign-in): settings and the Users page may list them by it. */
+  /** The owner's verified e-mail (from their last sign-in): settings and the Users page may list them by it. */
   email?: string;
 }
 export function readWorkspaceInfo(dir: string): WorkspaceInfo | undefined {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(dir, 'workspace.json'), 'utf8')) as Partial<WorkspaceInfo>;
-    return typeof j.name === 'string' && j.name ? { name: j.name, username: String(j.username ?? ''), createdAt: String(j.createdAt ?? ''), ...(typeof j.email === 'string' && j.email ? { email: j.email } : {}) } : undefined;
+    return typeof j.name === 'string' && j.name ? { name: j.name, username: String(j.username ?? ''), createdAt: String(j.createdAt ?? ''), ...(typeof j.email === 'string' && j.email && (j as { emailVerified?: unknown }).emailVerified === true ? { email: j.email } : {}) } : undefined;
   } catch {
     return undefined;
   }
@@ -276,12 +286,34 @@ export function createWorkspace(dir: string, name: string, username: string): Wo
   return info;
 }
 
-/** Remembers the owner's e-mail in an existing workspace record. */
+/**
+ * The folder (under <data>/users) that holds this listed user's workspace: the one they opened with this username, or
+ * else the only one whose owner's verified e-mail it is, or else the folder their first sign-in would use.
+ */
+export function workspaceKeyFor(usersDir: string, id: string): string {
+  const want = id.toLowerCase();
+  const byName: string[] = [];
+  const byEmail: string[] = [];
+  let dirs: string[] = [];
+  try {
+    dirs = fs.readdirSync(usersDir);
+  } catch {
+    /* no users yet */
+  }
+  for (const d of dirs) {
+    const i = readWorkspaceInfo(path.join(usersDir, d));
+    if (i?.username.toLowerCase() === want) byName.push(d);
+    else if (i?.email?.toLowerCase() === want) byEmail.push(d);
+  }
+  return byName.length === 1 ? byName[0] : !byName.length && byEmail.length === 1 ? byEmail[0] : userKey(id);
+}
+
+/** Remembers the owner's (verified) e-mail in an existing workspace record. */
 export function noteWorkspaceEmail(dir: string, email: string): void {
   const info = readWorkspaceInfo(dir);
   if (!info || info.email === email) return;
   try {
-    fs.writeFileSync(path.join(dir, 'workspace.json'), JSON.stringify({ ...info, email }), { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, 'workspace.json'), JSON.stringify({ ...info, email, emailVerified: true }), { mode: 0o600 });
   } catch {
     /* read-only: asked again at the next sign-in */
   }
@@ -295,19 +327,30 @@ export interface AccessConfig {
   /** TRADEMAX_ADMIN_USERS (lower-case); the first one owns the admin workspace. Empty: the first sign-in claims it. */
   admins: string[];
 }
-const idsOf = (u: { username: string; email?: string }) => [u.username, u.email].filter((s): s is string => !!s).map((s) => s.toLowerCase());
+export interface AccessUser {
+  username: string;
+  /** Verified (server/sso.ts withVerifiedEmail). */
+  email?: string;
+  unverifiedEmail?: string;
+  unprovenName?: boolean;
+}
+const lower = (l: Array<string | undefined>) => l.filter((s): s is string => !!s).map((s) => s.toLowerCase());
+/** The names that may give this account access: a username that is somebody's address counts only when it is proved. */
+const idsOf = (u: AccessUser) => lower([u.unprovenName ? undefined : u.username, u.email]);
+/** Everything the account calls itself: for refusing, and for saying why. */
+const claimsOf = (u: AccessUser) => lower([u.username, u.email, u.unverifiedEmail]);
+/** The owner is remembered by the exact account name that claimed the server. */
+const isOwner = (u: AccessUser, o: string | undefined) => !!o && (u.username.toLowerCase() === o || idsOf(u).includes(o));
 
 /** True for the primary admin: the account whose workspace holds everyone's default settings and the feed keys. */
-export function isPrimaryAdmin(u: { username: string; email?: string }, cfg: AccessConfig, owner: () => string | undefined): boolean {
-  const p = cfg.admins[0] ?? owner();
-  return !!p && idsOf(u).includes(p);
+export function isPrimaryAdmin(u: AccessUser, cfg: AccessConfig, owner: () => string | undefined): boolean {
+  return cfg.admins.length ? idsOf(u).includes(cfg.admins[0]) : isOwner(u, owner());
 }
 
-export function isAdmin(u: { username: string; email?: string }, cfg: AccessConfig, owner: () => string | undefined): boolean {
+export function isAdmin(u: AccessUser, cfg: AccessConfig, owner: () => string | undefined): boolean {
   const ids = idsOf(u);
   if (cfg.admins.length) return ids.some((i) => cfg.admins.includes(i));
-  const o = owner();
-  return !!o && ids.includes(o);
+  return isOwner(u, owner());
 }
 
 /**
@@ -315,15 +358,18 @@ export function isAdmin(u: { username: string; email?: string }, cfg: AccessConf
  * sign in (interactively, `claim`) becomes the admin; with no allowed list either, only that admin may sign in.
  * Returns why not, or undefined.
  */
-export function workspaceAccess(user: { username: string; email?: string }, claim: boolean, cfg: AccessConfig, owner: () => string | undefined, setOwner: (u: { username: string; email?: string }) => void): string | undefined {
+export function workspaceAccess(user: AccessUser, claim: boolean, cfg: AccessConfig, owner: () => string | undefined, setOwner: (u: AccessUser) => void): string | undefined {
   const ids = idsOf(user);
-  if (ids.some((i) => cfg.disabled?.includes(i)) && !isPrimaryAdmin(user, cfg, owner)) return 'Your account is blocked on this TradeMax server. Ask its admin.';
+  if (claimsOf(user).some((i) => cfg.disabled?.includes(i)) && !isPrimaryAdmin(user, cfg, owner)) return 'Your account is blocked on this TradeMax server. Ask its admin.';
   if (ids.some((i) => cfg.admins.includes(i))) return undefined;
   const listed = ids.some((i) => cfg.allowed.includes(i));
-  const notListed = 'This TradeMax server is private: your account is not on its list of allowed users.';
+  const unproven = claimsOf(user).some((i) => cfg.admins.includes(i) || cfg.allowed.includes(i));
+  const notListed = unproven
+    ? 'Your e-mail address is on this TradeMax server’s list, but it is not verified in Petronous SSO. Verify it there and sign in again, or ask the admin to list your username instead.'
+    : 'This TradeMax server is private: your account is not on its list of allowed users.';
   if (cfg.admins.length) return listed ? undefined : notListed;
   const o = owner();
-  if (o) return ids.includes(o) || listed ? undefined : cfg.allowed.length ? notListed : 'This TradeMax server is private to the account that set it up.';
+  if (o) return isOwner(user, o) || listed ? undefined : cfg.allowed.length ? notListed : 'This TradeMax server is private to the account that set it up.';
   if (cfg.allowed.length && !listed) return notListed;
   if (!claim) return listed ? undefined : 'This TradeMax server has no admin yet: sign in again to claim it.';
   setOwner(user);

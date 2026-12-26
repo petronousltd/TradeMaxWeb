@@ -1012,7 +1012,7 @@ function createVendorNet(opts) {
     return { fields: { ...e.fields }, has: (n) => !!e.secrets[n], secret: (n) => secret(vendor, n), update: async (patch) => save(vendor, patch) };
   }
 
-  return { view, save, open, write, close, closeAll, request, brokerRequest, credentials, connectionCount: () => conns.size };
+  return { view, save, open, write, close, closeAll, request, brokerRequest, credentials, connectionCount: () => conns.size, isOpen: (id) => conns.has(id) };
 }
 
 module.exports = { lseClientFrame, createVendorNet, SCHEMA, DX_PRESETS, BROKERS, FIX_VENUES, RAW_SOCKET_VENDORS, isPrivateHost };

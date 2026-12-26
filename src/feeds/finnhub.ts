@@ -1,9 +1,11 @@
 import { FeedBase, ReconnectingSocket } from './feed';
 import { TickRule } from './sideRules';
+import { IS_WEB } from '../web/flags';
 
 /**
  * Finnhub real-time trades — free tier with the USER'S OWN API key (finnhub.io/register).
  *   URL: wss://ws.finnhub.io?token=<KEY>   (the key goes only to Finnhub's own endpoint, as Finnhub requires)
+ *   Web build: /xws/finnhub on the TradeMax server, which holds the key (server/finnhub.ts); no page ever sees it.
  *   → {"type":"subscribe","symbol":"AAPL"}  — US stocks "AAPL", forex "OANDA:EUR_USD", crypto "BINANCE:BTCUSDT"
  *   ← {"type":"trade","data":[{"s":"AAPL","p":227.31,"v":100,"t":1730212345123,"c":["1","12"]}]}
  *   ← {"type":"ping"}   ← {"type":"error","msg":"…"}
@@ -57,7 +59,7 @@ export class FinnhubFeed extends FeedBase {
   ) {
     super();
     this.symbol = symbol.trim().toUpperCase();
-    this.socket = new ReconnectingSocket(() => `wss://ws.finnhub.io?token=${encodeURIComponent(this.apiKey.trim())}`, {
+    this.socket = new ReconnectingSocket(() => (IS_WEB ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/xws/finnhub` : `wss://ws.finnhub.io?token=${encodeURIComponent(this.apiKey.trim())}`), {
       onOpen: (ws) => {
         this.failures = 0;
         this.everOpened = true;
@@ -70,7 +72,7 @@ export class FinnhubFeed extends FeedBase {
   }
 
   start(): void {
-    if (!this.apiKey.trim()) return this.emitStatus('error', 'enter your free Finnhub API key (finnhub.io) first');
+    if (!IS_WEB && !this.apiKey.trim()) return this.emitStatus('error', 'enter your free Finnhub API key (finnhub.io) first');
     this.failures = 0;
     this.everOpened = false;
     this.socket.start();
@@ -89,7 +91,7 @@ export class FinnhubFeed extends FeedBase {
     if (this.everOpened || ++this.failures < FINNHUB_MAX_HANDSHAKE_FAILURES) return;
     this.failures = 0; // socket.stop() calls onClose again
     this.socket.stop();
-    this.emitStatus('error', 'cannot connect to Finnhub — check the API key, plan limits or network');
+    this.emitStatus('error', IS_WEB ? 'cannot connect to Finnhub — the admin of this server must save a working Finnhub key and allow you keyed data feeds' : 'cannot connect to Finnhub — check the API key, plan limits or network');
   }
 
   private onMessage(msg: unknown): void {

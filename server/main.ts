@@ -5,7 +5,8 @@
  * (server/worker.ts). No live trading: broker orders and auto-trading are not part of the web build.
  *
  * Environment: see .env.example (PORT, TRADEMAX_DOMAIN / TRADEMAX_PUBLIC_URL, TRADEMAX_SSO_CLIENT_ID[_SECRET], TRADEMAX_DATA_DIR, TRADEMAX_SECRET_KEY[_FILE],
- * TRADEMAX_ALERT_ENGINE, CHROMIUM_PATH, TRADEMAX_TZ, TRUST_PROXY, TRADEMAX_ALLOWED_USERS, TRADEMAX_ADMIN_USERS).
+ * TRADEMAX_ALERT_ENGINE, CHROMIUM_PATH, TRADEMAX_TZ, TRUST_PROXY, TRADEMAX_ALLOWED_USERS, TRADEMAX_ADMIN_USERS,
+ * TRADEMAX_TRUST_UNVERIFIED_EMAIL).
  *
  * Users: one workspace each (server/workspaces.ts). The admin's is the server's original workspace and holds the feed
  * API keys / data connections for everybody and everyone's default settings; other users create theirs at first sign-in.
@@ -19,13 +20,14 @@ import { createRequire } from 'node:module';
 import { cookie, COOKIE, createAuth, parseCookies, type TokenInfo } from './auth';
 import { createIpcMain, createSafeStorage, loadSecretKey, setDataDir, setSafeStorage } from './electronShim';
 import { desktopLoginPage, json, readBody, safeNext, sameOrigin, SECURITY_HEADERS, serveStatic } from './http';
-import { WebSso, type SsoCore, type SsoUser } from './sso';
+import { WebSso, withVerifiedEmail, type SsoCore, type SsoUser } from './sso';
 import { createUserBrokerStore } from './userBroker';
-import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, noteWorkspaceEmail, OwnState, readWorkspaceInfo, userKey, workspaceAccess, type AccessConfig, type WorkspaceInfo, type WorkspaceState } from './workspaces';
+import { createWorkspace, cleanWorkspaceName, isAdmin, isPrimaryAdmin, LayeredState, noteWorkspaceEmail, OwnState, readWorkspaceInfo, userKey, workspaceAccess, workspaceKeyFor, type AccessConfig, type WorkspaceInfo, type WorkspaceState } from './workspaces';
 import type { IpcMainShim } from './electronShim';
 import { ALL_RIGHTS, RIGHTS, refusedByRights, UserRegistry, type Rights } from './userRegistry';
 import { createSender, routeMessage, type WebSender } from './ipcRouter';
 import { registerPersonalModules, registerSharedModules } from './modules';
+import { FINNHUB_WS_PATH, FinnhubRelay } from './finnhub';
 import { proxyHttp, proxyUpgrade } from './proxy';
 import { SendLog, wrapNotifySend } from './sendLog';
 import { StateStore } from './state';
@@ -101,6 +103,7 @@ const sso = new WebSso({
   redirectUri: `${PUBLIC_URL}/auth/callback`,
   clientId: env.TRADEMAX_SSO_CLIENT_ID || undefined,
   clientSecret: env.TRADEMAX_SSO_CLIENT_SECRET || undefined,
+  trustUnverifiedEmail: env.TRADEMAX_TRUST_UNVERIFIED_EMAIL === 'on',
 });
 setInterval(() => void sso.recheckDue(), 60_000).unref();
 const LOGIN_HTML = fs.readFileSync(path.join(APP_DIR, 'electron', 'login.html'), 'utf8');
@@ -109,7 +112,7 @@ const LOGIN_HTML = fs.readFileSync(path.join(APP_DIR, 'electron', 'login.html'),
 const senders = new Set<WebSender>();
 let senderSeq = 0;
 const WORKER_GRACE_MS = 180_000;
-/** Market data for every page (CCXT feeds, archives): not personal. */
+/** Messages for every page (never data one page asked for: that goes to its own sender). */
 const broadcast = (ch: string, ...args: unknown[]) => {
   for (const s of senders) s.send(ch, ...args);
 };
@@ -241,7 +244,7 @@ function openWorkspace(id: string, email?: string): Workspace | undefined {
 }
 const BROADCAST_MAX = 64 * 1024;
 let listening = false;
-const ownerOf = (w: Workspace) => ({ username: w.username, email: w.email, roles: [] as string[] });
+const ownerOf = (w: Workspace): SsoUser => withVerifiedEmail({ username: w.username, email: w.email, roles: [] }, true);
 /** The workspace's 24/7 alert engine may run: its owner may still sign in and has the Users page right. */
 const alertsAllowed = (w: Workspace) => !w.id || !w.username || (!allowUser(ownerOf(w), false) && rightsOf(ownerOf(w)).alerts);
 /** The rights that apply in this workspace's pages (its owner's). */
@@ -258,7 +261,10 @@ function adoptByEmail(u: SsoUser): Workspace | undefined {
   if (!u.email) return undefined;
   const from = wsDir(userKey(u.email));
   const to = wsDir(userKey(u.username));
-  if (from === to || !readWorkspaceInfo(from) || fs.existsSync(to)) return undefined;
+  // Also a folder with only the broker keys the admin set for them: they still create their workspace, with those keys.
+  if (from === to || !fs.existsSync(from) || fs.existsSync(to)) return undefined;
+  const theirs = readWorkspaceInfo(from);
+  if (theirs && theirs.username.toLowerCase() !== u.email.toLowerCase()) return undefined; // someone's own workspace
   try {
     fs.renameSync(from, to);
     console.log(`workspace for ${u.email} moved to ${userKey(u.username)} on first sign-in`);
@@ -273,7 +279,7 @@ function adoptByEmail(u: SsoUser): Workspace | undefined {
 function adminCreateWorkspace(id: string, rawName: unknown): string | undefined {
   const primary = ACCESS.admins[0] ?? readOwner();
   if (id === primary) return 'The owner uses the admin workspace.';
-  const dir = wsDir(userKey(id));
+  const dir = wsDir(workspaceKeyFor(USERS_DIR, id));
   if (readWorkspaceInfo(dir)) return `${id} already has a workspace.`;
   const name = cleanWorkspaceName(rawName);
   if (!name) return 'Give the workspace a name (2–60 characters).';
@@ -299,7 +305,7 @@ const session = (req: http.IncomingMessage): TokenInfo | undefined => {
   }
   return t;
 };
-const LOCAL_USER = { username: 'local', name: 'Local test (SSO off)', roles: [] as string[] };
+const LOCAL_USER: SsoUser = { username: 'local', name: 'Local test (SSO off)', roles: [] };
 const userOf = (t: TokenInfo | undefined) => (t?.kind === 'tab' ? (SSO_OFF ? LOCAL_USER : sso.user(t.sid)) : undefined);
 const wsOfToken = (t: TokenInfo | undefined): Workspace | undefined => {
   if (t?.kind === 'worker') return t.sid?.startsWith('ws:') ? openWorkspace(t.sid.slice(3)) : adminWs;
@@ -319,9 +325,11 @@ const lastSeen = new Map<string, number>();
 /** Every user the server knows: the Users list, the settings' lists, the owner, and everyone with a workspace. */
 function userRows() {
   const infos = new Map<string, { dir: string; name: string; createdAt: string }>();
+  const byDir = new Map<string, { name: string; createdAt: string }>();
   try {
     for (const d of fs.readdirSync(USERS_DIR)) {
       const i = readWorkspaceInfo(path.join(USERS_DIR, d));
+      if (i) byDir.set(d, i);
       if (i?.username) infos.set(i.username.toLowerCase(), { dir: d, name: i.name, createdAt: i.createdAt });
     }
   } catch {
@@ -339,7 +347,7 @@ function userRows() {
     const e = registry.get(id);
     const inSettings = ACCESS.allowed.includes(id) || ACCESS.admins.includes(id);
     const settingsAdmin = ACCESS.admins.includes(id) || (!ACCESS.admins.length && id === owner);
-    const ws = id === primary ? { name: 'Admin (default settings)', createdAt: '' } : infos.get(id) ?? infos.get(userKey(id));
+    const ws = id === primary ? { name: 'Admin (default settings)', createdAt: '' } : infos.get(id) ?? byDir.get(workspaceKeyFor(USERS_DIR, id));
     return {
       id,
       listed: !!e,
@@ -368,16 +376,9 @@ function enforceUsers(): void {
   }
 }
 function wipeWorkspace(id: string): boolean {
-  const key = (() => {
-    // Also a folder with only admin-set broker keys (the user never created a workspace).
-    if (fs.existsSync(path.join(USERS_DIR, userKey(id)))) return userKey(id);
-    try {
-      return fs.readdirSync(USERS_DIR).find((d) => readWorkspaceInfo(path.join(USERS_DIR, d))?.username.toLowerCase() === id);
-    } catch {
-      return undefined;
-    }
-  })();
-  if (!key) return false;
+  // Their workspace, or a folder with only admin-set broker keys (the user never created a workspace).
+  const key = workspaceKeyFor(USERS_DIR, id);
+  if (!fs.existsSync(path.join(USERS_DIR, key))) return false;
   const w = workspaces.get(key);
   if (w) {
     void w.worker?.stop();
@@ -399,7 +400,7 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
     const uid = decodeURIComponent(mb[1]).toLowerCase();
     if (!userRows().some((u) => u.id === uid)) return json(res, 404, { error: 'unknown user' });
     const primaryId = ACCESS.admins[0] ?? readOwner();
-    const store = createUserBrokerStore({ safe, userData: path.join(uid === primaryId ? DATA_DIR : path.join(USERS_DIR, userKey(uid)), 'userData') });
+    const store = createUserBrokerStore({ safe, userData: path.join(uid === primaryId ? DATA_DIR : path.join(USERS_DIR, workspaceKeyFor(USERS_DIR, uid)), 'userData') });
     if (req.method === 'GET') return json(res, 200, { user: uid, account: store.view() });
     if (req.method !== 'PUT') return json(res, 405, { error: 'GET or PUT' });
     if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
@@ -431,6 +432,8 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
   if (!sameOrigin(req) || req.headers['x-trademax'] !== '1') return json(res, 403, { error: 'cross-site request' });
   const id = m[1] ? decodeURIComponent(m[1]).toLowerCase() : '';
   const primary = ACCESS.admins[0] ?? readOwner();
+  /** This row is the admin's own account, listed by username or by e-mail. */
+  const isMe = !!id && (id === me || id === userOf(t)?.email?.toLowerCase());
   try {
     if (req.method === 'POST' && !m[1]) {
       const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
@@ -447,7 +450,7 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
     if (req.method === 'PUT' && id) {
       const body = JSON.parse(await readBody(req, 8192)) as Record<string, unknown>;
       // Never lock the server out: the owner and your own account keep sign-in and admin.
-      if ((id === primary || id === me) && (body.enabled === false || body.role === 'member')) return json(res, 400, { error: id === me ? 'You cannot disable or demote your own account.' : 'The owner of the admin workspace cannot be disabled or demoted.' });
+      if ((id === primary || isMe) && (body.enabled === false || body.role === 'member')) return json(res, 400, { error: isMe ? 'You cannot disable or demote your own account.' : 'The owner of the admin workspace cannot be disabled or demoted.' });
       const r = registry.upsert({ ...body, id }, !registry.get(id));
       if (typeof r === 'string') return json(res, 400, { error: r });
       enforceUsers();
@@ -455,7 +458,7 @@ async function adminApi(req: http.IncomingMessage, res: http.ServerResponse, p: 
       return json(res, 200, { ok: true, users: userRows() });
     }
     if (req.method === 'DELETE' && id) {
-      if (id === primary || id === me) return json(res, 400, { error: id === me ? 'You cannot remove your own account.' : 'The owner of the admin workspace cannot be removed.' });
+      if (id === primary || isMe) return json(res, 400, { error: isMe ? 'You cannot remove your own account.' : 'The owner of the admin workspace cannot be removed.' });
       registry.remove(id);
       const wiped = url.searchParams.get('wipe') === '1' ? wipeWorkspace(id) : false;
       enforceUsers();
@@ -567,6 +570,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
   if (p === '/api/status') return json(res, 200, { alertEngine: w.worker?.status() ?? { state: 'off' }, pages: w.senders.size, workspaceRev: w.state.rev });
   // The shared channels' log (every user's alerts): the admin's.
   if (p === '/api/sendlog') return json(res, 200, { sends: adminToken(t) ? sendLog.list(Number(url.searchParams.get('limit')) || 200) : [] });
+  if (await finnhub.http(req, res, finnhubKey(), feedsAllowed(t))) return;
   if (await proxyHttp(req, res)) return;
   if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(WEB_DIR, req, res)) return;
   json(res, 404, { error: 'not found' });
@@ -579,6 +583,21 @@ const server = http.createServer((req, res) => {
     else res.end();
   });
 });
+
+// ── Finnhub with the admin's key, which never reaches a page (server/finnhub.ts) ──
+const finnhub = new FinnhubRelay();
+const finnhubKey = (): string | undefined => {
+  const v = ipc.handlers.get('secret-get')?.({}, 'finnhubKey');
+  // Typed in before the server had its encrypted store: still in the admin's own settings.
+  return (typeof v === 'string' && v.trim()) || adminStore.items['trademax.finnhubKey']?.trim() || undefined;
+};
+/** This session may use the keyed data feeds (asked again while a feed runs). */
+const feedsAllowed = (t: TokenInfo | undefined): boolean => {
+  if (adminToken(t)) return true;
+  const u = userOf(t);
+  const w = wsOfToken(t);
+  return !!w && (u ? rightsOf(u) : wsRights(w)).premiumFeeds;
+};
 
 // ── WebSocket IPC ──
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
@@ -617,6 +636,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
     return;
   }
+  if (p === FINNHUB_WS_PATH) return void finnhub.upgrade(req, socket, head, finnhubKey(), wsOfToken(t)?.id ?? '', () => feedsAllowed(session(req)));
   if (proxyUpgrade(req, socket, head)) return;
   if (p !== '/api/ipc') return void socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
   const w = wsOfToken(t);
@@ -634,7 +654,7 @@ server.on('upgrade', (req, socket, head) => {
     return r ? `Your account does not include “${RIGHTS[r]}”. Ask the admin of this TradeMax server.` : undefined;
   };
   wss.handleUpgrade(req, socket, head, (ws) => {
-    const s = createSender(++senderSeq, kind, (m) => ws.readyState === WebSocket.OPEN && ws.send(encode(m)));
+    const s = createSender(++senderSeq, kind, (m) => ws.readyState === WebSocket.OPEN && ws.send(encode(m)), w.id);
     senders.add(s);
     w.senders.add(s);
     senderWs.set(s, w);
@@ -686,6 +706,10 @@ server.listen(PORT, HOST, () => {
     /* no users yet */
   }
   for (const w of workspaces.values()) if (alertsAllowed(w)) w.worker?.start();
+  // Sessions saved before e-mails were checked are verified now; people listed by e-mail get their engine back then.
+  void sso.recheckDue().then(() => {
+    for (const u of sso.signedIn()) if (!allowUser(u, false)) workspaceOf(u);
+  });
 });
 
 const shutdown = async () => {
@@ -698,6 +722,7 @@ const shutdown = async () => {
   await Promise.all([...workspaces.values()].map((w) => w.worker?.stop()));
   for (const w of workspaces.values()) w.modules.stop();
   modules.stop();
+  finnhub.stop();
   server.close();
   setTimeout(() => process.exit(0), 3000).unref();
 };

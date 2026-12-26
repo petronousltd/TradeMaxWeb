@@ -6,7 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AccessConfig } from './workspaces';
+import type { AccessConfig, AccessUser } from './workspaces';
 
 export const RIGHTS = {
   alerts: '24/7 alerts on the server',
@@ -95,8 +95,8 @@ export class UserRegistry {
   }
 
   /** The entry for a signed-in user (by username, then e-mail). */
-  find(u: { username: string; email?: string }): UserEntry | undefined {
-    return this.get(u.username) ?? (u.email ? this.get(u.email) : undefined);
+  find(u: AccessUser): UserEntry | undefined {
+    return (u.unprovenName ? undefined : this.get(u.username)) ?? (u.email ? this.get(u.email) : undefined);
   }
 
   /** Creates or replaces an entry; returns why not, or the entry. */
@@ -144,13 +144,13 @@ export class UserRegistry {
   }
 
   /** An admin added on the Users page. */
-  isListedAdmin(u: { username: string; email?: string }): boolean {
+  isListedAdmin(u: AccessUser): boolean {
     const e = this.find(u);
     return !!e && e.enabled && e.role === 'admin';
   }
 
   /** What a user may use (no entry: everything). */
-  rightsOf(u: { username: string; email?: string }): Rights {
+  rightsOf(u: AccessUser): Rights {
     return this.find(u)?.rights ?? ALL_RIGHTS;
   }
 

@@ -46,6 +46,13 @@ export interface ModuleDeps {
 /** Tools → Network for a new server: Secure DNS always on, through the desktop app's default resolvers. */
 export const WEB_NETWORK_DEFAULT = { mode: 'secure', servers: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'], dontAsk: false };
 
+/** Live connections one user may hold on the server, so nobody can use up everyone's; and the server's total. */
+export const MAX_USER_CONNS = 32;
+export const MAX_SHARED_CONNS = 256;
+/** PDF reports one user may have waiting (the printer's own queue is shared). */
+const MAX_USER_PDFS = 2;
+const userOfPage = (s: WebSender): unknown => s.owner ?? s;
+
 export const BROKER_READ_ONLY = 'Broker trading connections are not available in the TradeMax web version (market data only).';
 
 export const RAW_SOCKET_DESKTOP_ONLY = 'This connection (a local TWS / IB Gateway, IQConnect or FIX socket) is only available in the TradeMax desktop app.';
@@ -85,13 +92,14 @@ export function registerSharedModules(d: ModuleDeps): { stop(): void } {
   req('./propRules.cjs').registerPropRules(ipc);
   req('./tradeArchive.cjs').registerTradeArchive(ipc, { cacheDir: p('archives'), send: d.broadcast });
   const ccxt = req('./ccxtFeeds.cjs');
-  ccxt.registerCcxt(ipc, { send: d.broadcast, fxArchiveDir: p('fx-archive'), resolveHost: shim.net.resolveHost });
+  ccxt.registerCcxt(ipc, { maxFeeds: MAX_SHARED_CONNS, maxPerOwner: MAX_USER_CONNS, send: d.broadcast, fxArchiveDir: p('fx-archive'), resolveHost: shim.net.resolveHost });
 
   // Tools → Connections (data vendors): as electron/main.cjs registerVendorNet(), one owner page per connection id.
   const vendorOwner = new Map<string, WebSender>();
   const vendorNet = req('./vendorNet.cjs').createVendorNet({
     file: p('vendor-connections.json'),
     safeStorage: safe,
+    maxConnections: MAX_SHARED_CONNS,
     send: (ch: string, payload: { id?: unknown }) => {
       const owner = payload && vendorOwner.get(String(payload.id));
       if (owner && !owner.isDestroyed()) owner.send(ch, payload);
@@ -116,6 +124,10 @@ export function registerSharedModules(d: ModuleDeps): { stop(): void } {
     if (tradingVendors.has(String(vendor))) return { error: BROKER_READ_ONLY };
     if (rawSocketVendors.has(String(vendor))) return { error: RAW_SOCKET_DESKTOP_ONLY };
     if (!ownsVendor(ev, id)) return { error: 'This connection id belongs to another window.' };
+    const who = userOfPage(ev.sender);
+    let open = 0;
+    for (const [k, s] of vendorOwner) if (k !== String(id) && userOfPage(s) === who && vendorNet.isOpen(k)) open++;
+    if (open >= MAX_USER_CONNS) return { error: 'You have too many data connections open — close some charts first.' };
     vendorOwner.set(String(id), ev.sender);
     ev.sender.once('destroyed', () => {
       if (vendorOwner.get(String(id)) === ev.sender) {
@@ -162,14 +174,23 @@ export function registerSharedModules(d: ModuleDeps): { stop(): void } {
   req('./gsquant.cjs').registerGsquant(ipc, { baseUrl: process.env.TRADEMAX_GSQUANT_URL || 'http://127.0.0.1:6910' });
 
   // Report → PDF (desktop: printToPDF of a hidden window with scripts off).
-  ipc.handle('report-pdf', async (_e, html) => {
+  const printing = new Map<unknown, number>();
+  ipc.handle('report-pdf', async (e, html) => {
     const s = String(html ?? '');
     if (!s || s.length > 30_000_000) return { error: 'The report is empty or too large.' };
     if (!d.printPdf) return { error: 'PDF export needs the server’s Chromium (not installed).' };
+    const who = userOfPage((e as { sender: WebSender }).sender);
+    const mine = printing.get(who) ?? 0;
+    if (mine >= MAX_USER_PDFS) return { error: 'Your earlier PDF is still being made: try again in a moment.' };
+    printing.set(who, mine + 1);
     try {
       return { data: (await d.printPdf(s)).toString('base64') };
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      const left = (printing.get(who) ?? 1) - 1;
+      if (left > 0) printing.set(who, left);
+      else printing.delete(who);
     }
   });
 
