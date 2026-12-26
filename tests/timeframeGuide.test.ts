@@ -15,7 +15,7 @@ describe('timeframe guide', () => {
     for (const k of Object.keys(TF_GUIDE.byName)) expect(k).toBe(k.toLowerCase());
   });
 
-  it('agrees with the 29 tool scanners: starts on their timeframe, never suggests one they refuse', () => {
+  it('agrees with the 39 tool scanners: starts on their timeframe, never suggests one they refuse', () => {
     for (const d of TOOL_SCANS) {
       const s = timeframeFor(d.btn?.[0] ?? `ct-${d.id}`, d.name);
       expect(s, d.id).toBeTruthy();

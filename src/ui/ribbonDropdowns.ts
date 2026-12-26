@@ -54,6 +54,25 @@ const CSS = `
 .rdd-menu .ofsGrid { grid-template-columns: repeat(2, auto); gap: 6px; }
 `;
 
+/** A switched-on tool button: "on" or "active", or the tool's own class ("ct-on", "icc-on"). */
+export const isOnClass = (cls: string): boolean => /(?:^|[\s-])on(?:\s|$)|(?:^|\s)active(?:\s|$)/.test(cls);
+/** Scan, settings and performance buttons can be lit too, but they are not indicators. */
+export const isToolButton = (id: string, cls: string): boolean => !/(?:scan|settings?|set|perf)btn$/i.test(id) && !/(?:^|\s)mps-gear(?:\s|$)/.test(cls);
+/** Keeps the yellow number on a menu's button: how many of its indicators and strategies are switched on (blank for none). */
+export function countOn(menu: HTMLElement, out: HTMLElement): void {
+  const refresh = () => {
+    const boxes = menu.querySelectorAll('input[type=checkbox]:checked').length;
+    const n = boxes + Array.from(menu.querySelectorAll('button, .ofsItem')).filter((x) => isOnClass(x.className) && isToolButton(x.id, x.className) && !x.parentElement?.closest('.ofsItem')).length;
+    const text = n ? String(n) : '';
+    if (out.textContent === text) return;
+    out.textContent = text;
+    out.title = n ? `${n} switched on in this menu` : '';
+  };
+  refresh();
+  menu.addEventListener('change', refresh);
+  new MutationObserver(refresh).observe(menu, { subtree: true, attributes: true, attributeFilter: ['class'] });
+}
+
 /** keep: group captions left as they are; caption: label under the dropdown row; plain: settings menus (no data-quality badges). */
 export function mountRibbonDropdowns(paneSel = '[data-rpane="indicators"]', opts: { keep?: string[]; caption?: string; plain?: boolean } = {}): void {
   const keep = opts.keep ? new Set(opts.keep) : KEEP;
@@ -117,15 +136,7 @@ export function mountRibbonDropdowns(paneSel = '[data-rpane="indicators"]', opts
     btn.append(ic, label, count);
     row.append(btn);
 
-    /** Number of active items: checked boxes, "on" suite toggles, active suite buttons. */
-    const refresh = () => {
-      const n =
-        menu.querySelectorAll('input[type=checkbox]:checked').length + menu.querySelectorAll('.ofsItem.on').length + menu.querySelectorAll('.rbig.active').length;
-      count.textContent = n ? String(n) : '';
-    };
-    refresh();
-    menu.addEventListener('change', refresh);
-    new MutationObserver(refresh).observe(menu, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    countOn(menu, count);
 
     btn.addEventListener('click', (e) => {
       e.stopPropagation();

@@ -1070,6 +1070,9 @@ lazyMount(() => import('./ui/structureEdgeMount'), (m) => m.mountStructureEdge({
 lazyMount(() => import('./ui/volumeDriftMount'), (m) => m.mountVolumeDrift({ app, chart }));
 lazyMount(() => import('./ui/ifvgUltimateMount'), (m) => m.mountIfvgUltimate({ app, chart }));
 lazyMount(() => import('./ui/quantOrbMount'), (m) => m.mountQuantOrb({ app, chart }));
+lazyMount(() => import('./ui/orbBreakMount'), (m) => m.mountOrbBreaks({ app, chart }));
+lazyMount(() => import('./ui/pctTradesMount'), (m) => m.mountPctTrades({ app, chart }));
+lazyMount(() => import('./ui/swingStopMount'), (m) => m.mountSwingStops({ app, chart }));
 lazyMount(() => import('./ui/vwapDeviationMount'), (m) => m.mountVwapDeviation({ app, chart }));
 lazyMount(() => import('./ui/tradeAxisDolMount'), (m) => m.mountTradeAxisDol({ app, chart }));
 lazyMount(() => import('./ui/dolScoringMount'), (m) => m.mountDolScoring({ app, chart }));

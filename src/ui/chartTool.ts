@@ -10,7 +10,7 @@ import { isSession } from '../indicators/structureOs';
 import type { ChartTransform } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { panelPos } from './panelDrag';
-import { checklistTop, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
 import { marketKey, parseMarketRef } from './sourceCandles';
 
 type Key<S> = keyof S & string;
@@ -62,8 +62,8 @@ export interface ToolSpec<S> {
   note: string;
   defaults: S;
   groups: ToolGroups<S>;
-  /** Adds the performance panel's settings (With / Opposite / Mirror included). */
-  perf?: boolean;
+  /** Adds the performance panel's settings, with With / Opposite / Mirror; 'plain' = without them (no stop to turn around). */
+  perf?: boolean | 'plain';
 }
 
 /** Builds the tool's window, buttons and storage; returns its settings (always the same object). */
@@ -134,7 +134,7 @@ export function chartTool<S extends { enabled: boolean }>(o: ToolSpec<S>): Reado
 .ct-set label{display:flex;gap:6px;align-items:center}.ct-set input[type=number]{width:64px}.ct-set input[type=text]{width:150px}.ct-set input.ct-hours{width:80px}.ct-set input.ct-time{width:44px}`;
     document.head.append(st);
   }
-  if (o.perf) registerPerfPanel(id, { label: name, defPos: 'Bottom Right', redraw: () => (app.dirty = true) });
+  if (o.perf) registerPerfPanel(id, { label: name, defPos: 'Bottom Right', redraw: () => (app.dirty = true), noDir: o.perf === 'plain' });
   document.dispatchEvent(
     new CustomEvent('trademax:mini-register', {
       detail: {
@@ -424,6 +424,21 @@ export function tradePanel(g: CanvasRenderingContext2D, tr: ChartTransform, app:
 }
 export const tradeText = (name: string, t: Pick<Trade, 'dir' | 'entry' | 'stop' | 'target'>, sym: string, f: (v: number) => string, tail: string): string =>
   `${name} · ${t.dir === 1 ? 'LONG' : 'SHORT'} ${sym} @ ${f(t.entry)} · SL ${f(t.stop)} · TP ${f(t.target)} · ${tail}`;
+/** Alert text for a closed trade. */
+export const tradeOutText = (name: string, t: Trade, sym: string, price: string): string =>
+  `${name} · ${t.dir === 1 ? 'long' : 'short'} closed (${t.timed ? 'closing time' : t.win ? 'target' : 'stop'}) · ${sym} ${t.r! >= 0 ? '+' : ''}${t.r!.toFixed(2)}R · price ${price}`;
+/** Entry tags, stop / target lines and exit crosses. With the direction turned round, the panel draws the lines itself. */
+export function tradeMarks(g: CanvasRenderingContext2D, tr: ChartTransform, w: View, id: string, trades: readonly Trade[], bars: readonly Bar[], cBull: string, cBear: string): void {
+  const li = bars.length - 1, flipped = dirFlipped(id);
+  for (const t of trades) {
+    if ((t.exitI ?? li) < w.i0 || t.i > w.i1) continue;
+    if (!flipped) {
+      bracket(g, tr, w, t, li, cBull, cBear);
+      if (t.exitI !== undefined) cross(g, w.X(t.exitI), tr.pToY(t.timed ? bars[t.exitI].c : t.win ? t.target : t.stop), t.win ? cBull : cBear);
+    }
+    if (w.inView(t.i)) tag(g, w.X(t.i), tr.pToY(t.dir === 1 ? bars[t.i].l : bars[t.i].h) + t.dir * 14, t.dir === 1 ? 'LONG' : 'SHORT', t.dir === 1 ? cBull : cBear);
+  }
+}
 /** Remembers a calculation per candle list (a list is replaced, never changed, when new candles come). */
 export function perList<T>(fn: (b: Bar[]) => T): (b: Bar[]) => T {
   const seen = new WeakMap<Bar[], T>();

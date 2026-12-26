@@ -29,7 +29,9 @@ import { atr } from '../indicators/library';
 import { NK_DEFAULTS, runNeuralKernel } from '../indicators/neuralKernel';
 import { runOfSniperHvn } from '../indicators/ofSniperHvn';
 import { OROCHI_DEFAULTS, runOrochi } from '../indicators/orochi';
+import { ADX_ORB_DEFAULTS, EMA_ORB_DEFAULTS, INTRADAY_ORB_DEFAULTS, type OrbBreakParams, orbBreakProblem, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS } from '../indicators/orbBreak';
 import { newestGap, OTE_DEFAULTS, runOteSweep } from '../indicators/oteSweep';
+import { overnightTfOk, runOvernightLong } from '../indicators/overnightLong';
 import { PP_DEFAULTS, runPrecisionPulse } from '../indicators/precisionPulse';
 import { PRIME_DEFAULTS, runPrime } from '../indicators/primeIndicator';
 import { PS_DEFAULTS, runProScalper } from '../indicators/proScalper';
@@ -42,11 +44,15 @@ import { runSmcSuite, SMC_DEFAULTS } from '../indicators/smcSuite';
 import { runStructureEdge, SE_DEFAULTS } from '../indicators/structureEdge';
 import { runStructureOs } from '../indicators/structureOs';
 import { runSupplyDemand, SD_DEFAULTS } from '../indicators/supplyDemand';
-import { closeKind, eventsHit, fivePanelEvents, freshBars, orochiEvents, scanTrades, targetKey, type ToolEvent } from '../indicators/toolkitRows';
+import { closeKind, eventsHit, fivePanelEvents, freshBars, orochiEvents, pctHit, scanTrades, targetKey, type ToolEvent } from '../indicators/toolkitRows';
 import { runTradeAxisDol, TA_DEFAULTS, taBullish } from '../indicators/tradeAxisDol';
 import { type ScanTrade, tradesScanHit } from '../indicators/tradeScan';
 import { runVolumeDrift, VD_DEFAULTS } from '../indicators/volumeDrift';
 import { runVwapDeviation, VDEV_DEFAULTS } from '../indicators/vwapDeviation';
+import { COIN_FLIP_DEFAULTS, coinFlipProblem, runCoinFlip } from '../indicators/coinFlip';
+import { NIGHT_LONG_DEFAULTS, nightLongProblem, runNightLong } from '../indicators/nightLong';
+import { ALWAYS_LONG_DEFAULTS, EMA_SWING_DEFAULTS, runSwingStop, type SwingStopParams } from '../indicators/swingStop';
+import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
 import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
@@ -62,8 +68,10 @@ import { IFVG_GROUPS, IFVG_UI } from './ifvgUltimateMount';
 import { mountIndicatorScan } from './indicatorScanMount';
 import { NK_GROUPS, NK_UI } from './neuralKernelMount';
 import { hvnNotice, loadHvnUi } from './ofSniperHvnMount';
+import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, VWAP_ORB_GROUPS, VWAP_ORB_UI } from './orbBreakMount';
 import { OROCHI_GROUPS, OROCHI_UI } from './orochiMount';
 import { OTE_GROUPS, OTE_UI } from './oteSweepMount';
+import { NIGHT_LONG_GROUPS, NIGHT_LONG_UI, nightSells, nightWaits, OVN_SELLS, WEAK_CLOSE_GROUPS, WEAK_CLOSE_UI, weakCloseSells } from './pctTradesMount';
 import { PP_GROUPS, PP_UI } from './precisionPulseMount';
 import { PRIME_GROUPS, PRIME_UI } from './primeIndicatorMount';
 import { PS_GROUPS, PS_UI } from './proScalperMount';
@@ -75,6 +83,7 @@ import { SMC_GROUPS, SMC_UI } from './smcSuiteMount';
 import { SNIPER_GROUPS, SNIPER_UI } from './smcSniperMount';
 import { SE_GROUPS, SE_UI } from './structureEdgeMount';
 import { SD_GROUPS, SD_UI } from './supplyDemandMount';
+import { ALWAYS_LONG_GROUPS, ALWAYS_LONG_TAIL, ALWAYS_LONG_UI, COIN_FLIP_GROUPS, COIN_FLIP_TAIL, COIN_FLIP_UI, EMA_SWING_GROUPS, EMA_SWING_TAIL, EMA_SWING_UI } from './swingStopMount';
 import { NAMES as TA_NAMES, TA_GROUPS, TA_UI, TFS as TA_TFS } from './tradeAxisDolMount';
 import { VD_GROUPS, VD_UI } from './volumeDriftMount';
 import { VDEV_GROUPS, VDEV_UI } from './vwapDeviationMount';
@@ -130,6 +139,23 @@ const row = (m: ToolMarket, trades: ScanTrade[]): ScanHit => {
 };
 /** A set-up that still needs a step before there is a trade: shown when nothing else is, without an alert. */
 const forming = (hit: ScanHit, dir: 1 | -1 | 0, text: string): ScanHit => (hit.rank || !dir ? hit : { ...hit, dir, stage: `forming · ${text}`, rank: 2, key: '' });
+/** The four opening range breakouts of src/indicators/orbBreak.ts. */
+const orbRow = (m: ToolMarket, p: OrbBreakParams): ScanHit => {
+  const r = runOrbBreak(m.bars, p, m.tf), s = orbBreakState(m.bars, r, p, m.tf);
+  const adx = r.adx.length > 0;
+  const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target, adx ? (t) => `ADX ${r.adx[t.i].toFixed(0)} at the entry` : undefined));
+  if (hit.rank) return hit;
+  const lines = [...(s.day ? [`range ${scanPx(s.day.lo)} to ${scanPx(s.day.hi)}`] : []), ...(Number.isFinite(s.adx) ? [`ADX ${s.adx.toFixed(0)}, needs ${p.adxMin}`] : [])];
+  return forming({ ...hit, stage: s.text, lines }, s.near, s.text);
+};
+/** The two strategies of src/indicators/swingStop.ts. */
+const swingRow = (m: ToolMarket, p: SwingStopParams, tail: string): ScanHit => {
+  const r = runSwingStop(m.bars, p, m.tf), li = m.bars.length - 1;
+  const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target, () => tail));
+  if (hit.rank) return hit;
+  const up = r.fast[li] > r.slow[li];
+  return { ...hit, stage: p.fast === undefined ? 'buys at the next close' : 'waits for an EMA cross', lines: p.fast === undefined ? [] : [`EMA ${p.fast} ${up ? 'above' : 'below'} EMA ${p.slow}`] };
+};
 /** "4310.20 is 0.31 % above". */
 const away = (p: number, c: number) => `${scanPx(p)}, ${(Math.abs(p / c - 1) * 100).toFixed(2)} % ${p > c ? 'above' : 'below'}`;
 const way = (d: number) => (d === 1 ? 'bullish' : 'bearish');
@@ -357,6 +383,67 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const d = r.days[r.days.length - 1];
       const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target));
       return hit.rank || !d ? hit : { ...hit, lines: [`last range ${scanPx(d.lo)} to ${scanPx(d.hi)}${d.ok ? '' : ' (outside the size limits)'}`] };
+    },
+  },
+  {
+    id: 'adx-orb', name: 'ADX ORB', what: 'closes beyond the opening range with a strong ADX',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('adx-orb', ADX_ORB_UI, ADX_ORB_GROUPS), ADX_ORB_DEFAULTS), tf),
+    run: (m) => orbRow(m, pick(tool('adx-orb', ADX_ORB_UI, ADX_ORB_GROUPS), ADX_ORB_DEFAULTS)),
+  },
+  {
+    id: 'intraday-orb', name: 'Intraday ORB', what: 'closes beyond the opening range inside the entry hours',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('intraday-orb', INTRADAY_ORB_UI, INTRADAY_ORB_GROUPS), INTRADAY_ORB_DEFAULTS), tf),
+    run: (m) => orbRow(m, pick(tool('intraday-orb', INTRADAY_ORB_UI, INTRADAY_ORB_GROUPS), INTRADAY_ORB_DEFAULTS)),
+  },
+  {
+    id: 'vwap-orb', name: 'VWAP ORB', what: 'closes beyond the 10-minute range on the right side of the VWAP',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS), VWAP_ORB_DEFAULTS), tf),
+    needs: () => ({ volume: { src: tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS).src, must: true } }),
+    run: (m) => orbRow(m, pick(tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS), VWAP_ORB_DEFAULTS)),
+  },
+  {
+    id: 'ema-orb', name: 'EMA ORB', what: 'closes beyond the opening range on the right side of the 50 EMA',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS), tf),
+    run: (m) => orbRow(m, pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS)),
+  },
+  {
+    id: 'coin-flip', name: 'Coin Flip', what: 'how a long or short by a coin-like rule does in each market',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const p = pick(tool('coin-flip', COIN_FLIP_UI, COIN_FLIP_GROUPS), COIN_FLIP_DEFAULTS), problem = coinFlipProblem(p);
+      const hit = row(m, scanTrades(m.bars, runCoinFlip(m.bars, p).trades, (t) => t.target, () => COIN_FLIP_TAIL));
+      return hit.rank ? hit : { ...hit, stage: problem || 'enters at the next close', lines: [] };
+    },
+  },
+  {
+    id: 'overnight-long', name: 'Overnight Long', what: 'bought at the New York close, sold on the next session\'s first bar',
+    tf: 30 * M, bars: 1500, tfOk: overnightTfOk,
+    run: (m) => pctHit(m.bars, runOvernightLong(m.bars, m.tf), m.tf, { waits: 'waits for the 16:00 New York close', sells: OVN_SELLS }),
+  },
+  {
+    id: 'night-long', name: 'Night Long', what: 'bought at 18:00 New York, sold at 09:30',
+    tf: 15 * M, bars: 1500, tfOk: (tf) => !nightLongProblem(tool('night-long', NIGHT_LONG_UI, NIGHT_LONG_GROUPS), tf),
+    run: (m) => {
+      const p = pick(tool('night-long', NIGHT_LONG_UI, NIGHT_LONG_GROUPS), NIGHT_LONG_DEFAULTS);
+      return pctHit(m.bars, runNightLong(m.bars, p, m.tf), m.tf, { waits: nightWaits(p), sells: nightSells(p) });
+    },
+  },
+  {
+    id: 'ema-cross-swing', name: 'EMA Cross Swing', what: 'EMA crosses with the stop at the latest swing',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => swingRow(m, pick(tool('ema-cross-swing', EMA_SWING_UI, EMA_SWING_GROUPS), EMA_SWING_DEFAULTS), EMA_SWING_TAIL),
+  },
+  {
+    id: 'always-long', name: 'Always Long', what: 'how a long without any signal does in each market',
+    tf: HOUR, bars: 1500, tfOk: () => true,
+    run: (m) => swingRow(m, pick(tool('always-long', ALWAYS_LONG_UI, ALWAYS_LONG_GROUPS), ALWAYS_LONG_DEFAULTS), ALWAYS_LONG_TAIL),
+  },
+  {
+    id: 'weak-close', name: 'Weak Close Bounce', what: 'candles that close near their low, bought for a bounce',
+    tf: DAY, bars: 500, tfOk: () => true,
+    run: (m) => {
+      const p = pick(tool('weak-close', WEAK_CLOSE_UI, WEAK_CLOSE_GROUPS), WEAK_CLOSE_DEFAULTS);
+      return pctHit(m.bars, runWeakClose(m.bars, p, m.tf), m.tf, { waits: `waits for a close in the lowest ${p.limit} % of a candle`, sells: weakCloseSells(p) });
     },
   },
   {

@@ -10,6 +10,7 @@ import type { Bar, Exit } from './barTools';
 import type { ScanHit } from './crtIrlScan';
 import type { FpParams, FpResult } from './fiveForces';
 import type { OrochiResult } from './orochi';
+import { pctStats, type PctTrade, signedPct } from './pctTrades';
 import { keyNum, scanPx } from './scanPlanLine';
 import type { ScanTrade } from './tradeScan';
 
@@ -105,6 +106,26 @@ export function orochiEvents(b: readonly Bar[], r: OrochiResult): ToolEvent[] {
   // The newest naked POC is the previous day's own POC, already listed above.
   for (const q of r.naked) if (q.hit !== undefined && q.hit >= day.from && q.p !== prev?.poc) out.push({ i: q.hit, text: `naked POC ${scanPx(q.p)} reached`, marks: [{ price: q.p, label: 'naked POC' }] });
   return out;
+}
+
+/** Strategies without a stop: the row carries prices and % instead of a plan with R. */
+export function pctHit(b: readonly Bar[], list: readonly PctTrade[], tfMs: number, words: { waits: string; sells: string }): ScanHit {
+  const li = b.length - 1, st = pctStats(list), t = list[list.length - 1];
+  const base = { price: b[li].c, record: st.closed ? `${st.winRate.toFixed(0)}% win · ${st.closed} trades` : 'no closed trades', recordSub: st.closed ? `avg ${signedPct(st.avg)} · worst ${signedPct(st.worst)}` : '' };
+  const fresh = (i: number) => li - i < freshBars(tfMs);
+  if (!t || (t.exitI !== undefined && !fresh(t.exitI))) return { ...base, stage: words.waits, rank: 0, lines: t ? [`last trade ${signedPct(t.pct!)}`] : [], key: '' };
+  const at = b[t.i].t, open = t.exitI === undefined;
+  return {
+    ...base,
+    stage: open ? 'in trade' : `${t.pct! > 0 ? 'won' : t.pct! < 0 ? 'lost' : 'closed at break-even'} ${signedPct(t.pct!)}`,
+    rank: open ? 7 : 4,
+    dir: 1,
+    at,
+    lines: [`entry ${scanPx(t.entry)} · no stop`, open ? `${signedPct((b[li].c / t.entry - 1) * 100)} now · ${words.sells}` : `sold at ${scanPx(t.exit!)}`],
+    key: `${at}|1|${keyNum(t.entry)}|${open ? 'open' : 'closed'}`,
+    tags: open && fresh(t.i) ? ['new'] : undefined,
+    marks: [{ price: t.entry, label: 'Entry', color: '#e8ecf4', t: at }],
+  };
 }
 
 export const targetKey = (from: number, p: number): string => `target|${from}|${keyNum(p)}`;

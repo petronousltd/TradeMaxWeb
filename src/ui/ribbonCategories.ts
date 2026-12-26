@@ -13,6 +13,8 @@
  * own dropdown, so nothing can disappear.
  */
 
+import { countOn } from './ribbonDropdowns';
+
 /** A source: a whole old dropdown menu (by its title) or single items (by their visible label). */
 type Src = { menu: string } | { items: string[] };
 interface Section {
@@ -191,7 +193,7 @@ const CATEGORIES: Category[] = [
     tip: 'Opening-range, session and candle-pattern scalping models',
     group: 'Trading models',
     sections: [
-      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'QuantORB' }, { menu: 'IB 25/75' }, { menu: 'RECOIL' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
+      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'QuantORB' }, { menu: 'ADX ORB' }, { menu: 'Intraday ORB' }, { menu: 'VWAP ORB' }, { menu: 'EMA ORB' }, { menu: 'Overnight Long' }, { menu: 'Night Long' }, { menu: 'Weak Close Bounce' }, { menu: 'IB 25/75' }, { menu: 'RECOIL' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
       { title: 'Candle & sniper', from: [{ menu: '1m HA Doji Scalper' }, { menu: 'Engulfing Bar' }, { menu: 'EBP Suite' }, { menu: 'Sniper 50%' }, { menu: 'Spike Sniper' }] },
     ],
   },
@@ -205,7 +207,7 @@ const CATEGORIES: Category[] = [
         title: 'Order-flow & auction models',
         from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
-      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
+      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },
     ],
   },
@@ -394,13 +396,7 @@ export function mountRibbonCategories(): void {
     btn.append(ic, label, count);
     rowOf(cat.group).append(btn);
 
-    const refresh = () => {
-      const n = menu.querySelectorAll('input[type=checkbox]:checked').length + menu.querySelectorAll('.ofsItem.on').length + menu.querySelectorAll('.rbig.active').length;
-      count.textContent = n ? String(n) : '';
-    };
-    refresh();
-    menu.addEventListener('change', refresh);
-    new MutationObserver(refresh).observe(menu, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    countOn(menu, count);
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const wasOpen = openMenu?.menu === menu;

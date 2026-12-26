@@ -69,6 +69,11 @@ export function followTrade(b: readonly Bar[], i: number, dir: 1 | -1, entry: nu
 export const nyMinute = (t: number): number => ((((t + nyOffsetMs(t)) % 86_400_000) + 86_400_000) % 86_400_000) / 60_000;
 export const nyDay = (t: number): number => Math.floor((t + nyOffsetMs(t)) / 86_400_000);
 
+/** "1600" → minutes since midnight. */
+export const hhmm = (s: string): number => Number(s.slice(0, 2)) * 60 + Number(s.slice(2));
+/** Number of the New York day that starts at minute `from`: it goes up by one when that time is reached. */
+export const slotOf = (t: number, from: number): number => nyDay(t) - (nyMinute(t) < from ? 1 : 0);
+
 /** The pivot confirmed at index i (`len` bars before its extreme and `right` after it), or NaN. dir 1 = high, −1 = low; of equal extremes the last one counts. */
 export function pivotAt(v: readonly number[], i: number, len: number, dir: 1 | -1, right = len): number {
   const m = i - right;
