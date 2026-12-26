@@ -83,6 +83,8 @@ export interface RunCtx {
   news?: CalendarEvent[];
   /** The symbol's price increment (the chart's row size), when the venue lists it. */
   tick?: number;
+  /** The feed the candles come from. */
+  kind?: string;
 }
 
 interface Raw {

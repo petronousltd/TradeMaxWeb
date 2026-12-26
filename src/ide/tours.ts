@@ -147,6 +147,7 @@ export const TOURS: Tour[] = [
     steps: [
       { sel: '.rtab[data-rtab="report"]', title: 'Report tab', text: 'Multi-market backtests with account results, KPIs, comparisons and drill-down.', tryIt: true },
       { sel: '#rpOpen', title: 'Open the report', text: 'Pick strategies, markets, dates, risk and costs; results stay comparable side by side.', tryIt: true },
+      { sel: '#rpTop5', title: 'Top 5 tools and assets', text: 'Tests every tool on every market you chose, ranks the best five with their best asset, and checks each pick on time it has not seen.' },
     ],
   },
   {
@@ -806,7 +807,7 @@ export const TAB_INFO: Record<string, { title: string; intro: string; tip?: stri
   simTrades: { title: 'Sim trades', intro: 'Paper scalping: pick the market, set a $ stop and $ target (size, or a $ amount), and B / S enter at market. 📐 Plan buy / sell puts a solid long / short box on the chart: drag the entry (limit / stop order), SL and TP, then ▶ Place. Open sims drag too; break-even, trailing stop and partials run by themselves, with win / loss sounds and voice. Esc flattens. Paper only.' },
   toolsR: { title: 'Tools', intro: 'Utilities: research desks, network checks, notifications, the web browser, streaming tools and GS Quant.' },
   view: { title: 'View', intro: 'Arrange the screen: window options, chart layouts (Ctrl+1…4), mini screens you can drag out, and chart clarity.' },
-  report: { title: 'Report', intro: 'Backtest strategies across many markets and dates with a real account model: data, strategy, exits, period and account, then Run, Optimize and Export.', tip: 'Costs are part of every result. A strategy that only wins before costs is not an edge.' },
+  report: { title: 'Report', intro: 'Backtest strategies across many markets and dates with a real account model: data, strategy, exits, period and account, then Run, Optimize, Top 5 tools and Export. The strategy lists hold every tool of the Indicators & Strategies tab that candle history can test.', tip: 'Costs are part of every result. A strategy that only wins before costs is not an edge.' },
   tradmax: { title: 'TradMax', intro: "TradeMax's own strategies by trading style, with a lab (settings, scanner, performance, rule checker) and an on-chart view." },
   news: { title: 'News', intro: 'Economic releases measured on real 1-minute candles: reactions, traps, decay and forecasts, with filters and on-chart news zones.' },
   stats: { title: 'Stats', intro: 'The no-chart desk: positioning (COT), who is trading, toxicity (VPIN), regime, statistical functions, risk outputs and the live Flow Globe.' },

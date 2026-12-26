@@ -49,9 +49,10 @@ import { runSmcSuite, SMC_DEFAULTS } from '../indicators/smcSuite';
 import { runStructureEdge, SE_DEFAULTS } from '../indicators/structureEdge';
 import { runStructureOs } from '../indicators/structureOs';
 import { runSupplyDemand, SD_DEFAULTS } from '../indicators/supplyDemand';
-import { closeKind, eventsHit, fivePanelEvents, freshBars, orochiEvents, pctHit, scanTrades, targetKey, type ToolEvent } from '../indicators/toolkitRows';
+import { closeKind, eventsHit as eventsRow, fivePanelEvents, freshBars, orochiEvents, pctHit as pctRow, scanTrades, targetKey, type ToolEvent } from '../indicators/toolkitRows';
 import { runTradeAxisDol, TA_DEFAULTS, taBullish } from '../indicators/tradeAxisDol';
 import { type ScanTrade, tradesScanHit } from '../indicators/tradeScan';
+import type { PctTrade } from '../indicators/pctTrades';
 import { runVolumeDrift, VD_DEFAULTS } from '../indicators/volumeDrift';
 import { runVwapDeviation, VDEV_DEFAULTS } from '../indicators/vwapDeviation';
 import { COIN_FLIP_DEFAULTS, coinFlipProblem, runCoinFlip } from '../indicators/coinFlip';
@@ -106,6 +107,8 @@ export interface ToolMarket extends MarketData {
   higher: (tf: number) => Bar[];
   /** Replace settings in price points by sizes taken from this market. */
   fit: boolean;
+  /** The bar the sizes are taken from; the newest one when missing. A backtest gives an early one, so no size comes from its future. */
+  fitAt?: number;
 }
 export interface ToolScanDef {
   /** The tool's id; the scanner's key is `<id>-scan`. */
@@ -115,6 +118,8 @@ export interface ToolScanDef {
   what: string;
   /** Marks only: no entries, so no LONG / SHORT. */
   marks?: boolean;
+  /** Its settings (`trademax.<id>.v1`), for the Report tab's Inputs. */
+  set?: [ui: object, groups: ToolGroups<never>, engine: object];
   /** Ribbon button and its "on" class, for the tools with their own window. */
   btn?: [id: string, onClass: string];
   tf: number;
@@ -137,11 +142,39 @@ const read = (key: string): string | null => {
 /** The tool's settings as saved now. */
 const tool = <S extends { enabled: boolean }>(id: string, ui: S, groups: ToolGroups<S>): S => loadTool(read(`trademax.${id}.v1`), ui, groups);
 const atr14 = (b: readonly Bar[]) => atr({ open: b.map((x) => x.o), high: b.map((x) => x.h), low: b.map((x) => x.l), close: b.map((x) => x.c), volume: [], delta: [], time: [] }, 14);
-const lastAtr = (b: readonly Bar[]) => atr14(b)[b.length - 1] || 0;
+const fitBar = (m: ToolMarket) => m.fitAt ?? m.bars.length - 1;
+const fitAtr = (m: ToolMarket) => atr14(m.bars)[fitBar(m)] || 0;
 const upTo = (max: number) => (tf: number) => tf <= max;
 const intraday = (tf: number) => tf < DAY;
 
+/** What one run of a tool found, for the Report tab (src/report/strategiesTools.ts): the row itself only shows the newest. */
+export interface ToolFound {
+  trades?: ScanTrade[];
+  /** Long trades without a stop, results in %. */
+  pct?: PctTrade[];
+  events?: readonly ToolEvent[];
+}
+let found: ToolFound | undefined;
+export function runTool(d: ToolScanDef, m: ToolMarket): ToolFound {
+  const out: ToolFound = (found = {});
+  try {
+    d.run(m);
+  } finally {
+    found = undefined;
+  }
+  return out;
+}
+const eventsHit: typeof eventsRow = (b, tfMs, events, r) => {
+  if (found) found.events = events;
+  return eventsRow(b, tfMs, events, r);
+};
+const pctHit: typeof pctRow = (b, list, tfMs, words) => {
+  if (found) found.pct = [...list];
+  return pctRow(b, list, tfMs, words);
+};
+
 const row = (m: ToolMarket, trades: ScanTrade[]): ScanHit => {
+  if (found) found.trades = trades;
   const li = m.bars.length - 1;
   const hit = tradesScanHit(trades, { lastT: m.bars[li].t, tfMs: m.tf, price: m.bars[li].c, recentBars: freshBars(m.tf) });
   if (hit.rank === 7 && hit.at !== undefined && hit.at > m.bars[Math.max(0, li - freshBars(m.tf))].t) hit.tags = ['new'];
@@ -196,7 +229,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
     needs: () => ({ volume: { src: loadHvnUi(read('trademax.ofSniperHvn.v1')).src, must: true } }),
     run: (m) => {
       const S = loadHvnUi(read('trademax.ofSniperHvn.v1'));
-      const p = m.fit ? { ...S.p, cushion: lastAtr(m.bars) / 10 } : S.p;
+      const p = m.fit ? { ...S.p, cushion: fitAtr(m) / 10 } : S.p;
       const b = m.bars.map((x, i) => {
         const buy = S.flow === 'bar' ? (x.c >= x.o ? x.v : 0) : (x.v + m.delta[i]) / 2;
         return { ...x, buy, sell: x.v - buy };
@@ -223,7 +256,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const b = m.bars;
       const r = runAtsSniper(b, atsBursts(b, m.tf, q.sub, q.from, q.to, q.other), p, m.tf);
       return row(m, r.trades.filter((t) => t.how !== 'No fill').map((t) => ({
-        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp2, filled: t.type === 'ABS' || t.fillI !== undefined,
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp2, filled: t.type === 'ABS' || t.fillI !== undefined, fillT: t.fillI === undefined ? undefined : b[t.fillI].t,
         how: !t.how ? undefined : t.how === 'SL' ? 'stop' : t.how === 'TP2' ? 'target' : closeKind(t.r ?? 0),
         exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
         note: `${t.type} · first target ${scanPx(t.tp1)}${t.tp1I !== undefined ? ' (hit)' : ''}`,
@@ -232,6 +265,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'qf-scanner', name: 'Quantum Flow Scanner', what: 'EMA cross detections with a strength score',
+    set: [QF_UI, QF_GROUPS, QF_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true, fit: 'a stop in points becomes 1 × ATR, with the target at the same reward to risk',
     needs: () => ({ volume: { src: 'chart', must: false } }),
     run: (m) => {
@@ -242,6 +276,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'heavy-absorption', name: 'Heavy Absorption', what: 'unusually large one-sided volume inside a bar', marks: true,
+    set: [HA_UI, HA_GROUPS, HA_DEFAULTS],
     tf: 5 * M, bars: 500, tfOk: upTo(HOUR),
     needs: () => {
       const S = tool('heavy-absorption', HA_UI, HA_GROUPS);
@@ -258,13 +293,14 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'orochi', name: 'Orochi Levels', what: 'price reaching the previous day\'s POC, VAH or VAL, or a naked POC', marks: true,
+    set: [OROCHI_UI, OROCHI_GROUPS, OROCHI_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: intraday, fit: 'the profile bin becomes 0.01 % of price',
     needs: () => ({ volume: { src: tool('orochi', OROCHI_UI, OROCHI_GROUPS).src, must: false } }),
     run: (m) => {
       const S = tool('orochi', OROCHI_UI, OROCHI_GROUPS);
       const c = m.bars[m.bars.length - 1].c;
       const p = pick(S, OROCHI_DEFAULTS);
-      const r = runOrochi(m.bars, m.fit ? { ...p, bin: c / 10_000 } : p, S.day === 'auto' ? m.day : S.day);
+      const r = runOrochi(m.bars, m.fit ? { ...p, bin: m.bars[fitBar(m)].c / 10_000 } : p, S.day === 'auto' ? m.day : S.day);
       const prev = r.days[r.days.length - 2]?.levels;
       if (!prev) throw new Error('needs a full previous day of bars');
       const naked = r.naked.filter((q) => q.hit === undefined).map((q) => q.p).sort((x, y) => Math.abs(x - c) - Math.abs(y - c))[0];
@@ -277,11 +313,13 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'crt-blueprint', name: 'CRT Blueprint', what: 'sweep of the last higher-timeframe candle and a close back inside',
+    set: [CRTB_UI, CRTB_GROUPS, CRTB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => tf < tool('crt-blueprint', CRTB_UI, CRTB_GROUPS).htf,
     run: (m) => row(m, scanTrades(m.bars, runCrtBlueprint(m.bars, pick(tool('crt-blueprint', CRTB_UI, CRTB_GROUPS), CRTB_DEFAULTS), m.tf).trades, (t) => t.tp2, (t) => `first target ${scanPx(t.tp1)}${t.hit1 ? ' (hit)' : ''}`)),
   },
   {
     id: 'crt-core', name: 'CRT Core', what: 'a candle that takes one side of the one before and closes back inside', marks: true,
+    set: [CRT_CORE_UI, CRT_CORE_GROUPS, CRT_CORE_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: (tf) => crtCoreFrames(tool('crt-core', CRT_CORE_UI, CRT_CORE_GROUPS)).some((size) => crtCoreFits(size, tf)),
     run: (m) => {
       const S = tool('crt-core', CRT_CORE_UI, CRT_CORE_GROUPS);
@@ -303,11 +341,13 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'neural-kernel', name: 'Neural Kernel Bands', what: 'closes outside the kernel bands that flip the state',
+    set: [NK_UI, NK_GROUPS, NK_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => row(m, scanTrades(m.bars, runNeuralKernel(m.bars, pick(tool('neural-kernel', NK_UI, NK_GROUPS), NK_DEFAULTS)).trades, (t) => t.target)),
   },
   {
     id: 'prime-indicator', name: 'Prime Indicator', what: 'EMA trend pullbacks filtered by RSI, volume and body',
+    set: [PRIME_UI, PRIME_GROUPS, PRIME_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     needs: () => {
       const S = tool('prime-indicator', PRIME_UI, PRIME_GROUPS);
@@ -320,6 +360,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'pro-scalper', name: 'Pro Scalper', what: 'supertrend flips with overbought / oversold take-profits',
+    set: [PS_UI, PS_GROUPS, PS_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => {
       const r = runProScalper(m.bars, pick(tool('pro-scalper', PS_UI, PS_GROUPS), PS_DEFAULTS));
@@ -338,17 +379,20 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'structure-edge', name: 'Structure Edge', what: 'CHoCH signals with a set-up score',
+    set: [SE_UI, SE_GROUPS, SE_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => row(m, scanTrades(m.bars, runStructureEdge(m.bars, pick(tool('structure-edge', SE_UI, SE_GROUPS), SE_DEFAULTS), m.tf).trades, (t) => t.target, (t) => `score ${t.score} of 10`)),
   },
   {
     id: 'volume-drift', name: 'Volume Drift', what: 'crosses of the volume-pressure trailing level',
+    set: [VD_UI, VD_GROUPS, VD_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     needs: () => ({ volume: { src: tool('volume-drift', VD_UI, VD_GROUPS).src, must: false } }),
     run: (m) => row(m, scanTrades(m.bars, runVolumeDrift(m.bars, pick(tool('volume-drift', VD_UI, VD_GROUPS), VD_DEFAULTS)).trades, (t) => t.target)),
   },
   {
     id: 'ifvg-ultimate', name: 'iFVG Ultimate+', what: 'sweep, fair-value gap, then the close through it',
+    set: [IFVG_UI, IFVG_GROUPS, IFVG_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: () => true,
     needs: () => ({ smt: tool('ifvg-ultimate', IFVG_UI, IFVG_GROUPS).smt }),
     run: (m) => {
@@ -360,6 +404,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'tradeaxis-dol', name: 'TradeAxis DOL', what: 'the draw on liquidity: current target, and targets swept', marks: true,
+    set: [TA_UI, TA_GROUPS, TA_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     needs: () => ({ volume: { src: tool('tradeaxis-dol', TA_UI, TA_GROUPS).src, must: false } }),
     htf: () => [{ tf: TA_TFS[tool('tradeaxis-dol', TA_UI, TA_GROUPS).mode][0], count: 1000 }],
@@ -381,6 +426,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'dol-scoring', name: 'DOL Scoring', what: 'the best-scored untouched swing, and targets swept', marks: true,
+    set: [DS_UI, DS_GROUPS, DS_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: () => true,
     htf: () => [{ tf: DS_TFS[tool('dol-scoring', DS_UI, DS_GROUPS).mode][0], count: 1000 }],
     run: (m) => {
@@ -402,6 +448,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'quant-orb', name: 'QuantORB', what: 'closes beyond the opening range',
+    set: [ORB_UI, ORB_GROUPS, ORB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => {
       const S = tool('quant-orb', ORB_UI, ORB_GROUPS);
       const min = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(2));
@@ -418,32 +465,38 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'adx-orb', name: 'ADX ORB', what: 'closes beyond the opening range with a strong ADX',
+    set: [ADX_ORB_UI, ADX_ORB_GROUPS, ADX_ORB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('adx-orb', ADX_ORB_UI, ADX_ORB_GROUPS), ADX_ORB_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('adx-orb', ADX_ORB_UI, ADX_ORB_GROUPS), ADX_ORB_DEFAULTS)),
   },
   {
     id: 'intraday-orb', name: 'Intraday ORB', what: 'closes beyond the opening range inside the entry hours',
+    set: [INTRADAY_ORB_UI, INTRADAY_ORB_GROUPS, INTRADAY_ORB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('intraday-orb', INTRADAY_ORB_UI, INTRADAY_ORB_GROUPS), INTRADAY_ORB_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('intraday-orb', INTRADAY_ORB_UI, INTRADAY_ORB_GROUPS), INTRADAY_ORB_DEFAULTS)),
   },
   {
     id: 'vwap-orb', name: 'VWAP ORB', what: 'closes beyond the 10-minute range on the right side of the VWAP',
+    set: [VWAP_ORB_UI, VWAP_ORB_GROUPS, VWAP_ORB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS), VWAP_ORB_DEFAULTS), tf),
     needs: () => ({ volume: { src: tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS).src, must: true } }),
     run: (m) => orbRow(m, pick(tool('vwap-orb', VWAP_ORB_UI, VWAP_ORB_GROUPS), VWAP_ORB_DEFAULTS)),
   },
   {
     id: 'ema-orb', name: 'EMA ORB', what: 'closes beyond the opening range on the right side of the 50 EMA',
+    set: [EMA_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS)),
   },
   {
     id: 'orb-2r', name: 'ORB 2R', what: 'every fresh close beyond the opening range',
+    set: [ORB_2R_UI, ORB_2R_GROUPS, ORB_2R_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS)),
   },
   {
     id: 'flow-proxy', name: 'Flow Proxy Map', what: 'sweeps and shelf returns backed by estimated flow',
+    set: [FLOW_PROXY_UI, FLOW_PROXY_GROUPS, FLOW_PROXY_DEFAULTS],
     tf: 5 * M, bars: 800, tfOk: upTo(15 * M),
     needs: () => ({ inside: { src: tool('flow-proxy', FLOW_PROXY_UI, FLOW_PROXY_GROUPS).src, slice: M, max: 4000, goldFirst: false, whole: true } }),
     run: (m) => {
@@ -461,6 +514,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'ote-stddev', name: 'OTE StdDev', what: 'pullbacks into the OTE zone of the first New York hour',
+    set: [OTE_STD_UI, OTE_STD_GROUPS, OTE_STD_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !oteStdProblem(pick(tool('ote-stddev', OTE_STD_UI, OTE_STD_GROUPS), OTE_STD_DEFAULTS), tf),
     run: (m) => {
       const p = pick(tool('ote-stddev', OTE_STD_UI, OTE_STD_GROUPS), OTE_STD_DEFAULTS), problem = oteStdProblem(p, m.tf);
@@ -474,6 +528,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'or-profile', name: 'Opening Range Profile', what: 'closes beyond the opening range and unusually high volume', marks: true,
+    set: [ORP_UI, ORP_GROUPS, ORP_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => orpFits(tf, tool('or-profile', ORP_UI, ORP_GROUPS).range),
     needs: () => ({ volume: { src: tool('or-profile', ORP_UI, ORP_GROUPS).src, must: false } }),
     run: (m) => {
@@ -494,11 +549,12 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'inflection-ladder', name: 'Inflection Ladder', what: 'reversals at the daily lines and rejected new highs / lows', marks: true,
+    set: [LADDER_UI, LADDER_GROUPS, LADDER_DEFAULTS],
     tf: M, bars: 3000, tfOk: upTo(HOUR), fit: 'a typed green line price is ignored, and the 2 points (made for NQ) become the same share of each price',
     run: (m) => {
       const S = tool('inflection-ladder', LADDER_UI, LADDER_GROUPS), p = pick(S, LADDER_DEFAULTS);
       const li = m.bars.length - 1, c = m.bars[li].c;
-      const r = runInflectionLadder(m.bars, m.fit ? { ...p, anchor: 0, reject: c * LADDER_REJECT_FIT } : p, m.day);
+      const r = runInflectionLadder(m.bars, m.fit ? { ...p, anchor: 0, reject: m.bars[fitBar(m)].c * LADDER_REJECT_FIT } : p, m.day);
       const levels = [...(r.days[r.days.length - 1]?.levels ?? [])].sort((x, y) => x.p - y.p);
       const over = levels.find((l) => l.p > c), under = levels.filter((l) => l.p <= c).pop();
       const count = r.reversals.length;
@@ -513,6 +569,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'coin-flip', name: 'Coin Flip', what: 'how a long or short by a coin-like rule does in each market',
+    set: [COIN_FLIP_UI, COIN_FLIP_GROUPS, COIN_FLIP_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => {
       const p = pick(tool('coin-flip', COIN_FLIP_UI, COIN_FLIP_GROUPS), COIN_FLIP_DEFAULTS), problem = coinFlipProblem(p);
@@ -527,6 +584,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'night-long', name: 'Night Long', what: 'bought at 18:00 New York, sold at 09:30',
+    set: [NIGHT_LONG_UI, NIGHT_LONG_GROUPS, NIGHT_LONG_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: (tf) => !nightLongProblem(tool('night-long', NIGHT_LONG_UI, NIGHT_LONG_GROUPS), tf),
     run: (m) => {
       const p = pick(tool('night-long', NIGHT_LONG_UI, NIGHT_LONG_GROUPS), NIGHT_LONG_DEFAULTS);
@@ -535,16 +593,19 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'ema-cross-swing', name: 'EMA Cross Swing', what: 'EMA crosses with the stop at the latest swing',
+    set: [EMA_SWING_UI, EMA_SWING_GROUPS, EMA_SWING_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => swingRow(m, pick(tool('ema-cross-swing', EMA_SWING_UI, EMA_SWING_GROUPS), EMA_SWING_DEFAULTS), EMA_SWING_TAIL),
   },
   {
     id: 'always-long', name: 'Always Long', what: 'how a long without any signal does in each market',
+    set: [ALWAYS_LONG_UI, ALWAYS_LONG_GROUPS, ALWAYS_LONG_DEFAULTS],
     tf: HOUR, bars: 1500, tfOk: () => true,
     run: (m) => swingRow(m, pick(tool('always-long', ALWAYS_LONG_UI, ALWAYS_LONG_GROUPS), ALWAYS_LONG_DEFAULTS), ALWAYS_LONG_TAIL),
   },
   {
     id: 'weak-close', name: 'Weak Close Bounce', what: 'candles that close near their low, bought for a bounce',
+    set: [WEAK_CLOSE_UI, WEAK_CLOSE_GROUPS, WEAK_CLOSE_DEFAULTS],
     tf: DAY, bars: 500, tfOk: () => true,
     run: (m) => {
       const p = pick(tool('weak-close', WEAK_CLOSE_UI, WEAK_CLOSE_GROUPS), WEAK_CLOSE_DEFAULTS);
@@ -553,6 +614,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'vwap-deviation', name: 'VWAP Deviation', what: 'price a set % away from the New York session VWAP',
+    set: [VDEV_UI, VDEV_GROUPS, VDEV_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: upTo(HOUR),
     needs: () => ({ volume: { src: tool('vwap-deviation', VDEV_UI, VDEV_GROUPS).src, must: false } }),
     run: (m) => {
@@ -565,11 +627,13 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'confluence-suite', name: 'Confluence Suite', what: 'power signals: zero-lag cross with the trend line',
+    set: [CS_UI, CS_GROUPS, CS_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => row(m, scanTrades(m.bars, runConfluenceSuite(m.bars, pick(tool('confluence-suite', CS_UI, CS_GROUPS), CS_DEFAULTS)).trades, (t) => t.target)),
   },
   {
     id: 'precision-pulse', name: 'Precision Pulse', what: 'trend, momentum and volume in agreement',
+    set: [PP_UI, PP_GROUPS, PP_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     needs: () => {
       const S = tool('precision-pulse', PP_UI, PP_GROUPS);
@@ -579,6 +643,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'directional-dots', name: 'Directional Dots', what: 'the first dot when EMAs and momentum line up',
+    set: [DD_UI, DD_GROUPS, DD_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => {
       const r = runDirectionalDots(m.bars, pick(tool('directional-dots', DD_UI, DD_GROUPS), DD_DEFAULTS));
@@ -587,17 +652,19 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'recoil', name: 'RECOIL', what: 'sweep and strong close back during the session',
+    set: [RECOIL_UI, RECOIL_GROUPS, RECOIL_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: upTo(HOUR), fit: 'the first scale, 1 point for AMZN, becomes 4 × ATR',
     htf: () => [{ tf: DAY, count: 60 }],
     run: (m) => {
       const S = pick(tool('recoil', RECOIL_UI, RECOIL_GROUPS), RECOIL_DEFAULTS);
       const days = m.higher(DAY);
-      const r = runRecoil(m.bars, m.fit ? { ...S, scale: lastAtr(m.bars) * 4 } : S, lastClosed(m.bars, days, DAY, atr14(days), NaN));
+      const r = runRecoil(m.bars, m.fit ? { ...S, scale: fitAtr(m) * 4 } : S, lastClosed(m.bars, days, DAY, atr14(days), NaN));
       return row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => `grade ${t.grade}${t.wide ? ' · wide stop' : ''}`));
     },
   },
   {
     id: 'smc-suite', name: 'SMC Suite', what: 'structure breaks, sweeps, gaps and equal highs / lows', marks: true,
+    set: [SMC_UI, SMC_GROUPS, SMC_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => {
       const S = tool('smc-suite', SMC_UI, SMC_GROUPS);
@@ -620,6 +687,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'smc-sniper', name: 'SMC Sniper Pro', what: 'sweep, then the entry model picked in its settings',
+    set: [SNIPER_UI, SNIPER_GROUPS, SNIPER_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: upTo(HOUR),
     htf: () => [...new Set([HOUR, 4 * HOUR, DAY, tool('smc-sniper', SNIPER_UI, SNIPER_GROUPS).gapTf])].map((tf) => ({ tf, count: tf === DAY ? 200 : 500 })),
     run: (m) => {
@@ -634,6 +702,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'five-forces', name: 'Five Forces', what: 'RSI reaching an extreme, volatility compressed or expanding', marks: true,
+    set: [FP_UI, FP_GROUPS, FP_DEFAULTS],
     tf: 15 * M, bars: 600, tfOk: () => true,
     needs: () => ({ volume: { src: tool('five-forces', FP_UI, FP_GROUPS).src, must: false } }),
     run: (m) => {
@@ -648,6 +717,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'five-forces-score', name: 'Five Forces Score', what: 'signals when enough forces agree and volume confirms',
+    set: [FC_UI, FC_GROUPS, FC_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     needs: () => ({ volume: { src: tool('five-forces-score', FC_UI, FC_GROUPS).src, must: pick(tool('five-forces-score', FC_UI, FC_GROUPS), FC_DEFAULTS).rel > 1 } }),
     run: (m) => {
@@ -657,6 +727,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'ib-quarter', name: 'IB 25/75', what: 'closes through the quarter lines of the initial balance',
+    set: [IB_UI, IB_GROUPS, IB_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: upTo(30 * M),
     htf: () => [{ tf: tool('ib-quarter', IB_UI, IB_GROUPS).tf, count: 500 }],
     run: (m) => {
@@ -669,6 +740,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'supply-demand-zones', name: 'Supply Demand Zones', what: 'supply and demand zones tested or broken', marks: true,
+    set: [SD_UI, SD_GROUPS, SD_DEFAULTS],
     tf: 15 * M, bars: 1500, tfOk: () => true,
     run: (m) => {
       const S = tool('supply-demand-zones', SD_UI, SD_GROUPS);
@@ -685,6 +757,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
   },
   {
     id: 'ote-sweep', name: 'OTE Sweep Reversal', what: 'sweep, pullback and gap, with a limit at the retracement',
+    set: [OTE_UI, OTE_GROUPS, OTE_DEFAULTS],
     tf: M, bars: 3000, tfOk: upTo(HOUR),
     htf: () => [{ tf: tool('ote-sweep', OTE_UI, OTE_GROUPS).gapTf, count: 1000 }],
     run: (m) => {
@@ -698,7 +771,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
         const base = { t: b[o.i].t, dir: o.dir, stop: o.stop, target: o.target };
         const t = o.fill === undefined ? undefined : r.trades.find((q) => q.i === o.fill && q.dir === o.dir && q.stop === o.stop);
         if (!t) return o.fill === undefined ? [{ ...base, entry: o.entry, filled: false }] : [];
-        return [{ ...scanTrades(b, [t], (q) => q.target)[0], t: base.t }];
+        return [{ ...scanTrades(b, [t], (q) => q.target)[0], t: base.t, fillT: b[t.i].t }];
       });
       const [dir, step] = r.steps.long >= r.steps.short ? ([1, r.steps.long] as const) : ([-1, r.steps.short] as const);
       return forming(row(m, done), step ? dir : 0, `step ${step} of 5`);

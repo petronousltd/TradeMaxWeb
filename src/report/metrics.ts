@@ -31,6 +31,8 @@ export interface BtTrade {
   open?: boolean;
   /** A setup waiting to fill (tFill = the last bar). */
   pending?: boolean;
+  /** The strategy has no stop: `sl` is one ATR away, only there to say what 1R is. */
+  noStop?: boolean;
   /** The strategy's own drawing of this setup (what its chart overlay shows), for the Report chart. */
   draw?: SetupDraw[];
   /** Exit under each stop-management rule (key from stopMgmt.stopKey) where it differs from the strategy's own. */

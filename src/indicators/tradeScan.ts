@@ -31,6 +31,8 @@ export interface ScanTrade {
   target?: number;
   /** false = a limit waiting for its fill. */
   filled: boolean;
+  /** Time of the candle it filled on, when that is not the setup's own. */
+  fillT?: number;
   /** How it ended; undefined while open (or waiting). win / loss / even = closed by a trail or a rule, not at TP / SL. */
   how?: 'target' | 'stop' | 'time' | 'win' | 'loss' | 'even';
   exitT?: number;

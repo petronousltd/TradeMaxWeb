@@ -21,7 +21,7 @@ function idx(bars: ReadonlyArray<{ t: number }>, t: number): number {
 
 export function flipReportTrades(all: readonly BtTrade[], bars: ReadonlyArray<DirBar & { t: number }>, d: 'opposite' | 'mirror'): BtTrade[] {
   if (!bars.length) return [];
-  const filled = all.filter((t) => !t.pending);
+  const filled = all.filter((t) => !t.pending && !t.noStop);
   const src = filled.map((t) => ({ dir: t.dir, entry: t.entry, stop: t.sl, target: t.tp, i: idx(bars, t.tFill), exitI: t.open ? undefined : idx(bars, t.tExit), timed: !t.open && TIMED.test(t.how), t }));
   // Trades with the same fill candle keep their own drawing: match by candle, entry and side.
   const own = new Map(src.map((x) => [`${x.i}|${x.entry}|${x.dir}`, x.t]));
@@ -33,6 +33,12 @@ export function flipReportTrades(all: readonly BtTrade[], bars: ReadonlyArray<Di
     return { ...rest, dir: f.dir, sl: f.stop, tp: f.target, r: f.r, how: f.how, tFill: bars[f.i].t, tExit: bars[f.end].t, ...(f.how === 'open' ? { open: true } : {}) };
   });
   for (const t of all) {
+    if (t.noStop) {
+      // No stop and no target to walk to: the other side ends when the strategy's own trade does.
+      const { alt: _alt, ...rest } = t;
+      out.push({ ...rest, dir: t.dir === 1 ? -1 : 1, sl: 2 * t.entry - t.sl, tp: undefined, r: -t.r });
+      continue;
+    }
     if (!t.pending) continue;
     const f = flipLevels({ dir: t.dir, entry: t.entry, stop: t.sl, target: t.tp }, d);
     if (f) out.push({ ...t, dir: f.dir, sl: f.stop, tp: f.target });

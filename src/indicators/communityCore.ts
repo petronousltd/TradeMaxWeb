@@ -172,6 +172,21 @@ export function withDirection(def: IndicatorDef): IndicatorDef {
   };
 }
 /** One trade at a time; signals while a trade is open are ignored unless `reverse` and opposite. */
+/** One trade of a Community strategy, for the Report tab. Without a stop `stop` is undefined. */
+export interface CommunityTrade {
+  i: number;
+  dir: 1 | -1;
+  entry: number;
+  stop?: number;
+  target?: number;
+  /** Bought or sold at the bar's open instead of its close. */
+  atOpen: boolean;
+  exitI?: number;
+  exit?: number;
+}
+/** The trades behind a result, by its `_pos` series (which every strategy passes on as it is). */
+export const communityTrades = new WeakMap<readonly number[], CommunityTrade[]>();
+
 export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOut {
   const n = d.close.length;
   const out: TradeOut = { buy: NaNs(n), sell: NaNs(n), entry: NaNs(n), sl: NaNs(n), tp: NaNs(n), tp1: NaNs(n), tp2: NaNs(n), tp3: NaNs(n), _r: NaNs(n), _pct: NaNs(n), _pos: new Array<number>(n).fill(0) };
@@ -180,8 +195,11 @@ export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOu
   const a = atr(d, 14);
   // `sig` = the strategy's own side (its exit rule and reversals follow it); `dir` = the side traded.
   let pos: { dir: 1 | -1; sig: 1 | -1; en: number; st?: number; tg?: number; risk: number; i: number; ld: number[] } | undefined;
+  const list: CommunityTrade[] = [];
+  communityTrades.set(out._pos, list);
   const close = (i: number, px: number) => {
     if (!pos) return;
+    Object.assign(list[list.length - 1], { exitI: i, exit: px });
     const mv = pos.dir * (px - pos.en);
     out._pct[i] = (mv / pos.en) * 100;
     out._r[i] = pos.risk > 0 ? mv / pos.risk : NaN;
@@ -220,6 +238,7 @@ export function runTrades(d: Ohlcv, sigs: readonly Sig[], o: TradeOpts): TradeOu
       risk = st !== undefined ? Math.abs(en - st) : 0;
     }
     pos = { dir, sig: s.dir, en, st, tg, risk, i, ld: (o.ladder ?? []).map((r) => (risk > 0 ? en + dir * r * risk : NaN)) };
+    list.push({ i, dir, entry: en, stop: st, target: tg, atOpen: !!s.atOpen });
     const pad = 0.15 * (ok(a[i]) ? a[i] : 0);
     if (dir > 0) out.buy[i] = d.low[i] - pad;
     else out.sell[i] = d.high[i] + pad;

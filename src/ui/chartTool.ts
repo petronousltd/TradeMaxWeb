@@ -11,6 +11,7 @@ import type { ChartTransform } from './chart';
 import { registerChartLayer } from './chartLayers';
 import { panelPos } from './panelDrag';
 import { checklistTop, dirFlipped, dirTrade, drawPerfPanel, perfOf, perfPanelSettingsHtml, registerPerfPanel } from './perfPanel';
+import { onSettingsChanged } from './settingsBus';
 import { marketKey, parseMarketRef } from './sourceCandles';
 
 type Key<S> = keyof S & string;
@@ -104,6 +105,18 @@ export function chartTool<S extends { enabled: boolean }>(o: ToolSpec<S>): Reado
     onBtn?.setAttribute('aria-pressed', String(S.enabled));
     render();
   };
+  // The Report's Inputs write the same store: take the new values, keep the window and the chart in step.
+  onSettingsChanged(key, () => {
+    try {
+      Object.assign(S, loadTool(localStorage.getItem(key), o.defaults, groups));
+    } catch {
+      return;
+    }
+    app.dirty = true;
+    onBtn?.classList.toggle('ct-on', S.enabled);
+    onBtn?.setAttribute('aria-pressed', String(S.enabled));
+    render();
+  });
   const setEnabled = (on: boolean) => {
     S.enabled = on;
     changed();

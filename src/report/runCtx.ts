@@ -24,7 +24,7 @@ async function highImpactNews(): Promise<CalendarEvent[]> {
 
 /** The RunCtx for one strategy on one market: `from` is where the market's bars start (the warm-up), `to` its end. */
 export async function strategyCtx(st: ReportStrategy, kind: string, symbol: string, tf: number, from: number, to: number, signal: AbortSignal, tick?: number): Promise<RunCtx> {
-  const ctx: RunCtx = tick && tick > 0 ? { tick } : {};
+  const ctx: RunCtx = tick && tick > 0 ? { tick, kind } : { kind };
   const need = st.needs?.(tf, symbol, kind);
   if (!need) return ctx;
   for (const h of need.htf ?? []) {

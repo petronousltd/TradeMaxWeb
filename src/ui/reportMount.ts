@@ -37,6 +37,8 @@ import { BtTrade, DrawTone, Group, kpis, Kpis, mcOpts, monteCarlo, robustness, s
 import { flipReportTrades } from '../report/flipDir';
 import { DIRECTION_LABEL, isTradeDirection, TRADE_DIRECTIONS, type TradeDirection } from '../indicators/tradeDir';
 import { BiasState, REPORT_STRATEGIES, ReportStrategy } from '../report/strategies';
+import { LEFT_OUT, REPORT_ALL, TOOL_INPUTS } from '../report/strategiesTools';
+import { createTop5 } from './top5View';
 import { apMethodLab, ApLab, AP_METHODS, AP_RULES, ApPool, apPoolSteps, ApRank, ApRuleCompare, apSimulate, AutoPilot, candidateTrades, compareApRules, DEFAULT_WEIGHTS, heatmap, Leg, OptCandidate, OptInput, OptResult, OptRow, OptStats, Overfit, optimizeAsync, overfit, pareto, portfolio, RANK_BY, rankRows, RankBy, RankWeights, sensitivity, sessions, WalkForward, walkForward } from '../report/optimizer';
 
 const KEY = 'trademax.report.v1';
@@ -158,7 +160,7 @@ interface Run {
   stopKeys?: string[];
 }
 type Filter = Partial<Record<'venue' | 'strategy' | 'symbol' | 'month' | 'dir' | 'wd' | 'hour' | 'kumo', string>>;
-type Tab = 'overview' | 'chart' | 'opt' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
+type Tab = 'overview' | 'chart' | 'top5' | 'opt' | 'advice' | 'ai' | 'robust' | 'saved' | 'compare' | 'breakdown' | 'risk' | 'trades' | 'data';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (n: number, d = 2) => (Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : n > 0 ? '∞' : '–');
@@ -350,7 +352,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 .rp-seg button{background:transparent;border:0;color:var(--text);font-size:11px;padding:3px 9px;cursor:pointer}
 .rp-seg button.rp-on{background:var(--accent);color:#1a1205;font-weight:700}
 .rp-pick{min-width:120px;max-width:200px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
-.rp-pop{position:fixed;z-index:10050;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:60vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:240px;max-width:380px}
+.rp-pop{position:fixed;z-index:10050;background:linear-gradient(var(--panel),var(--panel)),var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:60vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:6px;font-size:12px;min-width:240px;max-width:380px}
 .rp-pop label{display:flex;gap:6px;align-items:flex-start;cursor:pointer}.rp-pop small{color:var(--muted);display:block}
 .rp-logo{position:relative;display:inline-grid;place-items:center;width:18px;height:18px;flex:0 0 18px;border-radius:4px;background:var(--panel2,#333);color:var(--text);font-size:8px;font-weight:700;vertical-align:middle;overflow:hidden}.rp-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff}
 .rp-firm{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}.rp-firmrow{padding:8px 0;border-top:1px solid var(--border)}.rp-plist2{margin:4px 0;padding-left:18px;font-size:12px}.rp-plist2 li{margin:2px 0}
@@ -377,6 +379,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 .rp-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:12px}
 .rp-card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px;min-width:0}
 .rp-card h3{margin:0 0 8px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.rp-pop label[hidden]{display:none}.rp-find{position:sticky;top:-8px;padding:6px 8px;z-index:1;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text)}
+.rp-t5g{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin:12px 0}.rp-t5{display:flex;flex-direction:column;gap:8px;align-items:flex-start}.rp-t5 h3{margin:0}.rp-t5n{font-size:16px}.rp-t5 small{color:var(--muted)}.rp-t5 .rp-x{margin-top:auto}
 .rp-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:12px}
 .rp-tile{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:9px 10px;display:flex;flex-direction:column;gap:2px}
 .rp-tile span{font-size:11px;color:var(--muted)}.rp-tile b{font:600 17px/1.15 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
@@ -445,7 +449,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   const feedLabel = (k: string) => feedOptions().find(([v]) => v === k)?.[1] ?? k;
   /** The combination's name, e.g. "POI · CISD ✚ CRT · IRL (confirmed ±4 h)". */
   const comboName = () => {
-    const names = (run?.strategies ?? S.strategies).map((id) => REPORT_STRATEGIES.find((x) => x.id === id)?.name ?? id);
+    const names = (run?.strategies ?? S.strategies).map((id) => REPORT_ALL.find((x) => x.id === id)?.name ?? id);
     const [p, ...sec] = names;
     const agree = AGREE_RULES.find(([a]) => a === S.agree)?.[1] ?? '';
     const parts = [S.combine === 'filter' || S.combine === 'both' ? `entries when ${agree} (±${S.comboH} h)` : '', S.combine === 'exit' || S.combine === 'both' ? 'exit on an opposite secondary signal' : ''].filter(Boolean);
@@ -453,10 +457,10 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   };
   /** Strategy <option>s grouped like the Indicators tab. */
   function groupedOptions(): string {
-    const groups = [...new Set(REPORT_STRATEGIES.map((x) => x.group ?? 'Other'))];
-    return groups.filter((g) => REPORT_STRATEGIES.some((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state)).map((g) => `<optgroup label="${esc(g)}">${REPORT_STRATEGIES.filter((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</optgroup>`).join('');
+    const groups = [...new Set(REPORT_ALL.map((x) => x.group ?? 'Other'))];
+    return groups.filter((g) => REPORT_ALL.some((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state)).map((g) => `<optgroup label="${esc(g)}">${REPORT_ALL.filter((x) => (x.group ?? 'Other') === g && !x.secondaryOnly && !x.state).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</optgroup>`).join('');
   }
-  const stratOf = (id: string): Pick<ReportStrategy, 'name'> | undefined => (id === COMBO_ID ? { name: `Combined: ${comboName()}` } : REPORT_STRATEGIES.find((s) => s.id === id));
+  const stratOf = (id: string): Pick<ReportStrategy, 'name'> | undefined => (id === COMBO_ID ? { name: `Combined: ${comboName()}` } : REPORT_ALL.find((s) => s.id === id));
   /** Trades the report shows: the combination's when combining, else every strategy's. */
   /** The run's trades under the Report's stop rule (cached per run and rule). */
   let stopView: { R: Run; key: string; n: number; out: BtTrade[] } | undefined;
@@ -473,6 +477,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
 <div class="rgroup"><div class="rrow">
   <button class="rbig rp-runbtn" id="rpRun" title="Download the data (cached) and backtest every strategy on every market"><span>▶</span>Run</button>
   <button class="rbig" id="rpOpt" title="Backtest and rank every strategy combination"><span>🏆</span>Optimize</button>
+  <button class="rbig" id="rpTop5" title="Top 5 tools and assets: test every tool on every chosen market and rank the best five, each with its best asset"><span>🥇</span>Top 5 tools</button>
   <button class="rbig" id="rpStop" title="Stop the run (keeps what is done)"><span>■</span>Stop</button>
   <button class="rbig" id="rpOpen" title="Show the report"><span>📊</span>Report</button>
   <button class="rbig" id="rpCsv" title="Export the report as shown (Excel, Word, PowerPoint, HTML, PDF, CSV)"><span>⬇</span>Export ▾</button>
@@ -550,6 +555,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const busy = !!run?.running;
     $('rpRun').classList.toggle('rp-busy', busy);
     $('rpRun').innerHTML = busy ? `<span>⟳</span>${run!.done}/${run!.total}` : '<span>▶</span>Run';
+    $('rpTop5').classList.toggle('rp-busy', top5.running);
+    $('rpTop5').innerHTML = top5.running ? `<span>⟳</span>${top5.progress()}` : '<span>🥇</span>Top 5 tools';
     const ob = !!optRun?.running || optBusy === 'searching';
     $('rpOpt').classList.toggle('rp-busy', ob);
     $('rpOpt').innerHTML = ob ? `<span>⟳</span>${optRun?.running ? `${optRun.done}/${optRun.total}` : optStep || 'Ranking'}` : '<span>🏆</span>Optimize';
@@ -561,16 +568,30 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     pop?.remove();
     pop = undefined;
   };
-  const openPop = (anchor: HTMLElement, items: Array<[string, string, string?]>, chosen: string[], onPick: (v: string[]) => void) => {
+  const openPop = (anchor: HTMLElement, items: Array<[string, string, string?]>, chosen: string[], onPick: (v: string[]) => void, foot = '') => {
     closePop();
     const p = document.createElement('div');
     p.className = 'rp-pop';
-    p.innerHTML = items.map(([v, l, sub]) => `<label><input type="checkbox" value="${esc(v)}" ${chosen.includes(v) ? 'checked' : ''}><span>${esc(l)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`).join('');
+    const row = ([v, l, sub]: [string, string, string?]) => `<label><input type="checkbox" value="${esc(v)}" ${chosen.includes(v) ? 'checked' : ''}><span>${esc(l)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
+    // The chosen ones first, so they are not lost in a long list.
+    p.innerHTML = [...items.filter(([v]) => chosen.includes(v)), ...items.filter(([v]) => !chosen.includes(v))].map(row).join('') + foot;
+    if (items.length > 20) {
+      const q = document.createElement('input');
+      q.type = 'search';
+      q.className = 'rp-find';
+      q.placeholder = `Search ${items.length} tools`;
+      q.setAttribute('aria-label', q.placeholder);
+      q.addEventListener('input', () => {
+        const want = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+        for (const l of Array.from(p.querySelectorAll('label'))) l.hidden = !want.every((w) => l.textContent!.toLowerCase().includes(w));
+      });
+      p.prepend(q);
+    }
     document.body.append(p);
     const r = anchor.getBoundingClientRect();
     p.style.left = `${Math.max(8, Math.min(r.left, innerWidth - p.offsetWidth - 8))}px`;
     p.style.top = `${r.bottom + 4}px`;
-    p.addEventListener('change', () => onPick(Array.from(p.querySelectorAll<HTMLInputElement>('input:checked')).map((i) => i.value)));
+    p.addEventListener('change', (e) => (e.target as HTMLElement).matches('.rp-find') || onPick(Array.from(p.querySelectorAll<HTMLInputElement>('input:checked')).map((i) => i.value)));
     pop = p;
   };
   document.addEventListener('mousedown', (e) => {
@@ -589,12 +610,13 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ? closePop()
       : openPop(
           e.currentTarget as HTMLElement,
-          REPORT_STRATEGIES.filter((s) => s.id !== S.strategies[0]).map((s): [string, string, string] => [s.id, s.name, `${s.group ?? ''} · ${s.about()}`]),
+          REPORT_ALL.filter((s) => s.id !== S.strategies[0]).map((s): [string, string, string] => [s.id, s.name, `${s.group ?? ''} · ${s.about()}`]),
           S.strategies.slice(1),
           (v) => {
             S.strategies = [S.strategies[0] ?? 'poi-cisd', ...v.filter((x) => x !== S.strategies[0])];
             changed(true);
           },
+          `<details><summary>On the Indicators &amp; Strategies tab, but not testable here</summary>${LEFT_OUT.map(([n, w]) => `<small><b>${esc(n)}</b>: ${esc(w)}.</small>`).join('')}</details>`,
         ),
   );
   // ⚙ Inputs: every chosen strategy's inputs, in the same saved settings as its chart window (one source of truth).
@@ -616,10 +638,10 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       `<div class="rp-inhead"><b>Strategy inputs</b><small>Saved in each strategy's own settings: the chart, scanners, alerts and the Report all use the same values. A change marks the report out of date — press ▶ Run.</small></div>` +
       S.strategies
         .map((id, si) => {
-          const st = REPORT_STRATEGIES.find((x) => x.id === id);
-          const spec = inputsOf(id);
+          const st = REPORT_ALL.find((x) => x.id === id);
+          const spec = inputsOf(id) ?? TOOL_INPUTS.find((x) => x.id === id);
           const body = !spec?.groups.length
-            ? '<small>No adjustable inputs for this strategy.</small>'
+            ? (spec?.note ? '' : '<small>Its settings are the ones in its own window on the Indicators &amp; Strategies tab.</small>')
             : spec.groups
                 .map((g, gi) => {
                   const key = `${si}.${gi}`;
@@ -804,9 +826,9 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
   /** mode 'opt': every strategy that works on the timeframe, into optRun, then the optimizer search. */
   const start = async (mode: 'report' | 'opt' = 'report') => {
     // optBusy covers the optimizer's search too (its downloads are done, so optRun.running is already false).
-    if (run?.running || optRun?.running || optBusy) return;
+    if (run?.running || optRun?.running || optBusy || top5.running) return;
     const isOpt = mode === 'opt';
-    const strategies = isOpt ? REPORT_STRATEGIES.filter((s) => !s.tfProblem(optTf())) : S.strategies.map((id) => REPORT_STRATEGIES.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
+    const strategies = isOpt ? REPORT_STRATEGIES.filter((s) => !s.tfProblem(optTf())) : S.strategies.map((id) => REPORT_ALL.find((x) => x.id === id)).filter((s): s is ReportStrategy => !!s);
     const [from, to] = reportPeriod(S);
     const R: Run = { from, to, trades: [], cov: [], done: 0, total: 0, running: true, label: '', strategies: strategies.map((s) => s.id), notes: [], states: {}, open: [], signals: [] };
     if (isOpt) {
@@ -977,7 +999,15 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     tab = 'opt';
     void start('opt');
   });
-  $('rpStop').addEventListener('click', () => ac?.abort());
+  $('rpTop5').addEventListener('click', () => {
+    tab = 'top5';
+    open(true);
+    if (!run?.running && !optRun?.running && !optBusy) top5.start();
+  });
+  $('rpStop').addEventListener('click', () => {
+    ac?.abort();
+    top5.stop();
+  });
   $('rpOpen').addEventListener('click', () => open(true));
   $('rpCsv').addEventListener('click', (e) => {
     if (pop) return closePop();
@@ -1067,6 +1097,30 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     visible: () => !view.hidden && tab === 'opt' && optSub === 'trade' && !(document.activeElement as HTMLElement | null)?.closest?.('.rp-body input'),
   });
 
+  // 🥇 Top 5 tools and assets: its own run, next to the report's.
+  const top5 = createTop5({
+    period: () => reportPeriod(S),
+    opts: () => opts(),
+    feeds: () => S.feeds,
+    feedLabel,
+    markets: marketsFor,
+    tfFor: (st) => tfFor(st, S.tf),
+    tfName,
+    direction: () => S.direction,
+    redraw: () => {
+      syncPane();
+      if (tab === 'top5') render(false);
+    },
+    open: (p) => {
+      if (run?.running || optRun?.running || optBusy || top5.running) return;
+      Object.assign(S, { feeds: [p.kind], markets: 'list', list: p.symbol, strategies: [p.tool], tf: p.tf });
+      save();
+      tab = 'overview';
+      syncPane();
+      void start();
+    },
+  });
+
   const render = (anim: boolean) => {
     if (view.hidden) return;
     CHARTS.clear();
@@ -1074,6 +1128,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const tabs: Array<[Tab, string]> = [
       ['overview', 'Overview'],
       ['chart', '📈 Chart'],
+      ['top5', '🥇 Top 5 tools and assets'],
       ['opt', '🏆 Optimizer'],
       ['advice', 'Suggestions'],
       ['ai', '✨ AI insights'],
@@ -1094,7 +1149,8 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       ? `<div class="rp-chips">Showing only: ${chips.map(([k, v]) => `<button type="button" class="rp-chip" data-unf="${k}" title="Remove this filter">${esc(filterLabel(k, v))} ✕</button>`).join('')}<button type="button" class="rp-chip" data-unf="*">Clear all</button></div>`
       : '';
     let body: string;
-    if (tab === 'opt') body = optView();
+    if (tab === 'top5') body = top5.view();
+    else if (tab === 'opt') body = optView();
     else if (!R) body = tab === 'saved' ? savedView(undefined) : '<div class="rp-empty">No run yet.</div>';
     else {
       const base = inPeriod(viewTrades(R));
@@ -1445,7 +1501,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
         mc: monteCarlo(taken.map((t) => t.rNet), mcOpts(simulate(taken, opts(), a)), 1000, 7),
         advice: ad,
         kumo: groups.length ? groups : undefined,
-        strategyNames: { ...Object.fromEntries(REPORT_STRATEGIES.map((x) => [x.id, x.name])), [COMBO_ID]: `Combined: ${comboName()}` },
+        strategyNames: { ...Object.fromEntries(REPORT_ALL.map((x) => [x.id, x.name])), [COMBO_ID]: `Combined: ${comboName()}` },
       });
       const res = await api.forecast(prompt);
       if (res.error || !res.text) throw new Error(res.error ?? 'No answer.');
@@ -1612,7 +1668,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     const opts2 = markets.map((c) => `<option value="${esc(`${c.venue}|${c.symbol}`)}" ${`${c.venue}|${c.symbol}` === chartKey ? 'selected' : ''}>${esc(c.symbol)} · ${esc(c.venue)}</option>`).join('');
     const spans: Array<[number, string]> = [[150, '150 bars'], [300, '300'], [800, '800'], [100000, 'All']];
     const list = [...live, ...mine.slice(-12).reverse()]
-      .map((t) => `<tr><td>${t.open ? (t.pending ? '<b class="rp-warn">waiting</b>' : '<b class="rp-warn">open now</b>') : when(t.tFill)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${fmt(t.entry, 5)}</td><td>${fmt(t.sl, 5)}</td><td>${t.tp !== undefined ? fmt(t.tp, 5) : '–'}</td><td class="${tone(t.r)}">${fR('rNet' in t ? (t as SimTrade).rNet : t.r)}${t.open && !t.pending ? ' (unrealised)' : ''}</td></tr>`)
+      .map((t) => `<tr><td>${t.open ? (t.pending ? '<b class="rp-warn">waiting</b>' : '<b class="rp-warn">open now</b>') : when(t.tFill)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${fmt(t.entry, 5)}</td><td>${t.noStop ? '–' : fmt(t.sl, 5)}</td><td>${t.tp !== undefined ? fmt(t.tp, 5) : '–'}</td><td class="${tone(t.r)}">${fR('rNet' in t ? (t as SimTrade).rNet : t.r)}${t.open && !t.pending ? ' (unrealised)' : ''}</td></tr>`)
       .join('');
     return `<div class="rp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><select id="rpChartMkt" aria-label="Market">${opts2}</select><span class="rp-seg" id="rpChartSpan">${spans.map(([v, l]) => `<button type="button" data-span="${v}" class="${chartSpan === v ? 'rp-on' : ''}">${l}</button>`).join('')}</span><button type="button" class="rp-x${chartDraw ? ' rp-on' : ''}" data-act="chart-draw" title="Show or hide each setup's own drawing (what the strategy draws on the live chart)">✏ Setup drawings ${chartDraw ? 'on' : 'off'}</button>${chartFocus ? `<button type="button" class="rp-x" data-act="chart-latest" title="Stop centring on the picked trade">Trade of ${esc(when(chartFocus))} · ✕ back to latest</button>` : ''}<span class="rp-legend" style="margin:0">${mine.length} closed · ${live.filter((t) => !t.pending).length} open · ${live.filter((t) => t.pending).length} waiting · ${tfName(cov.tf)} candles${chartBars?.key === chartKey ? '' : ' · loading…'}</span></div>
       <canvas id="rpChart" style="width:100%;height:440px;display:block;border-radius:8px;background:rgba(0,0,0,.25)"></canvas>
@@ -1696,7 +1752,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       const ye = y(t.entry);
       const ys = y(t.sl);
       g.fillStyle = 'rgba(240,122,114,.18)';
-      g.fillRect(x0, Math.min(ye, ys), x1 - x0, Math.abs(ys - ye));
+      if (!t.noStop) g.fillRect(x0, Math.min(ye, ys), x1 - x0, Math.abs(ys - ye));
       if (t.tp !== undefined) {
         const yt = y(t.tp);
         g.fillStyle = 'rgba(63,207,151,.18)';
@@ -2137,7 +2193,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       if (optSub === 'prop' && !prEdit) render(false);
     }
   };
-  const stratName = (id: string) => REPORT_STRATEGIES.find((x) => x.id === id)?.name ?? id;
+  const stratName = (id: string) => REPORT_ALL.find((x) => x.id === id)?.name ?? id;
   const mainFail = (s: ChallengeStats) => {
     const e = (Object.entries(s.fails) as Array<[FailReason, number]>).sort((a, b) => b[1] - a[1])[0];
     return e && e[1] > 0 ? `${FAIL_LABEL[e[0]]} (${Math.round((e[1] / Math.max(1, s.attempts)) * 100)} %)` : '–';
@@ -2393,7 +2449,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (!optCache.has(k)) optCache.set(k, f());
     return optCache.get(k) as T;
   };
-  const sName = (id: string) => REPORT_STRATEGIES.find((s) => s.id === id)?.name ?? id;
+  const sName = (id: string) => REPORT_ALL.find((s) => s.id === id)?.name ?? id;
   const howOf = (c: OptCandidate) => (c.mode === 'portfolio' ? 'alone' : c.mode === 'filter' ? 'confirmed by' : c.mode === 'exit' ? 'exits on' : 'confirmed by + exits on');
   const stopTxt = (c: OptCandidate) => (c.stop ? ` · ${stopLabel(c.stop)}` : '');
   const candText = (c: OptCandidate) => (c.mode === 'portfolio' ? sName(c.primary) : `${sName(c.primary)} ${howOf(c)} ${c.secondaries.map(sName).join(c.agree === 'any' ? ' or ' : ' + ')}`) + stopTxt(c);
@@ -3161,7 +3217,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     <div class="rp-tw" style="max-height:none"><table class="rp-t"><tr><th></th><th>Entry (UTC)</th><th class="l">Market</th><th class="l">Feed</th><th class="l">Strategy</th><th class="l">Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit (UTC)</th><th class="l">Exit</th><th>R</th><th>P&amp;L</th><th>Balance</th></tr>${list
       .map(
         (t) =>
-          `<tr data-f="symbol" data-v="${esc(`${t.venue}|${t.symbol}`)}"><td><button type="button" class="rp-x" data-show="${esc(`${t.venue}|${t.symbol}`)}" data-at="${t.tFill}" title="Show this trade on the chart">📈</button></td><td>${when(t.tFill)}</td><td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${esc(t.venue)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${px(t.entry)}</td><td>${px(t.sl)}</td><td>${t.tp !== undefined ? px(t.tp) : '–'}</td><td>${when(t.tExit)}</td><td class="l">${esc(t.how)}</td><td class="${tone(t.rNet)}">${fR(t.rNet)}</td><td class="${tone(t.pnl)}">${usd(t.pnl, true)}</td><td>${usd(t.balAfter)}</td></tr>`,
+          `<tr data-f="symbol" data-v="${esc(`${t.venue}|${t.symbol}`)}"><td><button type="button" class="rp-x" data-show="${esc(`${t.venue}|${t.symbol}`)}" data-at="${t.tFill}" title="Show this trade on the chart">📈</button></td><td>${when(t.tFill)}</td><td class="l"><b>${esc(t.symbol)}</b></td><td class="l">${esc(t.venue)}</td><td class="l">${esc(stratOf(t.strategy ?? '')?.name ?? '')}</td><td class="l ${t.dir === 1 ? 'rp-pos' : 'rp-neg'}">${t.dir === 1 ? 'Long' : 'Short'}</td><td>${px(t.entry)}</td><td>${t.noStop ? '–' : px(t.sl)}</td><td>${t.tp !== undefined ? px(t.tp) : '–'}</td><td>${when(t.tExit)}</td><td class="l">${esc(t.how)}</td><td class="${tone(t.rNet)}">${fR(t.rNet)}</td><td class="${tone(t.pnl)}">${usd(t.pnl, true)}</td><td>${usd(t.balAfter)}</td></tr>`,
       )
       .join('')}</table></div></div>`;
   };
@@ -3248,7 +3304,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
         head: ['Entry (UTC)', 'Exit (UTC)', 'Feed', 'Market', 'Strategy', 'Side', 'Entry', 'Stop', 'Target', 'Exit', 'R', 'P&L $', 'Balance $'],
         rows: [...sim.taken]
           .reverse()
-          .map((t) => [new Date(t.tFill).toISOString().slice(0, 16).replace('T', ' '), new Date(t.tExit).toISOString().slice(0, 16).replace('T', ' '), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'Long' : 'Short', px(t.entry), px(t.sl), px(t.tp), t.how, +t.rNet.toFixed(3), +t.pnl.toFixed(2), +t.balAfter.toFixed(2)]),
+          .map((t) => [new Date(t.tFill).toISOString().slice(0, 16).replace('T', ' '), new Date(t.tExit).toISOString().slice(0, 16).replace('T', ' '), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'Long' : 'Short', px(t.entry), t.noStop ? '' : px(t.sl), px(t.tp), t.how, +t.rNet.toFixed(3), +t.pnl.toFixed(2), +t.balAfter.toFixed(2)]),
       },
       note: 'Backtest of past candles with the indicators’ saved settings; entries fill as the engines model them, costs as set. Past results do not guarantee future results. Not financial advice. Made with TradeMax.',
     };
@@ -3306,7 +3362,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     ).taken;
     const head = ['entry_utc', 'exit_utc', 'feed', 'market', 'strategy', 'side', 'entry', 'stop', 'target', 'exit_reason', 'r_gross', 'r_net', 'risk_usd', 'pnl_usd', 'balance_after'];
     const lines = ts.map((t) =>
-      [new Date(t.tFill).toISOString(), new Date(t.tExit).toISOString(), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'long' : 'short', t.entry, t.sl, t.tp ?? '', t.how, t.r.toFixed(4), t.rNet.toFixed(4), t.riskUsd.toFixed(2), t.pnl.toFixed(2), t.balAfter.toFixed(2)]
+      [new Date(t.tFill).toISOString(), new Date(t.tExit).toISOString(), t.venue, t.symbol, stratOf(t.strategy ?? '')?.name ?? '', t.dir === 1 ? 'long' : 'short', t.entry, t.noStop ? '' : t.sl, t.tp ?? '', t.how, t.r.toFixed(4), t.rNet.toFixed(4), t.riskUsd.toFixed(2), t.pnl.toFixed(2), t.balAfter.toFixed(2)]
         .map((x) => `"${String(x).replace(/"/g, '""')}"`)
         .join(','),
     );
@@ -3389,7 +3445,7 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
       apAc?.abort();
       return;
     }
-    if (atUi.click(el)) return;
+    if (atUi.click(el) || (tab === 'top5' && top5.click(el))) return;
     if (el.closest('[data-act="pr-run"]')) {
       void runProp();
       return;
