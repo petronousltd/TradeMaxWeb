@@ -141,6 +141,26 @@ export function displayTick(rowSize: number): number {
   return rowSize <= 1 ? rowSize : Math.pow(10, -tickDecimals(rowSize));
 }
 
+/**
+ * Price step for text, checked against real prices. A row can be coarser than the instrument's tick (gold on Vest: rows of
+ * 0.2, tick 0.1), and rounding to it would show 3641.9 as 3642.0. When the prices don't sit on the row, the coarsest
+ * power of ten they do sit on is used, at most two decimals finer than the row.
+ */
+export function textTick(rowSize: number, prices: Iterable<number>): number {
+  const row = displayTick(rowSize);
+  if (!(row > 0) || rowSize > 1) return row;
+  const ps = [...prices].filter((p) => Number.isFinite(p) && p !== 0);
+  // The allowance covers float noise (3654.7999999999997), not a real half tick.
+  const fits = (step: number) => ps.every((p) => Math.abs(p / step - Math.round(p / step)) < Math.max(1e-4, (Math.abs(p) / step) * 1e-11));
+  if (fits(row)) return row;
+  const d = tickDecimals(row);
+  for (let k = d; k <= d + 2; k++) {
+    const step = Number(`1e-${k}`);
+    if (fits(step)) return step;
+  }
+  return Number(`1e-${d}`);
+}
+
 /** Compact volume used by every chart label: 845 · 12.4k · 125k · 3.1M · 1.20B (sub-1 values keep 2 significant digits). */
 export function formatVolume(v: number): string {
   if (!Number.isFinite(v)) return '—';

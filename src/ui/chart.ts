@@ -5,7 +5,7 @@ import { barPoc, barSpecLabel } from '../core/footprint';
 import { findImbalances, stackedImbalances } from '../core/imbalance';
 import { VwapPoint } from '../core/institutional';
 import { HeatmapLayer, heatSegments } from './heatmapLayer';
-import { ChartDensity, DENSITY, DensityLevel, displayTick, formatPrice, LabelBoard, LABEL_FONT, LP, makeDensity } from './labelBoard';
+import { ChartDensity, DENSITY, DensityLevel, formatPrice, LabelBoard, LABEL_FONT, LP, makeDensity, textTick } from './labelBoard';
 import { localTime } from '../core/session';
 import { FootprintBar, LevelVolume } from '../core/types';
 import {
@@ -256,6 +256,7 @@ export class ChartView {
   private padR = PAD_RIGHT;
   /** Price formatting tick of the last render. */
   private tick = 0;
+  private tickKey = '';
 
   // ── Chart engine state (driven by chartEngineMount; defaults keep the classic chart) ──
   /** Bar style. 'candles' + opts.mode 'footprint' renders the footprint. */
@@ -822,7 +823,11 @@ export class ChartView {
     // so the wide footprint bars stay (no fall back to the candle width).
 
     // Per-frame label board + density, shared with every overlay layer through the transform.
-    this.tick = displayTick(grid.rowSize);
+    const tickKey = `${instrument}|${grid.rowSize}|${raw.length}`;
+    if (tickKey !== this.tickKey) {
+      this.tickKey = tickKey;
+      this.tick = textTick(grid.rowSize, raw.slice(-300).flatMap((b) => [b.open, b.high, b.low, b.close]));
+    }
     const liveBar = bars[bars.length - 1];
     const density = makeDensity(DENSITY[this.density] ?? DENSITY.normal, { refPrice: liveBar.close, span: Math.abs(pMax - pMin), lastTs: liveBar.start });
     const board = new LabelBoard({

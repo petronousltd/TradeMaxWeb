@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capAlpha, DENSITY, formatPrice, formatVolume, LabelBoard, LABEL_H, LP, makeDensity, overlaps, spreadVertically, tickDecimals } from '../src/ui/labelBoard';
+import { capAlpha, DENSITY, formatPrice, formatVolume, LabelBoard, LABEL_H, LP, makeDensity, overlaps, spreadVertically, textTick, tickDecimals } from '../src/ui/labelBoard';
 import { effectiveBigPrintK } from '../src/indicators/orderflowSuite';
 
 /** 6 px per character, y = 1000 − price (1 px per price unit), plot 0…500 × 0…800. */
@@ -19,6 +19,14 @@ describe('price formatting', () => {
     expect(formatPrice(4321.13, 0.25)).toBe('4321.25');
     expect(formatPrice(-0.0000001, 0.01)).toBe('0.00');
     expect(formatPrice(NaN, 0.5)).toBe('—');
+    // Rows coarser than the tick: the text follows the prices, not the row.
+    expect(formatPrice(3641.9, textTick(0.2, [3641.9, 3654.7999999999997, 3647.4]))).toBe('3641.9');
+    expect(formatPrice(1455.67, textTick(0.1, [1455.67, 1455.7]))).toBe('1455.67');
+    expect(textTick(0.25, [4321.25, 4320.5])).toBe(0.25);
+    expect(textTick(0.00001, [1.08512, 1.0850000000000002])).toBe(0.00001);
+    expect(textTick(0.2, [3641.93333333])).toBe(0.1);
+    expect(textTick(0.2, [])).toBe(0.2);
+    expect(textTick(5, [97512.3])).toBe(1);
   });
   it('formats volumes consistently (k / M / B)', () => {
     expect(formatVolume(845)).toBe('845');
