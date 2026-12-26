@@ -1,13 +1,13 @@
 /**
- * ADX ORB, Intraday ORB, VWAP ORB and EMA ORB on the chart — Indicators & Strategies → Opening range & session. All draw
- * src/indicators/orbBreak.ts (the user's Python strategies): each session's range, entries, stop / target lines and a
+ * ADX ORB, Intraday ORB, VWAP ORB, EMA ORB and ORB 2R on the chart — Indicators & Strategies → Opening range & session. All draw
+ * src/indicators/orbBreak.ts (the user's scripts): each session's range, entries, stop / target lines and a
  * status table.
  *
  * Usage (main.ts): mountOrbBreaks({ app, chart });
  */
 import type { OrderflowApp } from '../app';
 import type { Trade } from '../indicators/barTools';
-import { ADX_ORB_DEFAULTS, type AdxOrbParams, EMA_ORB_DEFAULTS, type EmaOrbParams, INTRADAY_ORB_DEFAULTS, type IntradayOrbParams, type OrbBreakParams, orbBreakProblem, type OrbBreakResult, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS, type VwapOrbParams } from '../indicators/orbBreak';
+import { ADX_ORB_DEFAULTS, type AdxOrbParams, EMA_ORB_DEFAULTS, type EmaOrbParams, INTRADAY_ORB_DEFAULTS, type IntradayOrbParams, ORB_2R_DEFAULTS, type Orb2rParams, type OrbBreakParams, orbBreakProblem, type OrbBreakResult, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS, type VwapOrbParams } from '../indicators/orbBreak';
 import { dirSuffix } from '../notify/dirAlert';
 import type { ChartView } from './chart';
 import { chartTool, closedBars, curve, drawNotice, drawTable, hLine, inPlot, pick, toBar, toolCache, type ToolField, type ToolGroups, tradeMarks, tradeOutText, tradePanel, tradeText, viewOf } from './chartTool';
@@ -33,6 +33,8 @@ export const INTRADAY_ORB_UI: IntradayOrbUi = { ...INTRADAY_ORB_DEFAULTS, ...VIE
 export const VWAP_ORB_UI: VwapOrbUi = { ...VWAP_ORB_DEFAULTS, ...VIEW, src: 'auto', custom: 'binance:XAUUSDT', cRange: '#ffa726', cVwap: '#2962ff' };
 export type EmaOrbUi = EmaOrbParams & View & { cEma: string };
 export const EMA_ORB_UI: EmaOrbUi = { ...EMA_ORB_DEFAULTS, ...VIEW, cRange: '#26c6da', cEma: '#ffb300' };
+export type Orb2rUi = Orb2rParams & View;
+export const ORB_2R_UI: Orb2rUi = { ...ORB_2R_DEFAULTS, ...VIEW, cRange: '#2962ff' };
 
 type Shared = View & Pick<OrbBreakParams, 'from' | 'minutes' | 'rr' | 'perDay'>;
 const RANGE: ToolField<Shared>[] = [{ k: 'from', label: 'From', type: 'time' }, { k: 'minutes', label: 'Minutes', num: [1, 390, 1] }];
@@ -63,6 +65,12 @@ export const EMA_ORB_GROUPS: ToolGroups<EmaOrbUi> = [
   ['Rules', [{ k: 'emaLen', label: 'EMA length', num: [2, 400, 1] }, ...RULES]],
   ['Alerts and view', [...LOOK, { k: 'cEma', label: 'EMA', type: 'color' }]],
 ];
+export const ORB_2R_GROUPS: ToolGroups<Orb2rUi> = [
+  ['Opening range (New York time)', RANGE],
+  ['Entry hours (New York time, at the candle\'s close)', HOURS.map((f) => (f.k === 'last' ? { ...f, label: 'Last' } : f))],
+  ['Rules', RULES],
+  ['Alerts and view', LOOK],
+];
 export const orbBreakAlertText = (name: string, t: Trade, sym: string, f: (v: number) => string, adx?: number): string =>
   tradeText(name, t, sym, f, `opening range breakout${adx === undefined ? '' : ` · ADX ${adx.toFixed(0)}`}`);
 /** Win rate at which a target of `rr` × risk earns nothing, in %. */
@@ -92,6 +100,11 @@ export function mountOrbBreaks(ctx: { app: OrderflowApp; chart: ChartView }): vo
     tip: 'opening range breakout on the right side of the 50 EMA, with a far target.',
     note: `The first close beyond the opening range that is also beyond the EMA (above it for longs, below it for shorts) enters, once long and once short a session. The default target of 10 × the risk is rarely reached in a day: most trades end at the stop or at the closing time. ${ALWAYS}`,
   }, EMA_ORB_DEFAULTS, EMA_ORB_UI, EMA_ORB_GROUPS);
+  mount<Orb2rParams, Orb2rUi>(ctx, {
+    id: 'orb-2r', name: 'ORB 2R', icon: '🥈',
+    tip: 'opening range breakout that can enter again on every fresh break, target 2 × the risk, closed the same day.',
+    note: `A close beyond the opening range enters when the close before it was still inside. After a trade ends, the next fresh break can enter again, so a choppy day can bring several losses in a row: set a daily limit if you want fewer. Monday to Friday only. Target 2 × the risk by default. What is still open at the closing time is closed at that bar's close. ${ALWAYS}`,
+  }, ORB_2R_DEFAULTS, ORB_2R_UI, ORB_2R_GROUPS);
 }
 
 function mount<P extends OrbBreakParams & object, S extends P & View>({ app, chart }: { app: OrderflowApp; chart: ChartView }, o: Tool, defaults: P, ui: S, groups: ToolGroups<S>): void {

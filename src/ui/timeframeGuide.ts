@@ -71,6 +71,8 @@ const BY_ID: Record<string, TfSpec> = {
   'ct-intraday-orb': r(M, 15 * M, 5 * M, 'default', 'Whole candles must fit inside its 15-minute opening range.'),
   'ct-vwap-orb': r(M, 5 * M, 5 * M, 'default', 'Whole candles must fit inside its 10-minute opening range.'),
   'ct-ema-orb': r(M, 15 * M, 5 * M, 'default', 'Whole candles must fit inside its 15-minute opening range.'),
+  'ct-orb-2r': r(M, 15 * M, 5 * M, 'default', 'Whole candles must fit inside its 15-minute opening range.'),
+  'ct-inflection-ladder': r(M, 5 * M, M, 'built', 'Its inflection marks are made for the 1-minute chart; the daily lines work up to 1h.'),
   'ct-coin-flip': r(5 * M, H, 15 * M, 'default', 'Its 1 % stop is far away on small candles and too close on daily ones.'),
   'ct-night-long': r(5 * M, 30 * M, 15 * M, 'default', 'It buys the first candle from 18:00 New York; candles must also end at 09:30.'),
   'ct-ema-cross-swing': r(5 * M, H, 15 * M, 'default', 'It closes at 16:00 New York, so it needs an intraday chart for a trade to develop.'),

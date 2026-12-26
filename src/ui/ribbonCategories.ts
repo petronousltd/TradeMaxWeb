@@ -193,7 +193,7 @@ const CATEGORIES: Category[] = [
     tip: 'Opening-range, session and candle-pattern scalping models',
     group: 'Trading models',
     sections: [
-      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'QuantORB' }, { menu: 'ADX ORB' }, { menu: 'Intraday ORB' }, { menu: 'VWAP ORB' }, { menu: 'EMA ORB' }, { menu: 'Overnight Long' }, { menu: 'Night Long' }, { menu: 'Weak Close Bounce' }, { menu: 'IB 25/75' }, { menu: 'RECOIL' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
+      { title: 'Opening range & session', from: [{ menu: '9.30 Opening Range' }, { menu: 'QuantORB' }, { menu: 'ADX ORB' }, { menu: 'Intraday ORB' }, { menu: 'VWAP ORB' }, { menu: 'EMA ORB' }, { menu: 'ORB 2R' }, { menu: 'Inflection Ladder' }, { menu: 'Overnight Long' }, { menu: 'Night Long' }, { menu: 'Weak Close Bounce' }, { menu: 'IB 25/75' }, { menu: 'RECOIL' }, { menu: 'Reopen Scalp' }, { menu: 'BOE scalp' }, { menu: 'Step NR4' }, { menu: 'Key Levels' }] },
       { title: 'Candle & sniper', from: [{ menu: '1m HA Doji Scalper' }, { menu: 'Engulfing Bar' }, { menu: 'EBP Suite' }, { menu: 'Sniper 50%' }, { menu: 'Spike Sniper' }] },
     ],
   },

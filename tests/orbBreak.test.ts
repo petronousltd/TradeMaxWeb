@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ADX_ORB_DEFAULTS, EMA_ORB_DEFAULTS, INTRADAY_ORB_DEFAULTS, type OrbBreakParams, orbBreakProblem, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS } from '../src/indicators/orbBreak';
+import { ADX_ORB_DEFAULTS, EMA_ORB_DEFAULTS, INTRADAY_ORB_DEFAULTS, ORB_2R_DEFAULTS, type OrbBreakParams, orbBreakProblem, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS } from '../src/indicators/orbBreak';
 import type { Bar } from '../src/indicators/barTools';
 import { eventOfText, planFromText, strategyOfText } from '../src/notify/rules';
-import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, evenRate, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, orbBreakAlertText, VWAP_ORB_GROUPS, VWAP_ORB_UI } from '../src/ui/orbBreakMount';
+import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, evenRate, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, ORB_2R_GROUPS, ORB_2R_UI, orbBreakAlertText, VWAP_ORB_GROUPS, VWAP_ORB_UI } from '../src/ui/orbBreakMount';
 import { loadTool } from '../src/ui/chartTool';
 
 const M5 = 300_000;
@@ -246,5 +246,90 @@ describe('EMA ORB', () => {
     expect(r.ema[454]).toBeGreaterThan(106);
     expect(r.trades.filter((t) => t.i === 454)).toEqual([]);
     expect(orbBreakState(b.slice(0, 455), r, EMA_ORB_DEFAULTS, M5)).toMatchObject({ near: 1, text: 'beyond the range, waits for a close above the EMA 50' });
+  });
+});
+
+describe('ORB 2R', () => {
+  const D2 = ORB_2R_DEFAULTS;
+  const go = (over: Record<number, Bar>, p: Partial<OrbBreakParams> = {}, n = 288) => runOrbBreak(data(over, n), { ...D2, ...p }, M5);
+  it('enters on the close beyond the range with twice the risk as target', () => {
+    const r = go({ 165: up(165), 166: bar(166, 111, 154, 110, 150) });
+    expect(r.trades).toEqual([{ i: 165, dir: 1, entry: 111, stop: 90, target: 153, exitI: 166, win: true, r: 2 }]);
+    expect(go({ 165: down(165) }).trades[0]).toMatchObject({ dir: -1, entry: 89, stop: 110, target: 47 });
+  });
+  it('the same side again after the trade ended, on a fresh break only', () => {
+    // 166 stops the long and closes above the range; 167 stays above it; only 169 comes from inside.
+    const over = { 165: up(165), 166: bar(166, 111, 113, 89, 112), 167: up(167), 169: up(169) };
+    expect(go(over).trades.map((t) => [t.i, t.exitI])).toEqual([[165, 166], [169, 239]]);
+    expect(go(over, { perDay: 1 }).trades.map((t) => t.i)).toEqual([165]);
+  });
+  it('the bar that ends a trade does not open the next one', () => {
+    expect(go({ 165: up(165), 166: bar(166, 111, 112, 88, 89), 167: down(167), 170: down(170) }).trades.map((t) => [t.i, t.dir])).toEqual([[165, 1], [170, -1]]);
+  });
+  it('a break during a trade does not count for the daily limit', () => {
+    const r = go({ 165: up(165), 170: up(170), 171: bar(171, 111, 112, 89, 100), 175: up(175) }, { perDay: 2 });
+    expect(r.trades.map((t) => t.i)).toEqual([165, 175]);
+  });
+  it('hours count at the close, both ends included; flat at 16:00; no entry on the closing bar', () => {
+    expect(go({ 167: up(167) }, { first: '1000' }).trades.map((t) => t.i)).toEqual([167]);
+    expect(go({ 166: up(166) }, { first: '1000' }).trades).toEqual([]);
+    expect(go({ 167: up(167) }, { last: '1000' }).trades.map((t) => t.i)).toEqual([167]);
+    expect(go({ 168: up(168) }, { last: '1000' }).trades).toEqual([]);
+    expect(go({ 238: up(238) }).trades[0]).toMatchObject({ i: 238, exitI: 239, timed: true });
+    expect(go({ 239: up(239) }).trades).toEqual([]);
+  });
+  it('Monday to Friday, without a warm-up', () => {
+    const shift = (days: number) => runOrbBreak(data({ 165: up(165) }).map((x) => ({ ...x, t: x.t + days * 86_400_000 })), D2, M5).trades.length;
+    // T0 is a Monday.
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map(shift)).toEqual([1, 1, 1, 1, 1, 0, 0, 1]);
+    expect(runOrbBreak(data({ 165: up(165) }).slice(160), D2, M5).trades).toHaveLength(1);
+  });
+  it('agrees with a direct reading of the script on random data, and never repaints', () => {
+    const b = walk(6000);
+    const out: Array<[number, number, number | undefined, number | undefined]> = [];
+    let hi = NaN, lo = NaN, side = 0, e = 0, s = 0, tg = 0, date = '', at = 0;
+    b.forEach((x, i) => {
+      const ny = new Date(x.t - 4 * 3_600_000), m = ny.getUTCHours() * 60 + ny.getUTCMinutes(), wd = ny.getUTCDay() % 6 !== 0;
+      if (ny.toISOString().slice(0, 10) !== date) [date, hi, lo, side] = [ny.toISOString().slice(0, 10), NaN, NaN, 0];
+      if (wd && m >= 570 && m < 585) [hi, lo] = [Math.max(hi || -Infinity, x.h), Math.min(lo || Infinity, x.l)];
+      const flat = !side;
+      if (side) {
+        const stop = side === 1 ? x.l <= s : x.h >= s, win = !stop && (side === 1 ? x.h >= tg : x.l <= tg);
+        if (stop || win || m + 5 >= 960) {
+          out[at][2] = i;
+          out[at][3] = stop ? -1 : win ? 2 : ((x.c - e) * side) / Math.abs(e - s);
+          side = 0;
+        }
+      }
+      if (!flat || !wd || m < 585 || m + 5 >= 960 || Number.isNaN(hi)) return;
+      const L = x.c > hi && b[i - 1].c <= hi, S = x.c < lo && b[i - 1].c >= lo;
+      if (!L && !S) return;
+      [side, e, s] = [L ? 1 : -1, x.c, L ? lo : hi];
+      tg = e + side * Math.abs(e - s) * 2;
+      at = out.push([i, side, undefined, undefined]) - 1;
+    });
+    const r = runOrbBreak(b, D2, M5).trades;
+    expect(r.length).toBeGreaterThan(15);
+    expect(r.map((t) => [t.i, t.dir, t.exitI])).toEqual(out.map((t) => t.slice(0, 3)));
+    r.forEach((t, k) => t.r !== undefined && expect(t.r).toBeCloseTo(out[k][3]!, 9));
+    for (const n of [2100, 3777]) expect(runOrbBreak(b.slice(0, n), D2, M5).trades.map((t) => t.i)).toEqual(r.filter((t) => t.i < n).map((t) => t.i));
+  });
+  it('states, settings and alerts', () => {
+    const st = (over: Record<number, Bar>, n: number, p: Partial<OrbBreakParams> = {}) => {
+      const q = { ...D2, ...p }, b = data(over, n);
+      return orbBreakState(b, runOrbBreak(b, q, M5), q, M5);
+    };
+    const sat = data({}, 170).map((x) => ({ ...x, t: x.t + 5 * 86_400_000 }));
+    expect(orbBreakState(sat, runOrbBreak(sat, D2, M5), D2, M5).text).toBe('no trades at the weekend');
+    expect(st({}, 170).text).toBe('waits for a close beyond the range');
+    expect(st({ 169: up(169) }, 170)).toMatchObject({ near: 0, text: 'beyond the range, needs a close back inside first' });
+    expect(st({ 165: up(165) }, 170, { perDay: 1 }).text).toBe('done for this session');
+    expect(st({}, 166, { first: '1000' }).text).toBe('no entries before 10:00');
+    expect(st({}, 167, { first: '1000' }).text).toBe('waits for a close beyond the range');
+    expect(ORB_2R_GROUPS.flatMap((g) => g[1].map((f) => f.k as string)).sort()).toEqual(Object.keys(ORB_2R_UI).filter((k) => k !== 'enabled' && k !== 'again').sort());
+    expect(loadTool(JSON.stringify(ORB_2R_UI), ORB_2R_UI, ORB_2R_GROUPS)).toEqual(ORB_2R_UI);
+    const text = orbBreakAlertText('ORB 2R', { i: 1, dir: 1, entry: 2000, stop: 1990, target: 2020 }, 'NQ', (v) => v.toFixed(2));
+    expect(strategyOfText(text)).toBe('ORB 2R');
+    expect(planFromText(text)).toMatchObject({ entry: 2000, stop: 1990, target: 2020 });
   });
 });

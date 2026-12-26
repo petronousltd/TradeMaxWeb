@@ -26,11 +26,12 @@ import { FC_DEFAULTS, FP_DEFAULTS, runForcesPanel, runForcesSignals } from '../i
 import { HA_DEFAULTS, runHeavyAbsorption } from '../indicators/heavyAbsorption';
 import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
+import { LADDER_DEFAULTS, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { atr } from '../indicators/library';
 import { NK_DEFAULTS, runNeuralKernel } from '../indicators/neuralKernel';
 import { runOfSniperHvn } from '../indicators/ofSniperHvn';
 import { OROCHI_DEFAULTS, runOrochi } from '../indicators/orochi';
-import { ADX_ORB_DEFAULTS, EMA_ORB_DEFAULTS, INTRADAY_ORB_DEFAULTS, type OrbBreakParams, orbBreakProblem, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS } from '../indicators/orbBreak';
+import { ADX_ORB_DEFAULTS, EMA_ORB_DEFAULTS, INTRADAY_ORB_DEFAULTS, ORB_2R_DEFAULTS, type OrbBreakParams, orbBreakProblem, orbBreakState, runOrbBreak, VWAP_ORB_DEFAULTS } from '../indicators/orbBreak';
 import { newestGap, OTE_DEFAULTS, runOteSweep } from '../indicators/oteSweep';
 import { overnightTfOk, runOvernightLong } from '../indicators/overnightLong';
 import { PP_DEFAULTS, runPrecisionPulse } from '../indicators/precisionPulse';
@@ -68,9 +69,10 @@ import { HA_GROUPS, HA_UI, shortVol } from './heavyAbsorptionMount';
 import { IB_GROUPS, IB_UI } from './ibQuarterMount';
 import { IFVG_GROUPS, IFVG_UI } from './ifvgUltimateMount';
 import { mountIndicatorScan } from './indicatorScanMount';
+import { LADDER_GROUPS, LADDER_UI } from './inflectionLadderMount';
 import { NK_GROUPS, NK_UI } from './neuralKernelMount';
 import { hvnNotice, loadHvnUi } from './ofSniperHvnMount';
-import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, VWAP_ORB_GROUPS, VWAP_ORB_UI } from './orbBreakMount';
+import { ADX_ORB_GROUPS, ADX_ORB_UI, EMA_ORB_GROUPS, EMA_ORB_UI, INTRADAY_ORB_GROUPS, INTRADAY_ORB_UI, ORB_2R_GROUPS, ORB_2R_UI, VWAP_ORB_GROUPS, VWAP_ORB_UI } from './orbBreakMount';
 import { OROCHI_GROUPS, OROCHI_UI } from './orochiMount';
 import { OTE_GROUPS, OTE_UI } from './oteSweepMount';
 import { NIGHT_LONG_GROUPS, NIGHT_LONG_UI, nightSells, nightWaits, OVN_SELLS, WEAK_CLOSE_GROUPS, WEAK_CLOSE_UI, weakCloseSells } from './pctTradesMount';
@@ -141,7 +143,7 @@ const row = (m: ToolMarket, trades: ScanTrade[]): ScanHit => {
 };
 /** A set-up that still needs a step before there is a trade: shown when nothing else is, without an alert. */
 const forming = (hit: ScanHit, dir: 1 | -1 | 0, text: string): ScanHit => (hit.rank || !dir ? hit : { ...hit, dir, stage: `forming · ${text}`, rank: 2, key: '' });
-/** The four opening range breakouts of src/indicators/orbBreak.ts. */
+/** The five opening range breakouts of src/indicators/orbBreak.ts. */
 const orbRow = (m: ToolMarket, p: OrbBreakParams): ScanHit => {
   const r = runOrbBreak(m.bars, p, m.tf), s = orbBreakState(m.bars, r, p, m.tf);
   const adx = r.adx.length > 0;
@@ -428,6 +430,30 @@ export const TOOL_SCANS: ToolScanDef[] = [
     id: 'ema-orb', name: 'EMA ORB', what: 'closes beyond the opening range on the right side of the 50 EMA',
     tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS), tf),
     run: (m) => orbRow(m, pick(tool('ema-orb', EMA_ORB_UI, EMA_ORB_GROUPS), EMA_ORB_DEFAULTS)),
+  },
+  {
+    id: 'orb-2r', name: 'ORB 2R', what: 'every fresh close beyond the opening range',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => !orbBreakProblem(pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS), tf),
+    run: (m) => orbRow(m, pick(tool('orb-2r', ORB_2R_UI, ORB_2R_GROUPS), ORB_2R_DEFAULTS)),
+  },
+  {
+    id: 'inflection-ladder', name: 'Inflection Ladder', what: 'reversals at the daily lines and rejected new highs / lows', marks: true,
+    tf: M, bars: 3000, tfOk: upTo(HOUR), fit: 'a typed green line price is ignored, and the 2 points (made for NQ) become the same share of each price',
+    run: (m) => {
+      const S = tool('inflection-ladder', LADDER_UI, LADDER_GROUPS), p = pick(S, LADDER_DEFAULTS);
+      const li = m.bars.length - 1, c = m.bars[li].c;
+      const r = runInflectionLadder(m.bars, m.fit ? { ...p, anchor: 0, reject: c * LADDER_REJECT_FIT } : p, m.day);
+      const levels = [...(r.days[r.days.length - 1]?.levels ?? [])].sort((x, y) => x.p - y.p);
+      const over = levels.find((l) => l.p > c), under = levels.filter((l) => l.p <= c).pop();
+      const count = r.reversals.length;
+      return eventsHit(m.bars, m.tf, [
+        ...(S.aRev ? r.reversals.map((q) => ({ i: q.i, up: q.dir === 1, text: `${way(q.dir)} reversal at the ${ladderName(q.level)}`, marks: [{ price: q.level.p, label: ladderName(q.level) }] })) : []),
+        ...(S.aInfl ? r.inflections.map((q) => ({ i: q.i, up: q.dir === 1, text: `${way(q.dir)} inflection` })) : []),
+      ], {
+        lines: [over, under].flatMap((l) => (l ? [`${ladderName(l)} ${away(l.p, c)}`] : [])),
+        record: `${count} reversal${count === 1 ? '' : 's'} in ${r.days.length} day${r.days.length === 1 ? '' : 's'}`,
+      });
+    },
   },
   {
     id: 'coin-flip', name: 'Coin Flip', what: 'how a long or short by a coin-like rule does in each market',
