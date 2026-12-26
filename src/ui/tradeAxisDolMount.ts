@@ -24,8 +24,8 @@ export const TA_GROUPS: ToolGroups<TaUi> = [
   ['Alerts', [{ k: 'aSweep', label: 'Target swept', type: 'check' }, { k: 'aDol', label: 'New target', type: 'check' }, { k: 'aInv', label: 'New iFVG', type: 'check' }]],
   ['Show', [{ k: 'zones', label: 'Levels and zones', type: 'check' }, { k: 'thin', label: 'Thin volume dots', type: 'check' }, { k: 'ghosts', label: 'Earlier targets', num: [0, 100, 1] }, { k: 'table', label: 'Bias table', type: 'check' }, { k: 'cBull', label: 'Upside', type: 'color' }, { k: 'cBear', label: 'Downside', type: 'color' }, { k: 'cGhost', label: 'Earlier', type: 'color' }]],
 ];
-const TFS = { Swing: [TF_WEEK, D, 4 * H], 'Day Trading': [D, H, H / 4], Scalping: [H, H / 4, H / 12] };
-const NAMES = { BSL: 'buy-side liquidity', SSL: 'sell-side liquidity', FVGB: 'bullish gap', FVGR: 'bearish gap', IFVGB: 'inverted bullish gap', IFVGR: 'inverted bearish gap', OBB: 'bullish order block', OBR: 'bearish order block', BRKB: 'broken bullish block', BRKR: 'broken bearish block' };
+export const TFS = { Swing: [TF_WEEK, D, 4 * H], 'Day Trading': [D, H, H / 4], Scalping: [H, H / 4, H / 12] };
+export const NAMES = { BSL: 'buy-side liquidity', SSL: 'sell-side liquidity', FVGB: 'bullish gap', FVGR: 'bearish gap', IFVGB: 'inverted bullish gap', IFVGR: 'inverted bearish gap', OBB: 'bullish order block', OBR: 'bearish order block', BRKB: 'broken bullish block', BRKR: 'broken bearish block' };
 
 export function mountTradeAxisDol(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;

@@ -10,6 +10,8 @@ import { CATEGORIES, Category, IndicatorDef, Inputs } from '../indicators/librar
 import { IndicatorInstance, IndicatorManager, defaultStyle } from '../indicators/manager';
 import { compileCustom, CUSTOM_TEMPLATE, CustomKind, JSON_TEMPLATE } from '../indicators/custom';
 import { fmtVal } from './indicatorPanes';
+import { timeframeBadge } from './timeframeBadges';
+import { timeframeForIndicator } from './timeframeGuide';
 
 const SECURITY_NOTE = 'Custom .js indicators run in an isolated worker: no access to the page, storage, network, orders or the desktop bridge. A script that runs too long is stopped. Still, load only code you understand.';
 
@@ -196,7 +198,7 @@ export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All
       mgr.toggleFavourite(d.id);
       star.classList.toggle('on', mgr.favourites.has(d.id));
     });
-    row.append(star, h('span', { class: 'indName', text: d.name }), h('span', { class: 'indTag', text: d.category }), h('span', { class: 'indTag dim', text: d.placement === 'overlay' ? 'on chart' : 'pane' }));
+    row.append(star, h('span', { class: 'indName', text: d.name }), h('span', { class: 'indTag', text: d.category }), h('span', { class: 'indTag dim', text: d.placement === 'overlay' ? 'on chart' : 'pane' }), timeframeBadge(timeframeForIndicator(d.id, d.name, d.doc)));
     row.addEventListener('click', () => {
       if (mgr.add(d.id)) flash(`Added ${d.name}`);
     });
@@ -211,7 +213,7 @@ export function openIndicatorsDialog(mgr: IndicatorManager, initial: View = 'All
       mgr.toggleFavourite(l.id);
       star.classList.toggle('on', mgr.favourites.has(l.id));
     });
-    row.append(star, h('span', { class: 'indName', text: l.name }), h('span', { class: 'indTag', text: l.category }), h('span', { class: 'indTag dim', text: l.placement === 'overlay' ? 'on chart' : 'pane' }));
+    row.append(star, h('span', { class: 'indName', text: l.name }), h('span', { class: 'indTag', text: l.category }), h('span', { class: 'indTag dim', text: l.placement === 'overlay' ? 'on chart' : 'pane' }), timeframeBadge(timeframeForIndicator(l.id, l.name, l.doc)));
     row.addEventListener('click', () => {
       l.open();
       flash(`Added ${l.name}`);

@@ -1,0 +1,588 @@
+/**
+ * Market scanners for the chart tools added with src/ui/chartTool.ts, and for CDX Mage, OF Sniper HVN and ATS Sniper.
+ * Each is the generic scanner window (src/ui/indicatorScanMount.ts) running the tool's own engine with its saved
+ * settings on every market of the ticked feeds:
+ *  - tools with trades: in trade › limit waiting › just closed, with the plan and each market's record;
+ *  - tools that only mark things: the newest event or the current target, without LONG / SHORT, since they give no entry.
+ * Volume comes from another market where a feed has none (src/ui/scanSources.ts), as on the chart. Settings in price
+ * points (a 10-point stop, a range of 10 to 100 points) fit one market only: the "Point values" field replaces them
+ * with sizes taken from each market, or keeps them as set. Closed bars only; nothing is traded.
+ *
+ * Usage (main.ts, after the tools' own mounts): mountToolkitScans({ app });
+ */
+import type { OrderflowApp } from '../app';
+import { HOUR, TF_WEEK, tfNextStart } from '../core/timeframes';
+import { atsBursts, ATS_MAX_TF, runAtsSniper } from '../indicators/atsSniper';
+import { type Bar, htfCandles } from '../indicators/barTools';
+import { CS_DEFAULTS, runConfluenceSuite } from '../indicators/confluenceSuite';
+import { CRTB_DEFAULTS, runCrtBlueprint } from '../indicators/crtBlueprint';
+import type { ScanHit } from '../indicators/crtIrlScan';
+import { MAGE_NAME, MAGE_SESSIONS, runCdxMage } from '../indicators/cdxMage';
+import { DD_DEFAULTS, runDirectionalDots } from '../indicators/directionalDots';
+import { biasPerBar, dayLevels, emaBias, lastClosed, pivotBias } from '../indicators/dolShared';
+import { DS_DEFAULTS, runDolScoring } from '../indicators/dolScoring';
+import { FC_DEFAULTS, FP_DEFAULTS, runForcesPanel, runForcesSignals } from '../indicators/fiveForces';
+import { HA_DEFAULTS, runHeavyAbsorption } from '../indicators/heavyAbsorption';
+import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
+import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
+import { atr } from '../indicators/library';
+import { NK_DEFAULTS, runNeuralKernel } from '../indicators/neuralKernel';
+import { runOfSniperHvn } from '../indicators/ofSniperHvn';
+import { OROCHI_DEFAULTS, runOrochi } from '../indicators/orochi';
+import { newestGap, OTE_DEFAULTS, runOteSweep } from '../indicators/oteSweep';
+import { PP_DEFAULTS, runPrecisionPulse } from '../indicators/precisionPulse';
+import { PRIME_DEFAULTS, runPrime } from '../indicators/primeIndicator';
+import { PS_DEFAULTS, runProScalper } from '../indicators/proScalper';
+import { QF_DEFAULTS, runQfScanner } from '../indicators/qfScanner';
+import { ORB_DEFAULTS, runQuantOrb } from '../indicators/quantOrb';
+import { RECOIL_DEFAULTS, runRecoil } from '../indicators/recoil';
+import { scanPx } from '../indicators/scanPlanLine';
+import { freshGap, runSmcSniper, SNIPER_DEFAULTS } from '../indicators/smcSniper';
+import { runSmcSuite, SMC_DEFAULTS } from '../indicators/smcSuite';
+import { runStructureEdge, SE_DEFAULTS } from '../indicators/structureEdge';
+import { runStructureOs } from '../indicators/structureOs';
+import { runSupplyDemand, SD_DEFAULTS } from '../indicators/supplyDemand';
+import { closeKind, eventsHit, fivePanelEvents, freshBars, orochiEvents, scanTrades, targetKey, type ToolEvent } from '../indicators/toolkitRows';
+import { runTradeAxisDol, TA_DEFAULTS, taBullish } from '../indicators/tradeAxisDol';
+import { type ScanTrade, tradesScanHit } from '../indicators/tradeScan';
+import { runVolumeDrift, VD_DEFAULTS } from '../indicators/volumeDrift';
+import { runVwapDeviation, VDEV_DEFAULTS } from '../indicators/vwapDeviation';
+import { loadAtsUi } from './atsSniperMount';
+import { loadMageUi } from './cdxMageMount';
+import { loadTool, pick, type ToolGroups } from './chartTool';
+import { CS_GROUPS, CS_UI } from './confluenceSuiteMount';
+import { CRTB_GROUPS, CRTB_UI } from './crtBlueprintMount';
+import { DD_GROUPS, DD_UI } from './directionalDotsMount';
+import { DS_GROUPS, DS_UI, TFS as DS_TFS } from './dolScoringMount';
+import { FP_GROUPS, FP_UI } from './forcesPanelMount';
+import { FC_GROUPS, FC_UI } from './forcesSignalsMount';
+import { HA_GROUPS, HA_UI, shortVol } from './heavyAbsorptionMount';
+import { IB_GROUPS, IB_UI } from './ibQuarterMount';
+import { IFVG_GROUPS, IFVG_UI } from './ifvgUltimateMount';
+import { mountIndicatorScan } from './indicatorScanMount';
+import { NK_GROUPS, NK_UI } from './neuralKernelMount';
+import { hvnNotice, loadHvnUi } from './ofSniperHvnMount';
+import { OROCHI_GROUPS, OROCHI_UI } from './orochiMount';
+import { OTE_GROUPS, OTE_UI } from './oteSweepMount';
+import { PP_GROUPS, PP_UI } from './precisionPulseMount';
+import { PRIME_GROUPS, PRIME_UI } from './primeIndicatorMount';
+import { PS_GROUPS, PS_UI } from './proScalperMount';
+import { QF_GROUPS, QF_UI } from './qfScannerMount';
+import { ORB_GROUPS, ORB_UI } from './quantOrbMount';
+import { RECOIL_GROUPS, RECOIL_UI } from './recoilMount';
+import { type MarketData, marketData, type MarketNeeds, NO_VOLUME } from './scanSources';
+import { SMC_GROUPS, SMC_UI } from './smcSuiteMount';
+import { SNIPER_GROUPS, SNIPER_UI } from './smcSniperMount';
+import { SE_GROUPS, SE_UI } from './structureEdgeMount';
+import { SD_GROUPS, SD_UI } from './supplyDemandMount';
+import { NAMES as TA_NAMES, TA_GROUPS, TA_UI, TFS as TA_TFS } from './tradeAxisDolMount';
+import { VD_GROUPS, VD_UI } from './volumeDriftMount';
+import { VDEV_GROUPS, VDEV_UI } from './vwapDeviationMount';
+
+const M = 60_000, DAY = 86_400_000;
+
+export interface ToolMarket extends MarketData {
+  tf: number;
+  /** Closed higher-timeframe candles; [] when the feed has none. */
+  higher: (tf: number) => Bar[];
+  /** Replace settings in price points by sizes taken from this market. */
+  fit: boolean;
+}
+export interface ToolScanDef {
+  /** The tool's id; the scanner's key is `<id>-scan`. */
+  id: string;
+  /** Name in Tools → Notifications. */
+  name: string;
+  what: string;
+  /** Marks only: no entries, so no LONG / SHORT. */
+  marks?: boolean;
+  /** Ribbon button and its "on" class, for the tools with their own window. */
+  btn?: [id: string, onClass: string];
+  tf: number;
+  bars: number;
+  tfOk: (tf: number) => boolean;
+  /** What "Fitted to each market" does; only for tools with settings in price points. */
+  fit?: string;
+  needs?: () => MarketNeeds;
+  htf?: () => Array<{ tf: number; count: number }>;
+  run: (m: ToolMarket) => ScanHit;
+}
+
+const read = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+/** The tool's settings as saved now. */
+const tool = <S extends { enabled: boolean }>(id: string, ui: S, groups: ToolGroups<S>): S => loadTool(read(`trademax.${id}.v1`), ui, groups);
+const atr14 = (b: readonly Bar[]) => atr({ open: b.map((x) => x.o), high: b.map((x) => x.h), low: b.map((x) => x.l), close: b.map((x) => x.c), volume: [], delta: [], time: [] }, 14);
+const lastAtr = (b: readonly Bar[]) => atr14(b)[b.length - 1] || 0;
+const upTo = (max: number) => (tf: number) => tf <= max;
+const intraday = (tf: number) => tf < DAY;
+
+const row = (m: ToolMarket, trades: ScanTrade[]): ScanHit => {
+  const li = m.bars.length - 1;
+  const hit = tradesScanHit(trades, { lastT: m.bars[li].t, tfMs: m.tf, price: m.bars[li].c, recentBars: freshBars(m.tf) });
+  if (hit.rank === 7 && hit.at !== undefined && hit.at > m.bars[Math.max(0, li - freshBars(m.tf))].t) hit.tags = ['new'];
+  return hit;
+};
+/** A set-up that still needs a step before there is a trade: shown when nothing else is, without an alert. */
+const forming = (hit: ScanHit, dir: 1 | -1 | 0, text: string): ScanHit => (hit.rank || !dir ? hit : { ...hit, dir, stage: `forming · ${text}`, rank: 2, key: '' });
+/** "4310.20 is 0.31 % above". */
+const away = (p: number, c: number) => `${scanPx(p)}, ${(Math.abs(p / c - 1) * 100).toFixed(2)} % ${p > c ? 'above' : 'below'}`;
+const way = (d: number) => (d === 1 ? 'bullish' : 'bearish');
+
+export const TOOL_SCANS: ToolScanDef[] = [
+  {
+    id: 'cdx-mage', name: 'CDX Mage', what: 'session range breaks, rotations and three drives', marks: true, btn: ['cdxMageBtn', 'mg-on'],
+    tf: 5 * M, bars: 1500, tfOk: upTo(HOUR),
+    run: (m) => {
+      const S = loadMageUi(read('trademax.cdxMage.v1'));
+      const r = runCdxMage(m.bars, S.p, m.tf);
+      const events: ToolEvent[] = r.events.flatMap((e) => {
+        const name = e.id ? MAGE_NAME[e.id] : '';
+        const text =
+          e.kind === 'up' || e.kind === 'down' ? S.aBreak && `${name} range break ${e.kind}`
+          : e.kind === 'rotation' ? S.aRotation && `${name} rotation break ${e.dir === 1 ? 'up' : 'down'}`
+          : e.kind === 'extreme' ? S.aExtreme && `${name} new ${e.dir === 1 ? 'high' : 'low'} since the break`
+          : S.aDrive && `three drive ${e.kind === 'sellDrive' ? 'sell' : 'buy'} side`;
+        return text ? [{ i: e.i, up: e.dir === 1, text }] : [];
+      });
+      const on = MAGE_SESSIONS.map((id) => r.sessions[id]).filter((s) => s.on && Number.isFinite(s.hi));
+      return eventsHit(m.bars, m.tf, events, { lines: on.map((s) => `${MAGE_NAME[s.id]} ${scanPx(s.lo)} to ${scanPx(s.hi)}`), record: `${on.reduce((n, s) => n + s.breaks, 0)} breaks · ${on.reduce((n, s) => n + s.rotations, 0)} rotations now` });
+    },
+  },
+  {
+    id: 'of-sniper-hvn', name: 'OF Sniper HVN', what: 'absorption and weak-breakout trades at yesterday\'s high-volume nodes', btn: ['ofSniperHvnBtn', 'sh-on'],
+    tf: 5 * M, bars: 1500, tfOk: upTo(15 * M), fit: 'the stop cushion becomes a tenth of the ATR',
+    needs: () => ({ volume: { src: loadHvnUi(read('trademax.ofSniperHvn.v1')).src, must: true } }),
+    run: (m) => {
+      const S = loadHvnUi(read('trademax.ofSniperHvn.v1'));
+      const p = m.fit ? { ...S.p, cushion: lastAtr(m.bars) / 10 } : S.p;
+      const b = m.bars.map((x, i) => {
+        const buy = S.flow === 'bar' ? (x.c >= x.o ? x.v : 0) : (x.v + m.delta[i]) / 2;
+        return { ...x, buy, sell: x.v - buy };
+      });
+      const r = runOfSniperHvn(b, p, S.day === 'auto' ? m.day : S.day);
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp2, filled: true,
+        how: !t.how ? undefined : t.how === 'SL' ? 'stop' : t.how === 'TP2' ? 'target' : closeKind(t.r ?? 0),
+        exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
+        note: `first target ${scanPx(t.tp1)}${t.tp1I !== undefined ? ' (hit)' : ''} · ${t.type === 'ABS' ? 'absorption' : 'weak breakout'}`,
+      })));
+      const why = hvnNotice(r, { p }, m.tf);
+      return hit.rank || !why ? hit : { ...hit, stage: why };
+    },
+  },
+  {
+    id: 'ats-sniper', name: 'ATS Sniper', what: 'who won the battle after a big print, with VWAP targets', btn: ['atsSniperBtn', 'ats-on'],
+    tf: 5 * M, bars: 800, tfOk: upTo(ATS_MAX_TF),
+    needs: () => ({ inside: { src: loadAtsUi(read('trademax.atsSniper.v1')).src, slice: M, max: 4000, goldFirst: true, whole: true } }),
+    run: (m) => {
+      const { p } = loadAtsUi(read('trademax.atsSniper.v1'));
+      const q = m.inside;
+      if (!q) throw new Error(NO_VOLUME);
+      const b = m.bars;
+      const r = runAtsSniper(b, atsBursts(b, m.tf, q.sub, q.from, q.to, q.other), p, m.tf);
+      return row(m, r.trades.filter((t) => t.how !== 'No fill').map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.tp2, filled: t.type === 'ABS' || t.fillI !== undefined,
+        how: !t.how ? undefined : t.how === 'SL' ? 'stop' : t.how === 'TP2' ? 'target' : closeKind(t.r ?? 0),
+        exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
+        note: `${t.type} · first target ${scanPx(t.tp1)}${t.tp1I !== undefined ? ' (hit)' : ''}`,
+      })));
+    },
+  },
+  {
+    id: 'qf-scanner', name: 'Quantum Flow Scanner', what: 'EMA cross detections with a strength score',
+    tf: 15 * M, bars: 1500, tfOk: () => true, fit: 'a stop in points becomes 1 × ATR, with the target at the same reward to risk',
+    needs: () => ({ volume: { src: 'chart', must: false } }),
+    run: (m) => {
+      const S = pick(tool('qf-scanner', QF_UI, QF_GROUPS), QF_DEFAULTS);
+      const p = m.fit && S.unit === 'points' ? { ...S, unit: 'atr' as const, sl: 1, tp: S.tp / S.sl } : S;
+      return row(m, scanTrades(m.bars, runQfScanner(m.bars, p, m.tf).trades, (t) => t.target, (t) => `strength ${t.strength.toFixed(0)} % (a score, not a chance)`));
+    },
+  },
+  {
+    id: 'heavy-absorption', name: 'Heavy Absorption', what: 'unusually large one-sided volume inside a bar', marks: true,
+    tf: 5 * M, bars: 500, tfOk: upTo(HOUR),
+    needs: () => {
+      const S = tool('heavy-absorption', HA_UI, HA_GROUPS);
+      return { inside: { src: S.src, slice: S.slice, max: S.slice < M ? 6000 : 4000, goldFirst: false, whole: false } };
+    },
+    run: (m) => {
+      const p = pick(tool('heavy-absorption', HA_UI, HA_GROUPS), HA_DEFAULTS);
+      if (!m.inside) throw new Error(NO_VOLUME);
+      const list = runHeavyAbsorption(m.bars, m.tf, m.inside.sub, p, m.inside.other);
+      const recent = list.filter((q) => q.i >= m.bars.length - 20);
+      const sum = (d: number) => shortVol(recent.filter((q) => q.dir === d).reduce((n, q) => n + q.vol, 0));
+      return eventsHit(m.bars, m.tf, list.map((q) => ({ i: q.i, up: q.dir === 1, text: `heavy ${q.dir === 1 ? 'buying' : 'selling'} near ${scanPx(q.price)}`, marks: [{ price: q.price, label: 'heavy volume' }] })), { lines: [`last 20 bars: buying ${sum(1)}, selling ${sum(-1)}`], record: `${list.length} marks` });
+    },
+  },
+  {
+    id: 'orochi', name: 'Orochi Levels', what: 'price reaching the previous day\'s POC, VAH or VAL, or a naked POC', marks: true,
+    tf: 5 * M, bars: 1500, tfOk: intraday, fit: 'the profile bin becomes 0.01 % of price',
+    needs: () => ({ volume: { src: tool('orochi', OROCHI_UI, OROCHI_GROUPS).src, must: false } }),
+    run: (m) => {
+      const S = tool('orochi', OROCHI_UI, OROCHI_GROUPS);
+      const c = m.bars[m.bars.length - 1].c;
+      const p = pick(S, OROCHI_DEFAULTS);
+      const r = runOrochi(m.bars, m.fit ? { ...p, bin: c / 10_000 } : p, S.day === 'auto' ? m.day : S.day);
+      const prev = r.days[r.days.length - 2]?.levels;
+      if (!prev) throw new Error('needs a full previous day of bars');
+      const naked = r.naked.filter((q) => q.hit === undefined).map((q) => q.p).sort((x, y) => Math.abs(x - c) - Math.abs(y - c))[0];
+      const vwap = r.vwap[r.vwap.length - 1];
+      return eventsHit(m.bars, m.tf, orochiEvents(m.bars, r), {
+        lines: [`POC ${scanPx(prev.poc)} · VAH ${scanPx(prev.vah)} · VAL ${scanPx(prev.val)}`, ...(naked === undefined ? [] : [`nearest naked POC ${away(naked, c)}`])],
+        record: Number.isFinite(vwap) ? `VWAP ${scanPx(vwap)}` : '',
+      });
+    },
+  },
+  {
+    id: 'crt-blueprint', name: 'CRT Blueprint', what: 'sweep of the last higher-timeframe candle and a close back inside',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => tf < tool('crt-blueprint', CRTB_UI, CRTB_GROUPS).htf,
+    run: (m) => row(m, scanTrades(m.bars, runCrtBlueprint(m.bars, pick(tool('crt-blueprint', CRTB_UI, CRTB_GROUPS), CRTB_DEFAULTS), m.tf).trades, (t) => t.tp2, (t) => `first target ${scanPx(t.tp1)}${t.hit1 ? ' (hit)' : ''}`)),
+  },
+  {
+    id: 'neural-kernel', name: 'Neural Kernel Bands', what: 'closes outside the kernel bands that flip the state',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => row(m, scanTrades(m.bars, runNeuralKernel(m.bars, pick(tool('neural-kernel', NK_UI, NK_GROUPS), NK_DEFAULTS)).trades, (t) => t.target)),
+  },
+  {
+    id: 'prime-indicator', name: 'Prime Indicator', what: 'EMA trend pullbacks filtered by RSI, volume and body',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    needs: () => {
+      const S = tool('prime-indicator', PRIME_UI, PRIME_GROUPS);
+      return { volume: { src: S.src, must: S.volMin > 1 } };
+    },
+    run: (m) => {
+      const p = pick(tool('prime-indicator', PRIME_UI, PRIME_GROUPS), PRIME_DEFAULTS);
+      return row(m, scanTrades(m.bars, runPrime(m.bars, p).trades, (t) => t.tps[p.exitAt - 1]));
+    },
+  },
+  {
+    id: 'pro-scalper', name: 'Pro Scalper', what: 'supertrend flips with overbought / oversold take-profits',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const r = runProScalper(m.bars, pick(tool('pro-scalper', PS_UI, PS_GROUPS), PS_DEFAULTS));
+      const zone = r.dir[r.dir.length - 1] === 1 ? r.upper : r.lower;
+      return row(m, scanTrades(m.bars, r.trades, () => undefined, (t) => (t.exitI === undefined ? `no fixed target; the zone it closes in starts at ${scanPx(zone[zone.length - 1])} now` : 'closed by its own exit or the opposite signal')));
+    },
+  },
+  {
+    id: 'structure-os', name: 'Structure OS', what: 'swing breaks: BOS and CHoCH', marks: true,
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const r = runStructureOs(m.bars);
+      const trend = r.trend[r.trend.length - 1];
+      return eventsHit(m.bars, m.tf, r.swing.map((e) => ({ i: e.i, up: e.dir === 1, text: `${way(e.dir)} ${e.choch ? 'CHoCH' : 'BOS'} at ${scanPx(e.p)}`, marks: [{ price: e.p, label: e.choch ? 'CHoCH' : 'BOS' }] })), { lines: [`range ${scanPx(r.range.lo.p)} to ${scanPx(r.range.hi.p)}`], record: `trend ${trend ? way(trend) : 'not set'}` });
+    },
+  },
+  {
+    id: 'structure-edge', name: 'Structure Edge', what: 'CHoCH signals with a set-up score',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => row(m, scanTrades(m.bars, runStructureEdge(m.bars, pick(tool('structure-edge', SE_UI, SE_GROUPS), SE_DEFAULTS), m.tf).trades, (t) => t.target, (t) => `score ${t.score} of 10`)),
+  },
+  {
+    id: 'volume-drift', name: 'Volume Drift', what: 'crosses of the volume-pressure trailing level',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('volume-drift', VD_UI, VD_GROUPS).src, must: false } }),
+    run: (m) => row(m, scanTrades(m.bars, runVolumeDrift(m.bars, pick(tool('volume-drift', VD_UI, VD_GROUPS), VD_DEFAULTS)).trades, (t) => t.target)),
+  },
+  {
+    id: 'ifvg-ultimate', name: 'iFVG Ultimate+', what: 'sweep, fair-value gap, then the close through it',
+    tf: 5 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ smt: tool('ifvg-ultimate', IFVG_UI, IFVG_GROUPS).smt }),
+    run: (m) => {
+      const r = runIfvgUltimate(m.bars, pick(tool('ifvg-ultimate', IFVG_UI, IFVG_GROUPS), IFVG_DEFAULTS), m.smt);
+      const z = r.pending[r.pending.length - 1];
+      const hit = row(m, scanTrades(m.bars, r.models, (t) => t.target, (t) => `grade ${t.grade} · break-even at ${scanPx(t.be)}`));
+      return z ? forming(hit, z.gap === 1 ? -1 : 1, `waits for a close ${z.gap === 1 ? `below ${scanPx(z.bot)}` : `above ${scanPx(z.top)}`}`) : hit;
+    },
+  },
+  {
+    id: 'tradeaxis-dol', name: 'TradeAxis DOL', what: 'the draw on liquidity: current target, and targets swept', marks: true,
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('tradeaxis-dol', TA_UI, TA_GROUPS).src, must: false } }),
+    htf: () => [{ tf: TA_TFS[tool('tradeaxis-dol', TA_UI, TA_GROUPS).mode][0], count: 1000 }],
+    run: (m) => {
+      const S = tool('tradeaxis-dol', TA_UI, TA_GROUPS);
+      const top = TA_TFS[S.mode][0], h = m.higher(top), b = m.bars;
+      const r = runTradeAxisDol(b, pick(S, TA_DEFAULTS), biasPerBar(b, h, top, emaBias(h)), dayLevels(b, m.day), m.tf);
+      const c = b[b.length - 1].c, d = r.active ? r.dols[r.dols.length - 1] : undefined;
+      return eventsHit(b, m.tf, [
+        ...(S.aSweep ? r.dols.flatMap((q) => (q.swept === undefined ? [] : [{ i: q.swept, up: q.type === 'BSL', text: `target ${scanPx(q.p)} swept`, marks: [{ price: q.p, label: 'swept' }] }])) : []),
+        ...(S.aDol ? r.dols.map((q) => ({ i: q.from, up: taBullish(q.type), text: `new target ${scanPx(q.p)}`, marks: [{ price: q.p, label: 'target' }] })) : []),
+        ...(S.aInv ? r.inversions.map((i) => ({ i, text: 'a gap inverted' })) : []),
+      ], {
+        lines: d ? [`target ${away(d.p, c)}`, `${TA_NAMES[d.type]} · score ${d.score.toFixed(0)} (ranks levels, not a chance)`] : [],
+        record: `${r.dols.filter((q) => q.swept !== undefined).length} targets swept`,
+        idle: d && { stage: `target ${scanPx(d.p)}`, key: targetKey(b[d.from].t, d.p), up: d.p > c, marks: [{ price: d.p, label: 'target' }] },
+      });
+    },
+  },
+  {
+    id: 'dol-scoring', name: 'DOL Scoring', what: 'the best-scored untouched swing, and targets swept', marks: true,
+    tf: 5 * M, bars: 1500, tfOk: () => true,
+    htf: () => [{ tf: DS_TFS[tool('dol-scoring', DS_UI, DS_GROUPS).mode][0], count: 1000 }],
+    run: (m) => {
+      const S = tool('dol-scoring', DS_UI, DS_GROUPS);
+      const top = DS_TFS[S.mode][0], h = m.higher(top), b = m.bars;
+      const r = runDolScoring(b, pick(S, DS_DEFAULTS), biasPerBar(b, h, top, pivotBias(h)), dayLevels(b, m.day));
+      const c = b[b.length - 1].c, d = r.active ? r.dols[r.dols.length - 1] : undefined;
+      const label = (p: number) => [{ price: p, label: 'target' }];
+      return eventsHit(b, m.tf, [
+        ...(S.aSweep ? r.dols.flatMap((q) => (q.swept === undefined ? [] : [{ i: q.swept, up: q.level.side === 1, text: `target ${scanPx(q.level.p)} swept`, marks: label(q.level.p) }])) : []),
+        ...(S.aDol ? r.dols.map((q) => ({ i: q.from, up: q.level.side === 1, text: `new target ${scanPx(q.level.p)}`, marks: label(q.level.p) })) : []),
+        ...(S.aInv ? r.inversions.map((i) => ({ i, text: 'a gap inverted' })) : []),
+      ], {
+        lines: d ? [`target ${away(d.level.p, c)}`, `score ${d.score.toFixed(0)} of 95 (a score, not a chance)`] : [],
+        record: `${r.dols.filter((q) => q.swept !== undefined).length} targets swept`,
+        idle: d && { stage: `target ${scanPx(d.level.p)}`, key: targetKey(b[d.from].t, d.level.p), up: d.level.side === 1, marks: label(d.level.p) },
+      });
+    },
+  },
+  {
+    id: 'quant-orb', name: 'QuantORB', what: 'closes beyond the opening range',
+    tf: 5 * M, bars: 1500, tfOk: (tf) => {
+      const S = tool('quant-orb', ORB_UI, ORB_GROUPS);
+      const min = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(2));
+      return tf <= (min(S.to) - min(S.from)) * M;
+    },
+    fit: 'the range size limits, which suit NQ, are not used',
+    run: (m) => {
+      const S = pick(tool('quant-orb', ORB_UI, ORB_GROUPS), ORB_DEFAULTS);
+      const r = runQuantOrb(m.bars, m.fit ? { ...S, min: 0, max: Infinity } : S);
+      const d = r.days[r.days.length - 1];
+      const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target));
+      return hit.rank || !d ? hit : { ...hit, lines: [`last range ${scanPx(d.lo)} to ${scanPx(d.hi)}${d.ok ? '' : ' (outside the size limits)'}`] };
+    },
+  },
+  {
+    id: 'vwap-deviation', name: 'VWAP Deviation', what: 'price a set % away from the New York session VWAP',
+    tf: 5 * M, bars: 1500, tfOk: upTo(HOUR),
+    needs: () => ({ volume: { src: tool('vwap-deviation', VDEV_UI, VDEV_GROUPS).src, must: false } }),
+    run: (m) => {
+      const p = pick(tool('vwap-deviation', VDEV_UI, VDEV_GROUPS), VDEV_DEFAULTS);
+      const r = runVwapDeviation(m.bars, p);
+      const dev = r.dev[r.dev.length - 1];
+      const hit = row(m, scanTrades(m.bars, r.trades, (t) => t.target));
+      return hit.rank || !Number.isFinite(dev) ? hit : { ...hit, lines: [`${Math.abs(dev).toFixed(2)} % ${dev >= 0 ? 'above' : 'below'} the VWAP, signals at ${p.dev} %`] };
+    },
+  },
+  {
+    id: 'confluence-suite', name: 'Confluence Suite', what: 'power signals: zero-lag cross with the trend line',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => row(m, scanTrades(m.bars, runConfluenceSuite(m.bars, pick(tool('confluence-suite', CS_UI, CS_GROUPS), CS_DEFAULTS)).trades, (t) => t.target)),
+  },
+  {
+    id: 'precision-pulse', name: 'Precision Pulse', what: 'trend, momentum and volume in agreement',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    needs: () => {
+      const S = tool('precision-pulse', PP_UI, PP_GROUPS);
+      return S.useVol ? { volume: { src: S.src, must: true } } : {};
+    },
+    run: (m) => row(m, scanTrades(m.bars, runPrecisionPulse(m.bars, pick(tool('precision-pulse', PP_UI, PP_GROUPS), PP_DEFAULTS)).trades, (t) => t.target)),
+  },
+  {
+    id: 'directional-dots', name: 'Directional Dots', what: 'the first dot when EMAs and momentum line up',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const r = runDirectionalDots(m.bars, pick(tool('directional-dots', DD_UI, DD_GROUPS), DD_DEFAULTS));
+      return row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => (r.caution[t.i] ? 'caution dot: stretched price or very low volatility' : '')));
+    },
+  },
+  {
+    id: 'recoil', name: 'RECOIL', what: 'sweep and strong close back during the session',
+    tf: 5 * M, bars: 1500, tfOk: upTo(HOUR), fit: 'the first scale, 1 point for AMZN, becomes 4 × ATR',
+    htf: () => [{ tf: DAY, count: 60 }],
+    run: (m) => {
+      const S = pick(tool('recoil', RECOIL_UI, RECOIL_GROUPS), RECOIL_DEFAULTS);
+      const days = m.higher(DAY);
+      const r = runRecoil(m.bars, m.fit ? { ...S, scale: lastAtr(m.bars) * 4 } : S, lastClosed(m.bars, days, DAY, atr14(days), NaN));
+      return row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => `grade ${t.grade}${t.wide ? ' · wide stop' : ''}`));
+    },
+  },
+  {
+    id: 'smc-suite', name: 'SMC Suite', what: 'structure breaks, sweeps, gaps and equal highs / lows', marks: true,
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const S = tool('smc-suite', SMC_UI, SMC_GROUPS);
+      const r = runSmcSuite(m.bars, pick(S, SMC_DEFAULTS));
+      const brk = (list: typeof r.swing, kind: string): ToolEvent[] => list.map((e) => ({ i: e.i, up: e.dir === 1, text: `${way(e.dir)} ${kind}${e.choch ? 'CHoCH' : 'BOS'}`, marks: [{ price: e.p, label: e.choch ? 'CHoCH' : 'BOS' }] }));
+      const trend = r.trend[r.trend.length - 1];
+      const c = m.bars[m.bars.length - 1].c;
+      const open = r.gaps.filter((z) => z.end === undefined).length;
+      return eventsHit(m.bars, m.tf, [
+        ...(S.aSwing ? brk(r.swing, '') : []),
+        ...(S.aInner ? brk(r.inner, 'internal ') : []),
+        ...(S.aSweep ? r.sweeps.map((q) => ({ i: q.i, up: q.dir === 1, text: `swing ${q.dir === 1 ? 'low' : 'high'} swept and reclaimed` })) : []),
+        ...(S.aGap ? r.gaps.map((z) => ({ i: z.i, up: z.dir === 1, text: `${way(z.dir)} fair-value gap`, zone: { top: z.top, bot: z.bot, label: 'gap' } })) : []),
+        ...(S.aEqual ? r.equal.map((e) => ({ i: e.i, text: `equal ${e.side === 1 ? 'highs' : 'lows'} near ${scanPx(e.pb)}`, marks: [{ price: e.pb, label: 'equal' }] })) : []),
+      ], {
+        lines: r.pd ? [`range ${scanPx(r.pd.lo)} to ${scanPx(r.pd.hi)}, price at ${(((c - r.pd.lo) / (r.pd.hi - r.pd.lo)) * 100).toFixed(0)} %`] : [],
+        record: `trend ${trend ? way(trend) : 'not set'} · ${open} open gap${open === 1 ? '' : 's'}`,
+      });
+    },
+  },
+  {
+    id: 'smc-sniper', name: 'SMC Sniper Pro', what: 'sweep, then the entry model picked in its settings',
+    tf: 5 * M, bars: 1500, tfOk: upTo(HOUR),
+    htf: () => [...new Set([HOUR, 4 * HOUR, DAY, tool('smc-sniper', SNIPER_UI, SNIPER_GROUPS).gapTf])].map((tf) => ({ tf, count: tf === DAY ? 200 : 500 })),
+    run: (m) => {
+      const S = tool('smc-sniper', SNIPER_UI, SNIPER_GROUPS);
+      const p = pick(S, SNIPER_DEFAULTS), b = m.bars;
+      const gaps = m.higher(S.gapTf);
+      if (p.useGap && !gaps.length) throw new Error('no candles for the gap timeframe');
+      const bias = [HOUR, 4 * HOUR, DAY].map((tf) => biasPerBar(b, m.higher(tf), tf, emaBias(m.higher(tf))));
+      const r = runSmcSniper(b, p, bias, lastClosed(b, gaps, S.gapTf, freshGap(gaps), false), dayLevels(b, m.day));
+      return forming(row(m, scanTrades(b, r.trades, (t) => t.target)), r.dir, r.stage === 2 ? `ready, ${r.agree} of 3 timeframes agree${r.gapOk ? '' : ', no fresh gap'}` : 'sweep done, waiting for the entry model');
+    },
+  },
+  {
+    id: 'five-forces', name: 'Five Forces', what: 'RSI reaching an extreme, volatility compressed or expanding', marks: true,
+    tf: 15 * M, bars: 600, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('five-forces', FP_UI, FP_GROUPS).src, must: false } }),
+    run: (m) => {
+      const p = pick(tool('five-forces', FP_UI, FP_GROUPS), FP_DEFAULTS);
+      const r = runForcesPanel(m.bars, p), li = m.bars.length - 1;
+      const vol = r.relVol[li];
+      return eventsHit(m.bars, m.tf, fivePanelEvents(r, p), {
+        lines: [`support ${scanPx(r.lo[li])} · resistance ${scanPx(r.hi[li])}`, `RSI ${r.rsi[li].toFixed(0)}${m.note.startsWith('no volume') || !Number.isFinite(vol) ? '' : ` · volume ${vol.toFixed(1)}×`} · ATR ${r.heat[li].toFixed(2)}×`],
+        record: '',
+      });
+    },
+  },
+  {
+    id: 'five-forces-score', name: 'Five Forces Score', what: 'signals when enough forces agree and volume confirms',
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('five-forces-score', FC_UI, FC_GROUPS).src, must: pick(tool('five-forces-score', FC_UI, FC_GROUPS), FC_DEFAULTS).rel > 1 } }),
+    run: (m) => {
+      const r = runForcesSignals(m.bars, pick(tool('five-forces-score', FC_UI, FC_GROUPS), FC_DEFAULTS));
+      return row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => `net score ${r.net[t.i] > 0 ? '+' : ''}${r.net[t.i]}`));
+    },
+  },
+  {
+    id: 'ib-quarter', name: 'IB 25/75', what: 'closes through the quarter lines of the initial balance',
+    tf: 5 * M, bars: 1500, tfOk: upTo(30 * M),
+    htf: () => [{ tf: tool('ib-quarter', IB_UI, IB_GROUPS).tf, count: 500 }],
+    run: (m) => {
+      const S = tool('ib-quarter', IB_UI, IB_GROUPS);
+      const h = m.higher(S.tf);
+      if (!h.length) throw new Error('no candles for the trend timeframe');
+      const r = runIbQuarter(m.bars, pick(S, IB_DEFAULTS), biasPerBar(m.bars, h, S.tf, emaBias(h, S.ema)), m.day);
+      return row(m, scanTrades(m.bars, r.trades, (t) => t.target, (t) => (t.gap ? 'with a gap on the line' : '')));
+    },
+  },
+  {
+    id: 'supply-demand-zones', name: 'Supply Demand Zones', what: 'supply and demand zones tested or broken', marks: true,
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const S = tool('supply-demand-zones', SD_UI, SD_GROUPS);
+      const r = runSupplyDemand(m.bars, pick(S, SD_DEFAULTS));
+      const c = m.bars[m.bars.length - 1].c;
+      const name = (z: { dir: number }) => (z.dir === 1 ? 'demand' : 'supply');
+      const near = (dir: 1 | -1) => r.zones.filter((z) => z.dir === dir && z.broken === undefined).sort((x, y) => Math.abs((x.top + x.bot) / 2 - c) - Math.abs((y.top + y.bot) / 2 - c))[0];
+      const event = (z: (typeof r.zones)[number], i: number, what: string, up: boolean): ToolEvent => ({ i, up, text: `${name(z)} zone ${what}`, zone: { top: z.top, bot: z.bot, label: name(z) } });
+      return eventsHit(m.bars, m.tf, [
+        ...(S.aTest ? r.tests.map((z) => event(z, z.tested!, 'tested', z.dir === 1)) : []),
+        ...(S.aBreak ? r.breaks.map((z) => event(z, z.broken!, 'broken', z.dir === -1)) : []),
+      ], { lines: ([1, -1] as const).flatMap((d) => (near(d) ? [`${name(near(d))} ${scanPx(near(d).bot)} to ${scanPx(near(d).top)}`] : [])), record: `${r.zones.filter((z) => z.broken === undefined).length} open zones` });
+    },
+  },
+  {
+    id: 'ote-sweep', name: 'OTE Sweep Reversal', what: 'sweep, pullback and gap, with a limit at the retracement',
+    tf: M, bars: 3000, tfOk: upTo(HOUR),
+    htf: () => [{ tf: tool('ote-sweep', OTE_UI, OTE_GROUPS).gapTf, count: 1000 }],
+    run: (m) => {
+      const S = tool('ote-sweep', OTE_UI, OTE_GROUPS), b = m.bars;
+      const own = m.tf >= S.gapTf, h = own ? [] : m.higher(S.gapTf);
+      if (!own && !h.length) throw new Error('no candles for the gap timeframe');
+      const r = runOteSweep(b, pick(S, OTE_DEFAULTS), own ? newestGap(b, m.tf) : lastClosed(b, h, S.gapTf, newestGap(h, S.gapTf), undefined));
+      // A limit and its trade are one set-up: both carry the time of the bar the order was sent on.
+      const done = r.orders.flatMap((o): ScanTrade[] => {
+        if (o.dropped !== undefined) return [];
+        const base = { t: b[o.i].t, dir: o.dir, stop: o.stop, target: o.target };
+        const t = o.fill === undefined ? undefined : r.trades.find((q) => q.i === o.fill && q.dir === o.dir && q.stop === o.stop);
+        if (!t) return o.fill === undefined ? [{ ...base, entry: o.entry, filled: false }] : [];
+        return [{ ...scanTrades(b, [t], (q) => q.target)[0], t: base.t }];
+      });
+      const [dir, step] = r.steps.long >= r.steps.short ? ([1, r.steps.long] as const) : ([-1, r.steps.short] as const);
+      return forming(row(m, done), step ? dir : 0, `step ${step} of 5`);
+    },
+  },
+];
+
+export const toolScanName = (d: Pick<ToolScanDef, 'name'>): string => `${d.name} scan`;
+
+/** Weeks are built from the feed's days, so they start on Monday whatever the feed calls a week. */
+export function higherOf(ext: Readonly<Record<number, Bar[]>> | undefined, now = Date.now()): (tf: number) => Bar[] {
+  return (tf) => {
+    if (tf !== TF_WEEK) return ext?.[tf] ?? [];
+    const d = ext?.[DAY] ?? [];
+    return htfCandles(d, DAY, TF_WEEK).candles.filter((k) => !k.cut && tfNextStart(d[k.from].t, TF_WEEK) <= now).map((k) => ({ t: d[k.from].t, o: k.o, h: k.h, l: k.l, c: k.c, v: k.v }));
+  };
+}
+
+type Show = [string, string, (h: ScanHit) => boolean];
+const tagged = (k: string, l: string): Show => [k, l, (h) => !!h.tags?.includes(k)];
+const TRADE_SHOWS = (): Show[] => [
+  tagged('new', 'New signals (last bars)'),
+  ['limit', 'Limit waiting or in trade', (h) => h.rank >= 5],
+  ['trade', 'In trade', (h) => h.rank >= 7],
+  ['long', 'Long set-ups (live)', (h) => h.dir === 1 && h.rank >= 4],
+  ['short', 'Short set-ups (live)', (h) => h.dir === -1 && h.rank >= 4],
+];
+const MARK_SHOWS = (): Show[] => [tagged('new', 'New events (last bars)'), tagged('up', 'Pointing up'), tagged('down', 'Pointing down')];
+
+export function mountToolkitScans(ctx: { app: OrderflowApp }): void {
+  for (const d of TOOL_SCANS) {
+    const [anchor, onClass] = d.btn ?? [`ct-${d.id}`, 'ct-on'];
+    if (typeof document !== 'undefined' && !document.getElementById(anchor)) continue;
+    const key = `${d.id}-scan`, storeKey = `trademax.${key}.v1`, pointKey = `trademax.${key}.points`;
+    let fit = read(pointKey) !== 'set';
+    mountIndicatorScan({
+      app: ctx.app,
+      key,
+      storeKey,
+      title: `🔎 ${d.name} scan: ${d.what}`,
+      anchorBtnId: anchor,
+      btnId: `${key}Btn`,
+      btnLabel: `${d.name} scan`,
+      btnTitle: `${d.name} on every market of the feeds you tick: ${d.what}. Auto refresh and alerts (Tools → Notifications → ${d.name}).`,
+      onClass,
+      defaultTf: d.tf,
+      bars: d.bars,
+      alertName: toolScanName(d),
+      tfOk: d.tfOk,
+      shows: d.marks ? MARK_SHOWS : TRADE_SHOWS,
+      // Waiting limits: nearest first. Everything else: newest first.
+      sortDist: (h) => (h.rank === 5 ? h.distPct : h.at === undefined ? undefined : -h.at),
+      htf: d.htf && (() => d.htf!().map((h) => (h.tf === TF_WEEK ? { tf: DAY, count: h.count } : h))),
+      option: d.fit
+        ? {
+            label: 'Point values',
+            choices: () => [['fit', 'Fitted to each market'], ['set', 'As in my settings']],
+            get: () => (fit ? 'fit' : 'set'),
+            set: (v) => {
+              fit = v !== 'set';
+              try {
+                localStorage.setItem(pointKey, v);
+              } catch {
+                /* storage unavailable */
+              }
+            },
+          }
+        : undefined,
+      note: () =>
+        `Uses your ${d.name} settings (⚙️ next to the tool). ${d.marks ? 'Marks only: it shows what happened and gives no entry.' : 'Listed: in trade, a limit waiting, or a trade that just closed. Records have no spread or commission in them.'}${d.fit ? ` Fitted: ${d.fit}.` : ''} Closed bars only; nothing is traded, not advice.`,
+      prepare: (m) => marketData(m, d.needs?.() ?? {}),
+      run: (_bars, _symbol, tf, ext, extra) => {
+        const data = extra as MarketData;
+        const hit = d.run({ ...data, tf, higher: higherOf(ext as Record<number, Bar[]> | undefined), fit: !!d.fit && fit });
+        return data.note ? { ...hit, recordSub: [hit.recordSub, data.note].filter(Boolean).join(' · ') } : hit;
+      },
+    });
+  }
+}

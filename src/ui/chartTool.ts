@@ -88,7 +88,7 @@ export function chartTool<S extends { enabled: boolean }>(o: ToolSpec<S>): Reado
   };
   const render = () => {
     const html =
-      `<div class="ct-win"><div><button data-ct-act="toggle" class="${S.enabled ? 'ct-on' : ''}">${S.enabled ? '●' : '○'} ${name} ${S.enabled ? 'on chart' : 'off'}</button> <button data-ct-act="reset">Reset to defaults</button></div><div class="ct-note">${o.note}</div>` +
+      `<div class="ct-win"><div><button data-ct-act="toggle" class="${S.enabled ? 'ct-on' : ''}">${S.enabled ? '●' : '○'} ${name} ${S.enabled ? 'on chart' : 'off'}</button> <button data-ct-act="reset">Reset to defaults</button> <button data-open-scan="${id}-scan" title="${name} on many markets at once, with these settings">🔎 Scan markets</button></div><div class="ct-note">${o.note}</div>` +
       groups.map(([title, fields]) => `<fieldset class="ct-set"><legend>${title}</legend>${fields.map(field).join('')}</fieldset>`).join('') +
       `${o.perf ? perfPanelSettingsHtml(id) : ''}</div>`;
     for (const b of bodies) b.innerHTML = html;
@@ -160,7 +160,7 @@ export function chartTool<S extends { enabled: boolean }>(o: ToolSpec<S>): Reado
     const group = document.createElement('div');
     group.className = 'rgroup';
     group.innerHTML =
-      `<div class="rrow"><button class="rbig" data-ct-btn="${id}" title="${name}: ${o.tip} Right-click: settings."><span>${icon}</span>${name}</button>` +
+      `<div class="rrow"><button class="rbig" id="ct-${id}" data-ct-btn="${id}" title="${name}: ${o.tip} Right-click: settings."><span>${icon}</span>${name}</button>` +
       `<button class="rbig" data-ct-set="${id}" title="${name} settings"><span>⚙️</span>${name} settings</button></div><div class="rcap">${name}</div>`;
     pane.append(group);
     onBtn = group.querySelector<HTMLButtonElement>('[data-ct-btn]');

@@ -24,7 +24,7 @@ export const DS_GROUPS: ToolGroups<DsUi> = [
   ['Alerts', [{ k: 'aSweep', label: 'Target swept', type: 'check' }, { k: 'aDol', label: 'New target', type: 'check' }, { k: 'aInv', label: 'New iFVG', type: 'check' }]],
   ['Show', [{ k: 'table', label: 'Bias table', type: 'check' }, { k: 'cBull', label: 'Bullish', type: 'color' }, { k: 'cBear', label: 'Bearish', type: 'color' }, { k: 'cOld', label: 'Earlier target', type: 'color' }, { k: 'cDol', label: 'Target', type: 'color' }]],
 ];
-const TFS = { Swing: [1440 * M, 240 * M, 60 * M], 'Day Trading': [60 * M, 15 * M, 5 * M], Scalping: [15 * M, 5 * M, M] };
+export const TFS = { Swing: [1440 * M, 240 * M, 60 * M], 'Day Trading': [60 * M, 15 * M, 5 * M], Scalping: [15 * M, 5 * M, M] };
 
 export function mountDolScoring(ctx: { app: OrderflowApp; chart: ChartView }): void {
   const { app, chart } = ctx;

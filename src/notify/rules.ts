@@ -34,6 +34,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'ATS Sniper', match: /^ATS Sniper ·/ },
   { name: 'Quantum Flow Scanner', match: /^Quantum Flow Scanner ·/ },
   { name: 'Heavy Absorption', match: /^Heavy Absorption ·/ },
+  { name: 'Orochi Levels', match: /^Orochi Levels ·/ },
   { name: 'CRT Blueprint', match: /^CRT Blueprint ·/ },
   { name: 'Neural Kernel Bands', match: /^Neural Kernel Bands ·/ },
   { name: 'Prime Indicator', match: /^Prime Indicator ·/ },
@@ -59,7 +60,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'OTE Sweep Reversal', match: /^OTE Sweep Reversal ·/ },
   { name: 'CRT·IRL', match: /^CRT·IRL (scan )?·/ },
   { name: 'CRT lessons', match: /^CRT·Loc (scan )?·/ },
-  { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·)/ },
+  { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·| Blueprint)/ },
   { name: 'MSNR', match: /^MSNR ·/ },
   { name: 'FLIP', match: /^\W{0,3}\s*FLIP (opportunity|auto) ·/ },
   { name: 'APA', match: /^APA ·/ },
@@ -136,7 +137,8 @@ export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
   ],
 };
 /** Strategies whose scanner writes the stage words of SCAN_STAGES (Notifications: pick setup / entry / TP-SL). */
-export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA', 'SZS Model', 'CLC Model', 'Drift VWAP', 'DOL Model', 'AMT Grade', 'Hurst Rotation', 'PbD Ranges', 'Reopen Scalp', 'Step NR4', 'OF Fib Entry'];
+export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA', 'SZS Model', 'CLC Model', 'Drift VWAP', 'DOL Model', 'AMT Grade', 'Hurst Rotation', 'PbD Ranges', 'Reopen Scalp', 'Step NR4', 'OF Fib Entry',
+  'CDX Mage', 'OF Sniper HVN', 'ATS Sniper', 'Quantum Flow Scanner', 'Heavy Absorption', 'Orochi Levels', 'CRT Blueprint', 'Neural Kernel Bands', 'Prime Indicator', 'Pro Scalper', 'Structure OS', 'Structure Edge', 'Volume Drift', 'iFVG Ultimate+', 'TradeAxis DOL', 'DOL Scoring', 'QuantORB', 'VWAP Deviation', 'Confluence Suite', 'Precision Pulse', 'Directional Dots', 'RECOIL', 'SMC Suite', 'SMC Sniper Pro', 'Five Forces', 'Five Forces Score', 'IB 25/75', 'Supply Demand Zones', 'OTE Sweep Reversal'];
 for (const n of SCAN_STAGED) STRATEGY_EVENTS[n] ??= SCAN_STAGES;
 /** Default stages per strategy (POI·CISD: only when the CISD shows). */
 export const DEFAULT_STRATEGY_EVENTS: Record<string, string[]> = { 'POI·CISD': ['cisd'] };

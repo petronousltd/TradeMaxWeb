@@ -32,11 +32,10 @@ export function realVolumeMarket(symbol: string): MarketRef | undefined {
 }
 
 /** The market usually compared with this one for SMT, on the same feed. */
-export function smtMarket(app: OrderflowApp): MarketRef | undefined {
-  const s = app.feed?.symbol ?? '';
+export const smtMarket = (app: OrderflowApp): MarketRef | undefined => smtPair(app.feed?.feedKind, app.feed?.symbol ?? '');
+export function smtPair(kind: string | undefined, s: string): MarketRef | undefined {
   const pairs: Array<[string, string]> = [['XAU', 'XAG'], ['GOLD', 'SILVER'], ['BTC', 'ETH'], ['NQ', 'ES'], ['EUR', 'GBP'], ['QQQ', 'SPY'], ['US100', 'US500']];
   const swap = pairs.flatMap(([a, z]): Array<[string, string]> => [[a, z], [z, a]]).find(([a]) => s.toUpperCase().includes(a));
-  const kind = app.feed?.feedKind;
   return swap && kind ? { kind, symbol: s.replace(new RegExp(swap[0], 'i'), swap[1]) } : undefined;
 }
 
@@ -131,9 +130,12 @@ function otherMarket(app: OrderflowApp, src: VolumeSource, custom: string, goldF
 export const marketKey = (app: OrderflowApp): string => `${app.feed?.feedKind ?? ''}|${app.feed?.symbol ?? ''}|${app.cfg.timeframeMs}`;
 /** A new trading day starts at 00:00 UTC on 24/7 markets, else at 18:00 New York. */
 export function dayKindOf(app: OrderflowApp): 'utc' | 'cme' {
-  const opt = (document.getElementById('feed') as HTMLSelectElement | null)?.selectedOptions[0];
-  return /crypto/i.test((opt?.parentElement as HTMLOptGroupElement | null)?.label ?? '') || optionsCurrency(app.feed?.symbol ?? '') ? 'utc' : 'cme';
+  return dayKind((document.getElementById('feed') as HTMLSelectElement | null)?.selectedOptions[0], app.feed?.symbol ?? '');
 }
+const dayKind = (opt: HTMLOptionElement | undefined, symbol: string): 'utc' | 'cme' => (/crypto/i.test((opt?.parentElement as HTMLOptGroupElement | null)?.label ?? '') || optionsCurrency(symbol) ? 'utc' : 'cme');
+/** The same for any feed and symbol. */
+export const dayKindFor = (kind: string, symbol: string): 'utc' | 'cme' =>
+  dayKind(typeof document === 'undefined' ? undefined : [...((document.getElementById('feed') as HTMLSelectElement | null)?.options ?? [])].find((o) => o.value === kind), symbol);
 
 export interface VolumeBars {
   /** Changes whenever the bars do. */

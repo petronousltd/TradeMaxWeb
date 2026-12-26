@@ -11,6 +11,8 @@
  * Usage (main.ts, after mountSetupMonitor): mountStrategiesTools({ setups });
  */
 import type { SetupEngine } from '../setups/engine';
+import { timeframeBadge } from './timeframeBadges';
+import { timeframeForStyles } from './timeframeGuide';
 
 interface SetupsHandle {
   engine: SetupEngine;
@@ -32,7 +34,7 @@ const CSS = `
 .stFam>summary{cursor:pointer;padding:5px 10px;color:var(--accent);font-weight:600;display:flex;justify-content:space-between;list-style:none}
 .stFam>summary::-webkit-details-marker{display:none}
 .stFam>summary .n{color:var(--muted);font-weight:400}
-.stRow{display:grid;grid-template-columns:18px 1fr auto;gap:6px;align-items:center;padding:3px 10px 3px 14px;cursor:pointer}
+.stRow{display:grid;grid-template-columns:18px 1fr auto auto;gap:6px;align-items:center;padding:3px 10px 3px 14px;cursor:pointer}
 .stRow:hover{background:rgba(242,183,5,.07)}
 .stRow .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stRow .tg{color:var(--muted);font-size:10px;white-space:nowrap}
@@ -126,6 +128,11 @@ export function mountStrategiesTools(ctx: { setups: SetupsHandle }): { destroy()
       html += '</details>';
     }
     list.innerHTML = html || '<div class="stFoot">No strategy matches.</div>';
+    // The timeframe each strategy's trading style is meant for.
+    for (const inp of Array.from(list.querySelectorAll<HTMLInputElement>('.stRow input[data-id]'))) {
+      const d = engine.detector(inp.dataset.id!);
+      if (d) inp.parentElement!.append(timeframeBadge(timeframeForStyles(d.style)));
+    }
     updateCounts();
   }
 

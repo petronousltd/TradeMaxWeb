@@ -1155,6 +1155,7 @@ lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountReopenScalpScan({ a
 lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountStepNr4Scan({ app }));
 lazyMount(() => import('./ui/moreScansMount'), (m) => m.mountOfFibScan({ app }));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/signalScansMount')).then((m) => m.mountSignalScans({ app })));
+lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/toolkitScansMount')).then((m) => m.mountToolkitScans({ app })));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/platformScanMount')).then((m) => m.mountPlatformScan({ app, manager: indicatorsHandle.manager })));
 lazyMounts.push(Promise.allSettled([...lazyMounts]).then(() => import('./ui/communityScanMount')).then((m) => m.mountCommunityScan({ app, manager: indicatorsHandle.manager })));
 lazyMount(() => import('./ui/crtIrlMount'), (m) => m.mountCrtIrl({ app, chart }));
@@ -1223,6 +1224,7 @@ mountChartViewControls({ app, chart, templates: templatesHandle, drawings: drawi
 import { mountCommandIcons } from './ui/commandIcons';
 import { mountRibbonOrganize } from './ui/ribbonOrganize';
 import { mountRibbonCategories } from './ui/ribbonCategories';
+import { mountTimeframeBadges } from './ui/timeframeBadges';
 import { mountPopupDrag } from './ui/popupDrag';
 import { bootProgress, endBoot, mountLoadingFx } from './ui/loadingFx';
 import { installIcons } from './ui/icons';
@@ -1248,6 +1250,8 @@ void Promise.allSettled(lazyMounts).then(() => {
   mountCommandIcons();
   // Monochrome line icons instead of colour emoji everywhere else (DOM and canvas text).
   installIcons();
+  // Animated badges: the chart timeframe each indicator and strategy is meant for.
+  mountTimeframeBadges();
   // Last: no horizontal scrolling — groups that do not fit move into a "⋯ More" panel at the end of each tab.
   // The ribbon moves like a side bar: dock it on any side or float it; drag tabs and groups to reorder them.
   mountRibbonDock();

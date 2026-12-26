@@ -28,6 +28,7 @@ import { loadCrtLocUi } from './crtLocMount';
 import { registerScanner, scannerChanged } from '../notify/scanners';
 import { marketImage } from '../notify/scanChart';
 import { strategyOfText } from '../notify/rules';
+import type { ScanMarket } from './scanSources';
 import { autoScanDue, autoSelectHtml, fetchBarsT, seedFirstSightings, STALL_MS, watchStoredSettings, autoText, ensureScanFeedsStyle, feedsPickerHtml, marketKey, marketUniverse, maxSelectHtml, scanFeedChoices, scanFeedsOf, selectChartFeed, splitMarketKey, toggleFeed } from './scanFeeds';
 
 const M = 60_000;
@@ -73,7 +74,9 @@ export interface IndicatorScanCfg {
   alertName: string;
   /** Chart timeframes that make sense (smaller than the indicator's own timeframes). */
   tfOk: (tf: number) => boolean;
-  run: (bars: CrtBar[], symbol: string, tf: number, ext?: Record<number, CrtBar[]>) => ScanHit;
+  run: (bars: CrtBar[], symbol: string, tf: number, ext?: Record<number, CrtBar[]>, extra?: unknown) => ScanHit;
+  /** More data per asset (volume of another market, smaller candles), passed to run as `extra`; an error shows in the row. */
+  prepare?: (m: ScanMarket) => Promise<unknown>;
   /** Higher-timeframe history fetched per asset too (closed candles), passed to run as `ext` by timeframe. */
   htf?: () => Array<{ tf: number; count: number }>;
   /** Optional extra dropdown in the toolbar (e.g. the AMD Fractal pairing); onChange may return the timeframe to scan. */
@@ -260,7 +263,8 @@ export function mountIndicatorScan(cfg: IndicatorScanCfg): void {
               const hb = await fetchBarsT(feed, h.tf, grid, h.count, ac.signal).catch(() => [] as FootprintBar[]);
               (ext ??= {})[h.tf] = toBars(hb.filter((b) => b.start + h.tf <= now));
             }
-            r.hit = cfg.run(bars, info.symbol, tf, ext);
+            const extra = await cfg.prepare?.({ kind, symbol: info.symbol, tf, fp: fp.slice(0, -1), signal: ac.signal });
+            r.hit = cfg.run(bars, info.symbol, tf, ext, extra);
             const live = fp[fp.length - 1]?.close;
             if (live !== undefined && Number.isFinite(live)) r.hit.price = live;
             found.push({ symbol: marketKey(kind, info.symbol), hit: r.hit, fp });

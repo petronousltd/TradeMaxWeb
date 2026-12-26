@@ -31,11 +31,13 @@ export interface ScanTrade {
   target?: number;
   /** false = a limit waiting for its fill. */
   filled: boolean;
-  /** How it ended; undefined while open (or waiting). win / loss = closed by a trail or a rule, not at TP / SL. */
-  how?: 'target' | 'stop' | 'time' | 'win' | 'loss';
+  /** How it ended; undefined while open (or waiting). win / loss / even = closed by a trail or a rule, not at TP / SL. */
+  how?: 'target' | 'stop' | 'time' | 'win' | 'loss' | 'even';
   exitT?: number;
   /** Result in R. */
   r?: number;
+  /** A second line under the plan, e.g. the setup's grade. */
+  note?: string;
 }
 
 export interface TradesScanOpts {
@@ -103,6 +105,7 @@ export function tradesScanHit(trades: readonly ScanTrade[], o: TradesScanOpts): 
     else if (ended.how === 'stop') [stage, rank] = [`SL hit${rTxt}`, 4];
     else if (ended.how === 'win') [stage, rank] = [`won${rTxt}`, 4];
     else if (ended.how === 'loss') [stage, rank] = [`lost${rTxt}`, 4];
+    else if (ended.how === 'even') [stage, rank] = ['closed at break-even', 2];
     else [stage, rank] = [`closed on time${rTxt}`, 2];
   } else return { stage: 'no live setup', rank: 0, lines: [], record, recordSub, key: '', price: o.price };
 
@@ -116,7 +119,7 @@ export function tradesScanHit(trades: readonly ScanTrade[], o: TradesScanOpts): 
     rank,
     dir: x.dir,
     at: x.t,
-    lines: [tradePlanLine(x)],
+    lines: x.note ? [tradePlanLine(x), x.note] : [tradePlanLine(x)],
     record,
     recordSub,
     key: `${x.t}|${x.dir}|${keyPx(x.entry)}|${id}`,
