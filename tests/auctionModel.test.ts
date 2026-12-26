@@ -181,6 +181,9 @@ it('Auction Model: profile keeps all volume and finds the thin band', () => {
   expect(q.rows.reduce((x, y) => x + y, 0)).toBeCloseTo(2215, 6);
   expect(thinBands(q, 100, 125, 1, 'deepest')[0]).toEqual({ lo: 111, hi: 112 });
   expect(thinBands(q, 100, 125, 3, 'deepest')[0].hi - thinBands(q, 100, 125, 3, 'deepest')[0].lo).toBe(3);
+  // The thin tail at the start is not a hole; the thicker gap in the middle is.
+  const tail = aucProfile(at(0, [up(100, 104, 2), up(104, 112), up(112, 115, 20), up(115, 125)]), 0, 3, 1)!;
+  expect(thinBands(tail, 100, 125, 1, 'deepest')[0]).toEqual({ lo: 113, hi: 114 });
   expect(aucProfile(at(0, [flat(5)]), 0, 0, 1)).toBeUndefined();
 });
 

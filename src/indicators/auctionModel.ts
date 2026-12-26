@@ -125,15 +125,21 @@ export interface AucNode {
   lo: number;
   hi: number;
 }
-/** Thin bands of an impulse's profile inside its middle 80 %, best first by `how`. */
+/**
+ * Thin bands of an impulse's profile inside its middle 80 %, best first by `how`: holes with more volume on both sides.
+ * Only a profile without any hole falls back to its thinnest rows, which can be the tail at one end.
+ */
 export function thinBands(q: AucProfile, lo: number, hi: number, minHeight: number, how: AucParams['lvn']): AucNode[] {
   const v = q.rows, n = v.length, pad = (hi - lo) * 0.1;
   const s = v.map((_, r) => (v[Math.max(0, r - 1)] + v[r] + v[Math.min(n - 1, r + 1)]) / 3);
   const a = Math.ceil((lo + pad - q.lo) / q.step - 1e-9), z = Math.floor((hi - pad - q.lo) / q.step + 1e-9) - 1;
   if (z - a < 2) return [];
   const avg = v.reduce((x, y) => x + y, 0) / n, mid = (lo + hi) / 2;
-  const mins: number[] = [];
+  // Volume next to a hole must be clearly higher on each side, or the hole is only a step in a slope.
+  const peak = (from: number, to: number) => Math.max(0, ...s.slice(from, to)), hole = (r: number) => Math.min(peak(0, r), peak(r + 1, n)) >= s[r] + (avg - s[r]) * 0.5;
+  let mins: number[] = [];
   for (let r = a; r <= z; r++) if (s[r] < avg && (r === a || s[r] < s[r - 1]) && (r === z || s[r] <= s[r + 1])) mins.push(r);
+  if (mins.some(hole)) mins = mins.filter(hole);
   const centre = (r: number) => q.lo + (r + 0.5) * q.step;
   mins.sort((x, y) => (how === 'middle' ? Math.abs(centre(x) - mid) - Math.abs(centre(y) - mid) : s[x] - s[y]) || x - y);
   const out: AucNode[] = [], used = new Set<number>();
@@ -295,6 +301,8 @@ export interface AucTrade extends Trade {
   /** Bar and level of the move to break-even. */
   beI?: number;
   beLevel: number;
+  /** Bar that made that level. */
+  beFrom: number;
   /** % of the account at risk, and whether it came out of the day's profit. */
   risk: number;
   phase: 1 | 2;
@@ -429,7 +437,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
   let endK = 0, startK = 0, held = 0;
   let opp: { p: number; worst: number } | undefined, bounce = NaN;
   // Furthest price since the impulse, and the end of an impulse that price has undone.
-  let ext = NaN, undone = NaN;
+  let ext = NaN, extI = 0, undone = NaN;
   let tr: AucTrade | undefined, stop = NaN, trailed = false;
   let hi = -Infinity, lo = Infinity, skipped = -1;
   const reset = () => {
@@ -472,7 +480,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
     const bands = prof ? thinBands(prof, low, high, u * p.lvnMin, p.lvn) : [];
     if (!prof || !bands.length) return false;
     const va = aucValue(prof, p.va)!;
-    [startK, endK, ext, undone] = [s, e, v[e], NaN];
+    [startK, endK, ext, extI, undone] = [s, e, v[e], to, NaN];
     reset();
     const node = bands[0];
     day.loc = { dir, i, from, to, start: far[s], end: v[e], node, others: bands.slice(1, 4), alert: dir === 1 ? node.hi + p.alert * u : node.lo - p.alert * u, profile: prof, vah: va.vah, val: va.val, last: i };
@@ -564,7 +572,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
     const worst = d === 1 ? k.l : k.h, best = d === 1 ? k.h : k.l;
     const near = d === 1 ? L.node.hi : L.node.lo, far = d === 1 ? L.node.lo : L.node.hi;
     const past = (v: number, level: number) => (v - level) * d;
-    if (past(best, ext) > 0) ext = best;
+    if (past(best, ext) > 0) [ext, extI] = [best, i];
     if (past(k.c, L.start) < 0) {
       undone = ext;
       return drop();
@@ -618,7 +626,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
       return;
     }
     const mode = Number.isNaN(poc) ? 'trail' : 'poc';
-    tr = { i, dir: d, entry, stop: sl, target: poc, mode, order: st.order, absorbed: st.absorbed, beLevel: p.beAt === 'swing' || Number.isNaN(bounce) ? ext : bounce, risk: day.nextRisk, phase: day.phase, stops: [sl] };
+    tr = { i, dir: d, entry, stop: sl, target: poc, mode, order: st.order, absorbed: st.absorbed, beLevel: p.beAt === 'swing' || Number.isNaN(bounce) ? ext : bounce, beFrom: p.beAt === 'swing' || Number.isNaN(bounce) ? extI : i, risk: day.nextRisk, phase: day.phase, stops: [sl] };
     [stop, trailed] = [sl, false];
     out.trades.push(tr);
     say(i, d === 1 ? 'TRIGGER_LONG' : 'TRIGGER_SHORT', d, entry, mode === 'poc' ? `target POC ${px(poc)}` : 'no fixed target');

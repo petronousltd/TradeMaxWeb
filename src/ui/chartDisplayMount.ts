@@ -185,6 +185,7 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
   };
   const draw = (g: CanvasRenderingContext2D, t: ChartTransform) => {
     const bars = app.fp?.bars ?? [];
+    chart.ownWatermark = st.watermark;
     if (!bars.length) return;
     const top = t.priceTop ?? 0;
     const tf = app.cfg.timeframeMs;
@@ -242,8 +243,8 @@ export function mountChartDisplay(ctx: { app: OrderflowApp; chart: ChartView }):
       if (hiI >= 0) {
         const xh = t.barIndexToX(hiI);
         const xl = t.barIndexToX(loI);
-        label(g, `H ${hi}`, xh, t.pToY(hi) - 12, 'rgba(38,166,154,0.85)', '#fff', 'center');
-        label(g, `L ${lo}`, xl, t.pToY(lo) + 12, 'rgba(239,83,80,0.85)', '#fff', 'center');
+        label(g, `H ${t.fmtPrice?.(hi) ?? hi}`, xh, t.pToY(hi) - 12, 'rgba(38,166,154,0.85)', '#fff', 'center');
+        label(g, `L ${t.fmtPrice?.(lo) ?? lo}`, xl, t.pToY(lo) + 12, 'rgba(239,83,80,0.85)', '#fff', 'center');
       }
     }
     g.restore();

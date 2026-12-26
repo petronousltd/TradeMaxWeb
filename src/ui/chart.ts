@@ -1825,9 +1825,11 @@ export class ChartView {
   }
 
   /** A very faint symbol watermark centred in the price pane (two fillText calls per frame). */
+  /** Another part of the app draws its own symbol watermark: skip this one. */
+  ownWatermark = false;
   private drawWatermark(g: CanvasRenderingContext2D, app: OrderflowApp, plotR: number, top: number, bottom: number): void {
     const raw = app.feed?.symbol;
-    if (!raw || this.hideOverlays) return;
+    if (!raw || this.hideOverlays || this.ownWatermark) return;
     // DEX pool: the coin name ("BONK / SOL"), not the pool address.
     const sym = (app.feed?.name.startsWith('DEX pool') && dexPoolName(raw)) || raw;
     const size = Math.round(clamp(Math.min(plotR * 0.1, (bottom - top) * 0.2), 18, 80));

@@ -113,20 +113,21 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
         q.rows.forEach((v, r) => {
           if (!(v > 0)) return;
           const y = tr.pToY(q.lo + q.step * (r + 1)), hgt = tr.pToY(q.lo + q.step * r) - y;
-          g.fillStyle = alpha(inside(q.lo + q.step * (r + 0.5)) ? S.cIn : S.cOut, 0.55);
+          g.fillStyle = alpha(inside(q.lo + q.step * (r + 0.5)) ? S.cIn : S.cOut, 0.4);
           g.fillRect(x0, y, Math.max(1, (v / q.max) * wide), Math.max(1, hgt - (hgt > 3 ? 1 : 0)));
         });
       if (S.value)
         for (const d of days) {
-          const q = d.prior, a = bars.findIndex((x) => x.t >= q.t0), x0 = a >= 0 && bars[a].t < q.t1 ? L(a) : L(d.from), x1 = d.live ? tr.plotRight + 2 : R(d.to);
-          if (x1 < 0 || x0 > tr.plotRight) continue;
-          const wide = Math.min(tr.plotRight * 0.14, Math.max(30, (L(d.from) - x0 || x1 - x0) * 0.35));
-          draw(q.profile, x0, wide, (v) => v >= q.val && v <= q.vah);
-          hLine(g, tr, x0, x1, q.vah, '#d5dae6');
-          hLine(g, tr, x0, x1, q.val, '#d5dae6');
-          hLine(g, tr, x0, x1, q.poc, '#e53946', 1.5);
-          const x = Math.min(x1, tr.plotRight) - 4;
-          if (d === days[days.length - 1]) for (const [t, v, c] of [['VAH', q.vah, '#d5dae6'], ['POC', q.poc, '#ff6b76'], ['VAL', q.val, '#d5dae6']] as const) note(g, `${t} ${fmtP(v)}`, x, tr.pToY(v), c);
+          const q = d.prior, a = bars.findIndex((x) => x.t >= q.t0), loaded = a >= 0 && bars[a].t < q.t1, x0 = loaded ? L(a) : L(d.from), x1 = d.live ? tr.plotRight + 2 : R(d.to);
+          if (x1 < 0 || (loaded ? x0 : L(0)) > tr.plotRight) continue;
+          // On its own session. Where the feed has no candles that far back, just left of the first candle, never over today's.
+          const wide = Math.min(tr.plotRight * 0.14, loaded ? Math.max(30, (L(d.from) - x0) * 0.35) : tr.plotRight * 0.1), p0 = loaded ? x0 : L(0) - wide - 4;
+          draw(q.profile, p0, wide, (v) => v >= q.val && v <= q.vah);
+          if (!loaded) note(g, 'previous session', p0, tr.pToY(q.profile.lo + q.profile.step * q.profile.rows.length), '#c3cad8', 'left');
+          hLine(g, tr, p0, x1, q.vah, '#d5dae6');
+          hLine(g, tr, p0, x1, q.val, '#d5dae6');
+          hLine(g, tr, p0, x1, q.poc, '#e53946', 1.5);
+          if (d === days[days.length - 1]) for (const [t, v, c] of [['VAH', q.vah, '#d5dae6'], ['POC', q.poc, '#ff6b76'], ['VAL', q.val, '#d5dae6']] as const) note(g, `${t} ${fmtP(v)}`, Math.max(6, L(d.from) + 4), tr.pToY(v), c, 'left', t === 'VAL' ? -1 : 1);
         }
       if (S.impulse)
         for (const [k, q] of res.locations.entries()) {
@@ -138,7 +139,9 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
           if (prof) draw(q.profile, x0, Math.min(tr.plotRight * 0.12, Math.max(24, (R(q.to) - x0) * 0.5)), (v) => v >= q.val && v <= q.vah);
           zone(g, tr, z0, x1, q.node.hi, q.node.lo, '#9aa3b5', 0.22, 0.45);
           if (S.others) for (const o of q.others) zone(g, tr, z0, x1, o.hi, o.lo, '#9aa3b5', 0.08, 0.2);
-          if (x1 - Math.max(0, z0) > 90) note(g, 'low volume node', Math.min(x1, tr.plotRight) - 6, tr.pToY((q.node.hi + q.node.lo) / 2) + 7, '#c3cad8');
+          // Beside the box when there is room: inside it the candles make it unreadable.
+          if (now) note(g, 'low volume node', tr.plotRight - 6, tr.pToY(q.node.hi), '#c3cad8');
+          else if (prof) note(g, 'low volume node', Math.max(6, z0), tr.pToY(q.node.lo), '#c3cad8', 'left', -1);
           if (now) hLine(g, tr, R(q.i), x1, q.alert, '#ffd54f', 1, [2, 4]);
         }
       if (S.bubbles)
@@ -163,15 +166,18 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
             zone(g, tr, x0, x1, Math.max(t.entry, t.stop), Math.min(t.entry, t.stop), S.cDown, 0.2, 0.5);
             if (poc) {
               zone(g, tr, x0, x1, Math.max(t.entry, t.target), Math.min(t.entry, t.target), S.cUp, 0.14, 0.4);
-              note(g, 'Previous Balance Area POC', Math.min(x1, tr.plotRight - 4), tr.pToY(t.target), S.cUp, 'right', t.dir);
+              note(g, `Previous Balance Area POC ${fmtP(t.target)}`, x0, tr.pToY(t.target), S.cUp, 'left', t.dir);
             }
-            if (t.beI === undefined || t.beI > t.i) hLine(g, tr, x0, t.beI === undefined ? x1 : R(t.beI), t.beLevel, '#ffd54f', 1, [4, 3]);
-            note(g, 'STOP LOSS', Math.min(x1, tr.plotRight - 4), tr.pToY(t.stop), S.cDown, 'right', -t.dir);
+            hLine(g, tr, w.X(t.beFrom), t.beI === undefined ? x1 : R(t.beI), t.beLevel, '#ffd54f', 1, [4, 3]);
+            note(g, `stop to break-even past ${fmtP(t.beLevel)}`, x0, tr.pToY(t.beLevel), '#ffd54f', 'left', t.dir);
+            // Beside the box, clear of the BUY / SELL tag; on its other side at the edge of the chart.
+            const right = x1 + 80 < tr.plotRight;
+            note(g, 'STOP LOSS', right ? x1 + 5 : x0 - 5, tr.pToY(t.stop) + 7, S.cDown, right ? 'left' : 'right');
             g.fillStyle = '#ffd54f';
             t.stops.forEach((v, k) => v !== t.stop && w.inView(t.i + k) && g.fillRect(L(t.i + k), tr.pToY(v) - 0.5, w.bw, 1.5));
             if (t.exitI !== undefined) cross(g, w.X(t.exitI), tr.pToY(t.exit!), t.win ? S.cUp : S.cDown);
           }
-          if (w.inView(t.i)) tag(g, w.X(t.i), tr.pToY(t.dir === 1 ? bars[t.i].l : bars[t.i].h) + t.dir * 14, t.dir === 1 ? 'BUY' : 'SELL', t.dir === 1 ? S.cUp : S.cDown);
+          if (w.inView(t.i)) tag(g, w.X(t.i), (t.dir === 1 ? Math.max(tr.pToY(bars[t.i].l), tr.pToY(t.stop)) : Math.min(tr.pToY(bars[t.i].h), tr.pToY(t.stop))) + t.dir * 14, t.dir === 1 ? 'BUY' : 'SELL', t.dir === 1 ? S.cUp : S.cDown);
         }
     });
     if (S.table) {
