@@ -28,6 +28,7 @@ import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
+import { AUC_DEFAULTS, aucProblem, aucState, runAuctionModel } from '../indicators/auctionModel';
 import { atr } from '../indicators/library';
 import { OTE_STD_DEFAULTS, oteStdProblem, oteStdState, oteZone, runOteStdDev } from '../indicators/oteStdDev';
 import { ORP_DEFAULTS, orpPocTouches, orpState, runOrProfile } from '../indicators/orProfile';
@@ -60,6 +61,7 @@ import { NIGHT_LONG_DEFAULTS, nightLongProblem, runNightLong } from '../indicato
 import { ALWAYS_LONG_DEFAULTS, EMA_SWING_DEFAULTS, runSwingStop, type SwingStopParams } from '../indicators/swingStop';
 import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
+import { AUC_GROUPS, AUC_UI, aucTick } from './auctionModelMount';
 import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
 import { CS_GROUPS, CS_UI } from './confluenceSuiteMount';
@@ -103,6 +105,7 @@ const M = 60_000, DAY = 86_400_000;
 
 export interface ToolMarket extends MarketData {
   tf: number;
+  symbol?: string;
   /** Closed higher-timeframe candles; [] when the feed has none. */
   higher: (tf: number) => Bar[];
   /** Replace settings in price points by sizes taken from this market. */
@@ -513,6 +516,29 @@ export const TOOL_SCANS: ToolScanDef[] = [
     },
   },
   {
+    id: 'auction-model', name: 'Auction Model', what: 'returns to the low-volume node of a move out of yesterday\'s value area',
+    set: [AUC_UI, AUC_GROUPS, AUC_DEFAULTS],
+    tf: M, bars: 2000, tfOk: (tf) => !aucProblem(pick(tool('auction-model', AUC_UI, AUC_GROUPS), AUC_DEFAULTS), tf), fit: 'a typed tick size is ignored',
+    needs: () => ({ volume: { src: tool('auction-model', AUC_UI, AUC_GROUPS).src, must: true } }),
+    htf: () => [{ tf: tool('auction-model', AUC_UI, AUC_GROUPS).ctx, count: 1500 }],
+    run: (m) => {
+      const S = pick(tool('auction-model', AUC_UI, AUC_GROUPS), AUC_DEFAULTS), problem = aucProblem(S, m.tf), b = m.bars;
+      if (problem) throw new Error(`settings need a change: ${problem}`);
+      const p = { ...S, source: 'bars' as const, tick: m.fit ? 0 : S.tick };
+      const r = runAuctionModel(b, p, m.tf, { tick: aucTick(m.symbol ?? ''), delta: m.delta, older: m.tf < p.ctx ? m.higher(p.ctx) : [] }), s = aucState(r);
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: Number.isFinite(t.target) ? t.target : undefined, filled: true,
+        how: !t.how ? undefined : t.how === 'target' || t.how === 'stop' ? t.how : closeKind(t.r ?? 0),
+        exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
+        note: `${t.mode === 'poc' ? 'target: an earlier POC' : 'trailing stop, no fixed target'} · heavy candle, not a real order`,
+      })));
+      if (hit.rank) return hit;
+      const d = s.day, q = d?.loc;
+      const lines = [...(d ? [`value ${scanPx(d.prior.val)} to ${scanPx(d.prior.vah)}`] : []), ...(q ? [`low-volume node ${scanPx(q.node.lo)} to ${scanPx(q.node.hi)}`] : [])];
+      return forming({ ...hit, stage: s.text, lines }, s.dir, s.text);
+    },
+  },
+  {
     id: 'ote-stddev', name: 'OTE StdDev', what: 'pullbacks into the OTE zone of the first New York hour',
     set: [OTE_STD_UI, OTE_STD_GROUPS, OTE_STD_DEFAULTS],
     tf: 5 * M, bars: 1500, tfOk: (tf) => !oteStdProblem(pick(tool('ote-stddev', OTE_STD_UI, OTE_STD_GROUPS), OTE_STD_DEFAULTS), tf),
@@ -843,9 +869,9 @@ export function mountToolkitScans(ctx: { app: OrderflowApp }): void {
       note: () =>
         `Uses your ${d.name} settings (⚙️ next to the tool). ${d.marks ? 'Marks only: it shows what happened and gives no entry.' : 'Listed: in trade, a limit waiting, or a trade that just closed. Records have no spread or commission in them.'}${d.fit ? ` Fitted: ${d.fit}.` : ''} Closed bars only; nothing is traded, not advice.`,
       prepare: (m) => marketData(m, d.needs?.() ?? {}),
-      run: (_bars, _symbol, tf, ext, extra) => {
+      run: (_bars, symbol, tf, ext, extra) => {
         const data = extra as MarketData;
-        const hit = d.run({ ...data, tf, higher: higherOf(ext as Record<number, Bar[]> | undefined), fit: !!d.fit && fit });
+        const hit = d.run({ ...data, tf, symbol, higher: higherOf(ext as Record<number, Bar[]> | undefined), fit: !!d.fit && fit });
         return data.note ? { ...hit, recordSub: [hit.recordSub, data.note].filter(Boolean).join(' · ') } : hit;
       },
     });

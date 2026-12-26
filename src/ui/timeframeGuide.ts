@@ -75,6 +75,7 @@ const BY_ID: Record<string, TfSpec> = {
   'ct-inflection-ladder': r(M, 5 * M, M, 'built', 'Its inflection marks are made for the 1-minute chart; the daily lines work up to 1h.'),
   'ct-or-profile': r(M, 15 * M, 5 * M, 'built', 'Whole candles must fit inside its 15-minute opening range.'),
   'ct-flow-proxy': r(3 * M, 15 * M, 5 * M, 'default', 'It reads the 1-minute candles inside each bar, so it needs several of them.'),
+  'ct-auction-model': r(M, 5 * M, M, 'built', 'It enters on 1-minute candles and reads 5-minute candles for the direction.'),
   'ct-ote-stddev': r(M, 15 * M, 5 * M, 'default', 'Several candles must fit inside its one-hour range.'),
   'ct-coin-flip': r(5 * M, H, 15 * M, 'default', 'Its 1 % stop is far away on small candles and too close on daily ones.'),
   'ct-night-long': r(5 * M, 30 * M, 15 * M, 'default', 'It buys the first candle from 18:00 New York; candles must also end at 09:30.'),

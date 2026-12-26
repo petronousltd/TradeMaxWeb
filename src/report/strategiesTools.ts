@@ -117,7 +117,7 @@ const GROUP_OF: Record<string, string> = Object.fromEntries(
     [
       [SESSIONS, 'quant-orb adx-orb intraday-orb vwap-orb ema-orb orb-2r ote-stddev overnight-long night-long ib-quarter recoil'],
       [SMC, 'crt-blueprint ifvg-ultimate smc-sniper ote-sweep structure-edge'],
-      [FLOW, 'of-sniper-hvn ats-sniper flow-proxy volume-drift vwap-deviation'],
+      [FLOW, 'of-sniper-hvn ats-sniper flow-proxy auction-model volume-drift vwap-deviation'],
       [CHECKS, 'coin-flip always-long'],
     ] as const
   ).flatMap(([g, ids]) => ids.split(' ').map((id) => [id, g])),
@@ -150,6 +150,7 @@ function marketOf(d: ToolScanDef, bars: readonly CrtBar[], symbol: string, tf: n
     // Candles do not say who traded: the candle's own direction stands in for buyers and sellers.
     delta: b.map((x) => (x.c >= x.o ? x.v : -x.v)),
     day: dayKindFor(ctx?.kind ?? '', symbol),
+    symbol,
     note: noVolume(b) ? 'no volume in this feed' : '',
     tf,
     higher,

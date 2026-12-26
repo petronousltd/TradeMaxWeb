@@ -205,7 +205,7 @@ const CATEGORIES: Category[] = [
     sections: [
       {
         title: 'Order-flow & auction models',
-        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Flow Proxy Map' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
+        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Flow Proxy Map' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'Auction Model' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
       { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },

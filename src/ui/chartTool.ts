@@ -430,7 +430,7 @@ export function bracket(g: CanvasRenderingContext2D, tr: ChartTransform, w: View
 /** The performance panel with its Direction button, for trades on these bars. */
 export function tradePanel(g: CanvasRenderingContext2D, tr: ChartTransform, app: OrderflowApp, id: string, title: string, res: object, bars: Bar[], trades: Trade[], visible: () => boolean, extra?: Array<[string, string]>): void {
   drawPerfPanel(g, tr, id, title, perfOf(res, () => trades.filter((t) => t.r !== undefined).map((t) => ({ dir: t.dir, r: t.r!, win: t.win }))), {
-    dir: { bars: app.fp?.bars, t: bars, trades: () => trades.map((t) => dirTrade(t.dir, t.i, t.entry, t.stop, t.target, t.exitI, t.timed)) },
+    dir: { bars: app.fp?.bars, t: bars, trades: () => trades.map((t) => dirTrade(t.dir, t.i, t.entry, t.stop, Number.isFinite(t.target) ? t.target : undefined, t.exitI, t.timed)) },
     visible,
     extra,
   });
