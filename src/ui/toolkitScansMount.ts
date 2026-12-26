@@ -28,6 +28,7 @@ import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_OLDER_TF, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
+import { MAP_DEFAULTS, mainCluster, mapState, runProfileMap } from '../indicators/profileMap';
 import { AUC_DEFAULTS, aucProblem, aucState, runAuctionModel } from '../indicators/auctionModel';
 import { atr } from '../indicators/library';
 import { OTE_STD_DEFAULTS, oteStdProblem, oteStdState, oteZone, runOteStdDev } from '../indicators/oteStdDev';
@@ -62,6 +63,7 @@ import { ALWAYS_LONG_DEFAULTS, EMA_SWING_DEFAULTS, runSwingStop, type SwingStopP
 import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
 import { AUC_GROUPS, AUC_UI, aucTick } from './auctionModelMount';
+import { MAP_GROUPS, MAP_UI, mapWords } from './profileMapMount';
 import { loadMageUi } from './cdxMageMount';
 import { loadTool, pick, type ToolGroups } from './chartTool';
 import { CS_GROUPS, CS_UI } from './confluenceSuiteMount';
@@ -513,6 +515,25 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const lines = [...(shelf ? [`shelf ${away(shelf.p, c)}`] : []), ...(all > 0 ? [`last 6 bars: buying ${((last(r.buy) / all) * 100).toFixed(0)} %`] : [])];
       const n = r.near && checkCount(r.near.checks) === p.need - 1 ? r.near : undefined;
       return forming({ ...hit, lines }, n?.dir ?? 0, n ? `${p.need - 1} of 5 checks: ${checkWords(n.checks)}` : '');
+    },
+  },
+  {
+    id: 'profile-map', name: 'Profile Map', what: 'closes out of a value area into a volume gap (jaws), and where price stands on the rolling volume maps',
+    set: [MAP_UI, MAP_GROUPS, MAP_DEFAULTS],
+    tf: 30 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('profile-map', MAP_UI, MAP_GROUPS).src, must: true } }),
+    run: (m) => {
+      const p = pick(tool('profile-map', MAP_UI, MAP_GROUPS), MAP_DEFAULTS), b = m.bars, r = runProfileMap(b, p);
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.moved ?? t.stop, target: t.target, filled: true,
+        how: t.exitI === undefined ? undefined : t.exit === t.target ? 'target' : t.movedI === undefined ? 'stop' : closeKind(t.r ?? 0),
+        exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: t.kind === 'jaws' ? 'jaws: into the volume gap' : 'range: turn at the value area edge',
+      })));
+      const s = mapState(r, b[b.length - 1].c, p);
+      if (hit.rank || !s) return hit;
+      const main = mainCluster(r.maps[0]), text = mapWords(s, scanPx), j = p.jaws ? s.jaws.find((q) => q.low === s.cluster || q.high === s.cluster) : undefined;
+      const lines = [`POC ${scanPx(main.poc)}`, `value ${scanPx(main.val)} to ${scanPx(main.vah)}`, ...(s.trend ? [`maps forming ${s.trend === 1 ? 'higher' : 'lower'}`] : [])];
+      return forming({ ...hit, stage: text, lines }, j ? (j.low === s.cluster ? 1 : -1) : 0, text);
     },
   },
   {

@@ -28,7 +28,7 @@ export const NEED_BY_ID: Readonly<Record<string, Need>> = Object.fromEntries([
   ...list('book', 'heatmap|detMarks'),
   ...list('liquidations', 'liqs|liqEst'),
   ...list('volume', 'vwap|vwapProfileBtn|driftVwapBtn'),
-  ...list('volume+', 'ofSniperHvnBtn|atsSniperBtn|ct-heavy-absorption|ct-orochi|ct-or-profile|ct-flow-proxy|ct-auction-model|ct-volume-drift|ct-vwap-deviation'),
+  ...list('volume+', 'ofSniperHvnBtn|atsSniperBtn|ct-heavy-absorption|ct-orochi|ct-or-profile|ct-flow-proxy|ct-auction-model|ct-profile-map|ct-volume-drift|ct-vwap-deviation'),
   ...list('mixed+', 'ct-vwap-orb|ct-tradeaxis-dol|ct-dol-scoring|ct-prime-indicator|ct-precision-pulse|ct-confluence-suite|ct-smc-suite|ct-five-forces|ct-five-forces-score'),
   ...list('mixed', 'ct-qf-scanner|ct-pro-scalper|keyLevelsBtn|spikeSniperBtn'),
   ...list(
