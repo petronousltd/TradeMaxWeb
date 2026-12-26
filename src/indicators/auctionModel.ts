@@ -51,6 +51,8 @@ export interface AucParams {
   cvd: boolean;
   cvdBars: number;
   full: number;
+  /** 'retest': through the whole LVN, back to it, then the entry. 'inside': price may also turn inside it. */
+  entry: 'retest' | 'inside';
   /** The whole body beyond the LVN; false = the candle may open inside it. */
   strict: boolean;
   stop: number;
@@ -72,7 +74,7 @@ export interface AucParams {
 export const AUC_DEFAULTS: AucParams = {
   hours: '0930-1600', trade: '0930-1200', flat: '1555', pre: false, ctx: 300_000, rowTicks: 4, va: 70,
   body: 0.6, range: 1, hold: 2, reaccept: 3, lookback: 12, lvn: 'deepest', lvnMin: 4, alert: 8,
-  source: 'auto', big: 3, bigLen: 30, absorb: 4, needAbsorb: false, cvd: false, cvdBars: 5, full: 0.7, strict: false,
+  source: 'auto', big: 3, bigLen: 30, absorb: 4, needAbsorb: false, cvd: false, cvdBars: 5, full: 0.7, entry: 'retest', strict: false,
   stop: 4, target: 'last', minRr: 2, be: 1, beAt: 'swing', trend: 2, trail: 'swing', trailAtr: 2, tick: 0,
   risk: 0.25, dayLimit: 2, clean: 1, share: 0.5,
 };
@@ -94,6 +96,13 @@ export interface AucProfile {
   step: number;
   rows: number[];
   max: number;
+}
+/** Value area of a profile, in prices. */
+export function aucValue(q: AucProfile, pct: number): { poc: number; vah: number; val: number } | undefined {
+  const vp = new VolumeProfile();
+  q.rows.forEach((v, r) => vp.addLevel(r, 0, v));
+  const a = valueArea(vp, pct / 100);
+  return a && { poc: q.lo + (a.poc + 0.5) * q.step, vah: q.lo + (a.vah + 1) * q.step, val: q.lo + a.val * q.step };
 }
 /** Volume by price; each candle's volume is spread evenly over its range. No volume at all: every candle counts the same. */
 export function aucProfile(b: readonly Bar[], from: number, to: number, row: number): AucProfile | undefined {
@@ -183,13 +192,11 @@ function sessionOf(b: readonly Bar[], tf: number, s: Span, p: AucParams, tick: n
   const unit = tick > 0 ? tick : sizes[sizes.length >> 1] / 40;
   const q = part.length > 2 && unit > 0 ? aucProfile(part, 0, part.length - 1, unit * p.rowTicks) : undefined;
   if (!q) return undefined;
-  const vp = new VolumeProfile();
-  q.rows.forEach((v, r) => vp.addLevel(r, 0, v));
-  const a = valueArea(vp, p.va / 100);
+  const a = aucValue(q, p.va);
   if (!a) return undefined;
   return {
     slot: s.slot, t0: part[0].t, t1: part[part.length - 1].t + tf, hi: Math.max(...part.map((x) => x.h)), lo: Math.min(...part.map((x) => x.l)), close: part[part.length - 1].c,
-    unit, poc: q.lo + (a.poc + 0.5) * q.step, vah: q.lo + (a.vah + 1) * q.step, val: q.lo + a.val * q.step, profile: q,
+    unit, ...a, profile: q,
   };
 }
 
@@ -272,6 +279,9 @@ export interface AucLocation {
   others: AucNode[];
   alert: number;
   profile: AucProfile;
+  /** The impulse's own value area. */
+  vah: number;
+  val: number;
   /** Last bar it was in use. */
   last: number;
 }
@@ -418,6 +428,8 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
   let cand: { dir: Dir; k: number; left: number } | undefined, broke = 0, back = 0;
   let endK = 0, startK = 0, held = 0;
   let opp: { p: number; worst: number } | undefined, bounce = NaN;
+  // Furthest price since the impulse, and the end of an impulse that price has undone.
+  let ext = NaN, undone = NaN;
   let tr: AucTrade | undefined, stop = NaN, trailed = false;
   let hi = -Infinity, lo = Infinity, skipped = -1;
   const reset = () => {
@@ -437,10 +449,16 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
   const locate = (i: number, c: number, dir: Dir) => {
     const v = dir === 1 ? q.hs : q.ls, m = c - 2;
     if (m < broke || Number.isNaN(pivotAt(v, c, 2, dir))) return;
-    const old = day.loc;
-    if (old && (v[m] - old.end) * dir <= 0) return;
-    // A new leg starts at the pullback once that reached the LVN; before, the whole move is measured again.
-    const far = dir === 1 ? q.ls : q.hs, a = old ? (day.step.near !== undefined ? endK : startK) : Math.max(0, broke - p.lookback + 1), z = old ? (day.step.near !== undefined ? m : startK) : broke;
+    const old = day.loc, end = old?.end ?? undone;
+    if ((v[m] - end) * dir <= 0) return;
+    // The first impulse starts at the swing before the breakout. After a new extreme: a new leg from the pullback once
+    // that reached the LVN, else (or with no thin band in that leg) the whole move again. An undone impulse never returns.
+    if (Number.isNaN(end)) measure(i, m, dir, Math.max(0, broke - p.lookback + 1), broke);
+    else if (!old) measure(i, m, dir, endK, m);
+    else if (day.step.near === undefined || !measure(i, m, dir, endK, m)) measure(i, m, dir, startK, startK);
+  };
+  const measure = (i: number, m: number, dir: Dir, a: number, z: number): boolean => {
+    const v = dir === 1 ? q.hs : q.ls, far = dir === 1 ? q.ls : q.hs;
     let s = a;
     for (let k = a; k <= z; k++) if ((far[k] - far[s]) * dir <= 0) s = k;
     let e = s;
@@ -452,13 +470,15 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
     const low = Math.min(far[s], v[e]), high = Math.max(far[s], v[e]);
     const prof = to > from ? aucProfile(b, from, to, u * p.rowTicks) : undefined;
     const bands = prof ? thinBands(prof, low, high, u * p.lvnMin, p.lvn) : [];
-    if (!prof || !bands.length) return;
-    [startK, endK] = [s, e];
+    if (!prof || !bands.length) return false;
+    const va = aucValue(prof, p.va)!;
+    [startK, endK, ext, undone] = [s, e, v[e], NaN];
     reset();
     const node = bands[0];
-    day.loc = { dir, i, from, to, start: far[s], end: v[e], node, others: bands.slice(1, 4), alert: dir === 1 ? node.hi + p.alert * u : node.lo - p.alert * u, profile: prof, last: i };
+    day.loc = { dir, i, from, to, start: far[s], end: v[e], node, others: bands.slice(1, 4), alert: dir === 1 ? node.hi + p.alert * u : node.lo - p.alert * u, profile: prof, vah: va.vah, val: va.val, last: i };
     out.locations.push(day.loc);
     say(i, 'LVN_SET', dir, node.lo, `low-volume node ${px(node.lo)} to ${px(node.hi)}`);
+    return true;
   };
 
   const context = (i: number, c: number) => {
@@ -482,6 +502,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
       broke = cand.k;
       back = held = 0;
       cand = undefined;
+      undone = NaN;
       drop();
       say(i, day.state === 1 ? 'IMBALANCE_UP' : 'IMBALANCE_DOWN', day.state, k.c, `out of balance ${day.state === 1 ? 'above' : 'below'} the value area`);
     }
@@ -543,7 +564,11 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
     const worst = d === 1 ? k.l : k.h, best = d === 1 ? k.h : k.l;
     const near = d === 1 ? L.node.hi : L.node.lo, far = d === 1 ? L.node.lo : L.node.hi;
     const past = (v: number, level: number) => (v - level) * d;
-    if (past(k.c, L.start) < 0) return drop();
+    if (past(best, ext) > 0) ext = best;
+    if (past(k.c, L.start) < 0) {
+      undone = ext;
+      return drop();
+    }
     if (st.near === undefined) {
       if (past(worst, L.alert) > 0) return;
       st.near = i;
@@ -553,7 +578,8 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
     const stopOf = (o: AucBubble) => (o.real ? o.p : d === 1 ? b[o.i].l : b[o.i].h) - d * p.stop * u;
     if (st.order && past(worst, stopOf(st.order)) <= 0) st.order = undefined;
     if (st.broke === undefined) {
-      if (past(worst, far) < 0) st.broke = i;
+      if (p.entry === 'inside' ? past(worst, near) < 0 : past(worst, far) < 0) st.broke = i;
+      if (p.entry === 'inside') st.back = st.broke;
     } else if (st.back === undefined && past(best, near) >= 0) st.back = i;
     const fresh = st.back !== undefined && st.back < i;
     if (opp) opp.worst = d === 1 ? Math.min(opp.worst, k.l) : Math.max(opp.worst, k.h);
@@ -592,7 +618,7 @@ function runDay(b: readonly Bar[], p: AucParams, tf: number, x: AucExtra, out: A
       return;
     }
     const mode = Number.isNaN(poc) ? 'trail' : 'poc';
-    tr = { i, dir: d, entry, stop: sl, target: poc, mode, order: st.order, absorbed: st.absorbed, beLevel: p.beAt === 'swing' ? L.end : Number.isNaN(bounce) ? L.end : bounce, risk: day.nextRisk, phase: day.phase, stops: [sl] };
+    tr = { i, dir: d, entry, stop: sl, target: poc, mode, order: st.order, absorbed: st.absorbed, beLevel: p.beAt === 'swing' || Number.isNaN(bounce) ? ext : bounce, risk: day.nextRisk, phase: day.phase, stops: [sl] };
     [stop, trailed] = [sl, false];
     out.trades.push(tr);
     say(i, d === 1 ? 'TRIGGER_LONG' : 'TRIGGER_SHORT', d, entry, mode === 'poc' ? `target POC ${px(poc)}` : 'no fixed target');
@@ -623,7 +649,7 @@ export function aucState(r: AucResult): { text: string; dir: Dir | 0; day?: AucD
   if (day.limit) return { text: 'daily loss limit reached', dir: 0, day };
   if (!day.state) return { text: 'in balance, no trades', dir: 0, day };
   const s = day.step;
-  const text = !day.loc ? 'out of balance, waiting for the first pullback' : s.near === undefined ? 'waiting for price at the LVN' : s.broke === undefined ? 'at the LVN, waiting for the break' : s.back === undefined ? 'broke the LVN, waiting for the retest' : !s.order ? 'retested, waiting for a big order' : 'big order in, waiting for a full-body close';
+  const text = !day.loc ? 'out of balance, waiting for an impulse and its pullback' : s.near === undefined ? 'waiting for price at the LVN' : s.broke === undefined ? 'at the LVN, waiting for the break' : s.back === undefined ? 'broke the LVN, waiting for the retest' : !s.order ? 'retested, waiting for a big order' : 'big order in, waiting for a full-body close';
   return { text, dir: day.state, day };
 }
 /** Contracts for a risk in dollars; `point` = dollars per 1.0 of price per contract. Whole contracts only for futures. */

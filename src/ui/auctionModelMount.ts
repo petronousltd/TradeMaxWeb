@@ -26,7 +26,7 @@ export const AUC_UI: AucUi = {
 export const AUC_GROUPS: ToolGroups<AucUi> = [
   ['1 · Direction', [{ k: 'hours', label: 'Session (New York)', type: 'session' }, { k: 'ctx', label: 'Context candles', options: [[180_000, '3m'], [300_000, '5m'], [900_000, '15m']] }, { k: 'va', label: 'Value area %', num: [50, 95, 'any'] }, { k: 'rowTicks', label: 'Profile row (ticks)', num: [1, 100, 1] }, { k: 'body', label: 'Strong candle: body, share of its range', num: [0, 1, 'any'] }, { k: 'range', label: 'range × ATR', num: [0, 10, 'any'] }, { k: 'hold', label: 'Closes that must hold outside', num: [0, 20, 1] }, { k: 'reaccept', label: 'Closes back that end it', num: [1, 20, 1] }, { k: 'pre', label: 'Count breakouts before the open', type: 'check' }]],
   ['2 · Location', [{ k: 'lookback', label: 'Impulse start within (context candles)', num: [2, 100, 1] }, { k: 'lvn', label: 'Low-volume node', options: [['deepest', 'Thinnest'], ['middle', 'Nearest the middle']] }, { k: 'lvnMin', label: 'Min height (ticks)', num: [1, 400, 1] }, { k: 'alert', label: 'Alert before it (ticks)', num: [0, 1000, 1] }]],
-  ['3 · Trigger', [{ k: 'source', label: 'Big orders', options: [['auto', 'Real where available, else heavy candles'], ['orders', 'Real orders only'], ['bars', 'Heavy candles only']] }, { k: 'lots', label: 'NQ / MNQ: contracts, at least', num: [5, 5000, 1] }, { k: 'share2', label: 'Other markets: biggest % of orders', num: [0.01, 5, 'any'] }, { k: 'merge', label: 'One order: fills within (ms)', num: [0, 1000, 1] }, { k: 'big', label: 'Heavy candle: volume × median', num: [1, 50, 'any'] }, { k: 'bigLen', label: 'of the last (candles)', num: [5, 500, 1] }, { k: 'full', label: 'Full body, share of its range', num: [0.1, 1, 'any'] }, { k: 'strict', label: 'Candle must also open beyond the node', type: 'check' }, { k: 'absorb', label: 'Absorbed: at most past the node (ticks)', num: [0, 1000, 1] }, { k: 'needAbsorb', label: 'Needs absorption first', type: 'check' }, { k: 'cvd', label: 'Volume delta must agree', type: 'check' }, { k: 'cvdBars', label: 'over (candles)', num: [1, 200, 1] }]],
+  ['3 · Trigger', [{ k: 'entry', label: 'Entry', options: [['retest', 'Breaks through the node, then retests it'], ['inside', 'May also turn inside the node']] }, { k: 'source', label: 'Big orders', options: [['auto', 'Real where available, else heavy candles'], ['orders', 'Real orders only'], ['bars', 'Heavy candles only']] }, { k: 'lots', label: 'NQ / MNQ: contracts, at least', num: [5, 5000, 1] }, { k: 'share2', label: 'Other markets: biggest % of orders', num: [0.01, 5, 'any'] }, { k: 'merge', label: 'One order: fills within (ms)', num: [0, 1000, 1] }, { k: 'big', label: 'Heavy candle: volume × median', num: [1, 50, 'any'] }, { k: 'bigLen', label: 'of the last (candles)', num: [5, 500, 1] }, { k: 'full', label: 'Full body, share of its range', num: [0.1, 1, 'any'] }, { k: 'strict', label: 'Candle must also open beyond the node', type: 'check' }, { k: 'absorb', label: 'Absorbed: at most past the node (ticks)', num: [0, 1000, 1] }, { k: 'needAbsorb', label: 'Needs absorption first', type: 'check' }, { k: 'cvd', label: 'Volume delta must agree', type: 'check' }, { k: 'cvdBars', label: 'over (candles)', num: [1, 200, 1] }]],
   ['Stop, target, hours', [{ k: 'trade', label: 'Entries (New York)', type: 'session' }, { k: 'flat', label: 'Close everything at', type: 'time' }, { k: 'stop', label: 'Stop behind the order (ticks)', num: [0, 1000, 1] }, { k: 'target', label: 'Target POC', options: [['last', 'Latest session with its POC ahead'], ['near', 'Nearest POC ahead'], ['prior', 'Session before only']] }, { k: 'minRr', label: 'Min target (R)', num: [0, 50, 'any'] }, { k: 'beAt', label: 'Break-even when', options: [['swing', 'the impulse’s end breaks'], ['bounce', 'the bounce at the node breaks']] }, { k: 'be', label: 'plus (ticks)', num: [0, 1000, 1] }, { k: 'trend', label: 'Trend day from a range of %', num: [0.1, 100, 'any'] }, { k: 'trail', label: 'Trailing stop', options: [['swing', 'Last context swing'], ['atr', 'ATR']] }, { k: 'trailAtr', label: 'ATR ×', num: [0.1, 50, 'any'] }, { k: 'tick', label: 'Tick size (0 = automatic)', num: [0, 1e6, 'any'] }]],
   ['Risk', [{ k: 'equity', label: 'Account ($)', num: [1, 1e10, 'any'] }, { k: 'risk', label: 'Risk per trade %', num: [0.01, 100, 'any'] }, { k: 'dayLimit', label: 'Daily loss limit %', num: [0.01, 100, 'any'] }, { k: 'clean', label: 'Trades before risking profit', num: [1, 50, 1] }, { k: 'share', label: 'Then risk this share of the day’s profit', num: [0.01, 1, 'any'] }]],
   ['Volume data', [{ k: 'src', label: 'Source', options: VOLUME_SOURCES }, { k: 'custom', label: 'Custom source', type: 'market' }]],
@@ -46,7 +46,7 @@ export function aucSize(usd: number, dist: number, symbol: string): string {
 }
 export const aucEntryText = (t: AucTrade, sym: string, f: (v: number) => string, equity: number): string => {
   const poc = Number.isFinite(t.target), risk = Math.abs(t.entry - t.stop);
-  return `${NAME} · ${t.dir === 1 ? 'LONG' : 'SHORT'} ${sym} @ ${f(t.entry)} · SL ${f(t.stop)}${poc ? ` · TP ${f(t.target)}` : ''} · ${poc ? `earlier POC, ${(Math.abs(t.target - t.entry) / risk).toFixed(1)}R` : 'trailing stop, no fixed target'} · ${t.order.real ? 'big order' : 'heavy candle'} · risk ${t.risk.toFixed(2)} % (${aucSize((equity * t.risk) / 100, risk, sym)})`;
+  return `${NAME} · ${t.dir === 1 ? 'LONG' : 'SHORT'} ${sym} @ ${f(t.entry)} · SL ${f(t.stop)}${poc ? ` · TP ${f(t.target)}` : ''} · ${poc ? `earlier POC, ${(Math.abs(t.target - t.entry) / risk).toFixed(1)}R` : 'trailing stop, no fixed target'} · ${t.order.real ? 'big order' : 'heavy candle'} · risk ${t.risk.toFixed(2)} % (${aucSize((equity * t.risk) / 100, risk, sym)}) · phase ${t.phase}`;
 };
 export const aucEventText = (e: AucEvent, sym: string, price: string): string => `${NAME} · ${e.text} · ${sym} · close ${price}`;
 const STATE_KINDS: AucKind[] = ['BALANCE', 'IMBALANCE_UP', 'IMBALANCE_DOWN'], LEVEL_KINDS: AucKind[] = ['LVN_SET', 'LVN_APPROACH', 'ABSORPTION', 'BIG_ORDER', 'SKIPPED'], OUT_KINDS: AucKind[] = ['MOVE_BE', 'TP_POC', 'SL', 'CLOSED', 'DAILY_LIMIT_HIT'];
@@ -135,7 +135,7 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
           // The profile of the newest impulse of a day, and of those that led to a trade; each node box starts where the last one ended.
           const prof = !next || nyDay(bars[next.i].t) !== nyDay(bars[q.i].t) || res.trades.some((t) => t.i >= q.i && t.i <= q.last);
           const z0 = prof ? Math.max(L(q.to), k && res.locations[k - 1].last >= q.to ? R(res.locations[k - 1].last) : 0) : L(q.i);
-          if (prof) draw(q.profile, x0, Math.min(tr.plotRight * 0.12, Math.max(24, (R(q.to) - x0) * 0.5)), (v) => v < q.node.lo || v > q.node.hi);
+          if (prof) draw(q.profile, x0, Math.min(tr.plotRight * 0.12, Math.max(24, (R(q.to) - x0) * 0.5)), (v) => v >= q.val && v <= q.vah);
           zone(g, tr, z0, x1, q.node.hi, q.node.lo, '#9aa3b5', 0.22, 0.45);
           if (S.others) for (const o of q.others) zone(g, tr, z0, x1, o.hi, o.lo, '#9aa3b5', 0.08, 0.2);
           if (x1 - Math.max(0, z0) > 90) note(g, 'low volume node', Math.min(x1, tr.plotRight) - 6, tr.pToY((q.node.hi + q.node.lo) / 2) + 7, '#c3cad8');
@@ -163,8 +163,9 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
             zone(g, tr, x0, x1, Math.max(t.entry, t.stop), Math.min(t.entry, t.stop), S.cDown, 0.2, 0.5);
             if (poc) {
               zone(g, tr, x0, x1, Math.max(t.entry, t.target), Math.min(t.entry, t.target), S.cUp, 0.14, 0.4);
-              note(g, 'Earlier POC', Math.min(x1, tr.plotRight - 4), tr.pToY(t.target), S.cUp, 'right', t.dir);
+              note(g, 'Previous Balance Area POC', Math.min(x1, tr.plotRight - 4), tr.pToY(t.target), S.cUp, 'right', t.dir);
             }
+            if (t.beI === undefined || t.beI > t.i) hLine(g, tr, x0, t.beI === undefined ? x1 : R(t.beI), t.beLevel, '#ffd54f', 1, [4, 3]);
             note(g, 'STOP LOSS', Math.min(x1, tr.plotRight - 4), tr.pToY(t.stop), S.cDown, 'right', -t.dir);
             g.fillStyle = '#ffd54f';
             t.stops.forEach((v, k) => v !== t.stop && w.inView(t.i + k) && g.fillRect(L(t.i + k), tr.pToY(v) - 0.5, w.bw, 1.5));
@@ -179,15 +180,17 @@ export function mountAuctionModel(ctx: { app: OrderflowApp; chart: ChartView }):
       drawTable(g, tr, ID, 'AUCTION MODEL', [
         ['Now', s.text, c(s.dir)],
         ...(d ? [['Value area', `${fmtP(d.prior.val)} – ${fmtP(d.prior.vah)}`], ['Direction', d.state === 1 ? 'Up, above value' : d.state === -1 ? 'Down, below value' : 'Balance', c(d.state)]] as const : []),
-        ...(q ? [['Impulse', `${fmtP(q.start)} → ${fmtP(q.end)}`], ['Low-volume node', `${fmtP(q.node.lo)} – ${fmtP(q.node.hi)}`]] as const : []),
+        ...(q ? [['Impulse', `${fmtP(q.start)} → ${fmtP(q.end)}`], ['Low-volume node', `${fmtP(q.node.lo)} – ${fmtP(q.node.hi)} · alert ${fmtP(q.alert)}`]] as const : []),
         ...(q && !t ? [['Trigger', `absorption ${d!.step.absorbed ? '✓' : '–'} · big order ${o ? `✓ ${o.real ? shortVol(o.size) : `${o.rel!.toFixed(1)}x`}` : '–'}`]] as const : []),
-        ...(t ? [['Entry / stop', `${fmtP(t.entry)} / ${fmtP(t.stops[t.stops.length - 1])}`], ['Target', Number.isFinite(t.target) ? `${fmtP(t.target)} · ${(Math.abs(t.target - t.entry) / Math.abs(t.entry - t.stop)).toFixed(1)}R` : 'trailing stop'], ['Size', aucSize((S.equity * t.risk) / 100, Math.abs(t.entry - t.stop), sym)]] as const : []),
-        ...(d ? [['Day', `${d.count} closed · ${d.pnl >= 0 ? '+' : ''}${d.pnl.toFixed(2)} %`, c(d.pnl)], ['Next risk', d.limit ? 'none, limit reached' : `${d.nextRisk.toFixed(2)} % ($${usd.toFixed(0)})${d.phase === 2 ? ' of the profit' : ''}`]] as const : []),
+        ...(t ? [['Entry / stop', `${fmtP(t.entry)} / ${fmtP(t.stops[t.stops.length - 1])}`], ['Target', Number.isFinite(t.target) ? `${fmtP(t.target)} · ${(Math.abs(t.target - t.entry) / Math.abs(t.entry - t.stop)).toFixed(1)}R` : 'trailing stop'], ['Break-even', t.beI === undefined ? `past ${fmtP(t.beLevel)}` : 'done'], ['Size', aucSize((S.equity * t.risk) / 100, Math.abs(t.entry - t.stop), sym)]] as const : []),
+        ...(d ? [['Day', `phase ${d.phase} · ${d.count} closed · ${d.pnl >= 0 ? '+' : ''}${d.pnl.toFixed(2)} %`, c(d.pnl)], ['Next risk', d.limit ? 'none, limit reached' : `${d.nextRisk.toFixed(2)} % ($${usd.toFixed(0)})${d.phase === 2 ? ' of the profit' : ''}`], ['Left before the daily limit', `${Math.max(0, S.dayLimit + d.pnl).toFixed(2)} %`]] as const : []),
       ]);
     }
     const closed = res.trades.filter((t) => t.exitI !== undefined), n = (f: (t: AucTrade) => boolean) => `${closed.filter(f).length} of ${closed.length}`;
+    const avgR = (f: (t: AucTrade) => boolean) => { const v = closed.filter(f); return v.length ? `${(v.reduce((a, t) => a + t.r!, 0) / v.length).toFixed(2)}R (${v.length})` : '–'; };
+    const traded = res.days.filter((d) => d.count), pnl = traded.map((d) => d.pnl), sg = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} %`;
     let run1 = 0, worst = 0;
     for (const t of closed) worst = Math.max(worst, (run1 = t.r! < 0 ? run1 + 1 : 0));
-    tradePanel(g, tr, app, ID, 'AUCTION MODEL', res, bars, res.trades, () => S.enabled, [['ON REAL BIG ORDERS', n((t) => t.order.real)], ['REACHED THE POC', n((t) => t.how === 'target')], ['LONGEST LOSING RUN', String(worst)]]);
+    tradePanel(g, tr, app, ID, 'AUCTION MODEL', res, bars, res.trades, () => S.enabled, [['ON REAL BIG ORDERS', n((t) => t.order.real)], ['REACHED THE POC', n((t) => t.how === 'target')], ['AVG: POC TARGET', avgR((t) => t.mode === 'poc')], ['AVG: TRAILING', avgR((t) => t.mode === 'trail')], ['LONGEST LOSING RUN', String(worst)], ['TRADES / DAY', res.days.length ? (res.trades.length / res.days.length).toFixed(2) : '–'], ['BEST / WORST DAY', pnl.length ? `${sg(Math.max(...pnl))} / ${sg(Math.min(...pnl))}` : '–']]);
   };
 }

@@ -67,6 +67,31 @@ describe('Auction Model: direction', () => {
   });
 });
 
+describe('Auction Model: impulse upkeep', () => {
+  // Pullback into the node, then a higher high at 18710 that its own two lower candles confirm.
+  const higher: C[] = [...touch, up(18_652, 18_710), flat(18_709), flat(18_709), ...Array.from({ length: 10 }, () => flat(18_700))];
+  it('a new extreme replaces the impulse, or at least its end', () => {
+    const list = [...setup, ...higher, ...Array.from({ length: 5 }, () => flat(18_700))], r = run(list);
+    expect(r.locations.at(-1)!.end).toBe(18_710);
+    expect(r.locations).toHaveLength(2);
+  });
+  it('an impulse that price undid is never set again', () => {
+    const list = [...setup, up(18_598, 18_640), [18_640, 18_640, 18_590, 18_590] as C, ...Array.from({ length: 3 }, () => flat(18_625)), ...Array.from({ length: 4 }, () => [up(18_625, 18_660), flat(18_640), flat(18_640), flat(18_630), flat(18_630)]).flat()];
+    const r = run(list);
+    expect(r.locations).toHaveLength(1);
+    expect(r.days[0].state).toBe(1);
+  });
+  it('levels are prices that really traded', () => {
+    const list = [...setup, ...higher], b = today(list), r = runAuctionModel(b, AUC_DEFAULTS, M, X);
+    for (const q of r.locations) {
+      const s = b.slice(q.from, q.to + 1), hi = Math.max(...s.map((x) => x.h)), lo = Math.min(...s.map((x) => x.l));
+      expect([q.start, q.end]).toEqual(q.dir === 1 ? [lo, hi] : [hi, lo]);
+      expect(q.node.lo).toBeGreaterThan(lo);
+      expect(q.node.hi).toBeLessThan(hi);
+    }
+  });
+});
+
 it('Auction Model: impulse, node and alert level of the example', () => {
   const r = run(setup), q = r.locations[0];
   expect(r.locations).toHaveLength(1);
@@ -94,6 +119,14 @@ describe('Auction Model: trigger', () => {
     expect(run(all, { strict: true }).trades).toEqual([]);
     expect(run(all, { trade: '0930-1000' }).trades).toEqual([]);
     expect(run(all, { minRr: 12 }).trades).toEqual([]);
+  });
+  it('inside: takes the turn in the node that the written rule skips', () => {
+    // Down into the node without going through it, a big buy inside, then a full close above it.
+    const turn: C[] = [[18_668, 18_668, 18_653, 18_655], [18_655, 18_655, 18_641, 18_642], [18_642, 18_645, 18_642, 18_644], [18_644, 18_652, 18_643.75, 18_651.5]];
+    const x = { ...X, orders: [buy(2, 18_643.25)] }, list = [...setup, ...turn];
+    expect(run(list, {}, x).trades).toEqual([]);
+    expect(run(list, { entry: 'inside' }, x).trades[0]).toMatchObject({ entry: 18_651.5, stop: 18_642.25, beLevel: 18_704.75 });
+    expect(run(list, { entry: 'inside' }, { ...X, orders: [] }).trades).toEqual([]);
   });
   it('mirrors for shorts', () => {
     const K = 40_000, flip = (b: Bar): Bar => ({ ...b, o: K - b.o, h: K - b.l, l: K - b.h, c: K - b.c });
@@ -178,6 +211,6 @@ it('Auction Model: size, settings and alerts', () => {
   expect(aucProblem({ ...AUC_DEFAULTS, flat: '1700' }, M)).not.toBe('');
   for (const [, fields] of AUC_GROUPS) for (const f of fields) expect(AUC_UI).toHaveProperty(f.k);
   const r = run([...setup, ...touch, ...entry]), text = aucEntryText(r.trades[0], 'NQ', String, 100_000);
-  expect(text).toBe('Auction Model · LONG NQ @ 18651.5 · SL 18642.25 · TP 18738.5 · earlier POC, 9.4R · big order · risk 0.25 % (13 MNQ)');
+  expect(text).toBe('Auction Model · LONG NQ @ 18651.5 · SL 18642.25 · TP 18738.5 · earlier POC, 9.4R · big order · risk 0.25 % (13 MNQ) · phase 1');
   for (const t of [text, aucEventText(r.events[0], 'NQ', '1')]) expect(strategyOfText(t)).toBe('Auction Model');
 });
