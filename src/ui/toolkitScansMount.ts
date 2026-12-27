@@ -31,6 +31,7 @@ import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../in
 import { BREAK_DEFAULTS, runSmartBreakout } from '../indicators/smartBreakout';
 import { LZ_DEFAULTS, runLiquidityZones } from '../indicators/liquidityZones';
 import { barsLeft, H4, nearEdge, OB_DEFAULTS, runObRetest } from '../indicators/obRetest';
+import { runSqueezeGate, SGB_DEFAULTS } from '../indicators/squeezeGate';
 import { runSmartMoneyTrap, TRAP_DEFAULTS } from '../indicators/smartMoneyTrap';
 import { runWyckoff, WY_DEFAULTS } from '../indicators/wyckoffAccumulation';
 import { ABS_DEFAULTS, runAbsorptionZones } from '../indicators/absorptionZones';
@@ -79,6 +80,7 @@ import { BREAK_GROUPS, BREAK_UI, breakTail, MISS_WORDS } from './smartBreakoutMo
 import { LZ_GROUPS, LZ_UI, lzTail, lzWaitText, nearest } from './liquidityZonesMount';
 import { HOW_WORDS, OB_GROUPS, OB_UI } from './obRetestMount';
 import { openLevel, TRAP_GROUPS, TRAP_MISS, TRAP_UI, trapTail } from './smartMoneyTrapMount';
+import { SGB_GROUPS, SGB_UI } from './squeezeGateMount';
 import { WY_GROUPS, WY_UI, wyStatus, wyTail } from './wyckoffMount';
 import { ABS_GROUPS, ABS_UI, absTail, absZoneText, HOW_CLOSED, nearestZone } from './absorptionZonesMount';
 import { IFVS_GROUPS, IFVS_UI, ifvgHigher, ifvgMiss, ifvgTag } from './ifvgScoreMount';
@@ -693,6 +695,30 @@ export const TOOL_SCANS: ToolScanDef[] = [
       })));
       if (hit.rank) return hit;
       return { ...hit, stage: `trend line ${r.trend[li] === 1 ? 'up' : r.trend[li] === -1 ? 'down' : 'not ready'}`, lines: [`score ${scoreWord(r.score[li])}`, `ranging ${rangeWord(r.ranging[li])}`] };
+    },
+  },
+  {
+    id: 'squeeze-gate', name: 'Squeeze Gate Breakout', what: 'low-volatility coils and trend pauses, and the break of the frozen box',
+    set: [SGB_UI, SGB_GROUPS, SGB_DEFAULTS],
+    tf: 15 * M, bars: 1500, tfOk: (tf) => {
+      const S = tool('squeeze-gate', SGB_UI, SGB_GROUPS);
+      return S.htfMode === 'off' || S.htfTf > tf;
+    },
+    htf: () => {
+      const S = tool('squeeze-gate', SGB_UI, SGB_GROUPS);
+      return S.htfMode === 'off' ? [] : [{ tf: S.htfTf, count: 1000 }];
+    },
+    run: (m) => {
+      const S = tool('squeeze-gate', SGB_UI, SGB_GROUPS), p = pick(S, SGB_DEFAULTS), b = m.bars;
+      const r = runSqueezeGate(b, p, 0, p.htfMode === 'off' ? [] : m.higher(S.htfTf));
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.tps[0], filled: true,
+        how: t.exitI === undefined ? undefined : t.win ? 'target' as const : 'stop' as const, exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: `${t.isTrend ? 'trend pullback' : 'squeeze break'}, score ${t.score.toFixed(0)}`,
+      })));
+      if (hit.rank) return hit;
+      const live = r.live;
+      const text = !live ? 'no gate' : live.state === 'forming' ? `coiling, ${live.bars} bars` : `armed ${live.isTrend ? '(trend)' : '(squeeze)'}`;
+      return forming({ ...hit, stage: text, lines: live && live.state === 'armed' ? [`breaks above ${scanPx(live.top)} or below ${scanPx(live.bot)}`] : [] }, live?.state === 'armed' ? live.dir : 0, text);
     },
   },
   {

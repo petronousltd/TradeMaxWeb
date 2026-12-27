@@ -207,7 +207,7 @@ const CATEGORIES: Category[] = [
         title: 'Order-flow & auction models',
         from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Flow Proxy Map' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'Auction Model' }, { menu: 'Auction PoC' }, { menu: 'Absorption Zones' }, { menu: 'Profile Map' }, { menu: 'Wyckoff Accumulation' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
-      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Smart Breakout' }, { menu: 'Trend Compass' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
+      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Smart Breakout' }, { menu: 'Squeeze Gate Breakout' }, { menu: 'Trend Compass' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },
     ],
   },
@@ -279,7 +279,7 @@ export const takesItem = (label: string, want: string): boolean => {
  * once it is no longer new (added 2026-12-27: the nine latest Indicators & Strategies).
  */
 const NEW_TOOLS = new Set(
-  ['Smart Breakout', 'Wyckoff Accumulation', 'Liquidity & Zone Master', 'Order Block Retest', 'Smart Money Trap', 'Auction PoC', 'Absorption Zones', 'IFVG Score', 'Trend Compass'].map(norm),
+  ['Smart Breakout', 'Squeeze Gate Breakout', 'Wyckoff Accumulation', 'Liquidity & Zone Master', 'Order Block Retest', 'Smart Money Trap', 'Auction PoC', 'Absorption Zones', 'IFVG Score', 'Trend Compass'].map(norm),
 );
 /** Is this tool (by its visible name) flagged as newly added? */
 export const isNewTool = (name: string): boolean => NEW_TOOLS.has(norm(name));

@@ -33,11 +33,11 @@ function market(tf: number, n: number, seed: number, fit: boolean, p0?: number):
   } as unknown as ToolMarket;
 }
 
-describe('scanners of the 58 tools', () => {
+describe('scanners of the 59 tools', () => {
   it('58 different ids and names', () => {
-    expect(TOOL_SCANS).toHaveLength(58);
-    expect(new Set(TOOL_SCANS.map((d) => d.id)).size).toBe(58);
-    expect(new Set(TOOL_SCANS.map((d) => d.name)).size).toBe(58);
+    expect(TOOL_SCANS).toHaveLength(59);
+    expect(new Set(TOOL_SCANS.map((d) => d.id)).size).toBe(59);
+    expect(new Set(TOOL_SCANS.map((d) => d.name)).size).toBe(59);
     for (const d of TOOL_SCANS) expect(d.tfOk(d.tf), d.id).toBe(true);
   });
 

@@ -79,6 +79,7 @@ const BY_ID: Record<string, TfSpec> = {
   'ct-ob-retest': r(15 * M, H, 15 * M, 'built', 'Its author chose the defaults on 15m charts and names 15m to 1h.'),
   'ct-smart-money-trap': r(5 * M, D, H, 'built', 'The published example is a 1h chart. Its swings need 25 bars on each side.'),
   'ct-smart-breakout': r(H, D, 4 * H, 'built', 'Its author validated it on 4h and reports that lower timeframes lose the edge.'),
+  'ct-squeeze-gate': r(15 * M, D, 15 * M, 'built', 'Coils and trend pauses form on any timeframe; the published example is a 15m chart.'),
   'ct-wyckoff-accumulation': r(15 * M, D, 4 * H, 'built', 'A range takes many candles to build. The published example is a 4h chart.'),
   'ct-unicorn-model': r(M, 24 * H, 5 * M, 'built', 'Each chart timeframe has its own higher one, and the published examples use 5 minutes with 1 hour.'),
   'ct-amd-model': r(M, H, 5 * M, 'built', 'It splits a day into its phases, and the published pictures use 5-minute charts.'),
