@@ -264,6 +264,13 @@ const matches = (label: string, want: string) => {
   const w = norm(want);
   return label === w || label.startsWith(`${w} `) || label.startsWith(`${w}(`);
 };
+/** Menus the categories place whole, by title. */
+const WHOLE = CATEGORIES.flatMap((c) => c.sections.flatMap((s) => s.from.flatMap((x) => ('menu' in x ? [norm(x.menu)] : []))));
+/** Does the listed item `want` take this one? The switch of a tool with its own menu ("Profile Map") stays there: a shorter name ("Profile") does not take it. */
+export const takesItem = (label: string, want: string): boolean => {
+  const l = norm(label), w = norm(want);
+  return matches(l, want) && !WHOLE.some((m) => m !== w && m.startsWith(`${w} `) && matches(l, m));
+};
 
 export function mountRibbonCategories(): void {
   const pane = document.querySelector<HTMLElement>('[data-rpane="indicators"]');
@@ -367,7 +374,7 @@ export function mountRibbonCategories(): void {
           list.className = 'rcat-items';
           for (const want of src.items) {
             for (const p of pool) {
-              if (taken.has(p.el) || !matches(p.label, want)) continue;
+              if (taken.has(p.el) || !takesItem(p.label, want)) continue;
               taken.add(p.el);
               list.append(p.el);
               break;
