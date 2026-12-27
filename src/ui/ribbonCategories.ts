@@ -233,6 +233,7 @@ const CSS = `
 .rcat-sec{min-width:0;margin:0 0 10px;padding:0 0 6px;border-bottom:1px solid var(--border)}
 .rcat-sec > h6{margin:0 0 5px;font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
 .rcat-sub{margin:4px 0 2px;font-size:10px;color:var(--accent);opacity:.85}
+.rcat-new{display:inline-block;margin-left:5px;padding:0 4px;border-radius:3px;background:var(--accent);color:#061018;font-size:8px;font-weight:800;letter-spacing:.4px;vertical-align:middle;opacity:1;pointer-events:none}
 .rcat-items{display:flex;flex-direction:column;gap:4px}
 .rcat-items > label{color:var(--text)}
 .rcat-sec .rrow{display:flex;flex-wrap:wrap;gap:4px}
@@ -270,6 +271,23 @@ const WHOLE = CATEGORIES.flatMap((c) => c.sections.flatMap((s) => s.from.flatMap
 export const takesItem = (label: string, want: string): boolean => {
   const l = norm(label), w = norm(want);
   return matches(l, want) && !WHOLE.some((m) => m !== w && m.startsWith(`${w} `) && matches(l, m));
+};
+
+/**
+ * Tools added recently, shown with a small "NEW" pill next to their name in the category menus, so users can spot
+ * them. Names here are matched by `norm`, so write them as the menu or item label reads. Clear a tool from this list
+ * once it is no longer new (added 2026-12-27: the nine latest Indicators & Strategies).
+ */
+const NEW_TOOLS = new Set(
+  ['Smart Breakout', 'Wyckoff Accumulation', 'Liquidity & Zone Master', 'Order Block Retest', 'Smart Money Trap', 'Auction PoC', 'Absorption Zones', 'IFVG Score', 'Trend Compass'].map(norm),
+);
+/** Is this tool (by its visible name) flagged as newly added? */
+export const isNewTool = (name: string): boolean => NEW_TOOLS.has(norm(name));
+const newPill = (): HTMLElement => {
+  const s = document.createElement('span');
+  s.className = 'rcat-new';
+  s.textContent = 'NEW';
+  return s;
 };
 
 export function mountRibbonCategories(): void {
@@ -360,11 +378,13 @@ export function mountRibbonCategories(): void {
           usedMenus.add(src.menu);
           const rest = unitsOf(m).filter((u) => !taken.has(u));
           if (!rest.length) continue;
-          // Several models in one section: label each with its own name.
-          if (sec.from.filter((x) => 'menu' in x).length > 1) {
+          // Several models in one section: label each with its own name. A new tool always gets this header, so its NEW pill has a place.
+          const isNew = NEW_TOOLS.has(norm(src.menu));
+          if (isNew || sec.from.filter((x) => 'menu' in x).length > 1) {
             const sub = document.createElement('div');
             sub.className = 'rcat-sub';
             sub.textContent = src.menu;
+            if (isNew) sub.append(' ', newPill());
             box.append(sub);
           }
           for (const c of Array.from(m.children) as HTMLElement[]) if (c.tagName !== 'H5' && !c.classList.contains('dq-legend')) box.append(c);
@@ -377,6 +397,7 @@ export function mountRibbonCategories(): void {
               if (taken.has(p.el) || !takesItem(p.label, want)) continue;
               taken.add(p.el);
               list.append(p.el);
+              if (NEW_TOOLS.has(p.label) && !p.el.querySelector('.rcat-new')) p.el.append(' ', newPill());
               break;
             }
           }
