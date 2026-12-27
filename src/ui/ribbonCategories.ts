@@ -182,7 +182,7 @@ const CATEGORIES: Category[] = [
       { title: 'AMD & draw on liquidity', from: [{ menu: 'AMD Model' }, { menu: 'Unicorn Model' }, { menu: 'AMD Cycle' }, { menu: 'AMD Fractal' }, { menu: 'DOL Model' }, { menu: 'TradeAxis DOL' }, { menu: 'DOL Scoring' }, { menu: 'POI·CISD' }] },
       {
         title: 'FVG · OTE · zones',
-        from: [{ menu: 'NY 9AM FVG scalp' }, { menu: 'Session Liquidity IFVG' }, { menu: 'Sweeps & IFVGs' }, { menu: 'iFVG Ultimate+' }, { menu: '5-Step OTE' }, { menu: 'OTE Sweep Reversal' }, { menu: 'SMC Sniper Pro' }, { menu: 'SZS Model' }, { menu: 'CLC Model' }, { items: ['Strategy zone'] }],
+        from: [{ menu: 'NY 9AM FVG scalp' }, { menu: 'Session Liquidity IFVG' }, { menu: 'Sweeps & IFVGs' }, { menu: 'iFVG Ultimate+' }, { menu: '5-Step OTE' }, { menu: 'OTE Sweep Reversal' }, { menu: 'SMC Sniper Pro' }, { menu: 'SZS Model' }, { menu: 'CLC Model' }, { menu: 'Liquidity & Zone Master' }, { menu: 'Order Block Retest' }, { menu: 'Smart Money Trap' }, { menu: 'IFVG Score' }, { items: ['Strategy zone'] }],
       },
       { title: 'Alchemy', from: [{ menu: 'ALCHEMY' }] },
     ],
@@ -205,9 +205,9 @@ const CATEGORIES: Category[] = [
     sections: [
       {
         title: 'Order-flow & auction models',
-        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Flow Proxy Map' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'Auction Model' }, { menu: 'Profile Map' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
+        from: [{ menu: 'TM CREAMER' }, { menu: 'OF Models' }, { menu: 'OF Fib Entry' }, { menu: 'OF Sniper HVN' }, { menu: 'ATS Sniper' }, { menu: 'Heavy Absorption' }, { menu: 'Flow Proxy Map' }, { menu: 'Orochi Levels' }, { menu: 'VWAP + VP' }, { menu: 'Drift VWAP' }, { menu: 'Auction Model' }, { menu: 'Auction PoC' }, { menu: 'Absorption Zones' }, { menu: 'Profile Map' }, { menu: 'Wyckoff Accumulation' }, { menu: 'AMT Grade' }, { menu: 'P·b·D Ranges' }, { menu: 'Hurst Rotation' }],
       },
-      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
+      { title: 'Reversal & momentum', from: [{ menu: 'DRT' }, { menu: 'DRT × CDX' }, { menu: 'DOUBLE RSI' }, { menu: 'Quantum Flow Scanner' }, { menu: 'EMA Cross Swing' }, { menu: 'Always Long' }, { menu: 'Coin Flip' }, { menu: 'Neural Kernel Bands' }, { menu: 'Prime Indicator' }, { menu: 'Pro Scalper' }, { menu: 'Volume Drift' }, { menu: 'Smart Breakout' }, { menu: 'Trend Compass' }, { menu: 'Confluence Suite' }, { menu: 'Precision Pulse' }, { menu: 'Directional Dots' }, { menu: 'Five Forces' }, { menu: 'Five Forces Score' }, { menu: 'VWAP Deviation' }, { menu: 'Reversal engines' }, { menu: 'Scanner' }] },
       { title: 'Options tactics', from: [{ menu: 'OPTION TACTICS' }] },
     ],
   },

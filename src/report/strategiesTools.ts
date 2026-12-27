@@ -116,8 +116,8 @@ const GROUP_OF: Record<string, string> = Object.fromEntries(
   (
     [
       [SESSIONS, 'quant-orb adx-orb intraday-orb vwap-orb ema-orb orb-2r ote-stddev overnight-long night-long ib-quarter recoil'],
-      [SMC, 'amd-model unicorn-model crt-blueprint ifvg-ultimate smc-sniper ote-sweep structure-edge'],
-      [FLOW, 'of-sniper-hvn ats-sniper flow-proxy auction-model profile-map volume-drift vwap-deviation'],
+      [SMC, 'amd-model unicorn-model liquidity-zones ob-retest smart-money-trap ifvg-score crt-blueprint ifvg-ultimate smc-sniper ote-sweep structure-edge'],
+      [FLOW, 'of-sniper-hvn ats-sniper flow-proxy auction-model auction-poc absorption-zones profile-map wyckoff-accumulation volume-drift vwap-deviation'],
       [CHECKS, 'coin-flip always-long'],
     ] as const
   ).flatMap(([g, ids]) => ids.split(' ').map((id) => [id, g])),

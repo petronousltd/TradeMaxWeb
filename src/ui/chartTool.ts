@@ -267,12 +267,12 @@ export function tag(g: CanvasRenderingContext2D, x: number, y: number, text: str
   g.fillText(text, x, y + 0.5);
 }
 
-/** A movable two-column table: top right by default, below the tables of other tools. */
-export function drawTable(g: CanvasRenderingContext2D, tr: ChartTransform, id: string, title: string, rows: ReadonlyArray<readonly [name: string, value: string, colour?: string]>): void {
+/** A movable two-column table: top right by default, below the tables of other tools; `left` puts it at the left edge. */
+export function drawTable(g: CanvasRenderingContext2D, tr: ChartTransform, id: string, title: string, rows: ReadonlyArray<readonly [name: string, value: string, colour?: string]>, left = false): void {
   g.save();
   g.font = '600 11px system-ui, sans-serif';
   const w = Math.max(150, ...rows.map(([a, b]) => g.measureText(a).width + g.measureText(b).width + 32)), h = 20 + rows.length * 16;
-  const { x, y } = panelPos(`${id}:table`, tr.plotRight - w - 8, checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
+  const { x, y } = panelPos(`${id}:table`, left ? 36 : tr.plotRight - w - 8, checklistTop(g.canvas, tr.priceTop ?? 0, h), w, h);
   g.fillStyle = 'rgba(0,0,0,0.8)';
   g.fillRect(x, y, w, h);
   g.textBaseline = 'middle';
@@ -441,7 +441,7 @@ export const tradeText = (name: string, t: Pick<Trade, 'dir' | 'entry' | 'stop' 
 export const tradeOutText = (name: string, t: Trade, sym: string, price: string): string =>
   `${name} · ${t.dir === 1 ? 'long' : 'short'} closed (${t.timed ? 'closing time' : t.win ? 'target' : 'stop'}) · ${sym} ${t.r! >= 0 ? '+' : ''}${t.r!.toFixed(2)}R · price ${price}`;
 /** Entry tags, stop / target lines and exit crosses. With the direction turned round, the panel draws the lines itself. */
-export function tradeMarks(g: CanvasRenderingContext2D, tr: ChartTransform, w: View, id: string, trades: readonly Trade[], bars: readonly Bar[], cBull: string, cBear: string): void {
+export function tradeMarks(g: CanvasRenderingContext2D, tr: ChartTransform, w: View, id: string, trades: readonly Trade[], bars: readonly Bar[], cBull: string, cBear: string, gap = 0): void {
   const li = bars.length - 1, flipped = dirFlipped(id);
   for (const t of trades) {
     if ((t.exitI ?? li) < w.i0 || t.i > w.i1) continue;
@@ -449,7 +449,7 @@ export function tradeMarks(g: CanvasRenderingContext2D, tr: ChartTransform, w: V
       bracket(g, tr, w, t, li, cBull, cBear);
       if (t.exitI !== undefined) cross(g, w.X(t.exitI), tr.pToY(t.timed ? bars[t.exitI].c : t.win ? t.target : t.stop), t.win ? cBull : cBear);
     }
-    if (w.inView(t.i)) tag(g, w.X(t.i), tr.pToY(t.dir === 1 ? bars[t.i].l : bars[t.i].h) + t.dir * 14, t.dir === 1 ? 'LONG' : 'SHORT', t.dir === 1 ? cBull : cBear);
+    if (w.inView(t.i)) tag(g, w.X(t.i), tr.pToY(t.dir === 1 ? bars[t.i].l : bars[t.i].h) + t.dir * (14 + gap), t.dir === 1 ? 'LONG' : 'SHORT', t.dir === 1 ? cBull : cBear);
   }
 }
 /** Remembers a calculation per candle list (a list is replaced, never changed, when new candles come). */

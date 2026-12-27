@@ -1090,6 +1090,15 @@ lazyMount(() => import('./ui/auctionModelMount'), (m) => m.mountAuctionModel({ a
 lazyMount(() => import('./ui/profileMapMount'), (m) => m.mountProfileMap({ app, chart }));
 lazyMount(() => import('./ui/amdModelMount'), (m) => m.mountAmdModel({ app, chart }));
 lazyMount(() => import('./ui/unicornModelMount'), (m) => m.mountUnicornModel({ app, chart }));
+lazyMount(() => import('./ui/smartBreakoutMount'), (m) => m.mountSmartBreakout({ app, chart }));
+lazyMount(() => import('./ui/wyckoffMount'), (m) => m.mountWyckoff({ app, chart }));
+lazyMount(() => import('./ui/liquidityZonesMount'), (m) => m.mountLiquidityZones({ app, chart }));
+lazyMount(() => import('./ui/obRetestMount'), (m) => m.mountObRetest({ app, chart }));
+lazyMount(() => import('./ui/smartMoneyTrapMount'), (m) => m.mountSmartMoneyTrap({ app, chart }));
+lazyMount(() => import('./ui/auctionPocMount'), (m) => m.mountAuctionPoc({ app, chart }));
+lazyMount(() => import('./ui/absorptionZonesMount'), (m) => m.mountAbsorptionZones({ app, chart }));
+lazyMount(() => import('./ui/ifvgScoreMount'), (m) => m.mountIfvgScore({ app, chart }));
+lazyMount(() => import('./ui/trendCompassMount'), (m) => m.mountTrendCompass({ app, chart }));
 lazyMount(() => import('./ui/oteStdDevMount'), (m) => m.mountOteStdDev({ app, chart }));
 lazyMount(() => import('./ui/pctTradesMount'), (m) => m.mountPctTrades({ app, chart }));
 lazyMount(() => import('./ui/swingStopMount'), (m) => m.mountSwingStops({ app, chart }));

@@ -28,6 +28,15 @@ import { IB_DEFAULTS, runIbQuarter } from '../indicators/ibQuarter';
 import { IFVG_DEFAULTS, runIfvgUltimate } from '../indicators/ifvgUltimate';
 import { LADDER_DEFAULTS, LADDER_OLDER_TF, LADDER_REJECT_FIT, ladderName, runInflectionLadder } from '../indicators/inflectionLadder';
 import { checkCount, checkWords, FLOW_PROXY_DEFAULTS, runFlowProxy } from '../indicators/flowProxy';
+import { BREAK_DEFAULTS, runSmartBreakout } from '../indicators/smartBreakout';
+import { LZ_DEFAULTS, runLiquidityZones } from '../indicators/liquidityZones';
+import { barsLeft, H4, nearEdge, OB_DEFAULTS, runObRetest } from '../indicators/obRetest';
+import { runSmartMoneyTrap, TRAP_DEFAULTS } from '../indicators/smartMoneyTrap';
+import { runWyckoff, WY_DEFAULTS } from '../indicators/wyckoffAccumulation';
+import { ABS_DEFAULTS, runAbsorptionZones } from '../indicators/absorptionZones';
+import { IFVS_DEFAULTS, runIfvgScore } from '../indicators/ifvgScore';
+import { COMPASS_DEFAULTS, runTrendCompass } from '../indicators/trendCompass';
+import { POC_DEFAULTS, runAuctionPoc } from '../indicators/auctionPoc';
 import { runUnicornModel, UNI_DEFAULTS, uniHtf, uniProblem } from '../indicators/unicornModel';
 import { AMD_DEFAULTS, amdHtf, amdProblem, type AmdTrade, runAmdModel } from '../indicators/amdModel';
 import { MAP_DEFAULTS, mainCluster, mapState, runProfileMap } from '../indicators/profileMap';
@@ -66,6 +75,15 @@ import { runWeakClose, WEAK_CLOSE_DEFAULTS } from '../indicators/weakClose';
 import { loadAtsUi } from './atsSniperMount';
 import { AUC_GROUPS, AUC_UI, aucTick } from './auctionModelMount';
 import { MAP_GROUPS, MAP_UI, mapWords } from './profileMapMount';
+import { BREAK_GROUPS, BREAK_UI, breakTail, MISS_WORDS } from './smartBreakoutMount';
+import { LZ_GROUPS, LZ_UI, lzTail, lzWaitText, nearest } from './liquidityZonesMount';
+import { HOW_WORDS, OB_GROUPS, OB_UI } from './obRetestMount';
+import { openLevel, TRAP_GROUPS, TRAP_MISS, TRAP_UI, trapTail } from './smartMoneyTrapMount';
+import { WY_GROUPS, WY_UI, wyStatus, wyTail } from './wyckoffMount';
+import { ABS_GROUPS, ABS_UI, absTail, absZoneText, HOW_CLOSED, nearestZone } from './absorptionZonesMount';
+import { IFVS_GROUPS, IFVS_UI, ifvgHigher, ifvgMiss, ifvgTag } from './ifvgScoreMount';
+import { COMPASS_GROUPS, COMPASS_UI, compassTail, rangeWord, scoreWord } from './trendCompassMount';
+import { POC_GROUPS, POC_UI, pocTail, roundTheClock } from './auctionPocMount';
 import { UNI_GROUPS, UNI_UI, uniStatus, uniTail, uniTf, uniWaitText } from './unicornModelMount';
 import { AMD_GROUPS, AMD_UI, amdTail, cisdOf, PHASES } from './amdModelMount';
 import { loadMageUi } from './cdxMageMount';
@@ -522,6 +540,96 @@ export const TOOL_SCANS: ToolScanDef[] = [
     },
   },
   {
+    id: 'liquidity-zones', name: 'Liquidity & Zone Master', what: 'sweeps of swing highs and lows with a confirming candle, and the nearest liquidity',
+    set: [LZ_UI, LZ_GROUPS, LZ_DEFAULTS],
+    tf: 60 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const b = m.bars, c = b[b.length - 1].c, r = runLiquidityZones(b, pick(tool('liquidity-zones', LZ_UI, LZ_GROUPS), LZ_DEFAULTS)), hit = row(m, scanTrades(b, r.trades, (t) => t.target, lzTail));
+      if (hit.rank) return hit;
+      const up = nearest(r.levels, 1, c), down = nearest(r.levels, -1, c), z = r.zones.find((q) => c >= q.lo && c <= q.hi), w = r.wait;
+      const lines = [...(up ? [`buy-side ${scanPx(up.p)}`] : []), ...(down ? [`sell-side ${scanPx(down.p)}`] : [])];
+      return forming({ ...hit, stage: z ? `in a ${z.side === 1 ? 'supply' : 'demand'} zone` : 'between zones', lines }, w?.dir ?? 0, w ? lzWaitText(w) : '');
+    },
+  },
+  {
+    id: 'ob-retest', name: 'Order Block Retest', what: 'order blocks behind a structure break: waiting, retested and entered',
+    set: [OB_UI, OB_GROUPS, OB_DEFAULTS],
+    tf: 15 * M, bars: 1500, tfOk: (tf) => tool('ob-retest', OB_UI, OB_GROUPS).trend !== 'h4' || tf <= H4,
+    htf: () => (tool('ob-retest', OB_UI, OB_GROUPS).trend === 'h4' ? [{ tf: H4, count: 1000 }] : []),
+    run: (m) => {
+      const p = pick(tool('ob-retest', OB_UI, OB_GROUPS), OB_DEFAULTS), b = m.bars, li = b.length - 1, r = runObRetest(b, p, p.trend === 'h4' ? m.higher(H4) : []);
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, stopNow: t.stopNow, target: Number.isFinite(t.target) ? t.target : undefined, filled: true,
+        how: t.exitI === undefined ? undefined : t.how === 'target' ? 'target' : t.how === 'stop' ? 'stop' : closeKind(t.r ?? 0), exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
+        note: t.how ? HOW_WORDS[t.how] : p.exit === 'runner' ? `stop trails ${p.trailR}R` : undefined,
+      })));
+      const k = r.wait;
+      if (hit.rank || !k) return hit;
+      const text = k.touchI === undefined ? 'waits for the retest' : 'in the block, waits for the rejection';
+      return forming({ ...hit, lines: [`block ${scanPx(k.lo)} to ${scanPx(k.hi)}, stop ${scanPx(k.inval)}`, `needs a close ${k.dir === 1 ? 'above' : 'below'} ${scanPx(nearEdge(k))}, ${barsLeft(k, li, p)} bars left`] }, k.dir, text);
+    },
+  },
+  {
+    id: 'smart-money-trap', name: 'Smart Money Trap', what: 'false breaks of the last big swing on heavy volume, and the levels that can still trap',
+    set: [TRAP_UI, TRAP_GROUPS, TRAP_DEFAULTS],
+    tf: 60 * M, bars: 1500, tfOk: () => true,
+    needs: () => {
+      const S = tool('smart-money-trap', TRAP_UI, TRAP_GROUPS);
+      return { volume: { src: S.src, must: S.useVol } };
+    },
+    run: (m) => {
+      const s = pick(tool('smart-money-trap', TRAP_UI, TRAP_GROUPS), TRAP_DEFAULTS), b = m.bars, li = b.length - 1, r = runSmartMoneyTrap(b, { ...s, final: Number(s.final) as 1 | 2 | 3 });
+      const hit = row(m, scanTrades(b, r.trades, (t) => t.target, trapTail));
+      if (hit.rank) return hit;
+      const up = openLevel(r, 1), down = openLevel(r, -1), miss = r.missed[r.missed.length - 1];
+      return { ...hit, stage: up || down ? 'waits for a trap' : 'waits for a new swing', lines: [
+        ...(up ? [`swing high ${scanPx(up.p)}`] : []), ...(down ? [`swing low ${scanPx(down.p)}`] : []),
+        ...(miss && li - miss.i < 5 ? [`last ${miss.dir === 1 ? 'buy' : 'sell'} trap not taken: ${TRAP_MISS[miss.why]}`] : []),
+      ] };
+    },
+  },
+  {
+    id: 'smart-breakout', name: 'Smart Breakout', what: 'graded breakouts out of tight ranges, and markets in a squeeze now',
+    set: [BREAK_UI, BREAK_GROUPS, BREAK_DEFAULTS],
+    tf: 240 * M, bars: 1500, tfOk: (tf) => {
+      const S = tool('smart-breakout', BREAK_UI, BREAK_GROUPS);
+      return !S.trend || S.trendTf >= tf;
+    },
+    needs: () => ({ volume: { src: tool('smart-breakout', BREAK_UI, BREAK_GROUPS).src, must: true } }),
+    htf: () => {
+      const S = tool('smart-breakout', BREAK_UI, BREAK_GROUPS);
+      return S.trend ? [{ tf: S.trendTf, count: 1000 }] : [];
+    },
+    run: (m) => {
+      const p = pick(tool('smart-breakout', BREAK_UI, BREAK_GROUPS), BREAK_DEFAULTS), b = m.bars, li = b.length - 1, r = runSmartBreakout(b, p, m.delta, p.trend ? m.higher(p.trendTf) : []);
+      if (p.exit === 'off')
+        return eventsHit(b, m.tf, r.breakouts.map((k) => ({ i: k.i, up: k.dir === 1, text: `breakout, grade ${k.grade}`, marks: [{ price: b[k.i].c, label: 'breakout' }] })), {
+          lines: [], record: `${r.breakouts.length} breakouts`, idle: r.zone && { stage: `squeeze ${scanPx(r.zone.lo)} to ${scanPx(r.zone.hi)}`, key: targetKey(b[r.zone.from].t, r.zone.hi), marks: [{ price: r.zone.hi, label: 'range high' }, { price: r.zone.lo, label: 'range low' }] },
+        });
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, stopNow: t.trail[t.trail.length - 1], filled: true, how: t.exitI === undefined ? undefined : closeKind(t.r ?? 0),
+        exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: `${breakTail(t.brk)} · trailing stop`,
+      })));
+      if (hit.rank) return hit;
+      const z = r.zone, miss = r.missed[r.missed.length - 1], few = p.trend && r.trend === undefined;
+      // Either side can still break: no direction to show.
+      return { ...hit, stage: few ? 'too few candles for the trend filter' : z ? `${r.squeeze ? `squeeze, ${r.squeeze.bars} bars` : 'range still open'}` : r.squeeze ? `squeeze forming, ${r.squeeze.bars} bars` : hit.stage, rank: z && !few ? 2 : hit.rank, key: '',
+        lines: [...(z ? [`breaks above ${scanPx(z.hi)} or below ${scanPx(z.lo)}`] : []), ...(miss && li - miss.i < 10 ? [`last close outside not taken: ${MISS_WORDS[miss.why]}`] : [])] };
+    },
+  },
+  {
+    id: 'wyckoff-accumulation', name: 'Wyckoff Accumulation', what: 'the phase of a trading range, and strength after its spring',
+    set: [WY_UI, WY_GROUPS, WY_DEFAULTS],
+    tf: 240 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('wyckoff-accumulation', WY_UI, WY_GROUPS).src, must: false } }),
+    run: (m) => {
+      const p = pick(tool('wyckoff-accumulation', WY_UI, WY_GROUPS), WY_DEFAULTS), b = m.bars, r = runWyckoff(b, p), s = r.now, [phase, next] = wyStatus(s);
+      const hit = row(m, scanTrades(b, r.trades, (t) => t.target, () => wyTail({ stage: p.entry === 'break' ? 7 : 5 })));
+      const lines = s?.ar ? [`range ${scanPx(s.lo)} to ${scanPx(s.hi)}`, ...(s.spring ? [`spring ${scanPx(s.spring.p)}`] : [])] : [];
+      return forming({ ...hit, ...(hit.rank ? {} : { stage: s ? `phase ${phase}: ${next}` : next, lines }) }, s && s.stage >= 3 ? 1 : 0, `phase ${phase}: ${next}`);
+    },
+  },
+  {
     id: 'unicorn-model', name: 'Unicorn Model', what: 'a breaker that overlaps a fair value gap after a sweep of a higher-timeframe candle',
     set: [UNI_UI, UNI_GROUPS, UNI_DEFAULTS],
     tf: 5 * M, bars: 3000, tfOk: (tf) => !uniProblem(tf, uniHtf(tool('unicorn-model', UNI_UI, UNI_GROUPS), tf)),
@@ -562,7 +670,7 @@ export const TOOL_SCANS: ToolScanDef[] = [
     run: (m) => {
       const p = pick(tool('profile-map', MAP_UI, MAP_GROUPS), MAP_DEFAULTS), b = m.bars, r = runProfileMap(b, p);
       const hit = row(m, r.trades.map((t) => ({
-        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.moved ?? t.stop, target: t.target, filled: true,
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, stopNow: t.moved, target: t.target, filled: true,
         how: t.exitI === undefined ? undefined : t.exit === t.target ? 'target' : t.movedI === undefined ? 'stop' : closeKind(t.r ?? 0),
         exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: t.kind === 'jaws' ? 'jaws: into the volume gap' : 'range: turn at the value area edge',
       })));
@@ -571,6 +679,74 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const main = mainCluster(r.maps[0]), text = mapWords(s, scanPx), j = p.jaws ? s.jaws.find((q) => q.low === s.cluster || q.high === s.cluster) : undefined;
       const lines = [`POC ${scanPx(main.poc)}`, `value ${scanPx(main.val)} to ${scanPx(main.vah)}`, ...(s.trend ? [`maps forming ${s.trend === 1 ? 'higher' : 'lower'}`] : [])];
       return forming({ ...hit, stage: text, lines }, j ? (j.low === s.cluster ? 1 : -1) : 0, text);
+    },
+  },
+  {
+    id: 'trend-compass', name: 'Trend Compass', what: 'trend or reversal signals with a trend line, a trend score and a ranging score',
+    set: [COMPASS_UI, COMPASS_GROUPS, COMPASS_DEFAULTS],
+    tf: 240 * M, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const b = m.bars, li = b.length - 1, r = runTrendCompass(b, pick(tool('trend-compass', COMPASS_UI, COMPASS_GROUPS), COMPASS_DEFAULTS));
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: Number.isFinite(t.target) ? t.target : undefined, filled: true,
+        how: t.exitI === undefined ? undefined : t.timed ? closeKind(t.r ?? 0) : t.win ? 'target' : 'stop', exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: t.timed ? 'closed by the opposite signal' : compassTail(t.signal),
+      })));
+      if (hit.rank) return hit;
+      return { ...hit, stage: `trend line ${r.trend[li] === 1 ? 'up' : r.trend[li] === -1 ? 'down' : 'not ready'}`, lines: [`score ${scoreWord(r.score[li])}`, `ranging ${rangeWord(r.ranging[li])}`] };
+    },
+  },
+  {
+    id: 'ifvg-score', name: 'IFVG Score', what: 'fair value gaps that price closed through, with a score, on the scanned and two higher timeframes',
+    set: [IFVS_UI, IFVS_GROUPS, IFVS_DEFAULTS],
+    tf: 15 * M, bars: 1500, tfOk: (tf) => {
+      const S = tool('ifvg-score', IFVS_UI, IFVS_GROUPS);
+      return S.chart || Math.max(S.tf1, S.tf2) > tf;
+    },
+    htf: () => ifvgHigher(tool('ifvg-score', IFVS_UI, IFVS_GROUPS), 0).map((tf) => ({ tf, count: 300 })),
+    run: (m) => {
+      const b = m.bars, r = runIfvgScore(b, pick(tool('ifvg-score', IFVS_UI, IFVS_GROUPS), IFVS_DEFAULTS), m.tf, (tf) => m.higher(tf));
+      const hit = row(m, r.setups.flatMap((s) => {
+        const t = r.trades.find((q) => q.setup === s);
+        if (s.end === 'expired') return [];
+        return [{
+          t: b[s.i].t, dir: s.dir, entry: s.entry, stop: s.stop, target: s.target, filled: !!t, fillT: t && b[t.i].t,
+          how: s.end, exitT: s.endI === undefined ? undefined : b[s.endI].t, r: t?.r, note: ifvgTag(s.check),
+        }];
+      }));
+      const c = r.checks[r.checks.length - 1];
+      return hit.rank || !c ? hit : { ...hit, stage: 'no setup now', lines: [`last gap ${ifvgTag(c)}`, ifvgMiss(c)] };
+    },
+  },
+  {
+    id: 'absorption-zones', name: 'Absorption Zones', what: 'entries at graded volume zones on the right side of the PoC, and the nearest zones',
+    set: [ABS_UI, ABS_GROUPS, ABS_DEFAULTS],
+    tf: 60 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('absorption-zones', ABS_UI, ABS_GROUPS).src, must: false } }),
+    run: (m) => {
+      const b = m.bars, c = b[b.length - 1].c, p = pick(tool('absorption-zones', ABS_UI, ABS_GROUPS), ABS_DEFAULTS), r = runAbsorptionZones(b, p), q = r.map;
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.i].t, dir: t.dir, entry: t.entry, stop: t.stop, target: t.target, filled: true,
+        how: !t.how ? undefined : t.how === 'target' || t.how === 'stop' ? t.how : closeKind(t.r ?? 0), exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r, note: t.how && t.how !== 'target' && t.how !== 'stop' ? HOW_CLOSED[t.how] : absTail(t),
+      })));
+      if (hit.rank || !q) return hit;
+      const zones = [nearestZone(q, 1, c), nearestZone(q, -1, c)].flatMap((z) => (z ? [`${scanPx(z.lo)} to ${scanPx(z.hi)}: ${absZoneText(z)}`] : []));
+      return { ...hit, stage: p.lock === 'off' ? 'no entry now' : q.side === 1 ? 'longs only, above the PoC' : 'shorts only, below the PoC', lines: [`PoC ${scanPx(q.pocP)}`, ...zones] };
+    },
+  },
+  {
+    id: 'auction-poc', name: 'Auction PoC', what: 'closes that leave the value area of the last bars with order flow behind them, and old PoCs still untouched',
+    set: [POC_UI, POC_GROUPS, POC_DEFAULTS],
+    tf: 60 * M, bars: 1500, tfOk: () => true,
+    needs: () => ({ volume: { src: tool('auction-poc', POC_UI, POC_GROUPS).src, must: false } }),
+    run: (m) => {
+      const p = pick(tool('auction-poc', POC_UI, POC_GROUPS), POC_DEFAULTS), b = m.bars, li = b.length - 1, c = b[li].c, r = runAuctionPoc(b, p, m.tf, roundTheClock('', m.symbol ?? '', b)), t = r.tac;
+      const hit = row(m, r.trades.map((q) => ({
+        t: b[q.i].t, dir: q.dir, entry: q.entry, stop: q.stop, target: Number.isFinite(q.target) ? q.target : undefined, filled: true,
+        how: q.exitI === undefined ? undefined : q.timed ? closeKind(q.r ?? 0) : q.win ? 'target' : 'stop', exitT: q.exitI === undefined ? undefined : b[q.exitI].t, r: q.r, note: q.timed ? 'closed by the opposite signal' : pocTail(q.signal),
+      })));
+      if (hit.rank || !t) return hit;
+      const near = [...r.naked].sort((x, y) => Math.abs(x.p - c) - Math.abs(y.p - c))[0];
+      return { ...hit, stage: c > t.vah ? 'above value' : c < t.val ? 'below value' : 'inside value', lines: [`value ${scanPx(t.val)} to ${scanPx(t.vah)}, PoC ${scanPx(t.poc)}`, ...(near ? [`untouched PoC ${scanPx(near.p)}`] : [])] };
     },
   },
   {

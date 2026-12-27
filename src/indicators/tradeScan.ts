@@ -27,7 +27,10 @@ export interface ScanTrade {
   t: number;
   dir: 1 | -1;
   entry: number;
+  /** The first stop: the risk of the trade, which R counts in. */
   stop: number;
+  /** Where a trailed stop stands now (shown for an open trade). */
+  stopNow?: number;
   target?: number;
   /** false = a limit waiting for its fill. */
   filled: boolean;
@@ -111,6 +114,7 @@ export function tradesScanHit(trades: readonly ScanTrade[], o: TradesScanOpts): 
     else [stage, rank] = [`closed on time${rTxt}`, 2];
   } else return { stage: 'no live setup', rank: 0, lines: [], record, recordSub, key: '', price: o.price };
 
+  if (x === open && ok(x.stopNow)) x = { ...x, stop: x.stopNow };
   const marks: NonNullable<ScanHit['marks']> = [
     { price: x.entry, label: 'Entry', color: '#e8ecf4', t: x.t },
     { price: x.stop, label: 'SL', color: '#ef5350', t: x.t },
