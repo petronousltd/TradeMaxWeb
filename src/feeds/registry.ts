@@ -19,6 +19,7 @@ import { futuresTick } from './futuresSpecs';
 import { ApexBridgeFeed } from './ninjaBridge';
 import { Mt5BridgeFeed } from './mt5Bridge';
 import { AtasBridgeFeed } from './atasBridge';
+import { DxFeedBridgeFeed } from './dxfeedBridge';
 import { createAtasPresetFeed, isAtasPreset } from './atasPresets';
 import { createVendorFeed, isVendorKind, VENDOR_DEFAULT_SYMBOL, vendorRowSize } from './vendors';
 import { SpreadFeed } from './spread';
@@ -184,7 +185,7 @@ export function autoRowSize(kind: string, symbol: string): number {
   // Institutional FX venues: 0.1 pip (third decimal for JPY pairs).
   if (isVenueKind(kind)) return fxRowSize(symbol);
   // ATAS: the bridge hello's tick size wins; until then the CME tick table for a typed futures root.
-  if (kind === 'atas' || isAtasPreset(kind)) return futuresTick(symbol) ?? 0.25;
+  if (kind === 'atas' || kind === 'dxfeed-bridge' || isAtasPreset(kind)) return futuresTick(symbol) ?? 0.25;
   // Brokers & data vendors: the CME tick of the root inside the vendor symbol (the vendor's own tick wins in the hello).
   if (isVendorKind(kind)) return vendorRowSize(kind, symbol);
   if (kind === 'tradingview') {
@@ -280,6 +281,9 @@ function buildFeed(kind: string, rawSymbol: string, opts: CreateFeedOptions): Ma
     case 'atas':
       // Label until the indicator's hello names the chart instrument (main.ts restarts the feed on it).
       return new AtasBridgeFeed(rawSymbol.trim() ? symbol : 'ATAS', row);
+    case 'dxfeed-bridge':
+      // Label until the bridge's hello names the dxFeed instrument (main.ts restarts the feed on it).
+      return new DxFeedBridgeFeed(rawSymbol.trim() ? symbol : 'dxFeed', row);
     case 'tradingview': {
       const r = resolveTradingViewSymbol(symbol);
       if (r.kind === 'none') return new TradingViewNoSourceFeed(symbol, r);

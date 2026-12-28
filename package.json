@@ -65,7 +65,11 @@
           "python/*.py",
           "atas/*.cs",
           "atas/*.csproj",
-          "atas/bin/*.dll"
+          "atas/bin/*.dll",
+          "dxfeed/*.cs",
+          "dxfeed/*.csproj",
+          "dxfeed/*.json",
+          "dxfeed/*.md"
         ]
       }
     ],

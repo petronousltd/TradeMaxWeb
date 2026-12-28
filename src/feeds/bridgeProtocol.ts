@@ -626,7 +626,7 @@ export class BridgeLink {
 
   constructor(
     /** 'broker' = a direct broker-API connection attached to a market-data feed (src/exec/brokers): no hello / history. */
-    readonly kind: 'nt8' | 'mt5' | 'atas' | 'vendor' | 'broker',
+    readonly kind: 'nt8' | 'mt5' | 'atas' | 'dxfeed' | 'vendor' | 'broker',
     private sender: (line: string) => boolean,
     private readonly opts: { historyTimeoutMs?: number; now?: () => number } = {},
   ) {}

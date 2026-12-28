@@ -33,7 +33,7 @@ export function feedTradeQuality(kind: string, bridgeMode?: 'trade' | 'quote'): 
   if (kind === 'atas' || kind.startsWith('atas:')) return 'real'; // ATAS (and its Rithmic/CQG… presets) sends the exchange aggressor side of every trade
   // Brokers & data vendors: dxFeed TimeAndSale and Rithmic LastTrade have the exchange aggressor side; IB / IQFeed / Exante prints are
   // classified by the quote rule against the bid/ask at trade time (see feedQualityNote).
-  if (kind === 'ib' || kind === 'iqfeed' || kind === 'exante' || kind === 'dxfeed' || kind.startsWith('dxfeed:') || kind === 'rithmic') return 'real';
+  if (kind === 'ib' || kind === 'iqfeed' || kind === 'exante' || kind === 'dxfeed' || kind.startsWith('dxfeed:') || kind === 'dxfeed-bridge' || kind === 'rithmic') return 'real';
   return 'real'; // exchange feeds, multi-venue, TradingView→free source, NinjaTrader / Apex
 }
 

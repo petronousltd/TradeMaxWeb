@@ -11,3 +11,8 @@ dist-server/
 data/
 .env
 secrets/
+
+# dxFeed bridge: real credentials and .NET build output (never commit)
+bridges/dxfeed/dxfeed-bridge.config.json
+bridges/dxfeed/bin/
+bridges/dxfeed/obj/

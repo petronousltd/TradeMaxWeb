@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy this file to dxfeed-bridge.config.json and fill in your own dxFeed details. It stays on your machine; nothing is uploaded. For the free no-auth demo set address to demo.dxfeed.com:7300 and leave user/password empty.",
+  "address": "carema.dxfeed.com:7920",
+  "user": "YOUR_DXFEED_LOGIN",
+  "password": "YOUR_DXFEED_PASSWORD",
+  "token": "",
+  "symbol": "/ESH26:XCME",
+  "tickSize": 0.25,
+  "port": 8769
+}

@@ -122,6 +122,7 @@ export const FEED_CATALOG: FeedCatalogEntry[] = [
     checkable: false,
   },
   { kind: 'mt5', label: 'MetaTrader 5 bridge (desktop app)', group: 'local', depth: true, notes: 'Your broker data via the MT5 EA (desktop app only).', hosts: [], checkable: false },
+  { kind: 'dxfeed-bridge', label: 'dxFeed bridge — direct from your dxFeed login (no ATAS)', group: 'local', depth: false, notes: 'Live trades from your own dxFeed login via the standalone .NET bridge (bridges/dxfeed, desktop app only); no ATAS in between.', hosts: [], checkable: false },
   // ATAS-routed licensed connections: the same ATAS bridge feed, labelled by the connection to pick in ATAS.
   ...ATAS_PRESETS.map((p): FeedCatalogEntry => ({ kind: p.kind, label: p.label, group: 'local', depth: true, notes: `ATAS bridge (127.0.0.1:8768) with the ${p.connection} connection in ATAS. ${atasPresetSetup(p)}`, hosts: [], checkable: false })),
   // Native broker / data-vendor connectors with the user's own account (Tools → Connections; desktop app).
