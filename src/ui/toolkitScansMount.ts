@@ -32,6 +32,7 @@ import { BREAK_DEFAULTS, runSmartBreakout } from '../indicators/smartBreakout';
 import { LZ_DEFAULTS, runLiquidityZones } from '../indicators/liquidityZones';
 import { barsLeft, H4, nearEdge, OB_DEFAULTS, runObRetest } from '../indicators/obRetest';
 import { runSqueezeGate, SGB_DEFAULTS } from '../indicators/squeezeGate';
+import { CRTC_DEFAULTS, runCrtConfluence } from '../indicators/crtConfluence';
 import { runSmartMoneyTrap, TRAP_DEFAULTS } from '../indicators/smartMoneyTrap';
 import { runWyckoff, WY_DEFAULTS } from '../indicators/wyckoffAccumulation';
 import { ABS_DEFAULTS, runAbsorptionZones } from '../indicators/absorptionZones';
@@ -81,6 +82,7 @@ import { LZ_GROUPS, LZ_UI, lzTail, lzWaitText, nearest } from './liquidityZonesM
 import { HOW_WORDS, OB_GROUPS, OB_UI } from './obRetestMount';
 import { openLevel, TRAP_GROUPS, TRAP_MISS, TRAP_UI, trapTail } from './smartMoneyTrapMount';
 import { SGB_GROUPS, SGB_UI } from './squeezeGateMount';
+import { CRTC_GROUPS, CRTC_UI } from './crtConfluenceMount';
 import { WY_GROUPS, WY_UI, wyStatus, wyTail } from './wyckoffMount';
 import { ABS_GROUPS, ABS_UI, absTail, absZoneText, HOW_CLOSED, nearestZone } from './absorptionZonesMount';
 import { IFVS_GROUPS, IFVS_UI, ifvgHigher, ifvgMiss, ifvgTag } from './ifvgScoreMount';
@@ -719,6 +721,25 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const live = r.live;
       const text = !live ? 'no gate' : live.state === 'forming' ? `coiling, ${live.bars} bars` : `armed ${live.isTrend ? '(trend)' : '(squeeze)'}`;
       return forming({ ...hit, stage: text, lines: live && live.state === 'armed' ? [`breaks above ${scanPx(live.top)} or below ${scanPx(live.bot)}`] : [] }, live?.state === 'armed' ? live.dir : 0, text);
+    },
+  },
+  {
+    id: 'crt-confluence', name: 'CRT Confluence', what: 'Candle Range Theory sweeps scored by Wyckoff phase, killzone and key-level confluence',
+    set: [CRTC_UI, CRTC_GROUPS, CRTC_DEFAULTS],
+    tf: 15 * M, bars: 1500, tfOk: (tf) => tool('crt-confluence', CRTC_UI, CRTC_GROUPS).refTf > tf,
+    htf: () => [{ tf: tool('crt-confluence', CRTC_UI, CRTC_GROUPS).refTf, count: 800 }],
+    run: (m) => {
+      const S = tool('crt-confluence', CRTC_UI, CRTC_GROUPS), p = pick(S, CRTC_DEFAULTS), b = m.bars;
+      const r = runCrtConfluence(b, p, m.tf, m.higher(p.refTf));
+      const hit = row(m, r.setups.map((s) => ({
+        t: b[s.i].t, dir: s.dir, entry: s.entry, stop: s.stop, target: s.tp3, filled: true,
+        how: s.exitI === undefined ? undefined : s.win ? 'target' as const : 'stop' as const, exitT: s.exitI === undefined ? undefined : b[s.exitI].t, r: s.r,
+        note: `score ${s.score.toFixed(0)} · ${s.biasOk ? 'bias' : 'no bias'}${s.inKill ? ', killzone' : ''}${s.atKey ? ', key level' : ''}`,
+      })));
+      if (hit.rank) return hit;
+      const last = r.last;
+      const bias = r.biasNow === 1 ? 'bullish' : r.biasNow === -1 ? 'bearish' : 'neutral';
+      return { ...hit, stage: last ? `last ${last.dir === 1 ? 'long' : 'short'} filtered out` : `no setup now, ${bias} context`, lines: last ? [`CRH ${scanPx(last.crh)} / CRL ${scanPx(last.crl)}`, `score ${last.score.toFixed(0)} · bias ${last.biasOk ? '✓' : '✗'} · killzone ${last.inKill ? '✓' : '✗'} · key ${last.atKey ? '✓' : '✗'}`] : [`context ${bias}`] };
     },
   },
   {

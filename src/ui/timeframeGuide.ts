@@ -63,6 +63,7 @@ const BY_ID: Record<string, TfSpec> = {
   'ct-orochi': r(M, 15 * M, 5 * M, 'default', 'It needs an intraday chart to build the previous days’ profiles.'),
   'ct-crt-blueprint': r(M, 15 * M, 5 * M, 'default', 'The chart must be below the higher-timeframe candle picked in its settings.'),
   'ct-crt-core': r(5 * M, 30 * M, 15 * M, 'default', 'It builds its 30m, 1h and 4h candles from the chart, which must be at or below them.'),
+  'ct-crt-confluence': r(5 * M, 30 * M, 15 * M, 'default', 'It reads a 1h reference candle for the Candle Range Theory model, so the chart must be below it; its scan starts on 15m.'),
   'ct-ifvg-ultimate': r(M, 15 * M, 5 * M, 'default', 'Sweeps and gaps are entries, so it is used on the lower chart.'),
   'ct-dol-scoring': r(M, 15 * M, 5 * M, 'default', 'It scores untouched swings of the day as targets.'),
   'ct-tradeaxis-dol': r(5 * M, H, 15 * M, 'default', 'It ranks higher-timeframe highs and lows as targets for an intraday chart.'),
