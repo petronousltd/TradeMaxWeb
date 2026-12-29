@@ -1274,16 +1274,32 @@ export function mountReport(ctx: { app: OrderflowApp }): void {
     if (!k.rHist.length) return '<div class="rp-empty">No trades</div>';
     const W = 760;
     const Hh = 150;
-    const max = Math.max(...k.rHist.map(([, c]) => c));
-    const n = k.rHist.length;
-    const bw = (W - 40) / n;
+    // Lay the 0.5R bins on a contiguous axis (zeros filled in, break-even always in view) so a few
+    // trades read as a small distribution rather than one bar stretched across the whole chart.
+    const counts = new Map(k.rHist);
+    let loH = 0, hiH = 0;
+    for (const [edge] of k.rHist) {
+      loH = Math.min(loH, Math.round(edge * 2));
+      hiH = Math.max(hiH, Math.round(edge * 2));
+    }
+    const bins: Array<[number, number]> = [];
+    for (let h = loH; h <= hiH; h++) {
+      const edge = h / 2;
+      bins.push([edge, counts.get(edge) ?? 0]);
+    }
+    const n = bins.length;
+    const max = Math.max(...bins.map(([, c]) => c), 1);
+    // Bar width capped so a lone bin is a normal bar; the whole group is then centred.
+    const bw = Math.min((W - 40) / n, 64);
+    const x0 = 20 + ((W - 40) - bw * n) / 2;
     let g = '';
-    k.rHist.forEach(([edge, c], i) => {
+    bins.forEach(([edge, c], i) => {
       const h = (c / max) * (Hh - 36);
-      const x = 20 + i * bw;
-      g += `<rect x="${(x + 2).toFixed(1)}" y="${(Hh - 20 - h).toFixed(1)}" width="${Math.max(2, bw - 4).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${edge < 0 ? '#f07a72' : '#3fcf97'}" class="rp-fade" style="animation-delay:${i * 30}ms"><title>${fmt(edge, 1)}R to ${fmt(edge + 0.5, 1)}R: ${c} trades</title></rect>`;
+      const x = x0 + i * bw;
+      if (c > 0)
+        g += `<rect x="${(x + 2).toFixed(1)}" y="${(Hh - 20 - h).toFixed(1)}" width="${Math.max(2, bw - 4).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${edge < 0 ? '#f07a72' : '#3fcf97'}" class="rp-fade" style="animation-delay:${i * 30}ms"><title>${fmt(edge, 1)}R to ${fmt(edge + 0.5, 1)}R: ${c} trades</title></rect>`;
       if (n <= 26 || i % 2 === 0) g += `<text x="${(x + bw / 2).toFixed(1)}" y="${Hh - 6}" text-anchor="middle" class="rp-ax">${edge >= 10 ? '10+' : fmt(edge, 1)}</text>`;
-      g += `<text x="${(x + bw / 2).toFixed(1)}" y="${(Hh - 24 - h).toFixed(1)}" text-anchor="middle" class="rp-ax">${c}</text>`;
+      if (c > 0) g += `<text x="${(x + bw / 2).toFixed(1)}" y="${(Hh - 24 - h).toFixed(1)}" text-anchor="middle" class="rp-ax">${c}</text>`;
     });
     return `<svg viewBox="0 0 ${W} ${Hh}" class="rp-svg">${g}</svg>`;
   };
