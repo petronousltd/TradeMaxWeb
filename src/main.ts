@@ -1093,6 +1093,7 @@ lazyMount(() => import('./ui/unicornModelMount'), (m) => m.mountUnicornModel({ a
 lazyMount(() => import('./ui/smartBreakoutMount'), (m) => m.mountSmartBreakout({ app, chart }));
 lazyMount(() => import('./ui/squeezeGateMount'), (m) => m.mountSqueezeGate({ app, chart }));
 lazyMount(() => import('./ui/crtConfluenceMount'), (m) => m.mountCrtConfluence({ app, chart }));
+lazyMount(() => import('./ui/crtGoldMount'), (m) => m.mountCrtGold({ app, chart }));
 lazyMount(() => import('./ui/wyckoffMount'), (m) => m.mountWyckoff({ app, chart }));
 lazyMount(() => import('./ui/liquidityZonesMount'), (m) => m.mountLiquidityZones({ app, chart }));
 lazyMount(() => import('./ui/obRetestMount'), (m) => m.mountObRetest({ app, chart }));

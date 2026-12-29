@@ -38,6 +38,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'CRT Blueprint', match: /^CRT Blueprint ·/ },
   { name: 'CRT Core', match: /^CRT Core ·/ },
   { name: 'CRT Confluence', match: /^CRT Confluence ·/ },
+  { name: 'CRT Gold', match: /^CRT Gold ·/ },
   { name: 'Neural Kernel Bands', match: /^Neural Kernel Bands ·/ },
   { name: 'Prime Indicator', match: /^Prime Indicator ·/ },
   { name: 'Pro Scalper', match: /^Pro Scalper ·/ },
@@ -91,7 +92,7 @@ export const STRATEGIES: StrategySource[] = [
   { name: 'OTE Sweep Reversal', match: /^OTE Sweep Reversal ·/ },
   { name: 'CRT·IRL', match: /^CRT·IRL (scan )?·/ },
   { name: 'CRT lessons', match: /^CRT·Loc (scan )?·/ },
-  { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·| Blueprint| Core| Confluence)/ },
+  { name: 'CRT', match: /^[^\w\s]{0,3}\s*(TradeMax )?CRT\b(?!·| Blueprint| Core| Confluence| Gold)/ },
   { name: 'MSNR', match: /^MSNR ·/ },
   { name: 'FLIP', match: /^\W{0,3}\s*FLIP (opportunity|auto) ·/ },
   { name: 'APA', match: /^APA ·/ },
@@ -169,7 +170,7 @@ export const STRATEGY_EVENTS: Record<string, StrategyEventDef[]> = {
 };
 /** Strategies whose scanner writes the stage words of SCAN_STAGES (Notifications: pick setup / entry / TP-SL). */
 export const SCAN_STAGED = ['Reversal', 'Conf. entry', 'Liquidity', 'TM scanners', 'DRT × CDX', 'CRT', 'MSNR', 'Option tactics', 'Book patterns', 'Key Levels', 'VWAP + VP', 'AMD Cycle', 'Double RSI', 'CDX', 'DRT', 'NY 9AM FVG scalp', '9.30 Opening Range', '5-Step OTE', 'Session Liquidity IFVG', '1m HA Doji Scalper', 'ERL/IRL versions', 'Alchemy', 'APA', 'SZS Model', 'CLC Model', 'Drift VWAP', 'DOL Model', 'AMT Grade', 'Hurst Rotation', 'PbD Ranges', 'Reopen Scalp', 'Step NR4', 'OF Fib Entry',
-  'Auction Model', 'Profile Map', 'AMD Model', 'Unicorn Model', 'Smart Breakout', 'Squeeze Gate Breakout', 'CRT Confluence', 'Wyckoff Accumulation', 'Liquidity & Zone Master', 'Order Block Retest', 'Smart Money Trap', 'Auction PoC', 'Absorption Zones', 'IFVG Score', 'Trend Compass', 'CDX Mage', 'OF Sniper HVN', 'ATS Sniper', 'Quantum Flow Scanner', 'Heavy Absorption', 'Orochi Levels', 'CRT Blueprint', 'CRT Core', 'Neural Kernel Bands', 'Prime Indicator', 'Pro Scalper', 'Structure OS', 'Structure Edge', 'Volume Drift', 'iFVG Ultimate+', 'TradeAxis DOL', 'DOL Scoring', 'QuantORB', 'ADX ORB', 'Intraday ORB', 'VWAP ORB', 'Overnight Long', 'Weak Close Bounce', 'Night Long', 'EMA Cross Swing', 'Always Long', 'EMA ORB', 'ORB 2R', 'Inflection Ladder', 'Opening Range Profile', 'Flow Proxy Map', 'OTE StdDev', 'Coin Flip', 'VWAP Deviation', 'Confluence Suite', 'Precision Pulse', 'Directional Dots', 'RECOIL', 'SMC Suite', 'SMC Sniper Pro', 'Five Forces', 'Five Forces Score', 'IB 25/75', 'Supply Demand Zones', 'OTE Sweep Reversal'];
+  'Auction Model', 'Profile Map', 'AMD Model', 'Unicorn Model', 'Smart Breakout', 'Squeeze Gate Breakout', 'CRT Confluence', 'CRT Gold', 'Wyckoff Accumulation', 'Liquidity & Zone Master', 'Order Block Retest', 'Smart Money Trap', 'Auction PoC', 'Absorption Zones', 'IFVG Score', 'Trend Compass', 'CDX Mage', 'OF Sniper HVN', 'ATS Sniper', 'Quantum Flow Scanner', 'Heavy Absorption', 'Orochi Levels', 'CRT Blueprint', 'CRT Core', 'Neural Kernel Bands', 'Prime Indicator', 'Pro Scalper', 'Structure OS', 'Structure Edge', 'Volume Drift', 'iFVG Ultimate+', 'TradeAxis DOL', 'DOL Scoring', 'QuantORB', 'ADX ORB', 'Intraday ORB', 'VWAP ORB', 'Overnight Long', 'Weak Close Bounce', 'Night Long', 'EMA Cross Swing', 'Always Long', 'EMA ORB', 'ORB 2R', 'Inflection Ladder', 'Opening Range Profile', 'Flow Proxy Map', 'OTE StdDev', 'Coin Flip', 'VWAP Deviation', 'Confluence Suite', 'Precision Pulse', 'Directional Dots', 'RECOIL', 'SMC Suite', 'SMC Sniper Pro', 'Five Forces', 'Five Forces Score', 'IB 25/75', 'Supply Demand Zones', 'OTE Sweep Reversal'];
 for (const n of SCAN_STAGED) STRATEGY_EVENTS[n] ??= SCAN_STAGES;
 /** Default stages per strategy (POI·CISD: only when the CISD shows). */
 export const DEFAULT_STRATEGY_EVENTS: Record<string, string[]> = { 'POI·CISD': ['cisd'] };

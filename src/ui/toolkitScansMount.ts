@@ -33,6 +33,7 @@ import { LZ_DEFAULTS, runLiquidityZones } from '../indicators/liquidityZones';
 import { barsLeft, H4, nearEdge, OB_DEFAULTS, runObRetest } from '../indicators/obRetest';
 import { runSqueezeGate, SGB_DEFAULTS } from '../indicators/squeezeGate';
 import { CRTC_DEFAULTS, runCrtConfluence } from '../indicators/crtConfluence';
+import { CRTG_DEFAULTS, runCrtGold } from '../indicators/crtGold';
 import { runSmartMoneyTrap, TRAP_DEFAULTS } from '../indicators/smartMoneyTrap';
 import { runWyckoff, WY_DEFAULTS } from '../indicators/wyckoffAccumulation';
 import { ABS_DEFAULTS, runAbsorptionZones } from '../indicators/absorptionZones';
@@ -83,6 +84,7 @@ import { HOW_WORDS, OB_GROUPS, OB_UI } from './obRetestMount';
 import { openLevel, TRAP_GROUPS, TRAP_MISS, TRAP_UI, trapTail } from './smartMoneyTrapMount';
 import { SGB_GROUPS, SGB_UI } from './squeezeGateMount';
 import { CRTC_GROUPS, CRTC_UI } from './crtConfluenceMount';
+import { CRTG_GROUPS, CRTG_UI } from './crtGoldMount';
 import { WY_GROUPS, WY_UI, wyStatus, wyTail } from './wyckoffMount';
 import { ABS_GROUPS, ABS_UI, absTail, absZoneText, HOW_CLOSED, nearestZone } from './absorptionZonesMount';
 import { IFVS_GROUPS, IFVS_UI, ifvgHigher, ifvgMiss, ifvgTag } from './ifvgScoreMount';
@@ -740,6 +742,31 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const last = r.last;
       const bias = r.biasNow === 1 ? 'bullish' : r.biasNow === -1 ? 'bearish' : 'neutral';
       return { ...hit, stage: last ? `last ${last.dir === 1 ? 'long' : 'short'} filtered out` : `no setup now, ${bias} context`, lines: last ? [`CRH ${scanPx(last.crh)} / CRL ${scanPx(last.crl)}`, `score ${last.score.toFixed(0)} · bias ${last.biasOk ? '✓' : '✗'} · killzone ${last.inKill ? '✓' : '✗'} · key ${last.atKey ? '✓' : '✗'}`] : [`context ${bias}`] };
+    },
+  },
+  {
+    id: 'crt-gold', name: 'CRT Gold', what: 'Candle Range Theory liquidation sweeps tuned for gold: a daily-EMA trend, a volume or volatility spike and the session killzones',
+    set: [CRTG_UI, CRTG_GROUPS, CRTG_DEFAULTS],
+    tf: 15 * M, bars: 1500, tfOk: () => true,
+    htf: () => {
+      const S = tool('crt-gold', CRTG_UI, CRTG_GROUPS);
+      const list = [{ tf: DAY, count: 400 }];
+      if (S.refTf > 15 * M) list.push({ tf: S.refTf, count: 800 });
+      return list;
+    },
+    run: (m) => {
+      const S = tool('crt-gold', CRTG_UI, CRTG_GROUPS), p = pick(S, CRTG_DEFAULTS), b = m.bars;
+      const ref = p.refTf > m.tf ? m.higher(p.refTf) : b;
+      const r = runCrtGold(b, p, m.tf, ref, m.higher(DAY));
+      const hit = row(m, r.setups.map((s) => ({
+        t: b[s.i].t, dir: s.dir, entry: s.entry, stop: s.stop, target: s.tp3, filled: true,
+        how: s.exitI === undefined ? undefined : s.win ? 'target' as const : 'stop' as const, exitT: s.exitI === undefined ? undefined : b[s.exitI].t, r: s.r,
+        note: `${s.biasOk ? 'bias' : 'no bias'}${s.newsOk ? (s.volSpike ? ', volume' : ', volatility') : ''}${s.inKill ? ', session' : ''}`,
+      })));
+      if (hit.rank) return hit;
+      const last = r.last;
+      const bias = r.biasNow === 1 ? 'bullish' : r.biasNow === -1 ? 'bearish' : 'neutral';
+      return { ...hit, stage: last ? `last ${last.dir === 1 ? 'long' : 'short'} filtered out` : `no setup now, ${bias} daily trend`, lines: last ? [`CRH ${scanPx(last.crh)} / CRL ${scanPx(last.crl)}`, `bias ${last.biasOk ? '✓' : '✗'} · news ${last.newsOk ? '✓' : '✗'} · session ${last.inKill ? '✓' : '✗'}`] : [`daily trend ${bias}`] };
     },
   },
   {
