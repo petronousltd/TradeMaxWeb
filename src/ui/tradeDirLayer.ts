@@ -79,61 +79,98 @@ export function flipSet(id: string, src: DirSource): FlipSet {
   return set;
 }
 
-const TAG: Record<Exclude<TradeDirection, 'with'>, string> = { opposite: 'OPP', mirror: 'MIRROR' };
+const TAG: Record<Exclude<TradeDirection, 'with'>, string> = { opposite: 'OPP', mirror: 'MIR' };
+/** The tools' own line colours: grey entry, red stop, teal target. */
+const FC = { entry: '#9aa3b5', stop: '#ef5350', target: '#26a69a' } as const;
 
-/** The latest flipped trades in view: red risk box, teal reward box, result at the end; the open one with its levels. */
+/**
+ * The latest flipped trades in view, drawn in the tools' own vocabulary — ENTRY / STOP / TARGET lines with price
+ * labels, an exit cross carrying the R result, and a ⇄ direction tag at the entry — for the recomputed opposite /
+ * mirror setup, not a plain box. The open trade also carries its levels on the price axis.
+ */
 export function drawFlipped(g: CanvasRenderingContext2D, tr: ChartTransform, d: 'opposite' | 'mirror', flips: readonly FlippedTrade[], bars: readonly RawBar[]): void {
   const bw = tr.barW ?? 8;
   const top = tr.priceTop ?? 0;
-  const view: Array<{ f: FlippedTrade; x0: number; x1: number }> = [];
+  const p = (v: number) => tr.fmtPrice?.(v) ?? String(Number(v.toPrecision(7)));
+  const view: Array<{ f: FlippedTrade; x0: number; xExit: number; lineR: number }> = [];
   for (let k = flips.length - 1; k >= 0 && view.length < FLIP_BOXES; k--) {
     const f = flips[k];
     const x0 = tr.tsToX(bars[f.i].start);
-    const x1 = Math.max(x0 + 6, tr.tsToX(bars[f.end].start) + (f.how === 'open' ? 6 * bw : bw));
-    if (x1 < 0 || x0 > tr.plotRight) continue;
-    view.push({ f, x0, x1: Math.min(x1, tr.plotRight) });
+    const xExit = tr.tsToX(bars[f.end].start) + bw / 2;
+    const lineR = Math.min(tr.plotRight - 2, xExit + (f.how === 'open' ? 6 * bw : bw));
+    if (lineR < 0 || x0 > tr.plotRight) continue;
+    view.push({ f, x0, xExit, lineR });
   }
   g.save();
   g.beginPath();
   g.rect(0, top, tr.plotRight, tr.priceBottom - top);
   g.clip();
-  g.font = '600 10px Inter, system-ui, sans-serif';
   g.textBaseline = 'middle';
-  g.textAlign = 'left';
-  g.setLineDash([]);
-  g.lineWidth = 1;
-  const used: Array<{ x: number; y: number; w: number }> = [];
-  for (const { f, x0, x1 } of view) {
-    const ye = tr.pToY(f.entry);
-    const ys = tr.pToY(f.stop);
-    const yt = tr.pToY(f.target);
-    const w = x1 - x0;
-    g.fillStyle = 'rgba(242,54,69,.16)';
-    g.fillRect(x0, Math.min(ye, ys), w, Math.abs(ys - ye));
-    g.fillStyle = 'rgba(0,188,164,.16)';
-    g.fillRect(x0, Math.min(ye, yt), w, Math.abs(yt - ye));
-    g.strokeStyle = '#d1d4dc';
+  // Native helpers, inlined so this layer stays free of the chartTool ↔ perfPanel import cycle.
+  const line = (xa: number, xb: number, price: number, col: string, w: number, dash: number[]): void => {
+    if (!Number.isFinite(price) || xb < 0 || xa > tr.plotRight) return;
+    const y = Math.round(tr.pToY(price)) + 0.5;
+    g.strokeStyle = col;
+    g.lineWidth = w;
+    g.setLineDash(dash);
     g.beginPath();
-    g.moveTo(x0, Math.round(ye) + 0.5);
-    g.lineTo(x1, Math.round(ye) + 0.5);
+    g.moveTo(Math.max(-10, xa), y);
+    g.lineTo(Math.min(tr.plotRight + 10, xb), y);
     g.stroke();
-    const side = f.dir === 1 ? 'LONG' : 'SHORT';
-    const txt = `⇄ ${TAG[d]} ${side} ${f.how === 'open' ? 'open' : `${f.r > 0 ? '✓' : '✗'} ${f.r >= 0 ? '+' : '−'}${Math.abs(f.r).toFixed(2)}R`}`;
-    const tw = g.measureText(txt).width + 8;
-    const ly = f.dir === 1 ? Math.min(ye, yt) - 9 : Math.max(ye, yt) + 9;
-    // Newest first: a label that would cover a newer one is left out.
-    if (!used.some((u) => Math.abs(u.y - ly) < 15 && x0 < u.x + u.w && x0 + tw > u.x)) {
-      used.push({ x: x0, y: ly, w: tw });
-      g.fillStyle = f.how === 'open' ? 'rgba(40,46,60,.92)' : f.r > 0 ? '#1b7a70' : '#a83a38';
-      g.fillRect(x0, ly - 7, tw, 14);
-      g.fillStyle = '#fff';
-      g.fillText(txt, x0 + 4, ly);
+    g.setLineDash([]);
+  };
+  const label = (text: string, x: number, price: number, col: string): void => {
+    g.font = '600 10px system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.fillStyle = col;
+    g.fillText(text, x, tr.pToY(price));
+  };
+  const rTxt = (f: FlippedTrade) => `${f.r >= 0 ? '+' : ''}${f.r.toFixed(1)}R`;
+  const used: Array<{ x: number; y0: number; y1: number }> = [];
+  for (const { f, x0, xExit, lineR } of view) {
+    const won = f.r > 0;
+    const cEnd = won ? FC.target : FC.stop;
+    // Entry / stop / target lines, the tools' own style.
+    line(x0, lineR, f.entry, FC.entry, 1.4, [2, 3]);
+    line(x0, lineR, f.stop, FC.stop, 1.4, [6, 4]);
+    line(x0, lineR, f.target, FC.target, 1, [6, 4]);
+    // Exit cross + R result for a closed trade.
+    if (f.how !== 'open') {
+      const cx = Math.min(xExit, tr.plotRight), cy = tr.pToY(f.exit);
+      g.strokeStyle = cEnd;
+      g.lineWidth = 2;
+      g.setLineDash([]);
+      g.beginPath();
+      g.moveTo(cx - 4, cy - 4);
+      g.lineTo(cx + 4, cy + 4);
+      g.moveTo(cx + 4, cy - 4);
+      g.lineTo(cx - 4, cy + 4);
+      g.stroke();
+      label(rTxt(f), cx + 7, f.exit, cEnd);
     }
+    // Price labels at the right end, newest first; a set that would cover a newer one is left out.
+    const yt = tr.pToY(f.target), ys = tr.pToY(f.stop);
+    const y0 = Math.min(yt, ys), y1 = Math.max(yt, ys), lx = lineR + 3;
+    if (!used.some((u) => Math.abs(u.x - lx) < 64 && y0 < u.y1 + 6 && y1 > u.y0 - 6)) {
+      used.push({ x: lx, y0, y1 });
+      label(`ENTRY ${p(f.entry)}`, lx, f.entry, FC.entry);
+      label(`STOP ${p(f.stop)}`, lx, f.stop, FC.stop);
+      label(`TARGET ${p(f.target)}`, lx, f.target, FC.target);
+    }
+    // ⇄ direction tag at the entry bar.
+    const tt = `⇄ ${TAG[d]} ${f.dir === 1 ? '▲' : '▼'}`;
+    g.font = '600 10px system-ui, sans-serif';
+    g.textAlign = 'center';
+    const tw = g.measureText(tt).width + 8, tx = x0 + bw / 2, ty = tr.pToY(f.dir === 1 ? bars[f.i].low : bars[f.i].high) + f.dir * 14;
+    g.fillStyle = f.dir === 1 ? FC.target : FC.stop;
+    g.fillRect(tx - tw / 2, ty - 7, tw, 14);
+    g.fillStyle = '#fff';
+    g.fillText(tt, tx, ty + 0.5);
+    // Open trade: carry its levels on the price axis as well.
     if (f.how === 'open') {
-      const p = (v: number) => tr.fmtPrice?.(v) ?? String(Number(v.toPrecision(7)));
-      tr.labels?.price({ price: f.entry, text: `⇄ ${side} ${p(f.entry)}`, color: '#e8ecf4', priority: 95 });
-      tr.labels?.price({ price: f.stop, text: `SL ${p(f.stop)}`, color: '#ef5350', priority: 94 });
-      tr.labels?.price({ price: f.target, text: `TP ${p(f.target)}`, color: '#26a69a', priority: 94 });
+      tr.labels?.price({ price: f.entry, text: `⇄ ${f.dir === 1 ? 'LONG' : 'SHORT'} ${p(f.entry)}`, color: '#e8ecf4', priority: 95 });
+      tr.labels?.price({ price: f.stop, text: `SL ${p(f.stop)}`, color: FC.stop, priority: 94 });
+      tr.labels?.price({ price: f.target, text: `TP ${p(f.target)}`, color: FC.target, priority: 94 });
     }
   }
   g.restore();

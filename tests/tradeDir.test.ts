@@ -8,7 +8,8 @@ import { planFromText } from '../src/notify/rules';
 import { flipReportTrades } from '../src/report/flipDir';
 import type { BtTrade } from '../src/report/metrics';
 import { _resetPerfPanelForTests, dirFlipped, dirOf, perfOf, perfPanelSettingsHtml, registerPerfPanel, setTradeDirection } from '../src/ui/perfPanel';
-import { barIndexAt, dirTrade, flipSet } from '../src/ui/tradeDirLayer';
+import { barIndexAt, dirTrade, drawFlipped, flipSet } from '../src/ui/tradeDirLayer';
+import type { ChartTransform } from '../src/ui/chart';
 
 const bar = (o: number, h: number, l: number, c: number): DirBar => ({ o, h, l, c });
 const raw = (bs: DirBar[], t0 = 0, step = 60_000) => bs.map((b, i) => ({ start: t0 + i * step, open: b.o, high: b.h, low: b.l, close: b.c }));
@@ -72,6 +73,91 @@ describe('flipSet', () => {
     const set = flipSet('t2', { bars: bs, t: [240_000, 0], trades: () => [dirTrade(1, 0, 1, 0.9), dirTrade(1, 1, 1, 0.9), dirTrade(1, undefined, 1, 0.9)] });
     expect(set.opposite).toHaveLength(0);
     expect(barIndexAt(bs, 3, 0)).toBe(-1);
+  });
+});
+
+describe('drawFlipped', () => {
+  // Price p at y = 1000 − p; bars 10 px apart, bar 0 at x = 0.
+  const tr = {
+    barW: 8, priceTop: 0, priceBottom: 1000, plotRight: 800,
+    pToY: (v: number) => 1000 - v,
+    tsToX: (t: number) => (t / 60_000) * 10,
+    fmtPrice: (v: number) => v.toFixed(2),
+  } as unknown as ChartTransform;
+
+  class Ctx {
+    strokeStyle = '';
+    fillStyle = '';
+    lineWidth = 1;
+    font = '';
+    textAlign = '';
+    textBaseline = '';
+    lines: Array<{ y: number; color: string; w: number }> = [];
+    crosses: string[] = [];
+    texts: string[] = [];
+    private fy = 0;
+    private diag = false;
+    save(): void {}
+    restore(): void {}
+    beginPath(): void {}
+    clip(): void {}
+    rect(): void {}
+    fillRect(): void {}
+    setLineDash(): void {}
+    measureText(t: string): TextMetrics {
+      return { width: t.length * 6 } as TextMetrics;
+    }
+    moveTo(_x: number, y: number): void {
+      this.fy = y;
+    }
+    lineTo(_x: number, y: number): void {
+      if (Math.abs(y - this.fy) > 0.01) this.diag = true;
+    }
+    stroke(): void {
+      if (this.diag) this.crosses.push(this.strokeStyle);
+      else this.lines.push({ y: this.fy, color: this.strokeStyle, w: this.lineWidth });
+      this.diag = false;
+    }
+    fillText(t: string): void {
+      this.texts.push(t);
+    }
+  }
+
+  it('draws entry / stop / target lines, an exit cross and native labels for a flipped trade', () => {
+    const bs = raw([bar(1, 1, 1, 1), bar(99, 100, 99, 100), bar(100, 100, 96, 97), bar(97, 97, 97, 97), bar(97, 97, 97, 97)]);
+    const set = flipSet('df', { bars: bs, t: bs.slice(1).map((b) => ({ t: b.start })), trades: () => [dirTrade(1, 0, 100, 98, 103)] });
+    const f = set.opposite[0];
+    expect(f).toMatchObject({ dir: -1, entry: 100, stop: 102, target: 97, how: 'target' });
+    const g = new Ctx();
+    drawFlipped(g as unknown as CanvasRenderingContext2D, tr, 'opposite', set.opposite, bs);
+    const at = (price: number, col: string) => g.lines.some((l) => Math.abs(l.y - (Math.round(tr.pToY(price)) + 0.5)) < 0.01 && l.color === col);
+    // The tools' own ENTRY / STOP / TARGET lines, not a plain box.
+    expect(at(f.entry, '#9aa3b5')).toBe(true);
+    expect(at(f.stop, '#ef5350')).toBe(true);
+    expect(at(f.target, '#26a69a')).toBe(true);
+    // Target reached → a teal exit cross, with price-labelled notes and the R result.
+    expect(g.crosses).toContain('#26a69a');
+    expect(g.texts).toContain('ENTRY 100.00');
+    expect(g.texts).toContain('STOP 102.00');
+    expect(g.texts).toContain('TARGET 97.00');
+    expect(g.texts).toContain('+1.5R');
+    // Closed trade: no open-position axis wording leaking in.
+    expect(g.texts.some((t) => t.includes('LONG') || t.includes('SHORT'))).toBe(false);
+  });
+
+  it('draws the mirror setup with the swapped stop and target', () => {
+    const bs = raw([bar(1, 1, 1, 1), bar(99, 100, 99, 100), bar(100, 100, 96, 97), bar(97, 97, 97, 97), bar(97, 97, 97, 97)]);
+    const set = flipSet('df2', { bars: bs, t: bs.slice(1).map((b) => ({ t: b.start })), trades: () => [dirTrade(1, 0, 100, 98, 103)] });
+    const f = set.mirror[0];
+    expect(f).toMatchObject({ dir: -1, entry: 100, stop: 103, target: 98 });
+    const g = new Ctx();
+    drawFlipped(g as unknown as CanvasRenderingContext2D, tr, 'mirror', set.mirror, bs);
+    const at = (price: number, col: string) => g.lines.some((l) => Math.abs(l.y - (Math.round(tr.pToY(price)) + 0.5)) < 0.01 && l.color === col);
+    expect(at(100, '#9aa3b5')).toBe(true);
+    expect(at(103, '#ef5350')).toBe(true);
+    expect(at(98, '#26a69a')).toBe(true);
+    expect(g.texts).toContain('STOP 103.00');
+    expect(g.texts).toContain('TARGET 98.00');
   });
 });
 
