@@ -30,7 +30,7 @@ export const NEED_BY_ID: Readonly<Record<string, Need>> = Object.fromEntries([
   ...list('volume', 'vwap|vwapProfileBtn|driftVwapBtn'),
   ...list('volume+', 'ofSniperHvnBtn|atsSniperBtn|ct-heavy-absorption|ct-orochi|ct-or-profile|ct-flow-proxy|ct-auction-model|ct-auction-poc|ct-absorption-zones|ct-profile-map|ct-wyckoff-accumulation|ct-smart-breakout|ct-smart-money-trap|ct-volume-drift|ct-vwap-deviation'),
   ...list('mixed+', 'ct-vwap-orb|ct-tradeaxis-dol|ct-dol-scoring|ct-prime-indicator|ct-precision-pulse|ct-confluence-suite|ct-smc-suite|ct-five-forces|ct-five-forces-score'),
-  ...list('mixed', 'ct-qf-scanner|ct-pro-scalper|ct-ifvg-score|ct-trend-compass|ct-squeeze-gate|ct-crt-gold|keyLevelsBtn|spikeSniperBtn'),
+  ...list('mixed', 'ct-qf-scanner|ct-pro-scalper|ct-ifvg-score|ct-trend-compass|ct-squeeze-gate|ct-crt-gold|ct-vol-regime|keyLevelsBtn|spikeSniperBtn'),
   ...list(
     'price',
     'patterns|stratZone|cdxMageBtn|ct-amd-model|ct-unicorn-model|ct-liquidity-zones|ct-ob-retest|ct-crt-blueprint|ct-crt-core|ct-crt-confluence|ct-ifvg-ultimate|ct-quant-orb|ct-adx-orb|ct-intraday-orb|ct-overnight-long|ct-weak-close|ct-night-long|ct-ema-cross-swing|ct-always-long|ct-ema-orb|ct-orb-2r|ct-inflection-ladder|ct-ote-stddev|ct-coin-flip|ct-recoil|ct-smc-sniper|ct-ib-quarter|ct-ote-sweep|ct-neural-kernel|ct-structure-os|ct-structure-edge|ct-directional-dots|ct-supply-demand-zones|' +

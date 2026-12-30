@@ -34,6 +34,7 @@ import { barsLeft, H4, nearEdge, OB_DEFAULTS, runObRetest } from '../indicators/
 import { runSqueezeGate, SGB_DEFAULTS } from '../indicators/squeezeGate';
 import { CRTC_DEFAULTS, runCrtConfluence } from '../indicators/crtConfluence';
 import { CRTG_DEFAULTS, runCrtGold } from '../indicators/crtGold';
+import { VR_DEFAULTS, bucketLabel, runVolRegime } from '../indicators/volRegime';
 import { runSmartMoneyTrap, TRAP_DEFAULTS } from '../indicators/smartMoneyTrap';
 import { runWyckoff, WY_DEFAULTS } from '../indicators/wyckoffAccumulation';
 import { ABS_DEFAULTS, runAbsorptionZones } from '../indicators/absorptionZones';
@@ -85,6 +86,7 @@ import { openLevel, TRAP_GROUPS, TRAP_MISS, TRAP_UI, trapTail } from './smartMon
 import { SGB_GROUPS, SGB_UI } from './squeezeGateMount';
 import { CRTC_GROUPS, CRTC_UI } from './crtConfluenceMount';
 import { CRTG_GROUPS, CRTG_UI } from './crtGoldMount';
+import { VR_GROUPS, VR_UI, vixCached } from './volRegimeMount';
 import { WY_GROUPS, WY_UI, wyStatus, wyTail } from './wyckoffMount';
 import { ABS_GROUPS, ABS_UI, absTail, absZoneText, HOW_CLOSED, nearestZone } from './absorptionZonesMount';
 import { IFVS_GROUPS, IFVS_UI, ifvgHigher, ifvgMiss, ifvgTag } from './ifvgScoreMount';
@@ -767,6 +769,26 @@ export const TOOL_SCANS: ToolScanDef[] = [
       const last = r.last;
       const bias = r.biasNow === 1 ? 'bullish' : r.biasNow === -1 ? 'bearish' : 'neutral';
       return { ...hit, stage: last ? `last ${last.dir === 1 ? 'long' : 'short'} filtered out` : `no setup now, ${bias} daily trend`, lines: last ? [`CRH ${scanPx(last.crh)} / CRL ${scanPx(last.crl)}`, `bias ${last.biasOk ? '✓' : '✗'} · news ${last.newsOk ? '✓' : '✗'} · session ${last.inKill ? '✓' : '✗'}`] : [`daily trend ${bias}`] };
+    },
+  },
+  {
+    id: 'vol-regime', name: 'Volatility Regime', what: 'a VIX-regime strategy for the S&P 500 (and any symbol): trend-following longs when volatility is low, mean-reversion longs when it is elevated, nothing new in a crisis',
+    set: [VR_UI, VR_GROUPS, VR_DEFAULTS],
+    tf: DAY, bars: 1500, tfOk: () => true,
+    run: (m) => {
+      const S = tool('vol-regime', VR_UI, VR_GROUPS), p = pick(S, VR_DEFAULTS), b = m.bars;
+      const vix = p.regimeSource === 'vix' ? vixCached() : [];
+      const r = runVolRegime(b, p, m.tf, vix);
+      const hit = row(m, r.trades.map((t) => ({
+        t: b[t.sigI].t, dir: t.dir, entry: t.entry, stop: t.stop, target: Number.isFinite(t.target) ? t.target : undefined,
+        filled: true, fillT: b[t.i]?.t,
+        how: t.exitI === undefined ? undefined : t.how, exitT: t.exitI === undefined ? undefined : b[t.exitI].t, r: t.r,
+        note: `${t.kind === 'momentum' ? 'momentum' : 'mean-reversion'} · ${bucketLabel(t.bucket)} vol`,
+      })));
+      if (hit.rank) return hit;
+      const bias = r.source === 'vix' ? 'real VIX' : 'price proxy';
+      const mode = r.bucketNow === 'elevated' ? 'mean-reversion' : r.bucketNow === 'crisis' ? 'crisis — no new longs' : r.bucketNow === 'na' ? 'warming up' : 'momentum';
+      return { ...hit, stage: `no live setup · ${mode} regime`, lines: [`regime ${bucketLabel(r.bucketNow)}${Number.isFinite(r.regimeNow) ? ` · ${r.regimeNow.toFixed(1)}` : ''} (${bias})`] };
     },
   },
   {
